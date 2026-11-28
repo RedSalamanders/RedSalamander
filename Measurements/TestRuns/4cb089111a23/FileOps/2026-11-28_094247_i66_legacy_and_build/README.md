@@ -188,3 +188,57 @@ window changed during read-only PageDown. It recorded unchanged text and native 
 `20261128T134808Z-83644-2bba4502a0034114a223f90e6100b8e9` proved all Delete checks and retained the
 footer failure. `20261128T140228Z-52244-fcbe647bc5584130b8bfa72b2b0b9eda` proved Delete and footer
 together and retained the remaining gallery failure. All original outcomes and traces are preserved.
+
+### Integrated hosted Commands and File Operations regressions
+
+The test-enabled Release builds passed both architectures in [workflow 46145134825](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825)
+at `cdc784a0c62579358334c705923ab576e06c0b22`. Both regression jobs failed. The combined test gate and
+production jobs were skipped.
+
+- [x64](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825/job/140981897227)
+  finished with 3,043 passes, two failures and 78 skips. The throughput restart parent read the
+  legacy versioned settings seed after its first child passed. The File Operations safety case
+  inserted a completed Rename row without simulating the schedule handoff, then asserted
+  post-handoff uncertainty for another row. Both failed their isolated retry and retained
+  `REGRESSION`. Viewer PE, SQLite and both Viewer Text entries passed.
+- [ARM64](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825/job/140981897196)
+  Commands finished 963/2/5 in native run `20261128T132430Z-7056-643e258e0089479d934e9e48ee5e41bc`.
+  A foreign console took foreground before the default-shortcuts case. Throughput restart
+  recorded the same failed parent settings read after a passing first child. Once Commands
+  exited and drained, retirement refused a different foreground console, leaving later desktop
+  entries pending. The separate WSL observation had a third PID and leaves console launch ownership open.
+
+| Hosted artifact | Marked-sandbox archive | SHA-256 |
+| --- | --- | --- |
+| x64 job log | `20261128T150033Z-54136-815df42d003541ad914992a41852b47d` | `F351658BADC2044B17B7278066539E4B25226260A194977E325F7D84E92991DE` |
+| x64 native evidence 15268331172 | `20261128T150056Z-9644-cbe8e6a716b942989ce40ca19cf2467d` | `BE33527811E1C7B9CE4D8BDB60CEA389C505E97A675ECD2C5DFEB19D1628F174` |
+| x64 workspace evidence 15268091692 | `20261128T150056Z-85196-9691af54b69147abaa7dd3eb7a4990df` | `08934F1D2E3D5ACC3E48B7D15A53A66AC0F4053D0E655B562430E4AAD30A7FB1` |
+| ARM64 job log | `20261128T145258Z-63232-dbb17de6ab1e413892ac8014d7f945cb` | `49287685DA1AA577095297086C9EB6D90AF8AEC0BBE3CEB9B5109B830EB05E8A` |
+| ARM64 native evidence 15268141293 | `20261128T145257Z-62764-eb5a86069d0a44f381e94441c97db180` | `F201BA416D6EB6162CCB33E7E30467905B35636DDC9AFA80E25B60DEC386BD66` |
+| ARM64 workspace evidence 15268056877 | `20261128T145257Z-80816-7c4ed52e1d054ba1b602de5ce04789a3` | `9BC822093FCBCB71727569D4397FC8B49AF4C430B268DCA37BFA2C4F691DD007` |
+
+The exact x64 Release baseline `88f031704` reproduced the restart assertion in
+`20261128T145547Z-77408-8f40f2ea516c491fadf23388a0aafa4c` (SHA-256
+`C51737239039E06656A0040CBB26F9CCFB3107A88A6EFF9EEF9CE70262615EDE`). The placement-order-only
+attempt `bd28f00db` still failed in `20261128T150746Z-69028-a9df873076904575983877594969d2f0`.
+Observation `20261128T151109Z-82600-3d1585a1bb7f48778dfca0948a5f87f6` recorded the original
+20-byte versioned seed. The current Release settings store uses the unversioned canonical
+filename. The repaired fixture derives its filename from `Common::Settings::GetSettingsPath`
+and captures the placements before the disclosure queues the settings snapshot.
+The default-shortcuts x64 replay passed 1/0/0 in `20261128T150927Z-75960-8cc86b60fd1e43f4b7a530f965df4631`
+(SHA-256 `70917D88D304B092CABAFDB976711268D71C307CBDB880EB12444F0B25B6E8E5`).
+
+The combined repair `add54bb0d1a85fa73ff28c0db801ce9a8d59429c` built test-enabled x64 Release
+with zero warnings and zero errors. Receipt `c3b25b71ec06cd9357beeecdf0d0834270e37f2847a630bdbea23a4910ace89c`.
+
+| Exact x64 Release selection | Passed / failed / skipped | Run ID | Terminal result SHA-256 |
+| --- | --- | --- | --- |
+| Three-process throughput restart | 1/0/0 | `20261128T152404Z-8016-d125aca689004d8f9c6de56d32bd4eaf` | `C76F8919E00CE9EAD7AD2C3072635CCB6DDA8C2D9C89F4CF9D551A9D5C76D76D` |
+| Safety contracts with scheduled Rename handoff | 3/0/0 | `20261128T152509Z-59192-3b1efee6865c4b669d860ecf6aeb6ba8` | `2B3D55BFCE5387F12853E38B9B1F011F7C9C81C07B1761CAD0E1E8A9C32BD07D` |
+| Never-run Rename rows with unknown receipt, Skip and Cancel | 3/0/0 | `20261128T152632Z-63424-b5014f0cb8394009a45152c5b502c53a` | `DC3C7826B74ADF59126310D9CCA93EE44CB0B998B51BF45DC863416DACCE9560` |
+
+All three child restarts passed their own assertions and exited zero. The parent read the canonical
+file each time and verified the two placement records across both disclosure changes. The dense
+test positively exercised the post-handoff task-wide gate. The contained launcher drained at
+16:27:20 CET. These are selected x64 cases. [Workflow 46155902490](https://github.com/RedSalamanders/RedSalamander/actions/runs/46155902490)
+started on the pre-repair `5e321cf9` tree. The hosted gates remain open on the repaired tree.

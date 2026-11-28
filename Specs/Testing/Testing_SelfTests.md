@@ -1606,6 +1606,9 @@ the same synchronous reporter and counter path as the pointer overload.
   A later branch may not rewrite Published to NotPublished or lose a supplied bridge publication
   state. A cancellation or later failure after a committed publication must retain Published while
   reporting Canceled or Failed; mutation commitment alone cannot force Completed.
+- The dense result reducer fixture simulates scheduled Rename handoff after read-only preflight. Its
+  task-wide mutation gate makes missing post-handoff receipts conservative. The real scheduled
+  Rename cancellation case verifies the untouched rows before handoff.
 - `FileOps_PerItemCancelUndispatchedRoots` must prove its dispatch and completion preconditions
   from the live result builders under their existing mutex, never from destination bytes or a
   timed settle. For both actual Local Copy and Move, its serial control must observe two immutable
