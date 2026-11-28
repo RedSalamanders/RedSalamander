@@ -969,7 +969,7 @@ Describe 'Pinned build-tool and CI identity' {
         $ci | Should Match 'VCPKG_INSTALLED_DIR:.*\\vcpkg_installed\\\$\{\{ inputs\.platform'
         $ci | Should Match 'vcpkg-install\.ps1 -Platform \$platform .*?-VcpkgRoot \$env:VCPKG_REGISTRY_ROOT -ReuseCurrent'
         $ci | Should Not Match 'Normalize vcpkg install root|--x-install-root'
-        $ci | Should Match "hashFiles\('vcpkg\.json',\ 'vcpkg-configuration\.json',\ 'vcpkg-tool\.json',\ 'vcpkg-install\.ps1',\ 'Tools/Modules/Build/VcpkgInstallSafety\.psm1',\ 'Tools/Modules/Build/VcpkgToolIdentity\.psm1',\ 'Tools/Modules/Build/MSBuildInvocation\.psm1',\ 'Tools/Modules/Build/ArtifactOperationLock\.psm1',\ 'Tools/Modules/Build/ProcessStreaming\.psm1',\ 'Tools/Modules/Build/SanitizedEnvironment\.psm1',\ '\.ci/project\.json',\ 'Build/vcpkg-ports/\*\*'\)"
+        $ci | Should Match "hashFiles\('vcpkg\.json',\ 'vcpkg-configuration\.json',\ 'vcpkg-tool\.json',\ 'vcpkg-install\.ps1',\ 'Tools/Modules/Build/VcpkgInstallSafety\.psm1',\ 'Tools/Modules/Build/VcpkgToolIdentity\.psm1',\ 'Tools/Modules/Build/MSBuildInvocation\.psm1',\ 'Tools/Modules/Build/ArtifactOperationLock\.psm1',\ 'Tools/Modules/Build/ProcessStreaming\.psm1',\ 'Tools/Modules/Build/SanitizedEnvironment\.psm1',\ '\.ci/project\.json',\ 'Build/vcpkg-ports/\*\*',\ 'Build/vcpkg-triplets/\*\*'\)"
         $ci | Should Match 'id:\s*toolchain_identity'
         $ci | Should Match 'Get-RSBuildToolchainIdentity'
         @($ci | Select-String -Pattern 'steps\.toolchain_identity\.outputs\.digest' -AllMatches).Matches.Count | Should Be 2
@@ -1227,7 +1227,7 @@ Describe 'Vcpkg captured-launch cache closure' {
         $cache=[regex]::Match($workflow,'(?m)^\s*key:.*-vcpkg-.*hashFiles\((?<inputs>[^\r\n]+?)\)')
         $cache.Success | Should Be $true
         $cacheInputs=@([regex]::Matches($cache.Groups['inputs'].Value,"'(?<path>[^']+)'") | ForEach-Object { $_.Groups['path'].Value })
-        ($cacheInputs -join '|') | Should Be ((@($script:vcpkgCommonInputs)+@('Build/vcpkg-ports/**')) -join '|')
+        ($cacheInputs -join '|') | Should Be ((@($script:vcpkgCommonInputs)+@('Build/vcpkg-ports/**', 'Build/vcpkg-triplets/**')) -join '|')
     }
 
     It 'changes the actual vcpkg identity when any installer launcher dependency or pin changes' {

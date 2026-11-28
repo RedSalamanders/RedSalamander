@@ -522,7 +522,10 @@ Describe 'Distributable test surface (ENABLE_TESTS) policy' {
         $build = Get-Content -LiteralPath (Join-Path $repoRoot 'build.ps1') -Raw
         $build | Should Not Match '\$Msix|\$Msi|RSAppxManifestPath|BuildMsix'
         $build | Should Match '\$Zip'
-        $build | Should Match '\$buildParams \+= "/p:RSBuildEnableTests=\$\(\$effectiveTestsEnabled\.ToString\(\)\.ToLowerInvariant\(\)\)"'
+        $commonArguments = [regex]::Match($build, '(?ms)^\$commonBuildArguments = @\(\r?\n.*?^\)').Value
+        $commonArguments | Should Match '"/p:RSBuildEnableTests=\$\(\$effectiveTestsEnabled\.ToString\(\)\.ToLowerInvariant\(\)\)"'
+        $build | Should Match '(?m)^\$buildParams = @\(\$buildInput, "/t:\$msbuildTarget"\) \+ \$commonBuildArguments[ \t]*\r?$'
+        $build | Should Match '(?m)^[ \t]*\$null = Invoke-MSBuild -MSBuildPath \$msbuildPath -Arguments \$buildParams -WorkingDirectory \$SolutionDir[ \t]*\r?$'
         $build | Should Match '(?s)if \(\(\$Zip -or \$GenerateWingetManifest -or \$OfficialRelease\) -and\s+\$receiptTestsEnabled\) \{\s+throw ''A distributable build contains a test-enabled output; no package receipt will be published\.'''
         $zip = Get-Content -LiteralPath (Join-Path $repoRoot 'Installer\zip\build-zip.ps1') -Raw
         $zip | Should Match "Compress-Archive[\s\S]+if \(\`$Configuration -eq 'Release'\) \{\s+Assert-RSShippingPackageHasNoTestSurface -LiteralPath \`$StagedZipPath[\s\S]+Test-RSPortablePackage"

@@ -1,0 +1,1 @@
+- Verify the portable ZIP test-surface setting through the common MSBuild arguments and the normal build invocation.
