@@ -1076,6 +1076,12 @@ Environment variables may select alternate test inputs such as profile names, bu
 - Hosted ARM64 stock preparation also captures minimal creation identity and UTC from its already held query-only process lease before the existing HWND/PID/thread recheck. Its completion retains only the first minimal foreground snapshot and the existing last-observation record, with observation counts. An Unknown refusal invokes the same managed observer synchronously on that exact tuple and borrowed lease; it never reopens the captured PID or selects a new foreground target. A positive captured creation time must match before parent enrichment; unavailable facts and changed relations remain explicit. Extended work is failure-only: one child read, at most one parent read and one final relation check, with held leases through that check. Nonfatal enrichment failure preserves the original refusal; fatal diagnostic exceptions follow existing propagation. These snapshots cannot establish background-process absence, process creator or hosted-runner ownership, and grant no additional stock classification, close, input, restoration or retry authority. Existing observation windows, polling, interactive leases and approved close predicates are unchanged. Managed fake controls and the durable source guard cover this pre-boundary variant; a compiler-free pass does not qualify actual ARM64 query outcomes.
 - On GitHub-hosted native ARM64, the adapter uses the existing stock-preparation role selection to set the default terminal for new consoles to Windows Console Host. It records both verified delegation settings with the source and attempt in the lane evidence. In run 44665794670, Terminal windows took foreground during Commands and the fixture refused foreign foreground restoration at retirement. Retain that refusal and all ownership checks. The native replay verifies the effect on the affected Commands cases and retirement.
 - Positive text/keyboard fixtures recheck native focus and foreground ownership by the admitted popup or its children immediately before the action after message pumping. Compare and diagnose the same captured HWNDs. Lost ownership is a failed prerequisite, never a skip or permission to reacquire foreign foreground. Background-negative controls retain logical targets and require no native text-session activation.
+- The conflict hide/reopen case, `cmd_pane_fileops_conflict_close_hides_escape_cancels_snapshot`, has a
+  fresh walkthrough mode selected by setting `REDSALAMANDER_SELFTEST_LONG_HIDDEN_FILEOPS_DECISION=1`
+  for its exact Commands invocation under the interactive lease. Pump messages for one minute while
+  the popup is hidden and require the same owned foreground, keyboard focus and pending decision
+  generation. Reopen explicitly and require the existing focus, decision and Cancel assertions.
+  Archive the extended wait trace with that run. The ordinary case covers immediate hide/reopen.
 - Before the persistent menu fixture queues its first root-hover event, require a live process/thread-owned, readable nonempty popup with its expected active root. Queue admission is not dispatch. A scoped UI-thread diagnostic interceptor retains only the pinned audited metadata events in fixed bounded storage, restores its prior sink/borrowed target before storage destruction, and reports retained/dropped/truncated counts. Its callback does not allocate, format, perform I/O or re-enter controls. Capture loss makes absent records inconclusive; instrumented timings include observer overhead and do not qualify production latency. Existing root-switch/closure and mouse-leave-negative assertions and deadlines remain mandatory.
 - The inspection-selection reentry fixture MUST establish `Selected` for a current
   visit after forcing a new same-folder refresh, immediately before installing its
@@ -1731,8 +1737,12 @@ the same synchronous reporter and counter path as the pointer overload.
   must never continue into null COM-interface use.
 - A nested Local recursive collision that chooses Keep Both must create the sibling at the child
   location (`name (2)` in the original parent) and leave the selected top-level destination name
-  unchanged. The test must fail if the provider reports Skip and the host instead retries the
-  complete selected root. `Fairstream_MovedTreeKeepsLiteralLinks` also runs a parallel
+  unchanged. The repeat-decision case copies 1,000 files with matching clashes in three
+  different descendant parents. One checked Keep Both decision supplies two cached applications.
+  Count applications because a diagnostic row can summarize repeated choices. Verify the original
+  and renamed sibling at each collision and the bytes of all ordinary
+  copies. The selected-root case must fail if the provider reports Skip and the host instead
+  retries the complete selected root. `Fairstream_MovedTreeKeepsLiteralLinks` also runs a parallel
   same-filesystem Local Copy with a forward junction targeting that colliding child; the copied
   junction keeps its stored (source) target text while the Keep Both sibling, the source tree, and
   the pre-existing blocker remain unchanged, and a 4,200-junction tree copies with no link ceiling.
