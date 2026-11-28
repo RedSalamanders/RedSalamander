@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Correct the File Operations walkthrough fixtures for Delete item rates, mixed-state footer wrapping, Preparing elapsed time, known Copy progress, and queue-paused card layout.
 - Verify that Copy and Cut on a virtual selection preserve the existing Windows clipboard and explain why file-drop data needs a local selection.
 - Verify the exact private ViewerWeb document URL after the browser controller starts and report startup and navigation failures separately.
 - Include the Windows and COM prerequisites directly in the standalone Viewer PE test runner for the standard preprocessor build.
