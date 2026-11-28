@@ -1,1 +1,0 @@
-- Exercise one checked Keep Both choice across three matching collisions in a 1,000-file copy, and verify that a hidden conflict keeps its decision and leaves the main window focused for one minute.
