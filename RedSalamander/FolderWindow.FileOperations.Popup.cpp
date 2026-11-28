@@ -8194,7 +8194,18 @@ bool FileOperationsPopupInternal::FileOperationsPopupState::HandleHostedKeyDown(
     }
 
     // Ctrl/Alt chords and system keys are never the task's Delete or Space shortcut.
-    const bool modified = systemKey || GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0;
+    bool modified = systemKey;
+#ifdef ENABLE_TESTS
+    if (RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+    {
+        const UINT modifiers = _controlsHost.DebugGetModifierState();
+        modified             = modified || DxUi::ModifiersContainCtrl(modifiers) || DxUi::ModifiersContainAlt(modifiers);
+    }
+    else
+#endif
+    {
+        modified = modified || GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0;
+    }
     if (virtualKey == VK_DELETE && hit.taskId != 0u)
     {
         if (! modified && IsTaskDecisionAvailable(hit.taskId))
