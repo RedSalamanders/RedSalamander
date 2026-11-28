@@ -526,7 +526,7 @@ private:
     DWORD _guardArmedTick    = 0u;
     uint8_t _guardHeldKeys   = 0u;
 #if defined(ENABLE_TESTS)
-    UINT _routedTabModifiers = 0u;
+    uint8_t _routedKeysDown = 0u;
     std::wstring _debugLastAnnouncement;
 #endif
 
