@@ -361,15 +361,24 @@
     });
     if (! RecreateEmptyDirectory(root))
         return reject(L"fixture root unavailable");
-    const auto source      = root / L"source" / L"tree";
-    const auto destination = root / L"destination";
-    const std::array<std::wstring_view, 2u> parents{{L"first", L"second"}};
+    const auto source          = root / L"source" / L"tree";
+    const auto destination     = root / L"destination";
+    constexpr size_t fileCount = 1'000u;
+    const std::array<std::wstring_view, 3u> parents{{L"first", L"second", L"third"}};
+    std::vector<std::filesystem::path> ordinaryFiles;
+    ordinaryFiles.reserve(fileCount - parents.size());
+    for (size_t index = 0u; index < fileCount - parents.size(); ++index)
+    {
+        const auto& ordinaryFile = ordinaryFiles.emplace_back(std::filesystem::path(L"ordinary") / std::format(L"payload-{:03}.bin", index));
+        if (! WriteFilledTestFile(source / ordinaryFile, 8u, static_cast<unsigned char>(index % 251u)))
+            return reject(std::format(L"ordinary file {} could not be prepared", index));
+    }
     for (size_t index = 0u; index < parents.size(); ++index)
     {
         if (! WriteFilledTestFile(source / parents[index] / L"leaf.bin", (index + 1u) * 16u * 1024u, static_cast<unsigned char>(0x31u + index)) ||
             ! WriteFilledTestFile(destination / L"tree" / parents[index] / L"leaf.bin", 8u * 1024u, static_cast<unsigned char>(0xA0u + index)) ||
             ! WriteFilledTestFile(root / std::format(L"original-{}.bin", index), 8u * 1024u, static_cast<unsigned char>(0xA0u + index)))
-            return reject(L"the two distinct child collisions could not be prepared");
+            return reject(L"the three distinct child collisions could not be prepared");
     }
     const auto taskId = StartFileOperationAndGetId(operations,
                                                    FILESYSTEM_COPY,
@@ -426,33 +435,39 @@
         }
         return state.completedTasks.contains(taskId.value()) && ! operations->HasActiveOperations();
     },
-        {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"nested Keep Both scoped Copy completion"});
+        {.timeout = SelfTest::Scale(std::chrono::seconds(45)), .operationName = L"nested Keep Both scoped Copy completion"});
     const auto result = state.completedTasks.find(taskId.value());
     if (! completed.conditionMet || result == state.completedTasks.end() || FAILED(result->second.hr) || refused || prompts != 1u)
-        return reject(L"the checked descendant choice did not cover both child collisions");
+        return reject(L"the checked descendant choice did not cover all three child collisions");
     for (size_t index = 0u; index < parents.size(); ++index)
         if (! FilesEqualBytes(source / parents[index] / L"leaf.bin", destination / L"tree" / parents[index] / L"leaf (2).bin") ||
             ! FilesEqualBytes(root / std::format(L"original-{}.bin", index), destination / L"tree" / parents[index] / L"leaf.bin"))
             return reject(L"a child sibling was misplaced or original/source bytes changed");
+    for (const auto& ordinaryFile : ordinaryFiles)
+        if (! FilesEqualBytes(source / ordinaryFile, destination / L"tree" / ordinaryFile))
+            return reject(std::format(L"ordinary file {} was missing or had different bytes", ordinaryFile.native()));
     operations->DebugFlushDiagnosticsForSelfTest();
     std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry> diagnostics;
     operations->CollectDiagnostics(diagnostics);
-    const auto cached = std::ranges::count_if(diagnostics,
-                                              [&](const auto& entry) noexcept
-    {
-        return entry.taskId == taskId.value() && entry.acceptedDecision.has_value() &&
-               entry.acceptedDecision->origin == FileOperations::ConflictDecisionOrigin::CachedScope &&
-               entry.acceptedDecision->action == Task::ConflictAction::KeepBoth &&
-               entry.acceptedDecision->scope.keepBothContext == FileOperations::ConflictRepeatContext::Descendant;
-    });
-    if (cached != 1)
-        return reject(L"the matching descendant did not retain one scoped cached decision");
+    uint64_t cachedApplications = 0u;
+    for (const auto& entry : diagnostics)
+        if (entry.taskId == taskId.value() && entry.acceptedDecision.has_value() &&
+            entry.acceptedDecision->origin == FileOperations::ConflictDecisionOrigin::CachedScope &&
+            entry.acceptedDecision->action == Task::ConflictAction::KeepBoth &&
+            entry.acceptedDecision->scope.keepBothContext == FileOperations::ConflictRepeatContext::Descendant)
+            cachedApplications += entry.acceptedDecision->appliedCount;
+    if (cachedApplications != 2u)
+        return reject(std::format(L"expected two matching scoped cached applications, observed {}", cachedApplications));
     Debug::Perf::Emit(L"FileOps.SelfTest.KeepBothDescendantRepeat",
-                      L"two nested parents; originals preserved; siblings exact",
+                      L"1000 files with three nested collisions and exact destination bytes",
                       0u,
                       prompts,
-                      static_cast<uint64_t>(cached),
+                      cachedApplications,
                       S_OK);
-    AppendLog(L"FileOps nested Keep Both repeat: prompts=1 cached=1 parents=2 exactOriginalsAndSiblings=true");
+    AppendLog(std::format(L"FileOps nested Keep Both repeat: files={} prompts={} cached={} parents={} exactOriginalsAndSiblings=true",
+                          fileCount,
+                          prompts,
+                          cachedApplications,
+                          parents.size()));
     return true;
 }

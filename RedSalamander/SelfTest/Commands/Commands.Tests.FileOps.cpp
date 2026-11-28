@@ -18416,6 +18416,34 @@ template <size_t TaskCount>
         state.Require(DirectedSelfTestInputWarning::TryActivateOwnedWindow(mainWindow), L"Reopen File Operations from its owned foreground main window.");
         if (! state.failure.empty())
             return false;
+
+        if (RedSalamander::TestSupport::GetEnvironmentString(L"REDSALAMANDER_SELFTEST_LONG_HIDDEN_FILEOPS_DECISION") == L"1")
+        {
+            const HWND originalFocus         = GetFocus();
+            const auto taskId                = fixture.taskId.value();
+            const auto generation            = CurrentConflictPromptGenerationForSelfTest(fixture.fileOps, taskId);
+            const auto retainsHiddenDecision = [&]() noexcept
+            {
+                return GetForegroundWindow() == mainWindow && GetFocus() == originalFocus && IsWindow(popup) != FALSE && IsWindowVisible(popup) == FALSE &&
+                       CurrentConflictPromptGenerationForSelfTest(fixture.fileOps, taskId) == generation;
+            };
+            state.Require(originalFocus && GetAncestor(originalFocus, GA_ROOT) == mainWindow && generation != 0u && retainsHiddenDecision(),
+                          L"The minute-long hidden decision check requires owned focus and a pending hidden conflict.");
+            if (! state.failure.empty())
+                return false;
+
+            const auto observeUntil = std::chrono::steady_clock::now() + 60s;
+            const auto observed     = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+                return ! retainsHiddenDecision() || std::chrono::steady_clock::now() >= observeUntil;
+            }, {.timeout = 65s, .pollInterval = 100ms, .operationName = L"minute-long hidden File Operations decision"});
+            state.Require(observed.conditionMet && std::chrono::steady_clock::now() >= observeUntil && retainsHiddenDecision(),
+                          std::format(L"The hidden decision changed generation, visibility or owned focus during the minute-long wait ({} ms).",
+                                      observed.elapsed.count()));
+            if (! state.failure.empty())
+                return false;
+            Trace(L"Extended hidden decision wait completed with the same foreground, focus and generation.");
+        }
+
         SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_VIEW_FILE_OPERATIONS, 0), 0);
         fixture.popup = WaitForWindow(
             [&]() noexcept

@@ -4602,7 +4602,10 @@ Specs\TestRuns\local_scratch
         $nested.Groups['body'].Value | Should Match 'ConflictRepeatContext::Descendant'
         $nested.Groups['body'].Value | Should Match 'ToggleConflictApplyToAllChecked\(prompt->generation\);\s*if\s*\(!\s*task->SubmitConflictDecision\(prompt->generation,\s*Task::ConflictAction::KeepBoth,\s*std::nullopt\)\)'
         $nested.Groups['body'].Value | Should Match 'prompts\s*!=\s*1u'
-        $nested.Groups['body'].Value | Should Match 'cached\s*!=\s*1'
+        $nested.Groups['body'].Value | Should Match "constexpr size_t fileCount\s*=\s*1'000u;"
+        $nested.Groups['body'].Value | Should Match 'cachedApplications\s*\+=\s*entry\.acceptedDecision->appliedCount'
+        $nested.Groups['body'].Value | Should Match 'cachedApplications\s*!=\s*2u'
+        $nested.Groups['body'].Value | Should Match 'FilesEqualBytes\(source\s*/\s*ordinaryFile,\s*destination\s*/\s*L"tree"\s*/\s*ordinaryFile\)'
         $nested.Groups['body'].Value | Should Match 'FilesEqualBytes\(source\s*/\s*parents\[index\][^;]*leaf \(2\)\.bin'
         $nested.Groups['body'].Value | Should Match 'FilesEqualBytes\(root\s*/\s*std::format\(L"original-\{\}\.bin",\s*index\),\s*destination'
         $runner | Should Match 'RunFileOpsKeepBothNestedRepeatChecks\(state\)'
