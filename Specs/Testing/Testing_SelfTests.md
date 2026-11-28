@@ -1271,9 +1271,12 @@ the same synchronous reporter and counter path as the pointer overload.
   that file and its empty parent. A missing or unreachable registration is an environment skip.
   `FileOps_SmbMixedMove` uses one fresh child of `path.smb.primary` and the marked Local sandbox.
   When the SMB source opens without exact identity, it verifies the provider's corroborated source
-  facts before admission. It uses direct task controls to check the Native Local and Managed SMB
-  results, both destination payloads, source removal and nonrecursive SMB fixture cleanup.
-  The metric records whether the SMB source had exact identity or corroborated facts.
+  facts before admission. The case moves a Native Local item and a Managed SMB item into Local
+  storage, then a Native SMB item and the already published Local item into the same SMB share.
+  Each task requires one Managed stage, matching destination payloads, and proof of both source
+  removals. Cleanup verifies both SMB outputs and removes only those files and the empty fixture
+  directories. The metric identifies the destination and, for the Local destination, the SMB
+  source authority.
   The provider capability matrix uses private providers, owned data and direct task controls.
   its managed cleanup witness checks Retry for sharing, access and disk-full failures and verifies that a path-length failure offers Skip and Cancel;
   the exact cadence case uses a private nonactivating popup and preserves its existing

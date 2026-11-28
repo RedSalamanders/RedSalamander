@@ -1,0 +1,1 @@
+- Exercise mixed Native and Managed Move with Local and SMB destinations on the same live fixture.

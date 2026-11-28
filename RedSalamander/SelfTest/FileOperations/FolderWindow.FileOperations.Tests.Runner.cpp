@@ -14350,116 +14350,155 @@ constexpr int64_t kSelfTestYear2001Ticks = 126'227'808'000'000'000;
         return reject(std::format(L"the registered root identity probe returned 0x{:08X}", static_cast<uint32_t>(shareIdentity)));
     share.reset();
 
-    const auto localRoot   = state.tempRoot / L"smb-mixed-move";
-    const auto destination = localRoot / L"destination";
+    const auto localRoot        = state.tempRoot / L"smb-mixed-move";
+    const auto localDestination = localRoot / L"destination";
     std::error_code createError;
-    if (! std::filesystem::create_directories(destination, createError) || createError)
+    if (! std::filesystem::create_directories(localDestination, createError) || createError)
         return reject(L"could not create the Local fixture and destination");
 
     const auto remoteFixture = remoteRoot / std::format(L"mixed-move-{}-{}", GetCurrentProcessId(), GetTickCount64());
     if (! CreateDirectoryW(remoteFixture.c_str(), nullptr))
         return reject(std::format(L"could not create an exclusive SMB fixture child (error {})", GetLastError()));
     AppendLog(std::format(L"SMB mixed Move fixture: {}", remoteFixture.filename().native()));
-    uint64_t taskId    = 0u;
-    bool removed       = false;
-    const auto release = wil::scope_exit([&]() noexcept
+    bool removed               = false;
+    const auto preserveFailure = wil::scope_exit([&]() noexcept
     {
-        if (taskId != 0u && CancelOutstandingSelfTestOperations(operations))
-        {
-            operations->DismissCompletedTask(taskId);
-            operations->DebugRemoveDiagnosticsForTask(taskId);
-            state.completedTasks.erase(taskId);
-        }
         if (! removed)
             AppendLog(std::format(L"SMB mixed Move retained fixture {}", remoteFixture.filename().native()));
     });
 
-    constexpr std::string_view nativeBytes  = "Local workshop inventory to relocate.";
-    constexpr std::string_view managedBytes = "Remote workshop inventory to verify before removing.";
-    const auto nativeSource                 = localRoot / L"local.txt";
-    const auto managedSource                = remoteFixture / L"remote.txt";
-    if (! SelfTest::WriteTextFile(nativeSource, nativeBytes) || ! SelfTest::WriteTextFile(managedSource, managedBytes))
+    constexpr std::string_view nativeBytes  = "Same-endpoint workshop inventory.";
+    constexpr std::string_view managedBytes = "Cross-endpoint workshop inventory to verify before removing.";
+    const auto localSource                  = localRoot / L"local.txt";
+    const auto remoteSource                 = remoteFixture / L"remote.txt";
+    if (! SelfTest::WriteTextFile(localSource, nativeBytes) || ! SelfTest::WriteTextFile(remoteSource, managedBytes))
         return reject(L"could not write both fixture files");
 
     wil::com_ptr<IFileSystemBoundObject> sourceBinding;
-    const HRESULT sourceIdentity        = binding->BindObject(managedSource.c_str(), bindFlags, sourceBinding.put());
+    const HRESULT sourceIdentity        = binding->BindObject(remoteSource.c_str(), bindFlags, sourceBinding.put());
     const bool sourceLacksExactIdentity = sourceIdentity == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && ! sourceBinding;
     if (sourceLacksExactIdentity)
     {
         const auto factsProvider = state.fsLocal.try_query<IFileSystemExpectedOccupantPublication>();
         FileSystemExpectedOccupant facts{};
         facts.sizeBytes = sizeof(facts);
-        if (! factsProvider || factsProvider->ReadExpectedOccupant(managedSource.c_str(), &facts) != S_OK || facts.fileSizeBytes != managedBytes.size())
+        if (! factsProvider || factsProvider->ReadExpectedOccupant(remoteSource.c_str(), &facts) != S_OK || facts.fileSizeBytes != managedBytes.size())
             return reject(L"the SMB provider could not corroborate the opened source without an exact ID");
     }
     else if (sourceIdentity != S_OK || ! sourceBinding)
         return reject(std::format(L"the owned SMB file identity probe returned 0x{:08X}", static_cast<uint32_t>(sourceIdentity)));
     sourceBinding.reset();
 
-    const auto started      = std::chrono::steady_clock::now();
-    const auto promptBase   = HostGetTestPromptRequestCount();
-    const HRESULT admission = [&]() noexcept
+    const auto hasExpectedFile = [&](const std::filesystem::path& path, std::string_view expected) noexcept
     {
-        const auto original = HostGetTestPromptResultOverride();
-        const auto restore  = wil::scope_exit([&]() noexcept { HostSetTestPromptResultOverride(original); });
-        HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
-        return operations->AdmitOperation(FILESYSTEM_MOVE,
-                                          FolderWindow::Pane::Left,
-                                          FolderWindow::Pane::Right,
-                                          state.fsLocal,
-                                          {nativeSource, managedSource},
-                                          destination,
-                                          FILESYSTEM_FLAG_NONE,
-                                          false,
-                                          0u,
-                                          FolderWindow::FileOperationState::ExecutionMode::PerItem,
-                                          false,
-                                          state.fsLocal,
-                                          &taskId);
-    }();
-    if (admission != S_OK || taskId == 0u || HostGetTestPromptRequestCount() != promptBase)
-        return reject(std::format(L"expected one admitted Move without a Copy-only question (HRESULT 0x{:08X})", static_cast<uint32_t>(admission)));
-
-    const auto finished = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
-        return state.completedTasks.contains(taskId) && ! operations->HasActiveOperations();
-    }, {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"SMB mixed Move completion"});
-    if (! finished.conditionMet)
-        return reject(L"the mixed Move did not settle");
-
-    const auto& result   = state.completedTasks.at(taskId);
-    const auto checkItem = [&](FileOperations::OperationStrategy strategy, const std::filesystem::path& source, std::string_view expected) noexcept
-    {
-        const auto output = destination / source.filename();
+        const DWORD attributes = GetFileAttributesW(path.c_str());
         std::string actual;
-        return std::ranges::any_of(result.sourceItemResults,
-                                   [&](const std::optional<FileOperations::FileOperationItemResult>& entry) noexcept
-        {
-            if (! entry.has_value())
-                return false;
-            const auto& item = entry.value();
-            return item.strategy == strategy && item.status == S_OK && item.completion == FileOperations::ItemCompletion::Completed &&
-                   item.publication == FileOperations::PublicationState::Published && item.sourceDisposition == FileOperations::SourceDisposition::Removed &&
-                   item.finalDestinationPath == output.native();
-        }) && isAbsent(source) &&
-               ReadFileTextFsIo(io, output, actual) && actual == expected;
+        return attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u &&
+               ReadFileTextFsIo(io, path, actual) && actual == expected;
     };
-    const bool nativeMoved  = checkItem(FileOperations::OperationStrategy::Native, nativeSource, nativeBytes);
-    const bool managedMoved = checkItem(FileOperations::OperationStrategy::Managed, managedSource, managedBytes);
-    if (result.hr != S_OK || result.sourceItemResults.size() != 2u || ! nativeMoved || ! managedMoved || result.bridgeStageCreateCount != 1u)
-        return reject(std::format(
-            L"expected one Native result and one Managed result with equal bytes and removed sources (task 0x{:08X}, native={}, managed={}, stages={})",
-            static_cast<uint32_t>(result.hr),
-            nativeMoved,
-            managedMoved,
-            result.bridgeStageCreateCount));
+    const auto runMove = [&](const std::filesystem::path& nativeSource,
+                             const std::filesystem::path& managedSource,
+                             const std::filesystem::path& destination,
+                             std::wstring_view route) noexcept
+    {
+        uint64_t taskId   = 0u;
+        const auto retire = wil::scope_exit([&]() noexcept
+        {
+            if (taskId != 0u && CancelOutstandingSelfTestOperations(operations))
+            {
+                operations->DismissCompletedTask(taskId);
+                operations->DebugRemoveDiagnosticsForTask(taskId);
+                state.completedTasks.erase(taskId);
+            }
+        });
 
-    // The child is empty after Managed cleanup. Remove only that exact child.
-    if (! isOrdinaryDirectory(remoteRoot) || ! isOrdinaryDirectory(remoteFixture) || ! RemoveDirectoryW(remoteFixture.c_str()) || ! isAbsent(remoteFixture))
-        return reject(L"could not retire the empty SMB fixture nonrecursively");
-    removed                       = true;
-    const std::wstring_view route = sourceLacksExactIdentity ? L"local-native-and-smb-managed-by-facts" : L"local-native-and-smb-managed";
-    Debug::Perf::Emit(L"FileOps.SelfTest.SmbMixedMove", route, Debug::Perf::ElapsedUs(started), 2u, result.bridgeStageCreateCount, S_OK);
-    AppendLog(std::format(L"SMB mixed Move: one task completed {} with exact payloads, absent originals and retired fixture.", route));
+        const auto started      = std::chrono::steady_clock::now();
+        const auto promptBase   = HostGetTestPromptRequestCount();
+        const HRESULT admission = [&]() noexcept
+        {
+            const auto original = HostGetTestPromptResultOverride();
+            const auto restore  = wil::scope_exit([&]() noexcept { HostSetTestPromptResultOverride(original); });
+            HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
+            return operations->AdmitOperation(FILESYSTEM_MOVE,
+                                              FolderWindow::Pane::Left,
+                                              FolderWindow::Pane::Right,
+                                              state.fsLocal,
+                                              {nativeSource, managedSource},
+                                              destination,
+                                              FILESYSTEM_FLAG_NONE,
+                                              false,
+                                              0u,
+                                              FolderWindow::FileOperationState::ExecutionMode::PerItem,
+                                              false,
+                                              state.fsLocal,
+                                              &taskId);
+        }();
+        if (admission != S_OK || taskId == 0u || HostGetTestPromptRequestCount() != promptBase)
+            return reject(
+                std::format(L"{} expected one admitted Move without a Copy-only question (HRESULT 0x{:08X})", route, static_cast<uint32_t>(admission)));
+
+        const auto finished = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+            return state.completedTasks.contains(taskId) && ! operations->HasActiveOperations();
+        }, {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"SMB mixed Move completion"});
+        if (! finished.conditionMet)
+            return reject(std::format(L"{} did not settle", route));
+
+        const auto& result   = state.completedTasks.at(taskId);
+        const auto checkItem = [&](FileOperations::OperationStrategy strategy, const std::filesystem::path& source, std::string_view expected) noexcept
+        {
+            const auto output = destination / source.filename();
+            return std::ranges::any_of(result.sourceItemResults,
+                                       [&](const std::optional<FileOperations::FileOperationItemResult>& entry) noexcept
+            {
+                if (! entry.has_value())
+                    return false;
+                const auto& item = entry.value();
+                return item.strategy == strategy && item.status == S_OK && item.completion == FileOperations::ItemCompletion::Completed &&
+                       item.publication == FileOperations::PublicationState::Published &&
+                       item.sourceDisposition == FileOperations::SourceDisposition::Removed && item.finalDestinationPath == output.native();
+            }) && isAbsent(source) &&
+                   hasExpectedFile(output, expected);
+        };
+        const bool nativeMoved  = checkItem(FileOperations::OperationStrategy::Native, nativeSource, nativeBytes);
+        const bool managedMoved = checkItem(FileOperations::OperationStrategy::Managed, managedSource, managedBytes);
+        if (result.hr != S_OK || result.sourceItemResults.size() != 2u || ! nativeMoved || ! managedMoved || result.bridgeStageCreateCount != 1u)
+            return reject(std::format(L"{} expected exact Native and Managed results (task 0x{:08X}, native={}, managed={}, stages={})",
+                                      route,
+                                      static_cast<uint32_t>(result.hr),
+                                      nativeMoved,
+                                      managedMoved,
+                                      result.bridgeStageCreateCount));
+
+        Debug::Perf::Emit(L"FileOps.SelfTest.SmbMixedMove", route, Debug::Perf::ElapsedUs(started), 2u, result.bridgeStageCreateCount, S_OK);
+        AppendLog(std::format(L"SMB mixed Move: {} completed with one stage, exact payloads and absent originals.", route));
+        return true;
+    };
+
+    const std::wstring_view localRoute = sourceLacksExactIdentity ? L"local-native-and-smb-managed-by-facts" : L"local-native-and-smb-managed";
+    if (! runMove(localSource, remoteSource, localDestination, localRoute))
+        return false;
+
+    const auto remoteDestination  = remoteFixture / L"destination";
+    const auto remoteNativeSource = remoteFixture / L"smb-native.txt";
+    if (! isOrdinaryDirectory(remoteRoot) || ! isOrdinaryDirectory(remoteFixture) || ! CreateDirectoryW(remoteDestination.c_str(), nullptr) ||
+        ! SelfTest::WriteTextFile(remoteNativeSource, nativeBytes))
+        return reject(L"could not prepare the SMB destination and same-share source");
+
+    // Use the already-proved Local publication for the managed leg back to SMB.
+    const auto localManagedSource = localDestination / remoteSource.filename();
+    if (! runMove(remoteNativeSource, localManagedSource, remoteDestination, L"smb-native-and-local-managed"))
+        return false;
+
+    const auto remoteNativeOutput  = remoteDestination / remoteNativeSource.filename();
+    const auto remoteManagedOutput = remoteDestination / localManagedSource.filename();
+    if (! isOrdinaryDirectory(remoteRoot) || ! isOrdinaryDirectory(remoteFixture) || ! isOrdinaryDirectory(remoteDestination) ||
+        ! hasExpectedFile(remoteNativeOutput, nativeBytes) || ! hasExpectedFile(remoteManagedOutput, managedBytes) ||
+        ! DeleteFileW(remoteNativeOutput.c_str()) || ! DeleteFileW(remoteManagedOutput.c_str()) || ! isAbsent(remoteNativeOutput) ||
+        ! isAbsent(remoteManagedOutput) || ! RemoveDirectoryW(remoteDestination.c_str()) || ! RemoveDirectoryW(remoteFixture.c_str()) ||
+        ! isAbsent(remoteFixture))
+        return reject(L"could not retire the verified SMB outputs and their empty parents nonrecursively");
+    removed = true;
+    AppendLog(L"SMB mixed Move: both destinations passed and the SMB fixture was retired.");
     return true;
 }
 
