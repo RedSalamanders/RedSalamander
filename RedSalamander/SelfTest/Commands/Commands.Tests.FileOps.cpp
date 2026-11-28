@@ -8830,7 +8830,7 @@ struct ThroughputRestartSettingsSnapshot final
 #ifdef _DEBUG
     constexpr std::wstring_view settingsFileName = L"RedSalamander-debug.settings.json";
 #else
-    const std::wstring settingsFileName = std::format(L"RedSalamander-{}.{}.settings.json", VERSINFO_MAJOR, VERSINFO_MINOR);
+    constexpr std::wstring_view settingsFileName = L"RedSalamander.settings.json";
 #endif
     return childRun / L"scratch" / L"settings-store" / L"RedSalamander" / L"Settings" / settingsFileName;
 }

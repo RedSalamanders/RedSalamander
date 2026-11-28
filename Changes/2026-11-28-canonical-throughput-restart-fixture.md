@@ -1,0 +1,1 @@
+- Use the canonical isolated Release settings file in the File Operations throughput restart test.
