@@ -1,1 +1,0 @@
-- Read the canonical isolated settings file and verify both popup placements through the File Operations throughput restart self-test.

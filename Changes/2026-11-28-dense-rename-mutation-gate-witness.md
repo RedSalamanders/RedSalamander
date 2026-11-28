@@ -1,1 +1,0 @@
-- Exercise the scheduled Rename mutation handoff in the dense File Operations result reducer self-test.
