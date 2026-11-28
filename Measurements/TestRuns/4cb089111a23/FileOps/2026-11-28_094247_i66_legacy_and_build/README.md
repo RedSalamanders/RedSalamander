@@ -152,3 +152,11 @@ On `87cca6ea8ce5eea2d2876265e74cfccda3c55ee8`, both hosted Release builds got pa
 | ARM64 | `20261128T122402Z-47412-bdd94b906cc74713811ad14add9bf684` | `82c49f05f1f7526cf7c6f419000d3a40f886d3711806fd493589646de6c5f528` |
 
 The first #412 workflow exited after admission once the evidence-only merge advanced main. The current evidence head `cdc784a0c62579358334c705923ab576e06c0b22` admitted both test-enabled Release jobs. Both entered the build step. Their native results remain pending. [x64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825/job/140981897227) [ARM64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825/job/140981897196)
+
+### Exact merged x64 Release PrePush
+
+Source `c32b0cea38e4ebd3ec541834db312f6265352f83` built test-enabled x64 Release with zero warnings and errors, initial receipt `273898ea72da582e9ecb28d85674c6f7598627f1cfea3b3094058ea2ed61ebc0`. The build-toolchain entry passed 35/0/0 and rebuilt the profile cleanly. Its final receipt is `4462d29e72dfec21e971ae0719fabb44c28cfc577154af6ef821a268d2595000`.
+
+All 14 selected non-activating entries passed, with 1,824 passes, zero failures and 30 skips. General Tools Pester passed 1,524/0/0. The four desktop entries deferred by this run were Commands, File Operations, Viewer PE Interactive and Viewer SQLite Interactive. The filtered repository verdict was `NOT_EVALUATED` and the runner exited 2. Native run `20261128T121910Z-70080-97120ad5747a4caeb881ac449bae5fb8` has terminal summary SHA-256 `168cdebf520f3f8f2ff4f5d38fdafb69fa23f73f6fa9dab7d1101828da8f8aa7`. The owned local processes drained.
+
+The admitted hosted x64 and ARM64 jobs remain independent of this local evidence. [Hosted qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825)
