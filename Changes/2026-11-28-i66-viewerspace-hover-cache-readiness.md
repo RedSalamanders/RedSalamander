@@ -1,0 +1,1 @@
+- Stabilize the ViewerSpace cache-hover test by establishing an idle frame before sampling pointer input.
