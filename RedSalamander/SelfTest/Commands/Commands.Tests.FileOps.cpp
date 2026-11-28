@@ -8916,11 +8916,18 @@ struct ThroughputRestartSettingsSnapshot final
         state.Require(DebugGetFileOperationsPopupLayoutSnapshot(popup, layout) && layout.taskThroughputExpanded == initialExpanded &&
                           layout.hostedGraphControlCount == (initialExpanded ? 1u : 0u),
                       L"The restarted card and graph must reflect the preference loaded at application startup.");
+        if (mode == L"default-collapse")
+        {
+            // The disclosure queues a settings snapshot. Capture both placements before that snapshot is copied.
+            operations->SavePopupPlacement(popup);
+            operations->SavePopupExpandedPlacement(popup);
+            if (! state.Require(g_settings.windows.contains(L"FileOperationsPopup") && g_settings.windows.contains(L"FileOperationsPopupExpanded"),
+                                L"The first child must capture both popup placements before saving the disclosure."))
+                return false;
+        }
         if (mode != L"expanded")
             state.Require(DebugInvokeFileOperationsPopup(popup, {PopupHitTest::Kind::TaskToggleThroughput, task.taskId, 0u}),
                           L"The child must save its next preference through the real disclosure action.");
-        operations->SavePopupPlacement(popup);
-        operations->SavePopupExpandedPlacement(popup);
         operations->DebugResetPopupForSelfTest();
         state.Require(operations->DebugFlushPendingSettingsSaveForSelfTest(10000u), L"The child disclosure and placement saves did not settle before exit.");
         Debug::Perf::Emit(

@@ -1,0 +1,1 @@
+- Capture both File Operations popup placements before saving the throughput disclosure in the three-process restart self-test.
