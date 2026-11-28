@@ -606,6 +606,7 @@ contract and is authoritative when the table is intentionally brief.
 | File | Role | Used by / use it for |
 |---|---|---|
 | `AnalyzeTestRuns.ps1` | Public test-run trend command | Manual historical timing/result analysis. |
+| `Assert-AnalysisOutput.ps1` | Internal analysis output validator | The first-party MSBuild target verifies that the binary and intermediate directories belong to the selected analysis run. |
 | `Audit-ComctlReportSurfaces.ps1` | Public UI source audit | CI and documentation drift checks for list-view/tooltip surfaces. |
 | `Audit-RemainingWin32UiDependencies.ps1` | Public UI source audit | Inventory or reject Win32/GDI UI findings. Each allowance names the exact path, category, line pattern, owner and exit condition. Hidden File Operations fixture parents must match a reviewed title and popup style. Default output is structured findings with an information-stream summary. `-AsMarkdown` emits Markdown. |
 | `Audit-VisibleNativeSurfaces.ps1` | Public UI source audit | CI and documentation drift checks for visible native controls. |
