@@ -1,1 +1,2 @@
 - Use the canonical isolated Release settings file in the File Operations throughput restart test.
+- Model the scheduled Rename mutation handoff in the dense task result test.

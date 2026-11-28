@@ -5009,6 +5009,11 @@ struct KeepAwakeSelfTestApi final
             task.MarkSourceItemMutationPossible(0u);
             task.MarkSourceItemMutationPossible(1u);
         }
+        else if (operation == FILESYSTEM_RENAME && stop != Stop::SetupFailure)
+        {
+            // This fixture records a completed Rename row, so the scheduler has crossed its task-wide mutation gate.
+            task.MarkSourceItemsMutationPossible();
+        }
 
         FileOperations::FileOperationItemResult finished{};
         finished.sourceIndex       = 0u;
