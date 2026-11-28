@@ -160,3 +160,31 @@ Source `c32b0cea38e4ebd3ec541834db312f6265352f83` built test-enabled x64 Release
 All 14 selected non-activating entries passed, with 1,824 passes, zero failures and 30 skips. General Tools Pester passed 1,524/0/0. The four desktop entries deferred by this run were Commands, File Operations, Viewer PE Interactive and Viewer SQLite Interactive. The filtered repository verdict was `NOT_EVALUATED` and the runner exited 2. Native run `20261128T121910Z-70080-97120ad5747a4caeb881ac449bae5fb8` has terminal summary SHA-256 `168cdebf520f3f8f2ff4f5d38fdafb69fa23f73f6fa9dab7d1101828da8f8aa7`. The owned local processes drained.
 
 The admitted hosted x64 and ARM64 jobs remain independent of this local evidence. [Hosted qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825)
+
+### File Operations gallery at native DPI
+
+The test-enabled x64 Release build on `88f03170467ba6081e889f6d2500680663b626ba` finished with zero
+warnings and zero errors. Receipt `ad29c4e369dc2b659b8f81777b63ff1a0ea616762ae33ca6a5fd8f07bc52f3b6`.
+
+| Selected case | Native outcome | Run ID | Terminal result SHA-256 |
+| --- | --- | --- | --- |
+| Static French popup gallery | 1 passed, 0 failed, 0 skipped, 107.485 s | `20261128T141656Z-69096-a47b21d59d564a5b994f8e41f4e46284` | `720B9A4E1B119F1C30E9C599D7072961B88365653D082D4109CF2C978EDA517A` |
+| Native keyboard, pointer and DPI focus gallery | 1 passed, 0 failed, 0 skipped, 2.344 s | `20261128T141933Z-5640-5f26e7af893e42c9aed7a5c863445a84` | `83D9D95D2B2C4D29F71DA1A5908BDEFD1B5F3086EA86335C15DEB895B9B10D18` |
+
+The 576 owned static captures cover both physical displays at 144 and 96 DPI. The trace confirms four
+Delete item-rate checks, eight footer measurements, twelve elapsed status-chip measurements, twenty
+hosted progress checks, and four queue-paused geometry checks. At 480 DIP both footer modes
+fit two French summary lines and retained the Queue hit target. The 760-DIP controls also fit. The
+interactive run preserved the same focused action and native focus through both actual DPI transitions.
+The native DPI witness has SHA-256 `C7D3A636D24EB1CD503F61B612E64EF2D1D216DD276F1FFFABD120DCFA6835EE`.
+Both runs used exact case selection. The launcher and test windows drained at 15:20:26 CET.
+
+The original static run on merged `c32b0cea`, `20261128T132855Z-84444-c461554d667541fb969376053bf4a5ae`
+(SHA-256 `21A0FAC893EE6083556EB550D84B8DB3672C857D8342679E0C742AA8DEF928CA`), expected Delete
+to have no graph. Its trace also recorded one-line footer fixtures, an unset preparation clock, uncertified
+Copy totals, and a queue-paused layout check with inconsistent admission state. The first corrected
+attempt `20261128T134616Z-73756-956b30af88764e3db64478c1f83f1a36` stopped when the system foreground
+window changed during read-only PageDown. It recorded unchanged text and native focus. The later
+`20261128T134808Z-83644-2bba4502a0034114a223f90e6100b8e9` proved all Delete checks and retained the
+footer failure. `20261128T140228Z-52244-fcbe647bc5584130b8bfa72b2b0b9eda` proved Delete and footer
+together and retained the remaining gallery failure. All original outcomes and traces are preserved.

@@ -3003,8 +3003,9 @@ The mixed-state footer fixtures combine running, paused, stopping, waiting, coun
 At 480 DIP the French summary must wrap and the Queue control must keep its hit target in both the
 expanded and footer-only popup.
 The elapsed Preparing fixture seeds its preparation clock and checks the short chip and the fallback heading.
-Determinate Copy fixtures publish certified byte totals or a known zero-byte file count. The transition fixture
-places a queue-paused task before admission and checks that its compact card hides the throughput graph.
+The determinate Copy fixtures certify the byte total. For zero-byte Copy they also publish known copied and
+discovered file counts. The transition fixture places a queue-paused task before admission and checks that
+its compact card hides the throughput graph.
 
 Static long-path detail captures invoke the real read-only TextField's PageDown
 handler directly through an `ENABLE_TESTS` hook. They preserve native focus and
