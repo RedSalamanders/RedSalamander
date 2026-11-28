@@ -12564,10 +12564,33 @@ void CleanupStandaloneViewerPointerProbe(StandaloneViewerPointerProbe& probe) no
 
 [[nodiscard]] bool TestMainMenuTopLevelMappingMatchesRawMenu(HWND mainWindow, CaseState& state) noexcept
 {
+    using namespace std::chrono_literals;
+
     if (! mainWindow || ! IsWindow(mainWindow))
     {
         state.Require(false, L"Main window handle invalid.");
         return false;
+    }
+
+    const bool menuBarInitiallyVisible = DebugIsMainMenuBarSurfaceVisible(mainWindow);
+    const auto restoreMenuBar          = wil::scope_exit([&]
+    {
+        if (DebugIsMainMenuBarSurfaceVisible(mainWindow) != menuBarInitiallyVisible)
+        {
+            SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_VIEW_MENUBAR, 0), 0);
+            state.Require(WaitForMainMenuBarVisibility(mainWindow, menuBarInitiallyVisible, SelfTest::Scale(2000ms)),
+                          L"Restore the menu-bar visibility after validating top-level geometry.");
+        }
+    });
+
+    if (! menuBarInitiallyVisible)
+    {
+        SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_VIEW_MENUBAR, 0), 0);
+        if (! state.Require(WaitForMainMenuBarVisibility(mainWindow, true, SelfTest::Scale(2000ms)),
+                            L"Show the menu bar before validating top-level geometry."))
+        {
+            return false;
+        }
     }
 
     const HMENU mainMenu = DebugGetMainMenuModelHandle();
