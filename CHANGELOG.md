@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Exercise mixed Native and Managed Move with Local and SMB destinations on the same live fixture.
 - Read the canonical isolated settings file and verify both popup placements through the File Operations throughput restart self-test.
 - Exercise the scheduled Rename mutation handoff in the dense File Operations result reducer self-test.
 - Correct the File Operations walkthrough fixtures for Delete item rates, mixed-state footer wrapping, Preparing elapsed time, known Copy progress, and queue-paused card layout.
