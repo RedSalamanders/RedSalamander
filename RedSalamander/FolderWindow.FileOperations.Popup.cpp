@@ -16307,7 +16307,8 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnLayoutSnapshotR
                                           [&result](const HostedGraphDescriptor& descriptor) noexcept { return descriptor.taskId == result.taskId; });
         if (graphIt != _hostedGraphDescriptors.end())
         {
-            result.graphCurrentBandwidthLabelVisible = ! graphIt->currentBandwidthText.empty();
+            result.graphRateLabelText                = graphIt->currentBandwidthText;
+            result.graphCurrentBandwidthLabelVisible = ! result.graphRateLabelText.empty();
             result.graphEtaLabelVisible              = ! graphIt->currentBandwidthTrailingText.empty();
             result.graphEtaLabelRightAligned         = result.graphEtaLabelVisible;
             result.graphPlotRect                     = graphIt->bounds;

@@ -1,0 +1,1 @@
+- Correct the File Operations walkthrough fixtures for Delete item rates, mixed-state footer wrapping, Preparing elapsed time, known Copy progress, and queue-paused card layout.

@@ -2997,6 +2997,15 @@ assistive-technology, native DPI/locale, real-provider or performance qualificat
 actual native DPI, and records its work area. It includes long French paths, live confirmation overlays
 with safe cancellation, populated/selected/scrolled Issues views, destination history and recovery menus.
 These are synthetic presentation/diagnostic fixtures, not provider execution receipts.
+The running Delete fixture checks the expanded item-rate plot and its disclosure. It verifies the localized
+items-per-second text in the graph label and in the accessible Name and HelpText of the rate row.
+The mixed-state footer fixtures combine running, paused, stopping, waiting, counting and decision states.
+At 480 DIP the French summary must wrap and the Queue control must keep its hit target in both the
+expanded and footer-only popup.
+The elapsed Preparing fixture seeds its preparation clock and checks the short chip and the fallback heading.
+The determinate Copy fixtures certify the byte total. For zero-byte Copy they also publish known copied and
+discovered file counts. The transition fixture places a queue-paused task before admission and checks that
+its compact card hides the throughput graph.
 
 Static long-path detail captures invoke the real read-only TextField's PageDown
 handler directly through an `ENABLE_TESTS` hook. They preserve native focus and
