@@ -21273,39 +21273,75 @@ struct FolderViewDummyPluginHandles
         return false;
     }
 
-    WndMsg::ViewerSpacePerfDebugSnapshot settled{};
-    state.Require(WaitForViewerSpacePerfSnapshot(probe.hwnd,
-                                                 settled,
-                                                 [](const WndMsg::ViewerSpacePerfDebugSnapshot& snapshot) noexcept
+    // ViewerSpace only records a clean cache frame when no header, tile or tooltip is hovered.
+    // A newly shown window can inherit a pointer over its client area from an earlier case.
+    POINT originalCursor{};
+    const bool haveOriginalCursor = GetCursorPos(&originalCursor) != FALSE;
+    DirectedSelfTestInputWarning inputWarning(probe.hwnd);
+    const auto restoreCursor = wil::scope_exit([&]() noexcept
     {
-        return snapshot.rendererMode == WndMsg::ViewerSpacePerfRendererMode::DeviceContext && snapshot.scanState == WndMsg::ViewerSpacePerfScanState::Done &&
-               snapshot.drawItemCount > 0u;
-    },
-                                                 SelfTest::Scale(8000ms)),
-                  std::format(L"ViewerSpace hover static-cache test did not settle. mode={}, state={}, drawItems={}.",
-                              static_cast<unsigned int>(settled.rendererMode),
-                              static_cast<unsigned int>(settled.scanState),
-                              settled.drawItemCount));
+        POINT cursor{};
+        if (haveOriginalCursor && GetForegroundWindow() == probe.hwnd && GetCursorPos(&cursor) != FALSE)
+        {
+            const HWND pointerWindow = WindowFromPoint(cursor);
+            if (pointerWindow == probe.hwnd || IsChild(probe.hwnd, pointerWindow) != FALSE)
+            {
+                static_cast<void>(SetCursorPos(originalCursor.x, originalCursor.y));
+            }
+        }
+    });
+    state.Require(haveOriginalCursor && DirectedSelfTestInputWarning::TryActivateOwnedWindow(probe.hwnd),
+                  L"Hover presentation requires the governed owned-window input lease.");
     if (! state.failure.empty())
     {
         return false;
     }
 
-    std::this_thread::sleep_for(SelfTest::Scale(1600ms));
-
-    WndMsg::ViewerSpacePerfDebugSnapshot cacheReady{};
-    bool sawCacheRecord = false;
-    for (int attempt = 0; attempt < 40 && ! sawCacheRecord; ++attempt)
+    RECT viewerBounds{};
+    POINT clientOrigin{};
+    state.Require(GetWindowRect(probe.hwnd, &viewerBounds) != FALSE && ClientToScreen(probe.hwnd, &clientOrigin) != FALSE &&
+                      viewerBounds.top < clientOrigin.y && viewerBounds.left < viewerBounds.right,
+                  L"ViewerSpace hover setup requires an owned non-client area above the client.");
+    if (! state.failure.empty())
     {
-        InvalidateRect(probe.hwnd, nullptr, FALSE);
-        PumpPendingMessages();
-        sawCacheRecord = WaitForViewerSpacePerfSnapshot(probe.hwnd, cacheReady, [](const WndMsg::ViewerSpacePerfDebugSnapshot& snapshot) noexcept {
-            return snapshot.staticCacheRecordCount > 0u && snapshot.staticCacheBytes > 0u && snapshot.lastStaticCacheRecordUs > 0u;
-        }, SelfTest::Scale(100ms));
+        return false;
     }
 
-    state.Require(sawCacheRecord,
-                  std::format(L"ViewerSpace static cache did not record before hover. records={}, bytes={}, recordUs={}, hits={}, misses={}.",
+    const POINT neutralPointer{viewerBounds.left + (viewerBounds.right - viewerBounds.left) / 2, viewerBounds.top + (clientOrigin.y - viewerBounds.top) / 2};
+    state.Require(GetForegroundWindow() == probe.hwnd && WindowFromPoint(neutralPointer) == probe.hwnd &&
+                      SetCursorPos(neutralPointer.x, neutralPointer.y) != FALSE,
+                  L"ViewerSpace hover setup must park the cursor on its own non-client area.");
+    if (! state.failure.empty())
+    {
+        return false;
+    }
+
+    PumpPendingMessages();
+    SendMessageW(probe.hwnd, WM_MOUSELEAVE, 0u, 0u);
+    InvalidateRect(probe.hwnd, nullptr, FALSE);
+
+    WndMsg::ViewerSpacePerfDebugSnapshot cacheReady{};
+    bool lostWarmupOwnership   = false;
+    const bool completedWarmup = WaitForViewerSpacePerfSnapshot(probe.hwnd,
+                                                                cacheReady,
+                                                                [&](const WndMsg::ViewerSpacePerfDebugSnapshot& snapshot) noexcept
+    {
+        POINT cursor{};
+        lostWarmupOwnership = GetForegroundWindow() != probe.hwnd || GetCursorPos(&cursor) == FALSE || cursor.x != neutralPointer.x ||
+                              cursor.y != neutralPointer.y || WindowFromPoint(cursor) != probe.hwnd;
+        return lostWarmupOwnership ||
+               (snapshot.rendererMode == WndMsg::ViewerSpacePerfRendererMode::DeviceContext && snapshot.scanState == WndMsg::ViewerSpacePerfScanState::Done &&
+                snapshot.drawItemCount > 0u && snapshot.staticCacheRecordCount > 0u && snapshot.staticCacheBytes > 0u && snapshot.lastStaticCacheRecordUs > 0u);
+    },
+                                                                SelfTest::Scale(8000ms));
+    state.Require(completedWarmup && ! lostWarmupOwnership,
+                  std::format(L"ViewerSpace did not record an owned idle cache frame. lostOwnership={}, mode={}, state={}, drawItems={}, paintUs={}, "
+                              L"records={}, bytes={}, recordUs={}, hits={}, misses={}.",
+                              lostWarmupOwnership,
+                              static_cast<unsigned int>(cacheReady.rendererMode),
+                              static_cast<unsigned int>(cacheReady.scanState),
+                              cacheReady.drawItemCount,
+                              cacheReady.lastPaintUs,
                               cacheReady.staticCacheRecordCount,
                               cacheReady.staticCacheBytes,
                               cacheReady.lastStaticCacheRecordUs,
@@ -21359,21 +21395,7 @@ struct FolderViewDummyPluginHandles
         return false;
     }
 
-    // Real leave tracking observes the system cursor even when the delivered move
-    // is sent synchronously. Keep it over the owned target while sampling, using
-    // the existing governed warning/activation path and restore it on every exit.
-    POINT originalCursor{};
-    const bool haveOriginalCursor = GetCursorPos(&originalCursor) != FALSE;
-    DirectedSelfTestInputWarning inputWarning(probe.hwnd);
-    const auto restoreCursor = wil::scope_exit([&]() noexcept
-    {
-        if (haveOriginalCursor)
-        {
-            static_cast<void>(SetCursorPos(originalCursor.x, originalCursor.y));
-        }
-    });
-    state.Require(haveOriginalCursor && DirectedSelfTestInputWarning::TryActivateOwnedWindow(probe.hwnd),
-                  L"Hover presentation requires the governed owned-window input lease.");
+    // Real leave tracking needs the system cursor even when delivery is synchronous.
     const auto positionCursor = [&](const HoverTarget& target) noexcept
     {
         POINT screen = target.client;
