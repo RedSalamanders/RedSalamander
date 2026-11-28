@@ -4,6 +4,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -117,6 +118,15 @@ void DebugSetSettingsSavePostWriteDelayForSelfTest(DWORD delayMs) noexcept;
 void DebugSetSettingsReloadPostStampDelayForSelfTest(DWORD delayMs) noexcept;
 bool DebugIsSettingsReloadPostStampDelayActiveForSelfTest() noexcept;
 SettingsSaveDebugSnapshot DebugGetSettingsSaveSnapshotForSelfTest() noexcept;
+
+struct SettingsSaveLineageSnapshot final
+{
+    std::vector<std::optional<Common::Settings::SettingsFileStamp>> sources;
+    std::optional<Common::Settings::SettingsFileStamp> committed;
+};
+
+bool DebugCaptureSettingsSaveLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>& snapshot) noexcept;
+bool DebugRestoreSettingsSaveLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>&& snapshot) noexcept;
 bool DebugResetSettingsSaveLineageForSelfTest(std::wstring_view appId) noexcept;
 #endif
 } // namespace SettingsHotReload

@@ -669,7 +669,7 @@ public:
         _debugSaveDelayMs = delayMs;
     }
 
-    bool ResetStampLineageForSelfTest(std::wstring_view appId)
+    bool CaptureStampLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>& snapshot)
     {
         if (appId.empty())
         {
@@ -683,7 +683,41 @@ public:
             return false;
         }
 
-        _stampLineage.erase(std::wstring(appId));
+        const auto found = _stampLineage.find(std::wstring(appId));
+        if (found == _stampLineage.end())
+        {
+            snapshot.reset();
+        }
+        else
+        {
+            snapshot = SettingsSaveLineageSnapshot{.sources = found->second.sources, .committed = found->second.committed};
+        }
+        return true;
+    }
+
+    bool RestoreStampLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>&& snapshot)
+    {
+        if (appId.empty())
+        {
+            return false;
+        }
+
+        std::unique_lock submissionLock(_submissionMutex);
+        std::scoped_lock lock(_mutex);
+        if (! _requests.empty() || _saveInProgress)
+        {
+            return false;
+        }
+
+        if (snapshot.has_value())
+        {
+            _stampLineage.insert_or_assign(std::wstring(appId),
+                                           StampLineage{.sources = std::move(snapshot.value().sources), .committed = snapshot.value().committed});
+        }
+        else
+        {
+            _stampLineage.erase(std::wstring(appId));
+        }
         return true;
     }
 #endif
@@ -1022,11 +1056,11 @@ SettingsSaveDebugSnapshot DebugGetSettingsSaveSnapshotForSelfTest() noexcept
     }
 }
 
-bool DebugResetSettingsSaveLineageForSelfTest(std::wstring_view appId) noexcept
+bool DebugCaptureSettingsSaveLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>& snapshot) noexcept
 {
     try
     {
-        return GetSettingsSaveCoordinator().ResetStampLineageForSelfTest(appId);
+        return GetSettingsSaveCoordinator().CaptureStampLineageForSelfTest(appId, snapshot);
     }
     catch (const std::bad_alloc&)
     {
@@ -1034,10 +1068,33 @@ bool DebugResetSettingsSaveLineageForSelfTest(std::wstring_view appId) noexcept
     }
     catch (const std::exception&)
     {
-        // noexcept test boundary: leave the lineage unchanged and make the isolation failure visible.
-        Debug::Error(L"SettingsHotReload: failed to reset the settings-save self-test lineage for '{}'.", appId);
+        // The noexcept fixture rejects a capture it cannot preserve.
+        Debug::Error(L"SettingsHotReload: failed to capture the settings-save lineage for the test app ID.");
         return false;
     }
+}
+
+bool DebugRestoreSettingsSaveLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>&& snapshot) noexcept
+{
+    try
+    {
+        return GetSettingsSaveCoordinator().RestoreStampLineageForSelfTest(appId, std::move(snapshot));
+    }
+    catch (const std::bad_alloc&)
+    {
+        std::terminate();
+    }
+    catch (const std::exception&)
+    {
+        // The noexcept fixture reports the failed rollback and keeps the save guards active.
+        Debug::Error(L"SettingsHotReload: failed to restore the settings-save lineage for the test app ID.");
+        return false;
+    }
+}
+
+bool DebugResetSettingsSaveLineageForSelfTest(std::wstring_view appId) noexcept
+{
+    return DebugRestoreSettingsSaveLineageForSelfTest(appId, std::nullopt);
 }
 #endif
 
