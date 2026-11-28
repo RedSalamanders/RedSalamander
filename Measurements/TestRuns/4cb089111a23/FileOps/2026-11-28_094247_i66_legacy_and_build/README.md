@@ -133,3 +133,11 @@ The non-activating PrePush recorded 1,819 passes, five build and tooling failure
 | The tool pin and cache closure checks both omitted the instrumented triplet inputs | [PR #416](https://github.com/RedSalamanders/RedSalamander/pull/416), seven pin and cache-closure checks passed | `20261128T121022Z-53608-f4e452e6630b4a44add6323b84a3c884` |
 
 The combined replay on `fccfe889c98e65d9909f7980ee44905c049b6545` used the #412 code and the ASan link-test correction. Both x64 Release builds were warning-free. The exact artifact-writer receipt was `cb25393d2cbf00323645cc9e13fd16e22278e767ed688446647a4af0a07e5e3c`. All 35 build-toolchain checks passed, followed by Settings Schema, the production crash probes and Viewer PE Noninteractive. Run `20261128T113313Z-53596-e5c5e9bbb9154e96ac8fddb521a949e5` finished 38/0/0. Its terminal summary SHA-256 is `70b73539c5551fc24284ab85f516b365beded5c2f76be143baaba25f8770a22c`. The scoped repository verdict was `NOT_EVALUATED`.
+
+### Protected I66 merge and final source checks
+
+Protected PR #412 merged exact head `13e216ab755337b6108b17a389827f41cbe12f49` at `c32b0cea38e4ebd3ec541834db312f6265352f83`. All five required checks passed. The merge tree `75df0c52358d66188d8a1099eaa33774ffe63589` matches the tree used for the combined source-contract replay. [Merged I66 PR](https://github.com/RedSalamanders/RedSalamander/pull/412)
+
+The combined source-contract replay passed all 26 selected checks, including the five failures in the original PrePush. Its archive is `20261128T121439Z-26576-545dd0782c794fc8bb1feb6690848b2c` and its result SHA-256 is `d1c1f3ab3d5cca22b51e944474ecc431924ccfc1af74219888afda30255105f3`. The verified merge tree's difference from the 38-check native trial is limited to the separately tested ZIP and vcpkg source checks, the tooling map and their Changes fragments.
+
+Hosted native qualification follows the merged code and the remaining live-provider gates remain open in the plan. [I66 merge coordinator](https://github.com/RedSalamanders/RedSalamander/actions/runs/46143856775)
