@@ -1,1 +1,1 @@
-- Verify localized Delete item rates and mixed-state footer wrapping at the minimum width in the File Operations walkthrough.
+- Correct the File Operations walkthrough fixtures for Delete item rates, mixed-state footer wrapping, Preparing elapsed time, known Copy progress, and queue-paused card layout.

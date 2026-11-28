@@ -235,7 +235,9 @@ template <typename VerifyProvider>
     task.discoveryAheadActive = false;
     task.discoverySkipped     = true;
     add(L"08-discovering-as-needed", task);
-    add(L"09-copy-single-stream", base);
+    auto knownCopy                 = base;
+    knownCopy.discoveredBytesKnown = true;
+    add(L"09-copy-single-stream", knownCopy);
     task = base;
     for (size_t i = 0u; i < 4u; ++i)
     {
@@ -276,6 +278,7 @@ template <typename VerifyProvider>
     task.verificationTotalBytes     = task.totalBytes;
     task.verificationCompletedBytes = task.totalBytes / 2u;
     task.verifiedItemCount          = 64u;
+    task.discoveredBytesKnown       = true;
     add(L"17-verifying", task);
     task                = base;
     task.finished       = true;
@@ -527,11 +530,15 @@ template <typename VerifyProvider>
                                                                                     : L"verification-canceled",
                    task);
     }
-    task                    = base;
-    task.totalBytes         = 0u;
-    task.completedBytes     = 0u;
-    task.itemTotalBytes     = 0u;
-    task.itemCompletedBytes = 0u;
+    task                      = base;
+    task.totalBytes           = 0u;
+    task.completedBytes       = 0u;
+    task.itemTotalBytes       = 0u;
+    task.itemCompletedBytes   = 0u;
+    task.discoveredBytesKnown = true;
+    task.copiedFileCountKnown = true;
+    task.discoveredFileCount  = task.totalItems;
+    task.copiedFileCount      = task.completedItems;
     addVariant(L"zero-byte-items", task);
     task                = partial;
     task.taskId         = 1u;
@@ -735,7 +742,7 @@ template <typename VerifyProvider>
         result.push_back(std::move(recovery));
     }
     // Include all visible task states so the French summary wraps at minimum width
-    // even when active discovery makes the aggregate progress indeterminate.
+    // even when the aggregate progress is indeterminate.
     auto discovering                          = base;
     discovering.discoveryClosed               = false;
     auto attention                            = result[32].tasks.front();
@@ -812,10 +819,10 @@ template <typename VerifyProvider>
     maximumLimit.name                                          = L"138-speed-limit-maximum";
     maximumLimit.tasks.front().desiredSpeedLimitBytesPerSecond = (std::numeric_limits<uint64_t>::max)();
     result.push_back(std::move(maximumLimit));
-    // Synthetic text-fit stress: the stable engine does not keep an elapsed Preparing status after operation admission.
-    auto preparingElapsed                             = result[1];
-    preparingElapsed.name                             = L"139-synthetic-preparing-elapsed-chip";
-    preparingElapsed.tasks.front().operationStartTick = GetTickCount64() - 3200u;
+    // Use the preparation clock before admission. The fixture has no selected subject in its fallback heading.
+    auto preparingElapsed                               = result[1];
+    preparingElapsed.name                               = L"139-synthetic-preparing-elapsed-chip";
+    preparingElapsed.tasks.front().preparationStartTick = GetTickCount64() - 3200u;
     result.push_back(std::move(preparingElapsed));
     // Closed discovery with neither byte nor item denominator must remain indeterminate.
     task                    = base;
@@ -4169,9 +4176,9 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
                                 // Expand the same task and inspect its first paint, for both waiting and running content.
                                 static_cast<void>(DebugInvokeFileOperationsPopup(popup.get(), {PopupHitTest::Kind::TaskToggleCollapse, task.taskId, 0u}));
                             }
-                            const bool admissionWait  = phase >= 4u && phase < 8u;
+                            const bool admissionWait  = phase >= 3u && phase < 8u;
                             task.started              = ! admissionWait;
-                            task.waitingInQueue       = admissionWait;
+                            task.waitingInQueue       = phase >= 4u && admissionWait;
                             task.waitingForOthers     = false;
                             task.queuePaused          = phase == 3u;
                             task.paused               = phase == 1u;
@@ -4212,8 +4219,7 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
                                     measured.taskPaintedBodyBottomPx + 4.0f * scale <= measured.taskPaintedActionRowRect.top &&
                                     (! admissionWait || measured.taskPaintedActionRowRect.top - measured.taskPaintedBodyBottomPx <= 16.0f * scale) &&
                                     measured.taskCancelVisible && measured.taskCancelHitTargetActive &&
-                                    ((! admissionWait && phase != 3u) ? graph && measured.graphPlotRect.bottom <= measured.taskPaintedActionRowRect.top
-                                                                      : ! graph) &&
+                                    (admissionWait ? ! graph : graph && measured.graphPlotRect.bottom <= measured.taskPaintedActionRowRect.top) &&
                                     measured.taskPaintedPathCount == 2u && measured.taskPaintedPathsFit &&
                                     measured.taskPaintedActionRowRect.bottom <= measured.taskPaintedCardRect.bottom &&
                                     (admissionWait ? height < runningHeight - 80.0f : height >= 244.0f);
