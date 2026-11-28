@@ -107,3 +107,37 @@ Exact `82b8758f03f52998ce4a5cfc56a6a5b4b393fb53` built x64 Release with zero war
 The Copy-only trace records three repetitions of two declines with the same Cut generation, no consumption, and unchanged task order. The staged Skip preserved both files and both source streams, removed the unpublished stage and emitted exactly one combined mask 14. The extended-attribute bit was simulated. The raw staged metadata SHA-256 is `ebaac6200082f08dffe6661a66ba8eef3e4ae32ad21ae31ce0b34c0275b8480d`.
 
 PR #411 merged the two explicit Shell imports at `7cb4b9cd628e7e42c3c91ce65609a15bde8da05f`. The final I66 candidate takes those files from main and carries the standalone Viewer PE prerequisite and File Operations changes. [Merged Shell API PR](https://github.com/RedSalamanders/RedSalamander/pull/411)
+
+### Hosted Shell API compile failures
+
+The test-enabled x64 and ARM64 Release builds on `b02aa0930293653b5eed30c2b4e16073c7c59d5e` got past the previous guarded-settings failure. Both stopped before native tests with missing Shell declarations in the icon cache and host argument parser. Each MSBuild summary reported zero warnings and 160 errors, including the dependent diagnostics. PR #411 merged the explicit Shell headers. [Hosted x64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46137896923/job/140957356712) [Hosted ARM64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46137896923/job/140957356669) [Shell API correction](https://github.com/RedSalamanders/RedSalamander/pull/411)
+
+| Original job log | Local archive | SHA-256 |
+|---|---|---|
+| x64 | `20261128T114246Z-72720-fda0e65df16a407aad22ec314261f9e8` | `c6f8fdfdee28bf5c8f04f16e36519214e2446fb4552b795a69a3d35f9324f87b` |
+| ARM64 | `20261128T113951Z-70212-4173062f287847db9a28b237e18b1d86` | `0d109c6e2e60951db91a4c457e84d59bc4750c451de9d126fc7a7640fdacdbb7` |
+
+The Shell merge's workflow stopped after admission once main had moved. The run on `87cca6ea8ce5eea2d2876265e74cfccda3c55ee8` admitted both test-enabled profiles. [Shell merge workflow](https://github.com/RedSalamanders/RedSalamander/actions/runs/46138783236) [Following hosted qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/46141075662)
+
+### Final local baseline and corrected selections
+
+Exact `13e216ab755337b6108b17a389827f41cbe12f49` built test-enabled x64 Release with zero warnings and errors. The initial receipt was `9a5633594538a6268cca29d289cc0d63a41f3d7a1df5c0db44dc5a63bcb2d2a4`. The artifact-writing build-toolchain selection rebuilt the profile without warnings or errors and produced receipt `dfd79031460de6d7a182b322d3eedf0db34769de53cd0357f8c2ffcc91ab481c`.
+
+The non-activating PrePush recorded 1,819 passes, five build and tooling failures, and 30 skips, with four desktop entries deferred. All five failures are retained in the original terminal report. The original test run was `20261128T110957Z-25852-5e76b6c5a4ab4a3f9c9992c7ca8d5c1d`. Its terminal summary SHA-256 is `e343903ae6a3338505834297203e000f9981b83b064047f01ef01a55f81346d4`.
+
+| Original finding | Verified correction | Focused run |
+|---|---|---|
+| ASan Curl property check expected the ordinary triplet | [PR #413](https://github.com/RedSalamanders/RedSalamander/pull/413), actual MSBuild paths passed for all six combinations | `20261128T113044Z-71660-3bc0aec5643b4df7b7ff3c52acf425d5` |
+| Portable ZIP source check expected build arguments before the analysis isolation refactor | [PR #414](https://github.com/RedSalamanders/RedSalamander/pull/414), six packaging checks passed, including both test-enabled ZIP refusals | `20261128T115040Z-54656-112bb1ac60b846c3a7156a7ff0ccba18` |
+| The top-level tooling map omitted the analysis output validator | [PR #415](https://github.com/RedSalamanders/RedSalamander/pull/415), 12 tooling governance checks passed | `20261128T120255Z-70360-2f4074e932cf483b9fad8fe07014ef67` |
+| The tool pin and cache closure checks both omitted the instrumented triplet inputs | [PR #416](https://github.com/RedSalamanders/RedSalamander/pull/416), seven pin and cache-closure checks passed | `20261128T121022Z-53608-f4e452e6630b4a44add6323b84a3c884` |
+
+The combined replay on `fccfe889c98e65d9909f7980ee44905c049b6545` used the #412 code and the ASan link-test correction. Both x64 Release builds were warning-free. The exact artifact-writer receipt was `cb25393d2cbf00323645cc9e13fd16e22278e767ed688446647a4af0a07e5e3c`. All 35 build-toolchain checks passed, followed by Settings Schema, the production crash probes and Viewer PE Noninteractive. Run `20261128T113313Z-53596-e5c5e9bbb9154e96ac8fddb521a949e5` finished 38/0/0. Its terminal summary SHA-256 is `70b73539c5551fc24284ab85f516b365beded5c2f76be143baaba25f8770a22c`. The scoped repository verdict was `NOT_EVALUATED`.
+
+### Protected I66 merge and final source checks
+
+Protected PR #412 merged exact head `13e216ab755337b6108b17a389827f41cbe12f49` at `c32b0cea38e4ebd3ec541834db312f6265352f83`. All five required checks passed. The merge tree `75df0c52358d66188d8a1099eaa33774ffe63589` matches the tree used for the combined source-contract replay. [Merged I66 PR](https://github.com/RedSalamanders/RedSalamander/pull/412)
+
+The combined source-contract replay passed all 26 selected checks, including the five failures in the original PrePush. Its archive is `20261128T121439Z-26576-545dd0782c794fc8bb1feb6690848b2c` and its result SHA-256 is `d1c1f3ab3d5cca22b51e944474ecc431924ccfc1af74219888afda30255105f3`. The verified merge tree's difference from the 38-check native trial is limited to the separately tested ZIP and vcpkg source checks, the tooling map and their Changes fragments.
+
+Hosted native qualification follows the merged code and the remaining live-provider gates remain open in the plan. [I66 merge coordinator](https://github.com/RedSalamanders/RedSalamander/actions/runs/46143856775)
