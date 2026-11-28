@@ -4,6 +4,8 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Read the canonical isolated settings file and verify both popup placements through the File Operations throughput restart self-test.
+- Exercise the scheduled Rename mutation handoff in the dense File Operations result reducer self-test.
 - Correct the File Operations walkthrough fixtures for Delete item rates, mixed-state footer wrapping, Preparing elapsed time, known Copy progress, and queue-paused card layout.
 - Verify that Copy and Cut on a virtual selection preserve the existing Windows clipboard and explain why file-drop data needs a local selection.
 - Verify the exact private ViewerWeb document URL after the browser controller starts and report startup and navigation failures separately.
