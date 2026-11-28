@@ -4,6 +4,49 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Verify that Copy and Cut on a virtual selection preserve the existing Windows clipboard and explain why file-drop data needs a local selection.
+- Verify the exact private ViewerWeb document URL after the browser controller starts and report startup and navigation failures separately.
+- Include the Windows and COM prerequisites directly in the standalone Viewer PE test runner for the standard preprocessor build.
+- Verify that hosted vcpkg cache keys include the instrumented triplet definitions and their toolchain inputs.
+- Update the portable third-party notice inventory to match the pinned dependencies and runtimes.
+- Resolve the embedded Terminal accessibility root through the bounded UI Automation client and release it before closing the fixture.
+- Verify that one pre-publication Move decision covers Mark of the Web, a named stream, and simulated extended attribute loss.
+- Declare the Windows Shell APIs used by the icon cache and host command-line parser explicitly.
+- Build ASan Debug with separate instrumented dependency triplets and matching STL annotations in RedSalamander and DxUi.
+- Verify that the virtual-pane Move folder picker sends the selected source to the chosen Windows folder and preserves Copy-only consent.
+- Verify the portable ZIP test-surface setting through the common MSBuild arguments and the normal build invocation.
+- Add a manual paired benchmark for the native Local and Dummy bridge small-file Copy paths.
+- Check the separate Pack cleanup paths for regular files and exact directory trees.
+- Show the current Queue/Parallel default in Copy and Move with Options when the queue is empty. Apply a different Start choice to that task.
+- Enable the standard MSVC preprocessor and shared Windows header definitions for first-party C++ builds.
+- Verify exact SMB Rename through the legacy no-replace API and record live handle samples for one and 100 items.
+- Report the source as retained when scheduled Rename is canceled before dispatch, with live SMB coverage for cancellation and mixed Recycle.
+- Add `build.ps1 -Analyze` for isolated first-party MSVC diagnostics without replacing ordinary build receipts.
+- Align the HWND render-target source checks with the shared factory, target and brush's nonthrowing COM ownership.
+- Fix guarded settings recovery record publication and make the publication contexts and settings tests compatible with the strict MSVC warning profile.
+- Document which File Operations actions remain available while a task stops.
+- Update source checks for self-test failure routing, the production crash probes, and guarded settings recovery.
+- Require a complete zero-warning MSBuild summary in both native build console modes.
+- Verify that canceling a queued Copy-only Cut preserves the Cut sequence and the task order.
+- Wait for the expanded Completed card to paint before checking its File Operations actions.
+- Read Compare Directories edit and command-button accessibility properties through the owned options window during baseline and open/close checks.
+- Close Batch Rename and navigate away from the test folder before removing it so later Commands cases can restore the pane.
+- Verify that ASan Debug links Curl from the instrumented vcpkg triplet on x64 and ARM64.
+- Document the internal MSVC analysis output validator in the tooling inventory map.
+- Pack and Unpack protect approved Local source revisions from overlapping content writes. A source that fails the revision read stays in place, and Pack keeps its prior archive.
+- Pack with Delete after now confirms and removes verified local directory trees after complete ZIP or 7z publication. Pack rechecks every approved member and keeps unproved originals.
+- Guard settings, viewer exports, file-list reports and local archive outputs against competing changes.
+  - Recover interrupted settings replacements on cold start and retain any competing canonical file.
+  - Prefer the completed canonical publication if it appears during a live profile lookup.
+  - Carry the accepted destination version through staging and publish the completed file without replacing a competing creation.
+  - Restore the previous file only into a vacant destination and report a retained recovery sibling.
+  - Keep WIC encoding on the owned staging handle and retain the existing cancellation, skip and source-retention rules.
+- Protect settings publication and keep the newest ten owned crash reports.
+  - Preserve a competing first creation and recheck the accepted settings revision at both rename paths.
+  - Use an unversioned Release settings profile and retain the previous versioned file for migration.
+  - Keep the associated crash sidecars and preserve legacy and unrelated reports.
+  - Leave pending notices and plugin recovery available for interactive startup after a self-test.
+  - Route fatal entry points through one local dump writer and offer the dump folder and plugin recovery in one restart dialog.
 - Apply the shared WIL warning scope to the remaining active product and test includes, use nonthrowing COM ownership for file-system route queries, Change Case and bar rendering, and configure Clang-Tidy for private and protected member names.
 - Tell users when Pack created the full archive and kept their originals. Use the same worker-prepared
   source inventory for stored ZIP and 7z.

@@ -1,1 +1,0 @@
-- Verify that hosted vcpkg cache keys include the instrumented triplet definitions and their toolchain inputs.
