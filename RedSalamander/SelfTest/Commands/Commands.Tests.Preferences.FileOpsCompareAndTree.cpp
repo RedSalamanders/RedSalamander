@@ -295,14 +295,14 @@ void RequireUsefulIconCachePerfRows(CaseState& state) noexcept
 {
     using namespace std::chrono_literals;
 
-    const Common::Settings::Settings baselineSettings = g_settings;
-    const auto restoreSettings                        = wil::scope_exit([&]() noexcept
+    Common::Settings::Settings baselineSettings = g_settings;
+    const auto restoreSettings                  = wil::scope_exit([&]() noexcept
     {
         g_settings = baselineSettings;
         g_folderWindow.ApplyFileOperationSettings();
     });
-    ScopedSettingsArtifactBackup settingsBackup;
-    state.Require(settingsBackup.Capture(L"RedSalamander"), L"Failed to back up settings for parallel-transfer Preferences validation.");
+    ScopedSettingsArtifactBackup settingsBackup(state);
+    state.Require(settingsBackup.Capture(L"RedSalamander", baselineSettings), L"Failed to back up settings for parallel-transfer Preferences validation.");
     if (! state.failure.empty())
         return false;
 
@@ -4527,15 +4527,16 @@ void RequireUsefulIconCachePerfRows(CaseState& state) noexcept
         return false;
     }
 
-    const Common::Settings::Settings baselineSettings = g_settings;
-    const auto restoreSettings                        = wil::scope_exit([&]() noexcept
+    Common::Settings::Settings baselineSettings = g_settings;
+    const auto restoreSettings                  = wil::scope_exit([&]() noexcept
     {
         g_settings = baselineSettings;
         DebugReloadShortcutsFromSettings();
     });
 
-    ScopedSettingsArtifactBackup mainSettingsBackup;
-    state.Require(mainSettingsBackup.Capture(L"RedSalamander"), L"Failed to back up settings artifacts for Mouse Preferences persistence validation.");
+    ScopedSettingsArtifactBackup mainSettingsBackup(state);
+    state.Require(mainSettingsBackup.Capture(L"RedSalamander", baselineSettings),
+                  L"Failed to back up settings artifacts for Mouse Preferences persistence validation.");
     if (! state.failure.empty())
     {
         return false;

@@ -10,16 +10,17 @@ namespace
         return false;
     }
 
-    ScopedSettingsArtifactBackup artifacts;
-    state.Require(artifacts.Capture(L"RedSalamander"), L"Could not preserve settings for Preferences lifetime validation.");
+    Common::Settings::Settings baselineSettings = g_settings;
+    ScopedSettingsArtifactBackup artifacts(state);
+    state.Require(artifacts.Capture(L"RedSalamander", baselineSettings), L"Could not preserve settings for Preferences lifetime validation.");
     if (! state.failure.empty())
     {
         return false;
     }
-    const Common::Settings::Settings baselineSettings = g_settings;
-    const auto restoreSettings                        = wil::scope_exit([&]() noexcept { g_settings = baselineSettings; });
-    HWND prefs                                        = GetPreferencesDialogHandle();
-    const auto cleanup                                = wil::scope_exit([&]() noexcept
+
+    const auto restoreSettings = wil::scope_exit([&]() noexcept { g_settings = baselineSettings; });
+    HWND prefs                 = GetPreferencesDialogHandle();
+    const auto cleanup         = wil::scope_exit([&]() noexcept
     {
         if (prefs && IsWindow(prefs) != FALSE)
         {

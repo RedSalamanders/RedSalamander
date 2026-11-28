@@ -199,7 +199,9 @@ template <typename Predicate>
 
 struct ScopedSettingsArtifactBackup final
 {
-    ScopedSettingsArtifactBackup()                                               = default;
+    explicit ScopedSettingsArtifactBackup(CaseState& state) noexcept : _state(state)
+    {
+    }
     ScopedSettingsArtifactBackup(const ScopedSettingsArtifactBackup&)            = delete;
     ScopedSettingsArtifactBackup& operator=(const ScopedSettingsArtifactBackup&) = delete;
 
@@ -208,9 +210,9 @@ struct ScopedSettingsArtifactBackup final
         Restore();
     }
 
-    [[nodiscard]] bool Capture(std::wstring_view appId) noexcept
+    [[nodiscard]] bool Capture(std::wstring_view appId, Common::Settings::Settings& baseline) noexcept
     {
-        if (appId.empty())
+        if (_armed || appId.empty() || ! SettingsHotReload::FlushQueuedSettingsSaves(INFINITE))
         {
             return false;
         }
@@ -235,20 +237,29 @@ struct ScopedSettingsArtifactBackup final
         _schemaBackupPath   = backupRoot / (appIdText + L".settings.schema.json.bak");
         _appId              = appIdText;
 
+        // An earlier async save may have advanced the file while the caller kept its source stamp.
+        // Carry the accepted commit into the restored snapshot before retiring the fixture's lineage.
+        _checkpointStamp = baseline.persistence.expectedFileStamp;
+        if (! SettingsHotReload::DebugResolveSettingsSaveStampForSelfTest(_appId, _checkpointStamp))
+        {
+            return false;
+        }
+
         _settingsExisted = false;
         _schemaExisted   = false;
         if (! BackupOne(_settingsPath, _settingsBackupPath, _settingsExisted))
         {
             return false;
         }
-        if (! BackupOne(_schemaPath, _schemaBackupPath, _schemaExisted))
+        if (! SettingsMatchCheckpoint() || ! BackupOne(_schemaPath, _schemaBackupPath, _schemaExisted))
         {
             std::error_code cleanupError;
             std::filesystem::remove(_settingsBackupPath, cleanupError);
             return false;
         }
 
-        _armed = true;
+        baseline.persistence.expectedFileStamp = _checkpointStamp;
+        _armed                                 = true;
         return true;
     }
 
@@ -258,21 +269,38 @@ struct ScopedSettingsArtifactBackup final
         {
             return;
         }
-
-        if (! SettingsHotReload::FlushQueuedSettingsSaves(INFINITE))
-        {
-            Debug::Error(L"Preferences selftest: queued settings saves did not flush before restoring '{}'.", _appId);
-        }
-        RestoreOne(_settingsPath, _settingsBackupPath, _settingsExisted);
-        RestoreOne(_schemaPath, _schemaBackupPath, _schemaExisted);
-        if (! SettingsHotReload::DebugResetSettingsSaveLineageForSelfTest(_appId))
-        {
-            Debug::Error(L"Preferences selftest: settings-save lineage did not reset after restoring '{}'.", _appId);
-        }
         _armed = false;
+
+        if (! _state.Require(SettingsHotReload::FlushQueuedSettingsSaves(INFINITE), L"Drain fixture settings saves before restoring the backup."))
+        {
+            return;
+        }
+
+        const bool settingsRestored = RestoreOne(_settingsPath, _settingsBackupPath, _settingsExisted);
+        const bool schemaRestored   = RestoreOne(_schemaPath, _schemaBackupPath, _schemaExisted);
+        _state.Require(settingsRestored && SettingsMatchCheckpoint(), L"Restore the Preferences settings artifact with its original accepted stamp.");
+        _state.Require(schemaRestored, L"Restore the original Preferences settings schema.");
+        _state.Require(SettingsHotReload::DebugResetSettingsSaveLineageForSelfTest(_appId), L"Retire the Preferences fixture's settings-save lineage.");
     }
 
 private:
+    [[nodiscard]] bool SettingsMatchCheckpoint() const noexcept
+    {
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(_settingsPath, ec);
+        if (ec || exists != _settingsExisted)
+        {
+            return false;
+        }
+        if (! exists)
+        {
+            return ! _checkpointStamp.has_value();
+        }
+
+        Common::Settings::SettingsFileStamp actual{};
+        return Common::Settings::TryGetSettingsFileStamp(_appId, actual) == S_OK && _checkpointStamp == actual;
+    }
+
     [[nodiscard]] static bool BackupOne(const std::filesystem::path& source, const std::filesystem::path& backup, bool& existed) noexcept
     {
         std::error_code ec;
@@ -282,8 +310,10 @@ private:
             return false;
         }
 
-        std::filesystem::remove(backup, ec);
-        ec.clear();
+        if (std::filesystem::exists(backup, ec) || ec)
+        {
+            return false;
+        }
         if (existed)
         {
             // Keep a second link to the original file identity. Production saves atomically
@@ -299,26 +329,25 @@ private:
         return true;
     }
 
-    static void RestoreOne(const std::filesystem::path& target, const std::filesystem::path& backup, const bool existed) noexcept
+    [[nodiscard]] static bool RestoreOne(const std::filesystem::path& target, const std::filesystem::path& backup, const bool existed) noexcept
     {
         std::error_code ec;
-        std::filesystem::remove(target, ec);
-        ec.clear();
-
-        if (existed)
+        if (! existed)
         {
-            std::filesystem::rename(backup, target, ec);
-            if (ec)
-            {
-                Debug::Error(L"Preferences selftest: failed to restore settings artifact '{}' (error={}).", target.wstring(), ec.value());
-                ec.clear();
-                std::filesystem::copy_file(backup, target, std::filesystem::copy_options::overwrite_existing, ec);
-            }
+            std::filesystem::remove(target, ec);
+            return ! ec;
         }
 
-        std::filesystem::remove(backup, ec);
+        if (std::filesystem::equivalent(backup, target, ec))
+        {
+            return std::filesystem::remove(backup, ec) && ! ec;
+        }
+
+        return MoveFileExW(backup.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
     }
 
+    CaseState& _state;
+    std::optional<Common::Settings::SettingsFileStamp> _checkpointStamp;
     bool _armed           = false;
     bool _settingsExisted = false;
     bool _schemaExisted   = false;
@@ -427,15 +456,16 @@ private:
     if (! state.failure.empty())
         return false;
 
-    ScopedSettingsArtifactBackup artifacts;
-    state.Require(artifacts.Capture(L"RedSalamander"), L"Could not preserve the RedSalamander settings artifacts for Preferences placement validation.");
+    Common::Settings::Settings baselineSettings = g_settings;
+    ScopedSettingsArtifactBackup artifacts(state);
+    state.Require(artifacts.Capture(L"RedSalamander", baselineSettings),
+                  L"Could not preserve the RedSalamander settings artifacts for Preferences placement validation.");
     if (! state.failure.empty())
     {
         return false;
     }
 
-    const Common::Settings::Settings baselineSettings = g_settings;
-    const auto restoreSettings                        = wil::scope_exit([&]() noexcept { g_settings = baselineSettings; });
+    const auto restoreSettings = wil::scope_exit([&]() noexcept { g_settings = baselineSettings; });
 
     HWND prefs                        = nullptr;
     const auto closePreferencesOnExit = wil::scope_exit([&]() noexcept

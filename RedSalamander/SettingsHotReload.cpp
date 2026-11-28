@@ -669,6 +669,24 @@ public:
         _debugSaveDelayMs = delayMs;
     }
 
+    bool ResolveExpectedStampForSelfTest(std::wstring_view appId, std::optional<Common::Settings::SettingsFileStamp>& stamp)
+    {
+        if (appId.empty())
+        {
+            return false;
+        }
+
+        std::unique_lock submissionLock(_submissionMutex);
+        std::scoped_lock lock(_mutex);
+        if (! _requests.empty() || _saveInProgress)
+        {
+            return false;
+        }
+
+        AdvanceExpectedStampLocked(std::wstring(appId), stamp);
+        return true;
+    }
+
     bool ResetStampLineageForSelfTest(std::wstring_view appId)
     {
         if (appId.empty())
@@ -708,17 +726,16 @@ private:
         }
     }
 
-    void AdvanceExpectedStampLocked(Request& request) noexcept
+    void AdvanceExpectedStampLocked(const std::wstring& appId, std::optional<Common::Settings::SettingsFileStamp>& expected) noexcept
     {
-        const auto lineage = _stampLineage.find(request.appId);
+        const auto lineage = _stampLineage.find(appId);
         if (lineage == _stampLineage.end())
         {
             return;
         }
-        const auto& expected = request.settings.persistence.expectedFileStamp;
         if (expected == lineage->second.committed || ContainsSourceStamp(lineage->second, expected))
         {
-            request.settings.persistence.expectedFileStamp = lineage->second.committed;
+            expected = lineage->second.committed;
         }
     }
 
@@ -757,8 +774,9 @@ private:
                     continue;
                 }
 
-                AdvanceExpectedStampLocked(_requests.front());
-                request = std::move(_requests.front());
+                auto& queued = _requests.front();
+                AdvanceExpectedStampLocked(queued.appId, queued.settings.persistence.expectedFileStamp);
+                request = std::move(queued);
                 _requests.pop_front();
                 _saveInProgress   = true;
                 _lastSaveThreadId = GetCurrentThreadId();
@@ -1019,6 +1037,23 @@ SettingsSaveDebugSnapshot DebugGetSettingsSaveSnapshotForSelfTest() noexcept
         // noexcept test boundary: return an empty snapshot after logging the unavailable diagnostics.
         Debug::Error(L"SettingsHotReload: failed to capture settings-save debug state.");
         return {};
+    }
+}
+
+bool DebugResolveSettingsSaveStampForSelfTest(std::wstring_view appId, std::optional<Common::Settings::SettingsFileStamp>& stamp) noexcept
+{
+    try
+    {
+        return GetSettingsSaveCoordinator().ResolveExpectedStampForSelfTest(appId, stamp);
+    }
+    catch (const std::bad_alloc&)
+    {
+        std::terminate();
+    }
+    catch (const std::exception&)
+    {
+        Debug::Error(L"SettingsHotReload: failed to resolve the settings-save stamp for '{}'.", appId);
+        return false;
     }
 }
 

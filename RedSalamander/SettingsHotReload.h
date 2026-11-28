@@ -118,5 +118,6 @@ void DebugSetSettingsReloadPostStampDelayForSelfTest(DWORD delayMs) noexcept;
 bool DebugIsSettingsReloadPostStampDelayActiveForSelfTest() noexcept;
 SettingsSaveDebugSnapshot DebugGetSettingsSaveSnapshotForSelfTest() noexcept;
 bool DebugResetSettingsSaveLineageForSelfTest(std::wstring_view appId) noexcept;
+bool DebugResolveSettingsSaveStampForSelfTest(std::wstring_view appId, std::optional<Common::Settings::SettingsFileStamp>& stamp) noexcept;
 #endif
 } // namespace SettingsHotReload
