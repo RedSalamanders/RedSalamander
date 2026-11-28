@@ -150,3 +150,5 @@ On `87cca6ea8ce5eea2d2876265e74cfccda3c55ee8`, both hosted Release builds got pa
 |---|---|---|
 | x64 | `20261128T123936Z-58308-85263eb8761a49afbf7bc81372e0eb09` | `f499edbf2aa321811ac7913e171ae8cc4a4f2a112d42103225be8a8b9590acda` |
 | ARM64 | `20261128T122402Z-47412-bdd94b906cc74713811ad14add9bf684` | `82c49f05f1f7526cf7c6f419000d3a40f886d3711806fd493589646de6c5f528` |
+
+The first #412 workflow exited after admission once the evidence-only merge advanced main. The current evidence head `cdc784a0c62579358334c705923ab576e06c0b22` admitted both test-enabled Release jobs. Both entered the build step. Their native results remain pending. [x64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825/job/140981897227) [ARM64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825/job/140981897196)
