@@ -141,3 +141,14 @@ Protected PR #412 merged exact head `13e216ab755337b6108b17a389827f41cbe12f49` a
 The combined source-contract replay passed all 26 selected checks, including the five failures in the original PrePush. Its archive is `20261128T121439Z-26576-545dd0782c794fc8bb1feb6690848b2c` and its result SHA-256 is `d1c1f3ab3d5cca22b51e944474ecc431924ccfc1af74219888afda30255105f3`. The verified merge tree's difference from the 38-check native trial is limited to the separately tested ZIP and vcpkg source checks, the tooling map and their Changes fragments.
 
 Hosted native qualification follows the merged code and the remaining live-provider gates remain open in the plan. [I66 merge coordinator](https://github.com/RedSalamanders/RedSalamander/actions/runs/46143856775)
+
+### Hosted Viewer PE compile failures before the I66 merge
+
+On `87cca6ea8ce5eea2d2876265e74cfccda3c55ee8`, both hosted Release builds got past the guarded-settings and Shell fixes. Each stopped before native tests when the standalone Viewer PE runner compiled the Windows SDK UI Automation header without its COM prerequisites. The MSBuild footer counted 102 dependent errors and no warnings on each architecture. PR #412 added the explicit Win32 and COM headers before UI Automation, and x64 Release at its exact merge built cleanly. [x64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46141075662/job/140967235835) [ARM64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46141075662/job/140967235909) [Merged correction](https://github.com/RedSalamanders/RedSalamander/pull/412)
+
+| Original job log | Local archive | SHA-256 |
+|---|---|---|
+| x64 | `20261128T123936Z-58308-85263eb8761a49afbf7bc81372e0eb09` | `f499edbf2aa321811ac7913e171ae8cc4a4f2a112d42103225be8a8b9590acda` |
+| ARM64 | `20261128T122402Z-47412-bdd94b906cc74713811ad14add9bf684` | `82c49f05f1f7526cf7c6f419000d3a40f886d3711806fd493589646de6c5f528` |
+
+The first #412 workflow exited after admission once the evidence-only merge advanced main. The current evidence head `cdc784a0c62579358334c705923ab576e06c0b22` admitted both test-enabled Release jobs. Both entered the build step. Their native results remain pending. [x64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825/job/140981897227) [ARM64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46145134825/job/140981897196)
