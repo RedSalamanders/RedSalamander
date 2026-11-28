@@ -804,6 +804,7 @@ struct PopupLayoutDebugSnapshot
     D2D1_RECT_F graphPlotRect{};
     float graphLabelVisibleOverhangPx    = 0.0f;
     float graphLabelWhitespaceOverhangPx = 0.0f;
+    std::wstring graphRateLabelText;
     D2D1_RECT_F graphRateLabelRect{};
     D2D1_RECT_F graphEtaLabelRect{};
     size_t graphHistoryCount       = 0u;

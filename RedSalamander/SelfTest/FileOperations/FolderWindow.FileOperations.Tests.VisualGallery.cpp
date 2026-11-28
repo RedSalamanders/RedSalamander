@@ -3614,17 +3614,28 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
                                               fit));
                         if (scenario.name == L"13-delete")
                         {
-                            const bool noGraph = labelSnapshot.graphPlotRect.right <= labelSnapshot.graphPlotRect.left;
-                            const bool deletionFits =
-                                fit && noGraph && ! labelSnapshot.taskThroughputDisclosureVisible && labelSnapshot.taskInlineSpeedRowVisible;
-                            deletionPresentationFits = deletionPresentationFits && deletionFits;
-                            AppendLog(std::format(L"DeletePresentation: display={} dpi={} width={} graph={} disclosure={} accessibleRate={} fit={}",
+                            const auto& plot       = labelSnapshot.graphPlotRect;
+                            const bool plotVisible = plot.right > plot.left && plot.bottom > plot.top;
+                            // DebugSetVisualScenario seeds a running Delete with 24 items per second.
+                            const auto expectedRate = FormatStringResource(nullptr, IDS_FMT_FILEOP_SPEED_ITEMS, 24.0);
+                            std::wstring rateName;
+                            std::wstring rateHelp;
+                            const auto rateId         = std::format(L"FileOperations.Task.{}.DeletionRate", labelSnapshot.taskId);
+                            const bool accessibleRate = popupState->DebugHostedRegionAccessibleTextForSelfTest(rateId, rateName, rateHelp) &&
+                                                        rateName == expectedRate && rateHelp == expectedRate;
+                            const bool deletionFits   = fit && plotVisible && labelSnapshot.taskThroughputDisclosureVisible && accessibleRate &&
+                                                        labelSnapshot.graphRateLabelText == expectedRate;
+                            deletionPresentationFits  = deletionPresentationFits && deletionFits;
+                            AppendLog(std::format(L"DeletePresentation: display={} dpi={} width={} graph={} disclosure={} graphRate='{}' "
+                                                  L"accessibleRate={} expectedRate='{}' fit={}",
                                                   display + 1u,
                                                   dpi,
                                                   widthDip,
-                                                  ! noGraph,
+                                                  plotVisible,
                                                   labelSnapshot.taskThroughputDisclosureVisible,
-                                                  labelSnapshot.taskInlineSpeedRowVisible,
+                                                  labelSnapshot.graphRateLabelText,
+                                                  accessibleRate,
+                                                  expectedRate,
                                                   deletionFits));
                         }
                     }
@@ -4273,7 +4284,7 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
     if (! pathLabelsFit)
         Fail(L"French path labels must fit their actual painted rectangles without overlapping the accessible path; see PathLabelFit diagnostics.");
     if (! deletionPresentationFits)
-        Fail(L"Deletion must expose its item rate without an empty byte-throughput graph or graph disclosure; see DeletePresentation diagnostics.");
+        Fail(L"Deletion must expose its localized item rate in the graph and accessible rate row; see DeletePresentation diagnostics.");
     if (! footerSummariesFit)
         Fail(L"French mixed-state footer summaries must wrap without clipping or covering commands in full and footer-only modes; see FooterSummaryFit "
              L"diagnostics.");

@@ -2997,6 +2997,8 @@ assistive-technology, native DPI/locale, real-provider or performance qualificat
 actual native DPI, and records its work area. It includes long French paths, live confirmation overlays
 with safe cancellation, populated/selected/scrolled Issues views, destination history and recovery menus.
 These are synthetic presentation/diagnostic fixtures, not provider execution receipts.
+The running Delete fixture checks the expanded item-rate plot and its disclosure. It verifies the localized
+items-per-second text in the graph label and in the accessible Name and HelpText of the rate row.
 
 Static long-path detail captures invoke the real read-only TextField's PageDown
 handler directly through an `ENABLE_TESTS` hook. They preserve native focus and
