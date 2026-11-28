@@ -734,12 +734,17 @@ template <typename VerifyProvider>
         recovery.menu = FileOperationsPopupInternal::PopupHitTest::Kind::TaskCompletedMore;
         result.push_back(std::move(recovery));
     }
-    // Exercise the longest ordinary footer vocabulary together, including the
-    // known-work qualifier while another task is still discovering.
-    auto discovering            = base;
-    discovering.discoveryClosed = false;
-    auto attention              = result[32].tasks.front();
-    std::vector<Snapshot> summaryTasks{base, waiting, discovering, attention};
+    // Include all visible task states so the French summary wraps at minimum width
+    // even when active discovery makes the aggregate progress indeterminate.
+    auto discovering                          = base;
+    discovering.discoveryClosed               = false;
+    auto attention                            = result[32].tasks.front();
+    auto pausedSummaryTask                    = base;
+    pausedSummaryTask.paused                  = true;
+    auto stoppingSummaryTask                  = base;
+    stoppingSummaryTask.lifecyclePhase        = static_cast<uint8_t>(Phase::Stopping);
+    stoppingSummaryTask.cancellationRequested = true;
+    std::vector<Snapshot> summaryTasks{base, waiting, discovering, attention, pausedSummaryTask, stoppingSummaryTask};
     for (size_t i = 0u; i < summaryTasks.size(); ++i)
         summaryTasks[i].taskId = i + 1u;
     result.push_back({L"116-footer-wrapped-summary", summaryTasks, false, true});
@@ -3549,7 +3554,8 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
                         const bool fit     = DebugGetFileOperationsPopupLayoutSnapshot(popup.get(), footer) && footer.footerSummaryFits &&
                                              (widthDip != 480 || footer.footerSummaryLineCount > 1u) && footer.footerQueueModeSelectorHitTargetActive;
                         footerSummariesFit = footerSummariesFit && fit;
-                        AppendLog(std::format(L"FooterSummaryFit: {} display={} dpi={} width={} lines={} requiredPx={:.3f} availablePx={:.3f} fit={}",
+                        AppendLog(std::format(L"FooterSummaryFit: {} display={} dpi={} width={} lines={} requiredPx={:.3f} availablePx={:.3f} "
+                                              L"summaryFits={} queueActive={} fit={}",
                                               scenario.name,
                                               display + 1u,
                                               dpi,
@@ -3557,6 +3563,8 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
                                               footer.footerSummaryLineCount,
                                               footer.footerSummaryRequiredHeightPx,
                                               footer.footerSummaryRect.bottom - footer.footerSummaryRect.top,
+                                              footer.footerSummaryFits,
+                                              footer.footerQueueModeSelectorHitTargetActive,
                                               fit));
                     }
                     if (scenario.name == L"118-progress-long-filename" || scenario.name == L"119-progress-unicode-filename" || scenario.name == L"17-verifying")

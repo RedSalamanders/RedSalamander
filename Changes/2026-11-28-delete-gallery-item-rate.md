@@ -1,1 +1,1 @@
-- Verify the Delete throughput graph and accessible rate row in the File Operations walkthrough, including localized items-per-second labels at the minimum popup width.
+- Verify localized Delete item rates and mixed-state footer wrapping at the minimum width in the File Operations walkthrough.

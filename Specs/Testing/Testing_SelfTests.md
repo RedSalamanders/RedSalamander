@@ -2999,6 +2999,9 @@ with safe cancellation, populated/selected/scrolled Issues views, destination hi
 These are synthetic presentation/diagnostic fixtures, not provider execution receipts.
 The running Delete fixture checks the expanded item-rate plot and its disclosure. It verifies the localized
 items-per-second text in the graph label and in the accessible Name and HelpText of the rate row.
+The mixed-state footer fixtures combine running, paused, stopping, waiting, counting and decision states.
+At 480 DIP the French summary must wrap and the Queue control must keep its hit target in both the
+expanded and footer-only popup.
 
 Static long-path detail captures invoke the real read-only TextField's PageDown
 handler directly through an `ENABLE_TESTS` hook. They preserve native focus and
