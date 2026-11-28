@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Exercise one checked Keep Both choice across three matching collisions in a 1,000-file copy, and verify that a hidden conflict keeps its decision and leaves the main window focused for one minute.
 - Keep the RedHome convergence links valid across plan archival.
 - Exercise mixed Native and Managed Move with Local and SMB destinations on the same live fixture.
 - Read the canonical isolated settings file and verify both popup placements through the File Operations throughput restart self-test.
