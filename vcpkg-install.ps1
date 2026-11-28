@@ -17,9 +17,9 @@
 
     By default, installs x64-windows. Use -Platform All for both supported triplets.
 
-    The ASan Debug build configuration links against these same triplets and uses
-    _DISABLE_VECTOR_ANNOTATION / _DISABLE_STRING_ANNOTATION to avoid MSVC STL
-    annotation mismatches, so no separate ASan-instrumented vcpkg triplet is needed.
+    ASan Debug links against the separate instrumented x64-windows-asan or
+    arm64-windows-asan triplet. Use -Asan with the selected platform to restore it.
+    The root restore.ps1 command selects that triplet for -Configuration 'ASan Debug'.
 
     Discovers vcpkg from the supported locations below, then requires the executable
     to belong to a Git checkout at the commit pinned by vcpkg-tool.json. This keeps
