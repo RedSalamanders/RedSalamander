@@ -1,1 +1,0 @@
-- Document the internal MSVC analysis output validator in the tooling inventory map.
