@@ -1,1 +1,1 @@
-- Capture both File Operations popup placements before saving the throughput disclosure in the three-process restart self-test.
+- Read the canonical isolated settings file and verify both popup placements through the File Operations throughput restart self-test.

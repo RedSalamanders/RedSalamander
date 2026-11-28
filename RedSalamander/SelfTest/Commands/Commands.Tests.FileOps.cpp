@@ -8827,11 +8827,9 @@ struct ThroughputRestartSettingsSnapshot final
 
 [[nodiscard]] std::filesystem::path ThroughputRestartSettingsPath(const std::filesystem::path& childRun) noexcept
 {
-#ifdef _DEBUG
-    constexpr std::wstring_view settingsFileName = L"RedSalamander-debug.settings.json";
-#else
-    const std::wstring settingsFileName = std::format(L"RedSalamander-{}.{}.settings.json", VERSINFO_MAJOR, VERSINFO_MINOR);
-#endif
+    const auto settingsFileName = Common::Settings::GetSettingsPath(L"RedSalamander").filename();
+    if (settingsFileName.empty())
+        return {};
     return childRun / L"scratch" / L"settings-store" / L"RedSalamander" / L"Settings" / settingsFileName;
 }
 
@@ -8949,10 +8947,12 @@ struct ThroughputRestartSettingsSnapshot final
         const auto root = ResolveTestSandboxBase(rootError);
         if (! state.Require(! rootError && ! root.empty(), L"The validated child test sandbox root is unavailable."))
             return false;
-        const std::wstring runId          = std::format(L"throughput-restart-{}-{}", GetCurrentProcessId(), GetTickCount64());
-        const auto childRun               = root / L"runs" / runId;
-        const auto cleanup                = wil::scope_exit([&] { static_cast<void>(SelfTest::RemoveAll(childRun)); });
-        const auto childSettingsPath      = ThroughputRestartSettingsPath(childRun);
+        const std::wstring runId     = std::format(L"throughput-restart-{}-{}", GetCurrentProcessId(), GetTickCount64());
+        const auto childRun          = root / L"runs" / runId;
+        const auto cleanup           = wil::scope_exit([&] { static_cast<void>(SelfTest::RemoveAll(childRun)); });
+        const auto childSettingsPath = ThroughputRestartSettingsPath(childRun);
+        if (! state.Require(! childSettingsPath.empty(), L"Could not resolve the canonical settings filename for the isolated restart child."))
+            return false;
         const auto childSettingsDirectory = childSettingsPath.parent_path();
         state.Require(SelfTest::EnsureDirectory(childSettingsDirectory), L"Could not create the isolated child settings directory.");
         constexpr std::string_view seedSettingsJson = R"json({"schemaVersion":16})json";

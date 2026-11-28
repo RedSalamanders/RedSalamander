@@ -2125,7 +2125,8 @@ choice before creating a card and preserves both `FileOperationsPopup` and
 The [focused Debug reload/restart receipt](../TestRuns/4cb089111a23/Commands/2026-09-21-throughput-reload-restart/README.md)
 covers the real watcher and three sequential owned application processes. The first restart-test child captures
 both popup placements before the disclosure queues its settings snapshot. Later children load and preserve
-both placement records through the same disclosure and restart route. Final integrated
+both placement records through the same disclosure and restart route. The parent resolves the configured
+application filename through the settings store and reads it inside the isolated child run. Final integrated
 Release, native mixed-DPI/AT and resource acceptance remain separate gates.
 
 A collapsed graph removes its plot and graph-specific UIA child, while retaining current speed and
