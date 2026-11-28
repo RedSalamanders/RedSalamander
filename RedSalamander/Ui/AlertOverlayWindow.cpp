@@ -120,12 +120,17 @@ thread_local std::vector<DebugUiaEventRecord> g_debugUiaEvents;
     return ::GetForegroundWindow();
 }
 
-// Whether a key is down for this thread (its message queue state) or physically (a held key whose
-// messages went to another window).
-[[nodiscard]] bool IsKeyHeldDown(int virtualKey) noexcept
+#if defined(ENABLE_TESTS)
+[[nodiscard]] constexpr UINT RoutedTabModifierBit(WPARAM key) noexcept
 {
-    return (::GetKeyState(virtualKey) & 0x8000) != 0 || (::GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+    switch (key)
+    {
+        case VK_CONTROL: return MK_CONTROL;
+        case VK_SHIFT: return MK_SHIFT;
+        default: return 0u;
+    }
 }
+#endif
 
 // The keys the guard of a decision overlay lets act (and the Ctrl of its Ctrl+Tab chord), one bit each.
 constexpr std::array<WPARAM, 5u> kGuardKeys{{VK_RETURN, VK_ESCAPE, VK_F6, VK_TAB, VK_CONTROL}};
@@ -1273,6 +1278,17 @@ LRESULT AlertOverlayWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) n
     if (const UINT uiaCallMessage = AlertOverlayUiaCallMessage(); uiaCallMessage != 0u && msg == uiaCallMessage)
         return DispatchAlertUiaCall(hwnd, msg, lp);
 
+#if defined(ENABLE_TESTS)
+    if ((msg == WM_KEYDOWN || msg == WM_KEYUP) && RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+    {
+        const UINT modifier = RoutedTabModifierBit(wp);
+        if (msg == WM_KEYDOWN)
+            _routedTabModifiers |= modifier;
+        else
+            _routedTabModifiers &= ~modifier;
+    }
+#endif
+
     switch (msg)
     {
         case WM_ERASEBKGND: return 1;
@@ -1672,7 +1688,7 @@ void AlertOverlayWindow::OnKeyDown(WPARAM key, LPARAM flags) noexcept
         // The overlay got the focus without a deliberate interaction: the user may still be typing for the
         // pane. Only a fresh Enter (the default), Escape (the escape binding), F6 (the focus back to the
         // pane) or Ctrl+Tab (the guard lifted) acts.
-        const bool liftChord = key == VK_TAB && (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool liftChord = key == VK_TAB && IsKeyHeldDown(VK_CONTROL);
         if ((key != VK_RETURN && key != VK_ESCAPE && key != VK_F6 && ! liftChord) || ! PassesKeyGuard(key, liftChord))
         {
             return;
@@ -1728,7 +1744,7 @@ void AlertOverlayWindow::OnKeyDown(WPARAM key, LPARAM flags) noexcept
 
     if (key == VK_TAB)
     {
-        const bool reverse = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool reverse = IsKeyHeldDown(VK_SHIFT);
         static_cast<void>(EnsureOverlayLayoutForInput());
         // A modeless overlay has no other keyboard route to its close affordance: Tab reaches it last.
         if (_overlay.FocusNextInteractive(reverse, ! _blocksInput && _keysRequireFocus))
@@ -1804,6 +1820,19 @@ void AlertOverlayWindow::OnKeyUp(WPARAM key) noexcept
     _guardHeldKeys = static_cast<uint8_t>(_guardHeldKeys & ~GuardKeyBit(key));
 }
 
+bool AlertOverlayWindow::IsKeyHeldDown(int virtualKey, bool includePhysicalState) const noexcept
+{
+#if defined(ENABLE_TESTS)
+    if (const UINT modifier = RoutedTabModifierBit(static_cast<WPARAM>(virtualKey));
+        modifier != 0u && RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+    {
+        return (_routedTabModifiers & modifier) != 0u;
+    }
+#endif
+    // Guard arming also accounts for a held key whose messages went to another window.
+    return (::GetKeyState(virtualKey) & 0x8000) != 0 || (includePhysicalState && (::GetAsyncKeyState(virtualKey) & 0x8000) != 0);
+}
+
 void AlertOverlayWindow::OnSetFocus(HWND previousFocus) noexcept
 {
     // A focus the overlay gets without a click on it or a UI Automation request (an activation that returns
@@ -1819,6 +1848,9 @@ void AlertOverlayWindow::OnSetFocus(HWND previousFocus) noexcept
 
 void AlertOverlayWindow::OnKillFocus(HWND newFocus) noexcept
 {
+#if defined(ENABLE_TESTS)
+    _routedTabModifiers = 0u;
+#endif
     // The user moved the focus away from a modeless overlay that took it: a later hide must not take the
     // focus back to the window it came from. Its own controls and its own menu (an owned popup) keep it.
     if (_blocksInput || ! _modelessRestoresFocus || ! _hwnd || IsWindowOfOverlay(_hwnd.get(), newFocus))
@@ -1849,7 +1881,7 @@ void AlertOverlayWindow::ArmKeyGuard() noexcept
     _guardHeldKeys  = 0u;
     for (const WPARAM key : kGuardKeys)
     {
-        if (IsKeyHeldDown(static_cast<int>(key)))
+        if (IsKeyHeldDown(static_cast<int>(key), true))
             _guardHeldKeys = static_cast<uint8_t>(_guardHeldKeys | GuardKeyBit(key));
     }
 }
