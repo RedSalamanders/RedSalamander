@@ -199,9 +199,7 @@ template <typename Predicate>
 
 struct ScopedSettingsArtifactBackup final
 {
-    explicit ScopedSettingsArtifactBackup(CaseState& state) noexcept : _state(state)
-    {
-    }
+    ScopedSettingsArtifactBackup()                                               = default;
     ScopedSettingsArtifactBackup(const ScopedSettingsArtifactBackup&)            = delete;
     ScopedSettingsArtifactBackup& operator=(const ScopedSettingsArtifactBackup&) = delete;
 
@@ -210,9 +208,14 @@ struct ScopedSettingsArtifactBackup final
         Restore();
     }
 
-    [[nodiscard]] bool Capture(std::wstring_view appId, Common::Settings::Settings& baseline) noexcept
+    [[nodiscard]] bool Capture(std::wstring_view appId) noexcept
     {
-        if (_armed || appId.empty() || ! SettingsHotReload::FlushQueuedSettingsSaves(INFINITE))
+        if (appId.empty())
+        {
+            return false;
+        }
+
+        if (! SettingsHotReload::FlushQueuedSettingsSaves(10000u) || ! SettingsHotReload::DebugCaptureSettingsSaveLineageForSelfTest(appId, _lineage))
         {
             return false;
         }
@@ -237,29 +240,20 @@ struct ScopedSettingsArtifactBackup final
         _schemaBackupPath   = backupRoot / (appIdText + L".settings.schema.json.bak");
         _appId              = appIdText;
 
-        // An earlier async save may have advanced the file while the caller kept its source stamp.
-        // Carry the accepted commit into the restored snapshot before retiring the fixture's lineage.
-        _checkpointStamp = baseline.persistence.expectedFileStamp;
-        if (! SettingsHotReload::DebugResolveSettingsSaveStampForSelfTest(_appId, _checkpointStamp))
-        {
-            return false;
-        }
-
         _settingsExisted = false;
         _schemaExisted   = false;
         if (! BackupOne(_settingsPath, _settingsBackupPath, _settingsExisted))
         {
             return false;
         }
-        if (! SettingsMatchCheckpoint() || ! BackupOne(_schemaPath, _schemaBackupPath, _schemaExisted))
+        if (! BackupOne(_schemaPath, _schemaBackupPath, _schemaExisted))
         {
             std::error_code cleanupError;
             std::filesystem::remove(_settingsBackupPath, cleanupError);
             return false;
         }
 
-        baseline.persistence.expectedFileStamp = _checkpointStamp;
-        _armed                                 = true;
+        _armed = true;
         return true;
     }
 
@@ -269,38 +263,25 @@ struct ScopedSettingsArtifactBackup final
         {
             return;
         }
-        _armed = false;
 
-        if (! _state.Require(SettingsHotReload::FlushQueuedSettingsSaves(INFINITE), L"Drain fixture settings saves before restoring the backup."))
+        if (! SettingsHotReload::FlushQueuedSettingsSaves(INFINITE))
         {
-            return;
+            Debug::Error(L"Preferences selftest: queued settings saves did not flush before restoring '{}'.", _appId);
         }
-
-        const bool settingsRestored = RestoreOne(_settingsPath, _settingsBackupPath, _settingsExisted);
-        const bool schemaRestored   = RestoreOne(_schemaPath, _schemaBackupPath, _schemaExisted);
-        _state.Require(settingsRestored && SettingsMatchCheckpoint(), L"Restore the Preferences settings artifact with its original accepted stamp.");
-        _state.Require(schemaRestored, L"Restore the original Preferences settings schema.");
-        _state.Require(SettingsHotReload::DebugResetSettingsSaveLineageForSelfTest(_appId), L"Retire the Preferences fixture's settings-save lineage.");
+        const bool restoredIdentity = RestoreOne(_settingsPath, _settingsBackupPath, _settingsExisted);
+        static_cast<void>(RestoreOne(_schemaPath, _schemaBackupPath, _schemaExisted));
+        // Existing runtime snapshots can still carry an earlier internally validated source
+        // stamp. Restore its translation together with the original settings identity.
+        const bool restoredLineage = restoredIdentity ? SettingsHotReload::DebugRestoreSettingsSaveLineageForSelfTest(_appId, std::move(_lineage))
+                                                      : SettingsHotReload::DebugResetSettingsSaveLineageForSelfTest(_appId);
+        if (! restoredLineage)
+        {
+            Debug::Error(L"Preferences selftest: settings-save lineage did not settle after restoring '{}'.", _appId);
+        }
+        _armed = false;
     }
 
 private:
-    [[nodiscard]] bool SettingsMatchCheckpoint() const noexcept
-    {
-        std::error_code ec;
-        const bool exists = std::filesystem::exists(_settingsPath, ec);
-        if (ec || exists != _settingsExisted)
-        {
-            return false;
-        }
-        if (! exists)
-        {
-            return ! _checkpointStamp.has_value();
-        }
-
-        Common::Settings::SettingsFileStamp actual{};
-        return Common::Settings::TryGetSettingsFileStamp(_appId, actual) == S_OK && _checkpointStamp == actual;
-    }
-
     [[nodiscard]] static bool BackupOne(const std::filesystem::path& source, const std::filesystem::path& backup, bool& existed) noexcept
     {
         std::error_code ec;
@@ -310,10 +291,8 @@ private:
             return false;
         }
 
-        if (std::filesystem::exists(backup, ec) || ec)
-        {
-            return false;
-        }
+        std::filesystem::remove(backup, ec);
+        ec.clear();
         if (existed)
         {
             // Keep a second link to the original file identity. Production saves atomically
@@ -332,31 +311,114 @@ private:
     [[nodiscard]] static bool RestoreOne(const std::filesystem::path& target, const std::filesystem::path& backup, const bool existed) noexcept
     {
         std::error_code ec;
-        if (! existed)
+        std::filesystem::remove(target, ec);
+        bool restoredIdentity = ! ec;
+        ec.clear();
+
+        if (existed)
         {
-            std::filesystem::remove(target, ec);
-            return ! ec;
+            std::filesystem::rename(backup, target, ec);
+            restoredIdentity = ! ec;
+            if (ec)
+            {
+                Debug::Error(L"Preferences selftest: failed to restore settings artifact identity '{}' (error={}).", target.wstring(), ec.value());
+                ec.clear();
+                std::filesystem::copy_file(backup, target, std::filesystem::copy_options::overwrite_existing, ec);
+            }
         }
 
-        if (std::filesystem::equivalent(backup, target, ec))
-        {
-            return std::filesystem::remove(backup, ec) && ! ec;
-        }
-
-        return MoveFileExW(backup.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+        std::filesystem::remove(backup, ec);
+        return restoredIdentity;
     }
 
-    CaseState& _state;
-    std::optional<Common::Settings::SettingsFileStamp> _checkpointStamp;
     bool _armed           = false;
     bool _settingsExisted = false;
     bool _schemaExisted   = false;
     std::wstring _appId;
+    std::optional<SettingsHotReload::SettingsSaveLineageSnapshot> _lineage;
     std::filesystem::path _settingsPath;
     std::filesystem::path _schemaPath;
     std::filesystem::path _settingsBackupPath;
     std::filesystem::path _schemaBackupPath;
 };
+
+[[nodiscard]] bool ValidateScopedSettingsArtifactBackupLineage(CaseState& state) noexcept
+{
+    using namespace std::chrono_literals;
+    constexpr std::wstring_view appId = L"RedSalamanderSelfTestPreferencesBackupLineage";
+    const DWORD timeout               = static_cast<DWORD>(SelfTest::Scale(5000ms).count());
+    state.Require(SettingsHotReload::FlushQueuedSettingsSaves(timeout) && SettingsHotReload::DebugResetSettingsSaveLineageForSelfTest(appId),
+                  L"Settings backup lineage test requires a quiet owned settings coordinator.");
+    if (! state.failure.empty())
+        return false;
+
+    CleanupSettingsArtifacts(appId);
+    const auto cleanup = wil::scope_exit([&]() noexcept
+    {
+        state.Require(SettingsHotReload::FlushQueuedSettingsSaves(timeout) && SettingsHotReload::DebugResetSettingsSaveLineageForSelfTest(appId),
+                      L"Settings backup lineage test did not retire its owned saves.");
+        CleanupSettingsArtifacts(appId);
+    });
+
+    Common::Settings::Settings retainedRuntime{};
+    retainedRuntime.theme.currentThemeId = L"builtin/light";
+    state.Require(SettingsHotReload::SaveSettingsAndSchema(appId, retainedRuntime) == S_OK && retainedRuntime.persistence.expectedFileStamp.has_value(),
+                  L"Settings backup lineage test requires a persisted runtime source stamp.");
+    if (! state.failure.empty())
+        return false;
+
+    auto queued                 = retainedRuntime;
+    queued.theme.currentThemeId = L"builtin/dark";
+    Common::Settings::Settings priorCommit{};
+    state.Require(SettingsHotReload::QueueSettingsSave(appId, queued, L"", L"preferences-backup-lineage-predecessor") == S_OK &&
+                      SettingsHotReload::FlushQueuedSettingsSaves(timeout) && Common::Settings::TryLoadSettingsNoRecovery(appId, priorCommit) == S_OK &&
+                      priorCommit.theme.currentThemeId == queued.theme.currentThemeId && priorCommit.persistence.expectedFileStamp.has_value() &&
+                      priorCommit.persistence.expectedFileStamp != retainedRuntime.persistence.expectedFileStamp,
+                  L"A prior queued settings save must commit a newer stamp while the runtime copy retains its earlier stamp.");
+    if (! state.failure.empty())
+        return false;
+
+    ScopedSettingsArtifactBackup backup;
+    state.Require(backup.Capture(appId), L"Capture the prior commit and its source lineage.");
+    if (! state.failure.empty())
+        return false;
+
+    auto fixtureSave                 = priorCommit;
+    fixtureSave.theme.currentThemeId = L"builtin/highContrast";
+    state.Require(SettingsHotReload::SaveSettingsAndSchema(appId, fixtureSave) == S_OK &&
+                      fixtureSave.persistence.expectedFileStamp != priorCommit.persistence.expectedFileStamp,
+                  L"The Preferences fixture must commit a different settings identity before rollback.");
+    backup.Restore();
+    Common::Settings::Settings restored{};
+    state.Require(Common::Settings::TryLoadSettingsNoRecovery(appId, restored) == S_OK && restored.theme.currentThemeId == priorCommit.theme.currentThemeId &&
+                      restored.persistence.expectedFileStamp == priorCommit.persistence.expectedFileStamp,
+                  L"Rollback must restore the prior settings identity and bytes.");
+    if (! state.failure.empty())
+        return false;
+
+    retainedRuntime.theme.currentThemeId = L"builtin/rainbow";
+    Common::Settings::Settings afterRollback{};
+    state.Require(SettingsHotReload::SaveSettingsAndSchema(appId, retainedRuntime) == S_OK &&
+                      Common::Settings::TryLoadSettingsNoRecovery(appId, afterRollback) == S_OK &&
+                      afterRollback.theme.currentThemeId == retainedRuntime.theme.currentThemeId,
+                  L"A valid earlier runtime source must still persist after the Preferences fixture rolls back.");
+    if (! state.failure.empty())
+        return false;
+
+    auto external                 = afterRollback;
+    external.theme.currentThemeId = L"builtin/light";
+    state.Require(Common::Settings::SaveSettings(appId, external) == S_OK, L"Commit an independent settings revision for the stale-save control.");
+    if (! state.failure.empty())
+        return false;
+    retainedRuntime.theme.currentThemeId = L"builtin/dark";
+    Common::Settings::Settings retainedExternal{};
+    state.Require(SettingsHotReload::SaveSettingsAndSchema(appId, retainedRuntime) == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
+                      Common::Settings::TryLoadSettingsNoRecovery(appId, retainedExternal) == S_OK &&
+                      retainedExternal.persistence.expectedFileStamp == external.persistence.expectedFileStamp &&
+                      retainedExternal.theme.currentThemeId == external.theme.currentThemeId,
+                  L"The restored lineage must preserve an independent settings revision and report its stale-write refusal.");
+    return state.failure.empty();
+}
 
 [[nodiscard]] HWND WaitForPreferencesKeyboardSearchInputTarget(std::chrono::milliseconds timeout, PreferencesDebugSnapshot& outSnapshot) noexcept
 {
@@ -456,16 +518,15 @@ private:
     if (! state.failure.empty())
         return false;
 
-    Common::Settings::Settings baselineSettings = g_settings;
-    ScopedSettingsArtifactBackup artifacts(state);
-    state.Require(artifacts.Capture(L"RedSalamander", baselineSettings),
-                  L"Could not preserve the RedSalamander settings artifacts for Preferences placement validation.");
+    ScopedSettingsArtifactBackup artifacts;
+    state.Require(artifacts.Capture(L"RedSalamander"), L"Could not preserve the RedSalamander settings artifacts for Preferences placement validation.");
     if (! state.failure.empty())
     {
         return false;
     }
 
-    const auto restoreSettings = wil::scope_exit([&]() noexcept { g_settings = baselineSettings; });
+    const Common::Settings::Settings baselineSettings = g_settings;
+    const auto restoreSettings                        = wil::scope_exit([&]() noexcept { g_settings = baselineSettings; });
 
     HWND prefs                        = nullptr;
     const auto closePreferencesOnExit = wil::scope_exit([&]() noexcept

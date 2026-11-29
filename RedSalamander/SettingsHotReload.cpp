@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -669,7 +670,7 @@ public:
         _debugSaveDelayMs = delayMs;
     }
 
-    bool ResolveExpectedStampForSelfTest(std::wstring_view appId, std::optional<Common::Settings::SettingsFileStamp>& stamp)
+    bool CaptureStampLineageForSelfTest(std::wstring_view appId, std::optional<SettingsHotReload::SettingsSaveLineageSnapshot>& snapshot)
     {
         if (appId.empty())
         {
@@ -683,11 +684,19 @@ public:
             return false;
         }
 
-        AdvanceExpectedStampLocked(std::wstring(appId), stamp);
+        const auto found = _stampLineage.find(std::wstring(appId));
+        if (found == _stampLineage.end())
+        {
+            snapshot.reset();
+        }
+        else
+        {
+            snapshot = SettingsHotReload::SettingsSaveLineageSnapshot{.sources = found->second.sources, .committed = found->second.committed};
+        }
         return true;
     }
 
-    bool ResetStampLineageForSelfTest(std::wstring_view appId)
+    bool RestoreStampLineageForSelfTest(std::wstring_view appId, std::optional<SettingsHotReload::SettingsSaveLineageSnapshot>&& snapshot)
     {
         if (appId.empty())
         {
@@ -701,7 +710,15 @@ public:
             return false;
         }
 
-        _stampLineage.erase(std::wstring(appId));
+        if (snapshot.has_value())
+        {
+            _stampLineage.insert_or_assign(std::wstring(appId),
+                                           StampLineage{.sources = std::move(snapshot.value().sources), .committed = snapshot.value().committed});
+        }
+        else
+        {
+            _stampLineage.erase(std::wstring(appId));
+        }
         return true;
     }
 #endif
@@ -726,16 +743,17 @@ private:
         }
     }
 
-    void AdvanceExpectedStampLocked(const std::wstring& appId, std::optional<Common::Settings::SettingsFileStamp>& expected) noexcept
+    void AdvanceExpectedStampLocked(Request& request) noexcept
     {
-        const auto lineage = _stampLineage.find(appId);
+        const auto lineage = _stampLineage.find(request.appId);
         if (lineage == _stampLineage.end())
         {
             return;
         }
+        const auto& expected = request.settings.persistence.expectedFileStamp;
         if (expected == lineage->second.committed || ContainsSourceStamp(lineage->second, expected))
         {
-            expected = lineage->second.committed;
+            request.settings.persistence.expectedFileStamp = lineage->second.committed;
         }
     }
 
@@ -774,9 +792,8 @@ private:
                     continue;
                 }
 
-                auto& queued = _requests.front();
-                AdvanceExpectedStampLocked(queued.appId, queued.settings.persistence.expectedFileStamp);
-                request = std::move(queued);
+                AdvanceExpectedStampLocked(_requests.front());
+                request = std::move(_requests.front());
                 _requests.pop_front();
                 _saveInProgress   = true;
                 _lastSaveThreadId = GetCurrentThreadId();
@@ -1040,39 +1057,45 @@ SettingsSaveDebugSnapshot DebugGetSettingsSaveSnapshotForSelfTest() noexcept
     }
 }
 
-bool DebugResolveSettingsSaveStampForSelfTest(std::wstring_view appId, std::optional<Common::Settings::SettingsFileStamp>& stamp) noexcept
+bool DebugCaptureSettingsSaveLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>& snapshot) noexcept
 {
     try
     {
-        return GetSettingsSaveCoordinator().ResolveExpectedStampForSelfTest(appId, stamp);
+        return GetSettingsSaveCoordinator().CaptureStampLineageForSelfTest(appId, snapshot);
     }
     catch (const std::bad_alloc&)
     {
         std::terminate();
     }
-    catch (const std::exception&)
+    catch (const std::system_error&)
     {
-        Debug::Error(L"SettingsHotReload: failed to resolve the settings-save stamp for '{}'.", appId);
+        // The noexcept fixture rejects a capture it cannot preserve.
+        Debug::Error(L"SettingsHotReload: failed to capture the settings-save lineage for the test app ID.");
+        return false;
+    }
+}
+
+bool DebugRestoreSettingsSaveLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>&& snapshot) noexcept
+{
+    try
+    {
+        return GetSettingsSaveCoordinator().RestoreStampLineageForSelfTest(appId, std::move(snapshot));
+    }
+    catch (const std::bad_alloc&)
+    {
+        std::terminate();
+    }
+    catch (const std::system_error&)
+    {
+        // The noexcept fixture reports the failed rollback and keeps the save guards active.
+        Debug::Error(L"SettingsHotReload: failed to restore the settings-save lineage for the test app ID.");
         return false;
     }
 }
 
 bool DebugResetSettingsSaveLineageForSelfTest(std::wstring_view appId) noexcept
 {
-    try
-    {
-        return GetSettingsSaveCoordinator().ResetStampLineageForSelfTest(appId);
-    }
-    catch (const std::bad_alloc&)
-    {
-        std::terminate();
-    }
-    catch (const std::exception&)
-    {
-        // noexcept test boundary: leave the lineage unchanged and make the isolation failure visible.
-        Debug::Error(L"SettingsHotReload: failed to reset the settings-save self-test lineage for '{}'.", appId);
-        return false;
-    }
+    return DebugRestoreSettingsSaveLineageForSelfTest(appId, std::nullopt);
 }
 #endif
 

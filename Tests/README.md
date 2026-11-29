@@ -665,7 +665,7 @@ Run the exact `cmd_product_documentation_gallery` Commands case with
 It captures 26 private workspace, Search, Preferences, plugin, connection and palette
 scenes without global input. `ViewerPETests TestViewerDocumentationGallery --no-activate`
 captures eight generated-content viewer scenes; `TestViewerSpaceLifecycleCaptures --no-activate`
-covers eleven Space states. Preserve the build/runtime receipts, scenario manifests
+covers thirteen Space states. Preserve the build/runtime receipts, scenario manifests
 and complete frames, then perform full-frame privacy review before publication.
 These are focused presentation checks; ordinary interaction/profile obligations remain.
 

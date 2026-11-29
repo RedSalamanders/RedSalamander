@@ -1,1 +1,0 @@
-- Use the three required GitHub Actions checks on the exact PR head for native candidate admission.

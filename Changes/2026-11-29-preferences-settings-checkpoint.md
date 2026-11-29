@@ -1,1 +1,0 @@
-- Preserve the accepted settings revision when Preferences fixtures restore their sandboxed settings artifacts.

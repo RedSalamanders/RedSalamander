@@ -16711,11 +16711,11 @@ template <size_t TaskCount>
         task->conflict.destinationPath = (std::filesystem::path(task->conflict.destinationParentPath) / task->conflict.destinationName).wstring();
     }
     const UINT dpi    = GetDpiForWindow(fixture.popup);
-    const auto resize = [&](int width)
+    const auto resize = [&](int width, int height = 620)
     {
         // The popup's minimum is a client width; requesting it as an outer width
         // is clamped by WM_GETMINMAXINFO and does not test the intended geometry.
-        RECT desired{0, 0, MulDiv(width, static_cast<int>(dpi), 96), MulDiv(620, static_cast<int>(dpi), 96)};
+        RECT desired{0, 0, MulDiv(width, static_cast<int>(dpi), 96), MulDiv(height, static_cast<int>(dpi), 96)};
         if (! AdjustWindowRectExForDpi(&desired,
                                        static_cast<DWORD>(GetWindowLongPtrW(fixture.popup, GWL_STYLE)),
                                        FALSE,
@@ -16768,21 +16768,23 @@ template <size_t TaskCount>
                                               b.taskId,
                                               static_cast<uint32_t>(Action::KeepBoth),
                                               b.conflict.generation);
+    // Retained UIA identity is available independently of visible geometry.
+    const auto findExactProvider = [&](std::wstring_view automationId, wil::com_ptr_nothrow<IRawElementProviderSimple>& provider) noexcept
+    {
+        return VisitWindowHostRawProviderTree(fixture.popup,
+                                              true,
+                                              [&](IRawElementProviderSimple& simple) noexcept
+        {
+            std::wstring id;
+            if (! TryReadRawProviderStringProperty(simple, UIA_AutomationIdPropertyId, id) || id != automationId)
+                return true;
+            provider = &simple;
+            return false;
+        });
+    };
     wil::com_ptr_nothrow<IRawElementProviderSimple> action;
     wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
-    // Resolve B by the complete retained identity, independent of provider clipping.
-    const auto lookup = VisitWindowHostRawProviderTree(fixture.popup,
-                                                       true,
-                                                       [&](IRawElementProviderSimple& simple) noexcept
-    {
-        std::wstring id;
-        if (TryReadRawProviderStringProperty(simple, UIA_AutomationIdPropertyId, id) && id == actionId)
-        {
-            action = &simple;
-            return false;
-        }
-        return true;
-    });
+    const auto lookup = findExactProvider(actionId, action);
     bool offscreen    = true;
     LONG controlType  = 0;
     std::wstring caption;
@@ -16834,7 +16836,18 @@ template <size_t TaskCount>
     state.Require(! captures.empty() && SelfTest::EnsureDirectory(captures) &&
                       SUCCEEDED(RedSalamander::TestSupport::SaveWindowScreenshot(fixture.popup, captures / L"two-cards-focused.png")),
                   L"Capture the two-card focused reflow through the application harness.");
-    // A background rebuild must preserve the independently focused owner window.
+    // Anchor the list above B before testing a background replacement.
+    if (! state.Require(resize(480, 320), L"Constrain the viewport for the background disclosure check."))
+        return false;
+    SendMessageW(fixture.popup, WM_VSCROLL, SB_TOP, 0);
+    redraw();
+    PopupLayoutDebugSnapshot beforeLoading{};
+    beforeLoading.taskId = b.taskId;
+    if (! state.Require(DebugGetFileOperationsPopupLayoutSnapshot(fixture.popup, beforeLoading) && beforeLoading.scrollPosition == 0 &&
+                            beforeLoading.hostedFocusedAutomationId == actionId,
+                        L"Scrolling to the top must preserve B's retained decision without a reveal."))
+        return false;
+
     const HWND ownerWindow = GetAncestor(g_folderWindow.GetHwnd(), GA_ROOT);
     if (! state.Require(DirectedSelfTestInputWarning::TryActivateOwnedWindow(ownerWindow), L"Move focus to the owned main window before background reflow."))
         return false;
@@ -16847,13 +16860,41 @@ template <size_t TaskCount>
     redraw();
     const auto disclosureId = std::format(L"FileOperations.Action.{}.{}.0", static_cast<uint32_t>(Hit::TaskToggleCollapse), b.taskId);
     PopupLayoutDebugSnapshot loadingFocus{};
-    loadingFocus.taskId = b.taskId;
-    state.Require(DebugGetFileOperationsPopupLayoutSnapshot(fixture.popup, loadingFocus) && loadingFocus.hostedDefaultAutomationId.empty() &&
-                      loadingFocus.hostedCancelAutomationId.empty(),
+    loadingFocus.taskId    = b.taskId;
+    const bool loadingRead = DebugGetFileOperationsPopupLayoutSnapshot(fixture.popup, loadingFocus);
+    wil::com_ptr_nothrow<IRawElementProviderSimple> disclosure;
+    const auto disclosureLookup = findExactProvider(disclosureId, disclosure);
+    bool disclosureOffscreen    = false;
+    LONG disclosureType         = 0;
+    std::wstring disclosureCaption;
+    const bool disclosureMatches  = disclosureLookup == WindowHostRawProviderTreeVisitStatus::Stopped && disclosure &&
+                                    TryReadRawProviderBoolProperty(*disclosure, UIA_IsOffscreenPropertyId, disclosureOffscreen) &&
+                                    TryReadRawProviderLongProperty(*disclosure, UIA_ControlTypePropertyId, disclosureType) &&
+                                    TryReadRawProviderStringProperty(*disclosure, UIA_NamePropertyId, disclosureCaption) &&
+                                    disclosureType == UIA_ButtonControlTypeId &&
+                                    disclosureCaption == LoadStringResource(nullptr, IDS_FILEOPS_TOGGLE_TASK_DETAILS);
+    const HWND loadingForeground  = GetForegroundWindow();
+    const HWND loadingNativeFocus = GetFocus();
+    SelfTest::AppendSuiteTrace(SelfTest::SelfTestSuite::Commands,
+                               std::format(L"Two-card background fallback: snapshot={} focus='{}' expected='{}' provider={} offscreen={} scroll={}->{} "
+                                           L"foreground={}->{} nativeFocus={}->{}.",
+                                           loadingRead,
+                                           loadingFocus.hostedFocusedAutomationId,
+                                           disclosureId,
+                                           disclosureMatches,
+                                           disclosureOffscreen,
+                                           beforeLoading.scrollPosition,
+                                           loadingFocus.scrollPosition,
+                                           static_cast<const void*>(foreground),
+                                           static_cast<const void*>(loadingForeground),
+                                           static_cast<const void*>(nativeFocus),
+                                           static_cast<const void*>(loadingNativeFocus)));
+    state.Require(loadingRead && loadingFocus.hostedDefaultAutomationId.empty() && loadingFocus.hostedCancelAutomationId.empty(),
                   L"B's loading disclosure must not bind Enter or Escape to A's still-pending decision.");
-    state.Require(requireFocused(disclosureId, IDS_FILEOPS_TOGGLE_TASK_DETAILS, true, false) && GetForegroundWindow() == foreground &&
-                      GetFocus() == nativeFocus,
-                  L"Removing B's decision must retain B's safe disclosure without reclaiming native focus or selecting A's decision.");
+    state.Require(loadingRead && loadingFocus.hostedFocusedAutomationId == disclosureId && disclosureMatches,
+                  L"Removing B's decision must retain B's exact disclosure.");
+    state.Require(loadingFocus.scrollPosition == beforeLoading.scrollPosition && loadingForeground == foreground && loadingNativeFocus == nativeFocus,
+                  L"The background replacement must preserve list scroll, foreground and native focus.");
     popup->DebugSetVisualScenario({a}, false, true);
     redraw();
     state.Require(
