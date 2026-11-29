@@ -331,8 +331,12 @@ its installation-error capture MUST show only the invented leaf name and MUST NO
 expose the sandbox path. It MUST keep runtime autodetection disabled and prove the
 installation error offers the download action, rather than a file-access error.
 `TestViewerSpaceLifecycleCaptures --no-activate` renders the synthetic scan,
-refresh, empty/error and Explorer/Analyst states. Publication MUST retain complete
-frames, scenario/DPI/build provenance and whole-frame privacy review. A rendered
+refresh, empty/error and Explorer/Analyst states. Its fixture-owned ViewerSpace
+window filters `WM_MOUSEMOVE` and clears any earlier hover before capture. An
+owned tile mouse move checks this isolation while directed selection clicks
+and F5 remain active. The completion timer must still settle and record the
+successfully presented Done bitmap through the ordinary renderer. Publication
+MUST retain complete frames, scenario/DPI/build provenance and whole-frame privacy review. A rendered
 VLC unavailable-runtime example MUST be labelled as such, never as playback proof.
 Focused presentation evidence does not qualify real input, hardware, network
 providers, storage performance or Full validation.

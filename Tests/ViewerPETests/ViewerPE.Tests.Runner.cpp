@@ -78,6 +78,7 @@
 #include "ViewerWeb/JsStringEscape.h"
 #include "ViewerWeb/ViewerWebCleanupTracker.h"
 #include "ViewerWeb/ViewerWebSecurity.h"
+#include "Win32CallbackHelpers.h"
 #include "WindowMessages.h"
 #include "WindowSizing.h"
 #include "YyjsonHelpers.h"
@@ -12392,6 +12393,25 @@ private:
     return success;
 }
 
+constexpr wchar_t kLifecycleCaptureWndProcProp[] = L"RedSalamander.SelfTest.ViewerSpaceLifecycleWndProc";
+
+LRESULT CALLBACK ViewerSpaceLifecycleCaptureWndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) noexcept
+{
+    if (message == WM_MOUSEMOVE)
+    {
+        return 0;
+    }
+
+    const auto original = RedSalamander::Win32Callback::GetStoredWndProc(window, kLifecycleCaptureWndProcProp);
+    if (message == WM_NCDESTROY)
+    {
+        RedSalamander::Win32Callback::RestoreWndProcHook(window, kLifecycleCaptureWndProcProp, ViewerSpaceLifecycleCaptureWndProc);
+    }
+
+    return original ? RedSalamander::Win32Callback::CallWindowProcNoThrow(original, window, message, wParam, lParam)
+                    : DefWindowProcW(window, message, wParam, lParam);
+}
+
 [[nodiscard]] bool TestViewerSpaceLifecycleCaptures() noexcept
 {
     bool success = true;
@@ -12679,7 +12699,17 @@ private:
             return targetWindow != nullptr && IsWindowVisible(targetWindow) != FALSE;
         },
             8000ms);
-        return opened && desktop.Sample();
+        if (! opened ||
+            ! Check(RedSalamander::Win32Callback::InstallWndProcHook(targetWindow, kLifecycleCaptureWndProcProp, ViewerSpaceLifecycleCaptureWndProc),
+                    L"Lifecycle capture isolates ambient mouse movement on the owned viewer window",
+                    success))
+        {
+            return false;
+        }
+
+        // Opening the visible window can deliver a mouse move before the hook is installed.
+        static_cast<void>(SendMessageW(targetWindow, WM_MOUSELEAVE, 0, 0));
+        return desktop.Sample();
     };
     const auto readSnapshot = [](HWND hwnd, WndMsg::ViewerSpacePerfDebugSnapshot& snapshot) noexcept
     {
@@ -12971,10 +13001,35 @@ private:
                      stableLifecycleState);
     }
 
-    // A no-activation capture may appear beneath the user's stationary pointer.
-    // Neutralize its hover before completion; subsequent timer work alone must
-    // remove the completion overlay and record the clean Done bitmap.
-    static_cast<void>(SendMessageW(window, WM_MOUSELEAVE, 0, 0));
+    const auto reportDoneCacheTimeout = [&](std::wstring_view phase, const WndMsg::ViewerSpacePerfDebugSnapshot& value) noexcept
+    {
+        WndMsg::ViewerSpaceTooltipDebugSnapshot hover{};
+        const bool hoverAvailable = SendMessageW(window, WndMsg::kViewerSpaceDebugGetTooltipSnapshot, 0, reinterpret_cast<LPARAM>(&hover)) != FALSE;
+        Check(false,
+              std::format(L"Done-cache timeout phase={} scan={} queue={} files={} rows={} total={} status={} bytes={} records={} generation={} "
+                          L"present=0x{:08X} hover={} tooltip={} layoutDirty={} building={} animating={} timer={} hoverAvailable={}",
+                          phase,
+                          static_cast<uint32_t>(value.scanState),
+                          value.pendingQueueCount,
+                          value.scannedFiles,
+                          value.analysisRowCount,
+                          value.rootTotalBytes,
+                          value.headerStatusResourceId,
+                          value.staticCacheBytes,
+                          value.staticCacheRecordCount,
+                          value.staticCacheGeneration,
+                          value.lastRenderPresentHr,
+                          hover.hoverNodeId,
+                          hover.tooltipNodeId,
+                          value.layoutDirty,
+                          value.layoutBuildActive,
+                          value.layoutAnimationActive,
+                          value.animationTimerArmed,
+                          hoverAvailable),
+              success);
+    };
+
+    // Timer work alone must remove the completion overlay and record the clean Done bitmap.
     readGate.Release(1u);
     WndMsg::ViewerSpacePerfDebugSnapshot doneSnapshot{};
     const bool initialDone = PumpUntil(
@@ -12990,6 +13045,7 @@ private:
     Check(initialDone, L"Initial lifecycle fixture reaches a settled complete model", success);
     if (! initialDone)
     {
+        reportDoneCacheTimeout(L"initial", doneSnapshot);
         return false;
     }
     const uint32_t originalDisplayGeneration = doneSnapshot.displayGeneration;
@@ -13009,10 +13065,17 @@ private:
         if (SendMessageW(window, WndMsg::kViewerSpaceDebugGetDrawItem, static_cast<WPARAM>(index), reinterpret_cast<LPARAM>(&item)) &&
             std::wstring_view(item.name) == L"review-notes.txt")
         {
-            const int x = static_cast<int>((item.current.left + item.current.right) * 0.5f * item.dpi / 96.0f);
-            const int y = static_cast<int>((item.current.top + item.current.bottom) * 0.5f * item.dpi / 96.0f);
-            SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
-            SendMessageW(window, WM_LBUTTONUP, 0u, MAKELPARAM(x, y));
+            const int x        = static_cast<int>((item.current.left + item.current.right) * 0.5f * item.dpi / 96.0f);
+            const int y        = static_cast<int>((item.current.top + item.current.bottom) * 0.5f * item.dpi / 96.0f);
+            const LPARAM point = MAKELPARAM(x, y);
+            static_cast<void>(SendMessageW(window, WM_MOUSEMOVE, 0, point));
+            WndMsg::ViewerSpaceTooltipDebugSnapshot hover{};
+            Check(SendMessageW(window, WndMsg::kViewerSpaceDebugGetTooltipSnapshot, 0, reinterpret_cast<LPARAM>(&hover)) != FALSE && hover.hoverNodeId == 0u &&
+                      hover.tooltipNodeId == 0u,
+                  L"An owned tile mouse move cannot enter hover during a lifecycle capture",
+                  success);
+            SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, point);
+            SendMessageW(window, WM_LBUTTONUP, 0u, point);
             WndMsg::ViewerSpacePerfDebugSnapshot selected{};
             selectedCaptureFile = readSnapshot(window, selected) && selected.selectedItemId == item.nodeId;
             break;
@@ -13205,24 +13268,7 @@ private:
     Check(staticCacheReady, L"Lifecycle refusal witness begins with a recorded, successfully presented Done-header bitmap", success);
     if (! staticCacheReady)
     {
-        WndMsg::ViewerSpaceTooltipDebugSnapshot hover{};
-        const bool hoverAvailable = SendMessageW(window, WndMsg::kViewerSpaceDebugGetTooltipSnapshot, 0, reinterpret_cast<LPARAM>(&hover)) != FALSE;
-        Check(false,
-              std::format(L"Done-cache timeout: status={} bytes={} records={} generation={} present=0x{:08X} hover={} tooltip={} layoutDirty={} "
-                          L"building={} animating={} timer={} hoverAvailable={}",
-                          cacheBeforeRefusal.headerStatusResourceId,
-                          cacheBeforeRefusal.staticCacheBytes,
-                          cacheBeforeRefusal.staticCacheRecordCount,
-                          cacheBeforeRefusal.staticCacheGeneration,
-                          cacheBeforeRefusal.lastRenderPresentHr,
-                          hover.hoverNodeId,
-                          hover.tooltipNodeId,
-                          cacheBeforeRefusal.layoutDirty,
-                          cacheBeforeRefusal.layoutBuildActive,
-                          cacheBeforeRefusal.layoutAnimationActive,
-                          cacheBeforeRefusal.animationTimerArmed,
-                          hoverAvailable),
-              success);
+        reportDoneCacheTimeout(L"refusal", cacheBeforeRefusal);
         return false;
     }
 
