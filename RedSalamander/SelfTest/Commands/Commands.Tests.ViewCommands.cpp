@@ -28569,27 +28569,32 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
     g_folderWindow.SetSort(FolderWindow::Pane::Left, FolderView::SortBy::Name, FolderView::SortDirection::Ascending);
     g_folderWindow.DebugResetPaneVisibilityState(FolderWindow::Pane::Left);
 
-    // Observe the first completed Hide Selected transition on the UI thread.
-    // A later cache refresh may legitimately replace the latest reason with
-    // SurvivingIdentity before a message-pumping wait returns to this test.
-    bool observeHiddenRepair                               = false;
-    bool hiddenRepairObserved                              = false;
-    FolderView::CurrentResolutionReason hiddenRepairReason = FolderView::CurrentResolutionReason::Unresolved;
-    size_t hiddenRepairSelectionCount                      = 0u;
+    struct CurrentRepairWitness final
+    {
+        std::wstring_view currentName;
+        size_t itemCount = 0u;
+        std::optional<FolderView::CurrentResolutionReason> reason{};
+        size_t selectedCount = 0u;
+    };
+
+    // Capture the first completed repair on the UI thread. A later refresh
+    // can record the surviving identity before the pumping wait returns.
+    CurrentRepairWitness filterRepairWitness{.currentName = L"c.txt", .itemCount = 3u};
+    CurrentRepairWitness hiddenRepairWitness{.currentName = L"z.txt", .itemCount = 2u};
+    CurrentRepairWitness* activeRepair = nullptr;
     std::atomic<uint32_t> enumerationCount{0u};
     g_folderWindow.SetPaneEnumerationCompletedCallback(FolderWindow::Pane::Left,
                                                        [&](const std::filesystem::path& folder) noexcept
     {
         if (OrdinalString::EqualsNoCase(folder.generic_wstring(), root.generic_wstring()))
         {
-            if (observeHiddenRepair && ! hiddenRepairObserved)
+            if (activeRepair && ! activeRepair->reason)
             {
                 const auto completed = g_folderWindow.DebugGetFocusSelectionStateSnapshot(FolderWindow::Pane::Left);
-                if (completed.itemCount == 2u && completed.currentDisplayName == L"z.txt")
+                if (completed.itemCount == activeRepair->itemCount && completed.currentDisplayName == activeRepair->currentName)
                 {
-                    hiddenRepairObserved       = true;
-                    hiddenRepairReason         = completed.resolutionReason;
-                    hiddenRepairSelectionCount = completed.selectedCount;
+                    activeRepair->reason        = completed.resolutionReason;
+                    activeRepair->selectedCount = completed.selectedCount;
                 }
             }
             enumerationCount.fetch_add(1u, std::memory_order_release);
@@ -28745,31 +28750,41 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
     g_folderWindow.SetSort(FolderWindow::Pane::Left, FolderView::SortBy::Name, FolderView::SortDirection::Ascending);
     state.Require(g_folderWindow.DebugFocusItemByDisplayName(FolderWindow::Pane::Left, L"b.log"), L"Could not focus b.log before filter repair.");
     const uint32_t beforeFilter = enumerationCount.load(std::memory_order_acquire);
+    activeRepair                = std::addressof(filterRepairWitness);
     g_folderWindow.SetNameFilterState(FolderWindow::Pane::Left, FolderView::NameFilterState{.enabled = true, .text = L"*.txt"}, true);
     state.Require(WaitForAtomicAtLeast(enumerationCount, beforeFilter + 1u, SelfTest::Scale(10000ms)), L"Filter repair enumeration did not complete.");
     state.Require(WaitForFolderViewItemCount(FolderWindow::Pane::Left, 3u, SelfTest::Scale(10000ms)) &&
                       WaitForFolderViewFocusedItem(FolderWindow::Pane::Left, L"c.txt", SelfTest::Scale(3000ms)),
                   L"Filtering the current item did not choose the next item in resulting UI order.");
-    const auto filteredRepair = requireInvariant(L"c.txt", 3u, L"filter-removal successor");
-    state.Require(filteredRepair.resolutionReason == FolderView::CurrentResolutionReason::GenericSuccessor, L"Filter removal did not report GenericSuccessor.");
+    const auto filteredRepair        = requireInvariant(L"c.txt", 3u, L"filter-removal successor");
+    activeRepair                     = nullptr;
+    const std::wstring filterWitness = std::format(L"FolderView filter repair: observed={} reason={} latestReason={} enumerations={} beforeFilter={}.",
+                                                   filterRepairWitness.reason.has_value(),
+                                                   static_cast<uint32_t>(filterRepairWitness.reason.value_or(FolderView::CurrentResolutionReason::Unresolved)),
+                                                   static_cast<uint32_t>(filteredRepair.resolutionReason),
+                                                   enumerationCount.load(std::memory_order_acquire),
+                                                   beforeFilter);
+    SelfTest::AppendSelfTestTrace(filterWitness);
+    state.Require(filterRepairWitness.reason == FolderView::CurrentResolutionReason::GenericSuccessor,
+                  std::format(L"Filter removal did not report GenericSuccessor. {}", filterWitness));
 
     g_folderWindow.SetPaneSelectionByDisplayNamePredicate(FolderWindow::Pane::Left, [](std::wstring_view name) noexcept { return name == L"c.txt"; }, true);
     const uint32_t beforeHide = enumerationCount.load(std::memory_order_acquire);
-    observeHiddenRepair       = true;
+    activeRepair              = std::addressof(hiddenRepairWitness);
     g_folderWindow.CommandSelectionHideSelectedNames(FolderWindow::Pane::Left);
     state.Require(WaitForAtomicAtLeast(enumerationCount, beforeHide + 1u, SelfTest::Scale(10000ms)), L"Hide Selected repair enumeration did not complete.");
     state.Require(WaitForFolderViewItemCount(FolderWindow::Pane::Left, 2u, SelfTest::Scale(10000ms)) &&
                       WaitForFolderViewFocusedItem(FolderWindow::Pane::Left, L"z.txt", SelfTest::Scale(3000ms)),
                   L"Hiding the selected current item did not choose the next resulting visible item.");
     const auto hiddenRepair = requireInvariant(L"z.txt", 2u, L"hidden-name successor");
-    observeHiddenRepair     = false;
+    activeRepair            = nullptr;
     state.Require(
-        hiddenRepairObserved && hiddenRepairReason == FolderView::CurrentResolutionReason::GenericSuccessor && hiddenRepairSelectionCount == 0u,
+        hiddenRepairWitness.reason == FolderView::CurrentResolutionReason::GenericSuccessor && hiddenRepairWitness.selectedCount == 0u,
         std::format(L"Hidden current transition mismatch: observed={} reason={} expected={} selected={} latestReason={} enumerations={} beforeHide={}.",
-                    hiddenRepairObserved,
-                    static_cast<uint32_t>(hiddenRepairReason),
+                    hiddenRepairWitness.reason.has_value(),
+                    static_cast<uint32_t>(hiddenRepairWitness.reason.value_or(FolderView::CurrentResolutionReason::Unresolved)),
                     static_cast<uint32_t>(FolderView::CurrentResolutionReason::GenericSuccessor),
-                    hiddenRepairSelectionCount,
+                    hiddenRepairWitness.selectedCount,
                     static_cast<uint32_t>(hiddenRepair.resolutionReason),
                     enumerationCount.load(std::memory_order_acquire),
                     beforeHide));
