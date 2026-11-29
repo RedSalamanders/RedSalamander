@@ -257,3 +257,91 @@ exit 2 in all four invocations. The seeded verdict above remains a failure.
 
 The final focused runner ended at 14:52:12 CET and the application had
 drained when checked at 14:52:43 CET.
+
+## Unattended PrePush and ViewerSpace lifecycle
+
+Unattended x64 Release PrePush began on receipt
+`d57d9be94dc087c4c3d282cf4b58ea8d17d9d67f56fee18f0a8523abf3211004`.
+All 35 toolchain tests passed. The artifact-changing suite triggered the
+governed re-attestation of the same source. That rebuild had zero warnings
+and errors and produced receipt
+`af89c790c9e0ed49f63f818f34aa5095a3d62be76a3dd05ca8754f5743c8e6da`.
+All 1,524 repository tooling checks passed. The filtered run accepted 13
+of its 14 entries and reported 1,823 passes, one failure and 30 skips.
+The native result is `FAILED`. Its interactive desktop entries were outside
+this invocation.
+
+Native run `20261129T135247Z-68924-086b09d531094ea9a53df32b759b8bcb`.
+Result SHA-256 `9384AF36D28E591D428C0AC0BF46D00DA468E7D97CEFC87D5E094FFC503CC303`.
+Collector `20261129T135244Z-7676-e17a47c346c44e2a84519e9074451db4`.
+Collector stdout SHA-256 `9FCE723BF1C265635599DF38D8DAB1E3F06DC3ACCE2CDF9D6C47D31F37D2DFFE`.
+
+`ViewerPETests.Noninteractive` failed on `TestViewerSpaceLifecycleCaptures`.
+Its initial and partial-scan pictures passed the foreground and image
+witnesses. The initial settled Done wait failed after 15 seconds. The
+callback and window retired. The harness displayed a reserved dump path
+and the run contained no dump at that path. The retained ViewerPE log is
+under `artifacts/selftest/previous_run` and has SHA-256
+`A5E218B650CDF3C9C6114BBBEAD86895FDB9E582E28FE25B90E8C47E9C46DEC1`.
+The 144-DPI partial-scan provenance recorded 384 bytes, two files, three
+analysis rows and one in-flight callback. Its SHA-256 is
+`875E368E0FED8218F606D6321759D0833189C2249B03CA6022262D7B5E962AEF`.
+
+Two isolated non-activating replays used the byte-identical ViewerPE executable
+and ViewerSpace plugin from that run. Both exited 1.
+
+| Native run | Captures | Failed witness | Transcript SHA-256 |
+| --- | ---: | --- | --- |
+| `20261129T144142Z-67344-5ebd7599afd444ab87250e86f150548f` | 10 | Initial Done passed. The later Done-cache wait saw status 5005, present S_OK, cache bytes 0, one prior record, and hover and tooltip node 1073741826. Layout and its timer were idle. | `8857E9ED4AF6A34D257296A2699EE55ED7E5492414933F816D07CD885E0FCBE9` |
+| `20261129T144155Z-67344-91439d39c8614628b809084cc41c5b78` | 2 | Initial settled Done wait failed again. | `40172BB3A8B68AC40A5AB91DA1BBE8566E0DF051F30228719C8CE3F1FE9BCBE4` |
+
+ViewerPETests.exe SHA-256 `962D4C464280A6F2FA39DCAB940175D31844311ABAD9B0731AE1C5E13F603CA6`.
+ViewerSpace.dll SHA-256 `056DEB6767E84A091F9C9F40F854A9847583F5209362865B804643847B3A27BE`.
+
+The idle bitmap excludes hover and tooltip state. The lifecycle fixture's
+one-time leave message could be followed by more mouse movement into its
+visible window. Candidate `43bdc619f` uses the existing Win32 window
+procedure hook on the fixture-owned ViewerSpace child for `WM_MOUSEMOVE`.
+An exact tile move checks that hover remains clear. The original Done,
+presented bitmap, selection, F5, WGC and close predicates remain in force.
+
+### Lifecycle repair focused results
+
+Test-enabled x64 Release `43bdc619fb6a4bedc21021d0050d3d6ee7a61678` built
+with zero warnings and errors. Receipt
+`661de17ed4370d9dc7d1d9f2f0672891c5cd07cbb0312d926d49ac90c92803af`.
+Build log `msbuild-20261129_154639_745-pid14940-5f88a9d1.log`.
+
+Both exact ViewerPE runs exited 0. Each recorded the initial Done state,
+the directed tile movement without hover, the real selection and F5
+controls and the Done bitmap before the refusal. Each emitted all 13
+non-activating provenance records at 144 DPI. Every record was valid,
+preserved the guarded foreground witness and matched both binary digests.
+
+| Native run | Valid captures | Transcript SHA-256 |
+| --- | ---: | --- |
+| `20261129T145435Z-72284-1462bdfb80f845f088423d9a37c71694` | 13 | `F842ECA8FBC36A3B7B1D3276251103609DD08217D0084899756F54A07BEFE245` |
+| `20261129T145441Z-72284-0690d82f07bf43359b435cd821731033` | 13 | `7198E43F24BE4EE935A06E3973B91ABB0AC41D3529FCDAFA84A7F91F138737B9` |
+
+The private collector returned 2 because it checked the test guide's
+outdated count of 11. The archived native exits are both 0. The two sets
+include every numbered scenario from 01 through 13. The guide now records
+the actual count.
+
+### Affected ViewerPE group
+
+The affected plan selected `viewer-pe.noninteractive` for the fixture
+repair. The canonical scoped invocation executed the complete
+non-activating group on the same rebuilt receipt. It passed its one
+selected entry with zero failures or skips. The entry was accepted,
+the change verdict was `PASSED`, and the repository verdict remained
+`NOT_EVALUATED` because this was a scoped run.
+
+Native run `20261129T145527Z-65180-c0eb7c87b49848faa0260a3b5bd749cb` ended
+at 15:57:49 CET. Result SHA-256
+`D3AA01BF88B310AD5357DFFC67450646952E2CC35415B95675ECA216D8B8D1BB`.
+ViewerPE output SHA-256
+`C4D7F15DC7FE6E27BF4906B015AFFB6352CA85537635D28C7FD19222E6DE1C8E`.
+Collector `20261129T145525Z-68148-aae3d042d84f4bb5881ac99054a8c617`
+transcript SHA-256
+`072E6FD7D07A0EBF5D59826718C667955466F5ED7CC2F7DCA4EEEDC1555FA114`.
