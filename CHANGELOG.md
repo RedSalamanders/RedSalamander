@@ -4,6 +4,10 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Route Shift+Tab, Ctrl+Tab and the modeless key guard through each overlay's owned keyboard state during nonactivating tests.
+- Require stable Preferences Keyboard Assign setup and fresh UI Automation after the dialog reopens. Describe the published FolderView paint checkpoints in the performance validation spec.
+- Document the separate instrumented ASan Debug triplets in the vcpkg installer help, with the supported restore options.
+- Route the nonactivating File Operations popup shortcut fixture through its owned Ctrl and Alt key messages, and verify that releasing those modifiers restores plain Space.
 - Give the Preferences Keyboard Assign fixture a deterministic shortcut baseline and diagnose setup failures. Verify that Pack round-trip checks reopen the exact published archive before reading its payload.
 - Make the FolderView warm-quiescence fixture observe an actual queued paint timer at both sampling checkpoints and verify that it renders before the helper returns.
 - Capture the FolderView filter and Hide Selected focus-repair reasons at the first matching completed enumeration while verifying the settled focus and selection separately.

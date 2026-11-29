@@ -1,1 +1,0 @@
-- Require stable Preferences Keyboard Assign setup and fresh UI Automation after the dialog reopens. Describe the published FolderView paint checkpoints in the performance validation spec.
