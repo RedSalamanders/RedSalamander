@@ -4,7 +4,7 @@
   "repository": "RedSalamanders/RedSalamander",
   "engine": {
     "repository": "RedSalamanders/.github",
-    "ref": "a5c9579018d21fbdec1fcdee5f613f1c868ace5a"
+    "ref": "73bae6d3f59f309217e10d0ae4df49c7c3a6da46"
   },
   "kind": "application",
   "adapter": "Tools/Invoke-ProjectCi.ps1",
