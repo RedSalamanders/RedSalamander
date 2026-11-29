@@ -672,3 +672,64 @@ global trace SHA-256
 Both canonical selections exited 2 with repository qualification
 unevaluated. The desktop checks drained at 21:22:57 CET. The separate
 non-activating runner drained at 21:24:09 CET.
+## Hosted qualification after the fixture corrections
+
+[PR #444](https://github.com/RedSalamanders/RedSalamander/pull/444) merged
+at `9a1ab1f901ea2c2b74b07bfa43143bd47ec32e85`. The reviewed head
+`12bcca0edd7988aaf966960d67aab068c5b1385a` passed all five protected
+checks. Its native inputs match the focused build's `902538ecd` source.
+The [CI coordinator](https://github.com/RedSalamanders/RedSalamander/actions/runs/46306783219)
+dispatched [Qualify main Release 46307344812](https://github.com/RedSalamanders/RedSalamander/actions/runs/46307344812)
+for that exact merge.
+
+Native admission froze version `7.0.1186` and native input SHA-256
+`5115dad69c446a7b297de549583d7f272f6552ea0537493b6f57a0b84705ac7b`.
+The [admission artifact](https://github.com/RedSalamanders/RedSalamander/actions/runs/46307344812/artifacts/15328258083)
+is archived as `20261129T203717Z-33312-e35d2e76a01f4ee5a24725f508434012`.
+The ZIP SHA-256 is
+`59C398BD0778CCCA6193D8B8DC0214D8AD3DC4F4F7C954DF55A1278E7E0404B4`.
+
+The x64 regression job is
+[141485855664](https://github.com/RedSalamanders/RedSalamander/actions/runs/46307344812/job/141485855664).
+The ARM64 regression job is
+[141485855679](https://github.com/RedSalamanders/RedSalamander/actions/runs/46307344812/job/141485855679).
+Both started at 21:36:08 CET. The [changelog fold](https://github.com/RedSalamanders/RedSalamander/pull/445)
+merged at `630920d91f9b6cfbcd7564c085c4d6006cba42ec` after the source
+was admitted, with only the generated changelog and three fragment
+deletions.
+The x64 test-enabled Release build passed at 22:09:59 CET. Its combined
+regression and Release assertion probe step started at 22:10 CET.
+The ARM64 test-enabled Release build passed at 22:12:58 CET and entered
+its combined regression and Release assertion probe step at that time.
+### Hosted x64 regression passed
+
+The x64 regression and Release assertion probe succeeded at 23:35:44 CET.
+The exact [x64 result artifact](https://github.com/RedSalamanders/RedSalamander/actions/runs/46307344812/artifacts/15333211252)
+binds `9a1ab1f901ea2c2b74b07bfa43143bd47ec32e85`, Release
+`7.0.1186` and the admitted native input digest. It reports 3,123
+registered, 3,052 executed, zero failed or unexpectedly skipped, 71
+expected skips and a passing assertion probe. The archive is
+`20261129T223621Z-70420-98cbaca3aa3e40e9981ade8c1472d891`, ZIP SHA-256
+`CD10C86715B66613EF92D2EB25C5623E592B207A4FE6E241B6096F1491277B76`.
+The terminal x64 job concluded success. The canonical Commands trace
+contains one attempt with 970 cases, zero failures and five expected
+skips. Pack archive reopening, Keyboard Assign, FolderView warm
+quiescence and FolderView filter repair all passed in the original
+hosted order.
+
+The terminal job log is archived as
+`20261129T223939Z-68276-d14f1e1b24bf4aaaa605965c3cb19d77`, SHA-256
+`B8BFEA7D0282299CD44234C77833A5D988EB7FCAEC1DF342983BABB12DBD57AF`.
+The [full x64 evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/46307344812/artifacts/15332873299)
+is archived as `20261129T223938Z-80604-8697a9e5702e47468a5b274ecb1da12c`,
+ZIP SHA-256 `EA3C84B9EE511997A5982B397993D04AC25E1E7B111AB476EE318C83AD15DE5B`.
+### Subsequent integrated source
+
+Main then incorporated [PR #435](https://github.com/RedSalamanders/RedSalamander/pull/435)
+at `cd52431c06fa1dfeaef6a6a12244288e83fa287b` and
+[PR #443](https://github.com/RedSalamanders/RedSalamander/pull/443)
+at `64a44b62b7c299b638cf743c77369593e6d9d646`. The integrated delta
+includes non-activating File Operations input and additional Keyboard
+Assign fixture changes. [Native run 46315157596](https://github.com/RedSalamanders/RedSalamander/actions/runs/46315157596)
+on that exact later source is pending in the serial main qualification
+queue. The recorded x64 acceptance above belongs to `9a1ab1f90`.
