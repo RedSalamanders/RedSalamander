@@ -1,1 +1,0 @@
-- Document the separate instrumented ASan Debug triplets in the vcpkg installer help, with the supported restore options.
