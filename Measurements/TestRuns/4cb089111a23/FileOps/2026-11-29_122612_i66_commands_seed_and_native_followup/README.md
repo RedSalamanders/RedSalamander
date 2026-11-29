@@ -733,3 +733,56 @@ includes non-activating File Operations input and additional Keyboard
 Assign fixture changes. [Native run 46315157596](https://github.com/RedSalamanders/RedSalamander/actions/runs/46315157596)
 on that exact later source is pending in the serial main qualification
 queue. The recorded x64 acceptance above belongs to `9a1ab1f90`.
+### Hosted ARM64 retirement failure
+
+[Native qualification 46307344812](https://github.com/RedSalamanders/RedSalamander/actions/runs/46307344812)
+completed with x64 success and ARM64 failure. ARM64 Commands exited 0
+with 965 passed, zero failed and five skipped. Its original attempt
+passed Pack archive reopening, Keyboard Assign, warm quiescence and
+FolderView filter repair.
+
+The contained File Operations child exited 0 at 00:45:25 CET on
+2026-11-30 with 293 passed, zero failed and 37 skipped. The extra skip
+compared with x64 was `Fairstream_StorageKindProbed` because the volume
+reported unknown storage kind. The subsequent hosted desktop retirement
+refused to replace the new foreground owned by PID 7244. The image
+digest
+`95a9bdfa9774cbec665bce075b37ff65cb5cf6f70e0286eabad32eb453fdfbd1`
+matches the audited `C:\Windows\System32\wsl.exe` path.
+
+The preparation audit separately verified the startup arguments and
+retirement of WSL PID 3856 before File Operations. PID 7244 was created
+at 00:44:33 CET, after that preparation. The later command line, creator
+and exact test-job membership remain unverified. The boundary refused
+foreground replacement at 00:45:25 CET. Later interactive viewer tests
+and the ARM64 assertion probe did not qualify. The combined test gate
+and production jobs were skipped.
+
+The terminal ARM64 log is archived as
+`20261129T235317Z-69768-a35ce33ba8af4256a52a36fdc7aca3b3` with SHA-256
+`5D652E23EF8B65939E7681FF2FEB2DD629FDFCD5CEC1FCBF9096192BE7FBCFFE`.
+[Full ARM64 evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/46307344812/artifacts/15336235426)
+is archived as `20261129T235330Z-76588-5708269af9104d8d8f116d9bf6622a79`,
+ZIP SHA-256 `09981EC9343D03F54C9A3F929D6D9F5D16735F1FABE385013938734B621ADAC7`.
+
+### Admission of the subsequent combined source
+
+[PR #447](https://github.com/RedSalamanders/RedSalamander/pull/447)
+recorded the x64 result in `a813d8ef98e477ca907edc02e2b277c4b3d5a0dc`.
+The shared input reader measured identical SHA-256
+`e80a8d2c2b571fb93227a0ddafcf72401bac5ac33da97e7f0b7aa40c294b1419`
+across 1,433 native inputs on `64a44b62b` and `a813d8ef9`.
+The earlier queued `46315157596` reported
+`superseded` at admission after main advanced.
+
+[Qualification 46322076068](https://github.com/RedSalamanders/RedSalamander/actions/runs/46322076068)
+admitted exact `a813d8ef9` at 00:54:18 CET for Release `7.0.1207`.
+ARM64 job `141544221972` and x64 job `141544222085` are running.
+The [admission artifact](https://github.com/RedSalamanders/RedSalamander/actions/runs/46322076068/artifacts/15335626877)
+is archived as `20261129T235557Z-20664-d9454e0711f348678bfe045db25f7fa9`,
+ZIP SHA-256 `3B8A54B14B1CD01379B1DB33ABD87BDFEA1F8D7A40856C351C227E652ED211CE`.
+The [grouped changelog fold](https://github.com/RedSalamanders/RedSalamander/pull/446)
+merged at `ca94569735a223f899c6a2c2e325450b8f9c1eb0` after admission.
+Its reviewed head passed all five protected checks. The projected tree
+and published tree matched, with only the generated changelog and four
+fragment deletions.
