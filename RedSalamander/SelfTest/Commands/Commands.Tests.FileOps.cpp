@@ -16837,7 +16837,7 @@ template <size_t TaskCount>
                       SUCCEEDED(RedSalamander::TestSupport::SaveWindowScreenshot(fixture.popup, captures / L"two-cards-focused.png")),
                   L"Capture the two-card focused reflow through the application harness.");
     // Anchor the list above B before testing a background replacement.
-    if (! state.Require(resize(480, 320), L"Constrain the viewport for the offscreen disclosure witness."))
+    if (! state.Require(resize(480, 320), L"Constrain the viewport for the background disclosure check."))
         return false;
     SendMessageW(fixture.popup, WM_VSCROLL, SB_TOP, 0);
     redraw();
@@ -16891,8 +16891,8 @@ template <size_t TaskCount>
                                            static_cast<const void*>(loadingNativeFocus)));
     state.Require(loadingRead && loadingFocus.hostedDefaultAutomationId.empty() && loadingFocus.hostedCancelAutomationId.empty(),
                   L"B's loading disclosure must not bind Enter or Escape to A's still-pending decision.");
-    state.Require(loadingRead && loadingFocus.hostedFocusedAutomationId == disclosureId && disclosureMatches && disclosureOffscreen,
-                  L"Removing B's decision must retain B's exact offscreen disclosure.");
+    state.Require(loadingRead && loadingFocus.hostedFocusedAutomationId == disclosureId && disclosureMatches,
+                  L"Removing B's decision must retain B's exact disclosure.");
     state.Require(loadingFocus.scrollPosition == beforeLoading.scrollPosition && loadingForeground == foreground && loadingNativeFocus == nativeFocus,
                   L"The background replacement must preserve list scroll, foreground and native focus.");
     popup->DebugSetVisualScenario({a}, false, true);

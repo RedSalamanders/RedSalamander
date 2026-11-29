@@ -1093,8 +1093,8 @@ Environment variables may select alternate test inputs such as profile names, bu
 - Positive text/keyboard fixtures recheck native focus and foreground ownership by the admitted popup or its children immediately before the action after message pumping. Compare and diagnose the same captured HWNDs. Lost ownership is a failed prerequisite, never a skip or permission to reacquire foreign foreground. Background-negative controls retain logical targets and require no native text-session activation.
 - The Commands two-pending-task reflow case verifies visible decision geometry before and after
   resizing. Its background replacement trial scrolls above the focused task and checks the
-  exact retained offscreen disclosure by raw UIA identity. It verifies list scroll, native
-  focus, foreground, and the absence of another task's default or Escape binding separately.
+  exact retained disclosure by raw UIA identity at its existing viewport position. It verifies
+  list scroll, native focus, foreground, and the absence of another task's default or Escape binding separately.
 - The conflict hide/reopen case, `cmd_pane_fileops_conflict_close_hides_escape_cancels_snapshot`, has a
   fresh walkthrough mode selected by setting `REDSALAMANDER_SELFTEST_LONG_HIDDEN_FILEOPS_DECISION=1`
   for its exact Commands invocation under the interactive lease. Pump messages for one minute while

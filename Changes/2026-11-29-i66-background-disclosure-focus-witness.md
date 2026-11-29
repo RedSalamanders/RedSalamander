@@ -1,1 +1,1 @@
-- Check the retained offscreen disclosure separately from visible geometry in the File Operations focus self-test.
+- Check retained disclosure identity at the existing scroll position in the File Operations focus self-test.
