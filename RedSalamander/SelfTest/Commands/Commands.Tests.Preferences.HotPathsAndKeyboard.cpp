@@ -4574,9 +4574,22 @@ namespace
                       L"Existing Preferences window did not close before Keyboard assign interaction test.");
     }
 
-    auto waitForPreferencesWindow = [&]() noexcept { return WaitForWindow([] noexcept { return GetPreferencesDialogHandle(); }, SelfTest::Scale(3000ms)); };
+    if (! state.failure.empty())
+    {
+        return false;
+    }
+    ReleaseThreadUiAutomationForSelfTest();
+    PumpPendingMessages();
 
-    auto prefs = HWND{};
+    // The Function Bar grid has one row per binding. Use the default bindings
+    // so the command under test is independent of earlier Commands cases.
+    auto previousShortcuts      = g_settings.shortcuts;
+    g_settings.shortcuts        = ShortcutDefaults::CreateDefaultShortcuts();
+    const auto restoreShortcuts = wil::scope_exit([&]() noexcept { g_settings.shortcuts = std::move(previousShortcuts); });
+
+    constexpr std::wstring_view commandId = L"cmd/pane/find";
+    auto waitForPreferencesWindow = [&]() noexcept { return WaitForWindow([] noexcept { return GetPreferencesDialogHandle(); }, SelfTest::Scale(3000ms)); };
+    auto prefs                    = HWND{};
     SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_FILE_PREFERENCES, 0), 0);
     prefs = waitForPreferencesWindow();
     state.Require(prefs != nullptr && IsWindow(prefs) != FALSE, L"Preferences window did not open for Keyboard assign interaction test.");
@@ -4612,9 +4625,6 @@ namespace
         return DebugGetPreferencesDialogSnapshot(outSnapshot) && predicate(outSnapshot);
     };
 
-    const auto waitForSelectedCommand = [&](PreferencesKeyboardDebugSnapshot& outState) noexcept
-    { return WaitForPreferencesKeyboardSelectedCommandId(L"cmd/pane/find", outState); };
-
     const auto getShellHost = [&]() noexcept -> HWND
     {
         const HWND shellHost = DebugGetPreferencesShellHostHandle();
@@ -4623,67 +4633,63 @@ namespace
         return shellHost;
     };
 
-    const auto navigateToKeyboardPage = [&](PreferencesDebugSnapshot& outSnapshot) noexcept
+    const auto prepareKeyboardRow = [&](PreferencesDebugSnapshot& outSnapshot, std::wstring_view stage) noexcept
     {
         const HWND categoryTreeHost = GetDlgItem(prefs, IDC_PREFS_CATEGORY_LIST);
         state.Require(categoryTreeHost != nullptr && IsWindow(categoryTreeHost) != FALSE,
                       L"Preferences category host control missing for Keyboard assign interaction test.");
-        if (! categoryTreeHost || IsWindow(categoryTreeHost) == FALSE)
+        if (! state.failure.empty())
         {
             return false;
         }
 
-        state.Require(FocusWindowAndWait(categoryTreeHost, SelfTest::Scale(std::chrono::milliseconds{1000})),
+        state.Require(FocusWindowAndWait(categoryTreeHost, SelfTest::Scale(1000ms)),
                       L"Failed to focus the Preferences category host for Keyboard assign interaction test.");
-        state.Require(DebugSelectPreferencesCategory(kPrefCategoryKeyboard),
-                      L"Failed to select the Preferences Keyboard category for assign interaction validation.");
-        PumpPendingMessages();
-
-        state.Require(waitForSnapshot(
-                          [](const PreferencesDebugSnapshot& value) noexcept
-        {
-            return value.currentCategory == kPrefCategoryKeyboard && value.keyboardListRowCount > 0u && value.currentPageDxHostResizeFailureCount == 0u &&
-                   ! value.keyboardCaptureActive;
-        },
-                          outSnapshot),
+        state.Require(SelectPreferencesCategoryAndWaitForStableSurface(kPrefCategoryKeyboard,
+                                                                       [](const PreferencesDebugSnapshot& value) noexcept
+        { return value.keyboardListRowCount > 0u && value.currentPageDxHostResizeFailureCount == 0u && ! value.keyboardCaptureActive; },
+                                                                       outSnapshot),
                       L"Preferences Keyboard page did not settle before assign interaction validation.");
         if (! state.failure.empty())
         {
             return false;
         }
 
-        return true;
+        state.Require(DebugSetPreferencesKeyboardFunctionBarScope(), L"Failed to set the Keyboard scope to Function Bar for assign validation.");
+        state.Require(DebugSetPreferencesKeyboardSearchText(commandId), L"Failed to search for the Keyboard command for assign validation.");
+        const bool filtered = SelectPreferencesCategoryAndWaitForStableSurface(kPrefCategoryKeyboard,
+                                                                               [&](const PreferencesDebugSnapshot& value) noexcept
+        {
+            return value.keyboardSearchText == commandId && value.keyboardListRowCount == 1u && value.createdPaneWindowCount == 0u &&
+                   value.visiblePaneWindowCount == 0u && value.currentPageDxHostResizeFailureCount == 0u && ! value.keyboardCaptureActive;
+        },
+                                                                               outSnapshot);
+        state.Require(filtered,
+                      std::format(L"Keyboard Assign {} expected one Function Bar row for '{}'. Observed category={}, search='{}', rows={}, "
+                                  L"createdPaneWindows={}, visiblePaneWindows={}, resizeFailures={}, captureActive={}.",
+                                  stage,
+                                  commandId,
+                                  static_cast<unsigned>(outSnapshot.currentCategory),
+                                  outSnapshot.keyboardSearchText,
+                                  outSnapshot.keyboardListRowCount,
+                                  outSnapshot.createdPaneWindowCount,
+                                  outSnapshot.visiblePaneWindowCount,
+                                  outSnapshot.currentPageDxHostResizeFailureCount,
+                                  outSnapshot.keyboardCaptureActive));
+        if (! state.failure.empty())
+        {
+            return false;
+        }
+
+        state.Require(DebugSelectPreferencesKeyboardListRow(0u), std::format(L"Failed to select the filtered Keyboard DX row during {}.", stage));
+        PreferencesKeyboardDebugSnapshot selection{};
+        state.Require(WaitForPreferencesKeyboardSelectedCommandId(commandId, selection),
+                      std::format(L"Keyboard Assign {} did not select the expected command '{}'.", stage, commandId));
+        return state.failure.empty();
     };
 
     PreferencesDebugSnapshot snapshot{};
-    if (! navigateToKeyboardPage(snapshot))
-    {
-        return false;
-    }
-
-    const std::wstring commandId = L"cmd/pane/find";
-    state.Require(DebugSetPreferencesKeyboardFunctionBarScope(),
-                  L"Failed to switch the Keyboard scope filter to Function Bar while preparing assign interaction validation.");
-    state.Require(DebugSetPreferencesKeyboardSearchText(commandId), L"Failed to set the Keyboard search text while preparing assign interaction validation.");
-    state.Require(waitForSnapshot(
-                      [&](const PreferencesDebugSnapshot& value) noexcept
-    {
-        return value.currentCategory == kPrefCategoryKeyboard && value.keyboardSearchText == commandId && value.keyboardListRowCount == 1u &&
-               value.createdPaneWindowCount == 0u && value.visiblePaneWindowCount == 0u && value.currentPageDxHostResizeFailureCount == 0u &&
-               ! value.keyboardCaptureActive;
-    },
-                      snapshot),
-                  L"Preferences Keyboard page did not settle to the filtered single-row DX state before assign interaction validation.");
-    if (! state.failure.empty())
-    {
-        return false;
-    }
-
-    state.Require(DebugSelectPreferencesKeyboardListRow(0u), L"Failed to select the filtered Keyboard DX row for assign interaction validation.");
-    PreferencesKeyboardDebugSnapshot selectionState{};
-    state.Require(waitForSelectedCommand(selectionState),
-                  L"Preferences Keyboard filtered DX row did not expose the expected selected command before invoking Assign.");
-    if (! state.failure.empty())
+    if (! prepareKeyboardRow(snapshot, L"initial setup"))
     {
         return false;
     }
@@ -4730,8 +4736,13 @@ namespace
     state.Require(WaitForWindowClosed(prefs, SelfTest::Scale(3000ms)),
                   L"Preferences dialog did not close after live UIA InvokePattern interaction on the visible DX Cancel action during Keyboard assign capture "
                   L"discard validation.");
+    if (! state.failure.empty())
+    {
+        return false;
+    }
     prefs = nullptr;
-
+    ReleaseThreadUiAutomationForSelfTest();
+    PumpPendingMessages();
     SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_FILE_PREFERENCES, 0), 0);
     prefs = waitForPreferencesWindow();
     state.Require(prefs != nullptr && IsWindow(prefs) != FALSE, L"Preferences window did not reopen for Keyboard assign capture discard validation.");
@@ -4740,28 +4751,7 @@ namespace
         return false;
     }
 
-    if (! navigateToKeyboardPage(snapshot))
-    {
-        return false;
-    }
-
-    state.Require(DebugSetPreferencesKeyboardFunctionBarScope(),
-                  L"Failed to switch the Keyboard scope filter to Function Bar while preparing assign validation after shell Cancel reopen.");
-    state.Require(DebugSetPreferencesKeyboardSearchText(commandId),
-                  L"Failed to restore the Keyboard search text while preparing assign validation after shell Cancel reopen.");
-    state.Require(waitForSnapshot(
-                      [&](const PreferencesDebugSnapshot& value) noexcept
-    {
-        return value.currentCategory == kPrefCategoryKeyboard && value.keyboardSearchText == commandId && value.keyboardListRowCount == 1u &&
-               value.createdPaneWindowCount == 0u && value.visiblePaneWindowCount == 0u && value.currentPageDxHostResizeFailureCount == 0u &&
-               ! value.keyboardCaptureActive;
-    },
-                      snapshot),
-                  L"Preferences Keyboard page did not restore the filtered single-row DX state after shell Cancel discarded the pending capture.");
-    state.Require(DebugSelectPreferencesKeyboardListRow(0u), L"Failed to reselect the filtered Keyboard DX row after shell Cancel reopened the page.");
-    state.Require(waitForSelectedCommand(selectionState),
-                  L"Preferences Keyboard page did not restore the filtered selected command after shell Cancel discarded the pending capture.");
-    if (! state.failure.empty())
+    if (! prepareKeyboardRow(snapshot, L"after shell Cancel"))
     {
         return false;
     }

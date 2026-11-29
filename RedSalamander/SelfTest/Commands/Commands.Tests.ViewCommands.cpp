@@ -15781,154 +15781,120 @@ void PumpPendingMessagesExceptWindowPaint(HWND excludedPaintWindow) noexcept
     if (! state.failure.empty())
         return false;
 
+    const HWND folderView = g_folderWindow.GetFolderViewHwnd(pane);
+    state.Require(folderView != nullptr && IsWindow(folderView) != FALSE, L"The queued-paint control needs a live folder view.");
+    if (! state.failure.empty())
+        return false;
+
     struct PaintProbe final
     {
-        HWND target                   = nullptr;
-        wil::unique_hwnd* timerOwner  = nullptr; // Borrowed on this UI thread; the HWND owns its timer.
-        std::atomic<uint32_t>* paints = nullptr;
-
-        static void CALLBACK OnTimer(HWND window, UINT, UINT_PTR, DWORD) noexcept
-        {
-            const auto* probe = reinterpret_cast<const PaintProbe*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-            if (! probe || ! probe->timerOwner || ! probe->paints)
-                return;
-            const HWND paintTarget = probe->target;
-            auto* paintCounter     = probe->paints;
-            auto* owner            = probe->timerOwner;
-            owner->reset(); // One-shot: close the RAII-owned timer window before painting.
-            InvalidateRect(paintTarget, nullptr, FALSE);
-            UpdateWindow(paintTarget);
-            paintCounter->fetch_add(1u, std::memory_order_release);
-        }
-    };
-    for (uint32_t trial = 0u; trial < 5u; ++trial)
-    {
-        std::atomic<uint32_t> paints{0u};
-        PaintProbe probe{.target = g_folderWindow.GetFolderViewHwnd(pane), .paints = &paints};
-        wil::unique_hwnd timerWindow(
-            CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr));
-        state.Require(static_cast<bool>(timerWindow), L"Could not create the owned queued-paint timer window.");
-        if (! timerWindow)
-            return false;
-        probe.timerOwner = std::addressof(timerWindow);
-        SetLastError(ERROR_SUCCESS);
-        const LONG_PTR previous = SetWindowLongPtrW(timerWindow.get(), GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&probe));
-        state.Require(previous != 0 || GetLastError() == ERROR_SUCCESS, L"Could not attach the queued-paint probe.");
-        // Due during the last 20 ms observation delay of a 100 ms quiet interval.
-        state.Require(SetTimer(timerWindow.get(), 1u, 81u, PaintProbe::OnTimer) != 0u, L"Could not schedule the queued-paint probe.");
-        if (! state.failure.empty())
-            return false;
-        const auto before             = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
-        const bool quiet              = WaitForFolderViewWarmPerfQuiescence(pane, 100ms, SelfTest::Scale(5000ms));
-        const auto atReturn           = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
-        const uint32_t paintsAtReturn = paints.load(std::memory_order_acquire);
-        MSG pending{};
-        const bool pendingAtReturn = timerWindow && PeekMessageW(&pending, timerWindow.get(), WM_TIMER, WM_TIMER, PM_NOREMOVE) != FALSE;
-        SelfTest::AppendSelfTestTrace(std::format(L"Warm quiescence probe: trial={} quiet={} pending={} paintsAtReturn={} renderDelta={}.",
-                                                  trial,
-                                                  quiet,
-                                                  pendingAtReturn,
-                                                  paintsAtReturn,
-                                                  atReturn.renderCalls - before.renderCalls));
-        state.Require(quiet, L"Queued-paint fixture did not become quiet within its original deadline.");
-        state.Require(! pendingAtReturn, L"Warm quiescence returned with a queued paint timer still undispatched.");
-        // Also dispatch any pending control while its borrowed state is alive.
-        // The separate probe must really paint; it never runs inside a scroll measurement.
-        state.Require(WaitForAtomicAtLeast(paints, 1u, SelfTest::Scale(5000ms)) &&
-                          g_folderWindow.DebugGetWarmPanePerfSnapshot(pane).renderCalls > before.renderCalls,
-                      L"The queued-paint positive control did not render through the real pane.");
-        if (! state.failure.empty())
-            return false;
-    }
-    // Independently queue a real pane paint after the helper's first empty-queue
-    // observation. The five original 81 ms timer trials above remain unchanged.
-    struct QuietCommitPaint final
-    {
-        HWND timerWindow = nullptr;
+        HWND target = nullptr;
+        wil::unique_hwnd timerWindow;
         bool armed       = false;
         bool queued      = false;
+        uint32_t paints  = 0u;
         DWORD timerError = ERROR_SUCCESS;
         DWORD waitError  = ERROR_SUCCESS;
         std::chrono::steady_clock::time_point deadline{};
 
+        static void CALLBACK OnTimer(HWND window, UINT, UINT_PTR, DWORD) noexcept
+        {
+            auto* probe = reinterpret_cast<PaintProbe*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+            if (! probe)
+                return;
+            probe->timerWindow.reset();
+            if (IsWindow(probe->target) != FALSE)
+            {
+                InvalidateRect(probe->target, nullptr, FALSE);
+                UpdateWindow(probe->target);
+                ++probe->paints;
+            }
+        }
+
         static void Queue(void* context) noexcept
         {
-            auto& control = *static_cast<QuietCommitPaint*>(context);
-            if (control.armed)
+            auto& probe = *static_cast<PaintProbe*>(context);
+            if (probe.armed)
                 return;
-            control.armed = true;
-            if (SetTimer(control.timerWindow, 1u, 1u, PaintProbe::OnTimer) == 0u)
+            probe.armed = true;
+            if (SetTimer(probe.timerWindow.get(), 1u, 1u, PaintProbe::OnTimer) == 0u)
             {
-                control.timerError = GetLastError();
+                probe.timerError = GetLastError();
                 return;
             }
-            // Observe the real timer's readiness without dispatching it. A
-            // fixed sleep cannot promise readiness under timer coalescing.
-            // This control shares (and never extends) the original deadline;
-            // only the helper under test may drain the queued paint.
-            while (std::chrono::steady_clock::now() < control.deadline)
+
+            // Observe the real owned timer without dispatching it. The helper
+            // under test must drain the queued work within the same deadline.
+            while (std::chrono::steady_clock::now() < probe.deadline)
             {
                 MSG pending{};
-                if (PeekMessageW(&pending, control.timerWindow, WM_TIMER, WM_TIMER, PM_NOREMOVE) != FALSE)
+                if (PeekMessageW(&pending, probe.timerWindow.get(), WM_TIMER, WM_TIMER, PM_NOREMOVE) != FALSE)
                 {
-                    control.queued = true;
+                    probe.queued = true;
                     return;
                 }
-                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(control.deadline - std::chrono::steady_clock::now());
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(probe.deadline - std::chrono::steady_clock::now());
                 const DWORD waitMs   = static_cast<DWORD>((std::max)(1ms, (std::min)(20ms, remaining)).count());
                 if (MsgWaitForMultipleObjectsEx(0u, nullptr, waitMs, QS_TIMER, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
                 {
-                    control.waitError = GetLastError();
+                    probe.waitError = GetLastError();
                     return;
                 }
             }
         }
     };
-    std::atomic<uint32_t> latePaints{0u};
-    PaintProbe lateProbe{.target = g_folderWindow.GetFolderViewHwnd(pane), .paints = &latePaints};
-    wil::unique_hwnd lateTimerWindow(
-        CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr));
-    state.Require(static_cast<bool>(lateTimerWindow), L"Could not create the late queued-paint timer window.");
-    if (! lateTimerWindow)
-        return false;
-    lateProbe.timerOwner = std::addressof(lateTimerWindow);
-    SetLastError(ERROR_SUCCESS);
-    const LONG_PTR attached = SetWindowLongPtrW(lateTimerWindow.get(), GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&lateProbe));
-    state.Require(attached != 0 || GetLastError() == ERROR_SUCCESS, L"Could not attach the late queued-paint probe.");
-    if (! state.failure.empty())
-        return false;
-    const auto lateTimeout = SelfTest::Scale(5000ms);
-    QuietCommitPaint lateControl{.timerWindow = lateTimerWindow.get(), .deadline = std::chrono::steady_clock::now() + lateTimeout};
-    const auto beforeLate             = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
-    const bool lateQuiet              = WaitForFolderViewWarmPerfQuiescence(pane, 100ms, lateTimeout, QuietCommitPaint::Queue, &lateControl);
-    const auto atLateReturn           = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
-    const uint32_t latePaintsAtReturn = latePaints.load(std::memory_order_acquire);
-    MSG pendingLate{};
-    const bool latePendingAtReturn = lateTimerWindow && PeekMessageW(&pendingLate, lateTimerWindow.get(), WM_TIMER, WM_TIMER, PM_NOREMOVE) != FALSE;
-    SelfTest::AppendSelfTestTrace(std::format(L"Warm quiescence late probe: quiet={} armed={} queued={} pending={} paintsAtReturn={} renderDelta={} "
-                                              L"timerError={} waitError={}.",
-                                              lateQuiet,
-                                              lateControl.armed,
-                                              lateControl.queued,
-                                              latePendingAtReturn,
-                                              latePaintsAtReturn,
-                                              atLateReturn.renderCalls - beforeLate.renderCalls,
-                                              lateControl.timerError,
-                                              lateControl.waitError));
-    state.Require(lateQuiet && lateControl.armed && lateControl.queued,
-                  std::format(L"The independent late-paint control must actually queue work inside the original quiet deadline: quiet={} armed={} "
-                              L"queued={} timerError={} waitError={}.",
-                              lateQuiet,
-                              lateControl.armed,
-                              lateControl.queued,
-                              lateControl.timerError,
-                              lateControl.waitError));
-    state.Require(! latePendingAtReturn && latePaintsAtReturn == 1u && atLateReturn.renderCalls > beforeLate.renderCalls,
-                  L"Warm quiescence must drain and observe the real paint queued after its first empty-queue observation.");
-    // Drain any failed negative control while its borrowed probe is still alive.
-    if (lateControl.queued)
-        state.Require(WaitForAtomicAtLeast(latePaints, 1u, SelfTest::Scale(5000ms)), L"The independent late-paint positive control did not dispatch.");
-    return state.failure.empty();
+
+    const auto checkPaint = [&](uint32_t trial, bool queueAtQuietCommit) noexcept
+    {
+        PaintProbe probe;
+        probe.target = folderView;
+        probe.timerWindow.reset(CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr));
+        state.Require(static_cast<bool>(probe.timerWindow), L"Could not create the owned queued-paint timer window.");
+        if (! probe.timerWindow)
+            return false;
+        SetLastError(ERROR_SUCCESS);
+        const LONG_PTR previous = SetWindowLongPtrW(probe.timerWindow.get(), GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&probe));
+        state.Require(previous != 0 || GetLastError() == ERROR_SUCCESS, L"Could not attach the queued-paint probe.");
+        if (! state.failure.empty())
+            return false;
+
+        probe.deadline    = std::chrono::steady_clock::now() + SelfTest::Scale(5000ms);
+        const auto before = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
+        if (! queueAtQuietCommit)
+            PaintProbe::Queue(&probe);
+
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(probe.deadline - std::chrono::steady_clock::now());
+        const bool quiet     = (queueAtQuietCommit || probe.queued) &&
+                               WaitForFolderViewWarmPerfQuiescence(pane, 100ms, remaining, queueAtQuietCommit ? PaintProbe::Queue : nullptr, &probe);
+        const auto atReturn  = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
+        MSG pending{};
+        const bool pendingAtReturn = probe.timerWindow && PeekMessageW(&pending, probe.timerWindow.get(), WM_TIMER, WM_TIMER, PM_NOREMOVE) != FALSE;
+        const auto evidence        = std::format(L"Warm quiescence probe trial={} atQuietCommit={} quiet={} armed={} queued={} pending={} paintsAtReturn={} "
+                                                 L"renderDelta={} timerError={} waitError={}.",
+                                                 trial,
+                                                 queueAtQuietCommit,
+                                                 quiet,
+                                                 probe.armed,
+                                                 probe.queued,
+                                                 pendingAtReturn,
+                                                 probe.paints,
+                                                 atReturn.renderCalls - before.renderCalls,
+                                                 probe.timerError,
+                                                 probe.waitError);
+        SelfTest::AppendSelfTestTrace(evidence);
+        state.Require(quiet && probe.queued && ! pendingAtReturn && probe.paints == 1u && atReturn.renderCalls > before.renderCalls, evidence);
+        return state.failure.empty();
+    };
+
+    constexpr uint32_t kAlreadyQueuedTrials = 5u;
+    for (uint32_t trial = 0u; trial < kAlreadyQueuedTrials; ++trial)
+    {
+        if (! checkPaint(trial, false))
+            return false;
+    }
+
+    // Also queue a real paint after the first empty-queue observation.
+    return checkPaint(kAlreadyQueuedTrials, true);
 }
 
 [[nodiscard]] bool WaitForFolderViewSortAndWarmRender(FolderWindow::Pane pane,

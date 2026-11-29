@@ -1,0 +1,1 @@
+- Isolate the Preferences Keyboard Assign self-test with default shortcut bindings, stable page readiness and fresh UI Automation after reopen. Require the FolderView warm-quiescence self-test to observe real timer readiness and verify the resulting paints by return. Native shuffle replay is tracked in I66.
