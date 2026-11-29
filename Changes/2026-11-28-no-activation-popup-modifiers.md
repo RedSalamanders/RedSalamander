@@ -1,1 +1,0 @@
-- Route the nonactivating File Operations popup shortcut fixture through its owned Ctrl and Alt key messages, and verify that releasing those modifiers restores plain Space.
