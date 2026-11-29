@@ -4581,11 +4581,15 @@ namespace
     ReleaseThreadUiAutomationForSelfTest();
     PumpPendingMessages();
 
-    // The Function Bar grid has one row per binding. Use the default bindings
-    // so the command under test is independent of earlier Commands cases.
-    auto previousShortcuts      = g_settings.shortcuts;
-    g_settings.shortcuts        = ShortcutDefaults::CreateDefaultShortcuts();
-    const auto restoreShortcuts = wil::scope_exit([&]() noexcept { g_settings.shortcuts = std::move(previousShortcuts); });
+    auto baselineShortcuts      = g_settings.shortcuts;
+    const auto restoreShortcuts = wil::scope_exit([&]() noexcept { g_settings.shortcuts = std::move(baselineShortcuts); });
+    if (baselineShortcuts)
+    {
+        const auto previousFindBindings =
+            std::ranges::count_if(baselineShortcuts.value().functionBar, [](const auto& binding) noexcept { return binding.commandId == L"cmd/pane/find"; });
+        SelfTest::AppendSelfTestTrace(std::format(L"Keyboard Assign fixture: inherited Find Function Bar bindings={}.", previousFindBindings));
+    }
+    g_settings.shortcuts = ShortcutDefaults::CreateDefaultShortcuts();
 
     constexpr std::wstring_view commandId = L"cmd/pane/find";
     auto waitForPreferencesWindow = [&]() noexcept { return WaitForWindow([] noexcept { return GetPreferencesDialogHandle(); }, SelfTest::Scale(3000ms)); };
