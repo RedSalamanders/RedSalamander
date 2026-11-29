@@ -1,1 +1,0 @@
-- Make the FolderView warm-quiescence fixture observe an actual queued paint timer at both sampling checkpoints and verify that it renders before the helper returns.
