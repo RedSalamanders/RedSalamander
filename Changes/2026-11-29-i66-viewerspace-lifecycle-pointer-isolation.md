@@ -1,1 +1,0 @@
-- Keep ambient mouse movement out of non-activating ViewerSpace lifecycle captures while verifying the ordinary Done bitmap.

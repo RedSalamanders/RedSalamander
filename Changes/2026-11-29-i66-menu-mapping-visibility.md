@@ -1,1 +1,0 @@
-- Establish menu-bar visibility before the Commands test checks live top-level menu geometry.
