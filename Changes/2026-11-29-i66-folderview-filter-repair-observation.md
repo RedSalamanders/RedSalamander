@@ -1,0 +1,1 @@
+- Capture the FolderView filter and Hide Selected focus-repair reasons at the first matching completed enumeration while verifying the settled focus and selection separately.

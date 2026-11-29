@@ -394,6 +394,18 @@ SHA-256 `EC244EFA495C8846876C477AB3780B534AE285A60ACDDF7F7BF3C6EF12842958`.
 [Raw ARM64 evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/46263074530/artifacts/15317132062)
 archived as `20261129T152707Z-5456-619efb2570b545c3b037fead62d5eee6`,
 SHA-256 `8ACA1A1B6D0484DE522C10FFB9A5F86FF90ABA3B9F15549A891F0A53933CB921`.
+
+The stock-preparation audit records `C:\Windows\System32\wsl.exe` as the
+image for PID 10944. It validated the four startup arguments and retired
+that process at 17:27:55 UTC. The later refusal recorded PID 9756, created
+at 17:28:25.7126595 UTC during the Commands retry. Its SHA-256 digest
+`95a9bdfa9774cbec665bce075b37ff65cb5cf6f70e0286eabad32eb453fdfbd1`
+matches the UTF-16LE bytes of the exact audited WSL executable path. The
+later process had a different PID and an unavailable parent handle.
+Its command line, creator and exact test-job membership remain
+unverified. The pointer obstruction and outer retirement still have
+separate window observations.
+
 The original Commands result SHA-256 is
 `4A1611F8CF5CF29BE4CE1685188590F58FF3458EDE1D37FFF193DDDBAA833780`,
 File Operations result SHA-256
@@ -477,6 +489,18 @@ SHA-256 `EC08DD0F1EDB19C502A7227049E5E046EF4CBD0695B817F4C4019A54B953956F`.
 [Raw ARM64 artifact](https://github.com/RedSalamanders/RedSalamander/actions/runs/46276927454/artifacts/15320594730)
 archived as `20261129T173634Z-58072-437a7aae4cee4b01b69f4a01dd7fb865`,
 SHA-256 `D8D2A037635DEE0E30FF76B90D4BDEB1DA4795F51C44EDEB0AC6F1ACA9926FBB`.
+
+The stock-preparation audit records `C:\Windows\System32\wsl.exe` as the
+image for PID 10944. It validated the four startup arguments and retired
+that process at 17:27:55 UTC. The later refusal recorded PID 9756, created
+at 17:28:25.7126595 UTC during the Commands retry. Its SHA-256 digest
+`95a9bdfa9774cbec665bce075b37ff65cb5cf6f70e0286eabad32eb453fdfbd1`
+matches the UTF-16LE bytes of the exact audited WSL executable path. The
+later process had a different PID and an unavailable parent handle.
+Its command line, creator and exact test-job membership remain
+unverified. The pointer obstruction and outer retirement still have
+separate window observations.
+
 The original Commands result SHA-256 is
 `8F0318159926615EEC671DD0CEAEE56EDEAC147C84CC0919C9CCEB4B68903CE4`.
 The isolated hover result SHA-256 is
@@ -568,3 +592,83 @@ receipt with zero failures or skips. Native run
 collector `20261129T192411Z-73712-70fccfafb8074469b71fe364cb4ce40c`.
 Result SHA-256 `D463790CBAFE10B6976172F41F030D1E52C64FEF6E55425D9B2D575AE106266A`.
 The canonical scoped runner exited 2 and the desktop cleared at 20:25:09 CET.
+## Corrected Commands fixtures
+
+Test-enabled x64 Release `9e3d52416078386d1ed0e9c447f8a8f0791b8c31`
+rebuilt with zero warnings and errors. The initial candidate at
+`314df1932` had a Pack witness variable-shadowing warning. The corrected
+build verified receipt
+`8b832905547f33044fbce656053a824ef8d68776f4cea8f749f21e1a7a68c829`.
+
+The Pack round-trip fixture now checks the archive provider and exact
+mounted path for each non-cancelled tree scenario. All three
+non-activating repetitions passed with zero failures or skips. Native run
+`20261129T194320Z-79616-d66ecf22baaf468b995e94322ecd1419` and collector
+`20261129T194319Z-12244-63da23b495334967b5c867de2344c9c9`.
+Native result SHA-256
+`4F5CF6698A32F958FF9F8AEAE076D00CA5584F0891728E5F26F76A8473934187`.
+Canonical scoped exit 2 and natural drain at 20:44:26 CET.
+Keyboard Assign now seeds and restores the synthetic shortcut settings.
+It records the final category, search, row and capture state on failure.
+The FolderView fixture observes a real queued timer at each sampling
+point and requires paint before the helper returns. Both cases passed
+three focused repetitions with zero failures or skips. The recorded
+FolderView witnesses cover 15 observation trials and three independent
+commit trials. Each recorded a queued timer, one observed paint, a
+positive render delta, zero timer/wait errors and an empty timer queue at
+return.
+
+Native run `20261129T194438Z-81424-39821f23b14040a5927e610963644275`,
+collector `20261129T194436Z-70232-8e233368409e4395958c285d251c9a5f`.
+Native result SHA-256
+`4471BA0A39EE576F88C10BD112D8F1886FDBB933DF5A1DCCA70E6FCE1660D2D0`.
+Global trace SHA-256
+`EEEA1070EA60FF284E464835B279AE5B92DF5B104EDDF17C030184822CC15097`.
+Canonical scoped exit 2 and natural drain at 20:45:43 CET.
+### Corrected exact-order replay
+
+Local x64 Release `9e3d52416` replayed `1546250464` with all 970 case
+positions and five skip identities identical to the hosted shuffle. It
+recorded 964 passed, one failed and five skipped. The global trace
+recorded two inherited Find Function Bar bindings at Keyboard Assign.
+The fixture's private default shortcut settings restored the expected
+single row and the case passed. Both Pack and address-bar Paste passed.
+All six warm-quiescence probes observed one real paint before return.
+
+The remaining failure was `folder_view_focus_invariant_generic_rebuild`
+at the Filter removal `GenericSuccessor` reason witness. The focus
+and visible model reached the expected `c.txt` checkpoint. A later
+enumeration can record the surviving identity before a pumping wait
+returns. The filter witness now uses the same enumeration-completion
+boundary that the case already used for Hide Selected.
+
+Native run `20261129T194603Z-4128-cb6df53e1ffd47e28441093e8300a419`,
+collector `20261129T194601Z-77680-601cdedfb2434996807ee8ef2d371618`.
+Runner exit 1 and natural desktop drain at 21:13:18 CET.
+
+| Corrected seed artifact | SHA-256 |
+| --- | --- |
+| Native result | `325651D3AF294033E855D117D8763CC0A15607C38A9F40F5AE7C371BE95E40E7` |
+| Commands trace | `431570BA27ADE4F5CBFD1430A4ADE76019D604A1A881DBC9802EE2661AEA51E2` |
+| Global trace | `EC353F5329A121FFDCBE548555B38126633274F011A4365F8D2ACF758F41880F` |
+| Collector summary | `A5EB0C9336AEB84A1384C00333DE7941B779A8D33353A05880000065ED059C9E` |
+### Final filter repair and combined focused checks
+
+Exact `902538ecdbc31e0045e6b94f2c0632c20e8ff339` completed a full
+test-enabled x64 Release build with zero warnings and errors. Verified
+receipt `e511d801bd923f9a88481a726ae1df737e9201e1922c0fb04f0c2f6f2ed2906a`.
+
+| Selection | Result | Native run | Collector | Native result SHA-256 |
+| --- | --- | --- | --- | --- |
+| Filter repair, timer drain and Keyboard Assign | 9 passed, zero failed or skipped | `20261129T202152Z-69804-9dc6b6e40f8743979df76091463767e7` | `20261129T202151Z-75548-abcbbcacb54d42a3a52e35cf03b35d08` | `58ACAD9AD1AEFDC164F320F7D71390F7F4B756CB6A96F11A774BF0DE774ED732` |
+| Pack mount and ZIP/7z round trip, non-activating | 3 passed, zero failed or skipped | `20261129T202314Z-83152-ec0b337828114ce79f79042ef3fb8b84` | `20261129T202313Z-59724-0944fd000c514f55aec5f13136b16715` | `8C1EA0A50E9501FA026B289E0BEDD0F2A8D06B1D35799B899867F06D5EBADAC3` |
+
+The filter-repair callback captured `GenericSuccessor` on the first
+matching completed enumeration in each repetition. The settled reason
+also matched in these focused runs. All 18 timer probes saw one paint
+and a positive render delta before the helper returned. Focused
+global trace SHA-256
+`C066B7B5F2E910E1F1C22490F60AE744864CB100E834FE7899B9E4B059737A21`.
+Both canonical selections exited 2 with repository qualification
+unevaluated. The desktop checks drained at 21:22:57 CET. The separate
+non-activating runner drained at 21:24:09 CET.
