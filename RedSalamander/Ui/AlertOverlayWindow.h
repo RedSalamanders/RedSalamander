@@ -405,6 +405,7 @@ private:
     void OnCaptureChanged(HWND newCapture) noexcept;
     void OnKeyDown(WPARAM key, LPARAM flags) noexcept;
     void OnKeyUp(WPARAM key) noexcept;
+    [[nodiscard]] bool IsKeyHeldDown(int virtualKey, bool includePhysicalState = false) const noexcept;
     void OnSetFocus(HWND previousFocus) noexcept;
     void OnKillFocus(HWND newFocus) noexcept;
     // Alt+F4 or another close request: a decision overlay passes it to its owner's top-level window.
@@ -525,6 +526,7 @@ private:
     DWORD _guardArmedTick    = 0u;
     uint8_t _guardHeldKeys   = 0u;
 #if defined(ENABLE_TESTS)
+    uint8_t _routedKeysDown = 0u;
     std::wstring _debugLastAnnouncement;
 #endif
 

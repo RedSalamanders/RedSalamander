@@ -2774,7 +2774,12 @@ then allow its actual valid token to run the release barrier exactly once before
 The fixture MUST join before pumping owner-thread completion, dismiss only its own retained result,
 and prove it leaves no active task or registered popup for the following same-process families.
 
-`FileOps_SafetyRemediationContracts` runs without foreground input. It tests the production conflict
+`FileOps_SafetyRemediationContracts` runs without foreground input. Its popup shortcut fixture sends Ctrl
+and Alt key transitions to the owned DxUi host. It checks that modified Space leaves Cancel untouched and
+that plain Space works after the modifiers are released. The popup reads those routed modifiers while the
+activation blocker is active.
+
+The same case tests the production conflict
 broker's generation, one-shot acceptance, placement checks, event reset, spurious signals and
 concurrent submitters. Its pure result-reducer matrix and real dense-task/provider fixtures cover
 Copy/Move/Delete cancellation before and after possible mutation, missing or null terminal receipts,
