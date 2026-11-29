@@ -1043,10 +1043,11 @@ Environment variables may select alternate test inputs such as profile names, bu
   for evidence without inheriting them into the next invocation. Preserve immediate private-name
   disappearance, retained-reader bytes, prior-target integrity, entry/byte limits, reparse rejection
   and concurrent-reader assertions unchanged.
-- The parent of a private settings-save child must service its bounded UI message queue while
-  probing child exit. Child Commands isolation must still acquire real notified foreground input;
-  the original scaled 12-second deadline, natural-exit requirement and contained-timeout handling
-  remain unchanged. Record dispatched messages alongside exit/wait diagnostics.
+- Private settings-save children run the exact Commands selection with the process-lifetime
+  no-activation guard. They use owned settings state and directed messages, including the real
+  `WM_ENDSESSION` handler on the child window. An ordinary Commands run keeps its desktop lease.
+  The parent services its bounded UI message queue while probing child exit. Preserve the scaled
+  12-second deadline, natural exit, contained timeout and dispatched-message diagnostics.
   Configure the child with the canonical child-only Unicode environment block, never temporary
   parent environment overrides. Probe exact parent environment invariance while pumping and
   after child exit, including missing versus present-empty values.
