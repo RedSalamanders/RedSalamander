@@ -4574,6 +4574,16 @@ namespace
                       L"Existing Preferences window did not close before Keyboard assign interaction test.");
     }
 
+    auto baselineShortcuts      = g_settings.shortcuts;
+    const auto restoreShortcuts = wil::scope_exit([&]() noexcept { g_settings.shortcuts = std::move(baselineShortcuts); });
+    if (baselineShortcuts)
+    {
+        const auto previousFindBindings =
+            std::ranges::count_if(baselineShortcuts.value().functionBar, [](const auto& binding) noexcept { return binding.commandId == L"cmd/pane/find"; });
+        SelfTest::AppendSelfTestTrace(std::format(L"Keyboard Assign fixture: inherited Find Function Bar bindings={}.", previousFindBindings));
+    }
+    g_settings.shortcuts = ShortcutDefaults::CreateDefaultShortcuts();
+
     auto waitForPreferencesWindow = [&]() noexcept { return WaitForWindow([] noexcept { return GetPreferencesDialogHandle(); }, SelfTest::Scale(3000ms)); };
 
     auto prefs = HWND{};
@@ -4665,15 +4675,27 @@ namespace
     state.Require(DebugSetPreferencesKeyboardFunctionBarScope(),
                   L"Failed to switch the Keyboard scope filter to Function Bar while preparing assign interaction validation.");
     state.Require(DebugSetPreferencesKeyboardSearchText(commandId), L"Failed to set the Keyboard search text while preparing assign interaction validation.");
-    state.Require(waitForSnapshot(
-                      [&](const PreferencesDebugSnapshot& value) noexcept
+    const bool keyboardReady = waitForSnapshot(
+        [&](const PreferencesDebugSnapshot& value) noexcept
     {
         return value.currentCategory == kPrefCategoryKeyboard && value.keyboardSearchText == commandId && value.keyboardListRowCount == 1u &&
                value.createdPaneWindowCount == 0u && value.visiblePaneWindowCount == 0u && value.currentPageDxHostResizeFailureCount == 0u &&
                ! value.keyboardCaptureActive;
     },
-                      snapshot),
-                  L"Preferences Keyboard page did not settle to the filtered single-row DX state before assign interaction validation.");
+        snapshot);
+    if (! keyboardReady)
+    {
+        state.Require(false,
+                      std::format(L"Preferences Keyboard page did not settle to the filtered single-row DX state before Assign. "
+                                  L"category={} search='{}' rows={} created={} visible={} resizeFailures={} capturing={}.",
+                                  static_cast<unsigned>(snapshot.currentCategory),
+                                  snapshot.keyboardSearchText,
+                                  snapshot.keyboardListRowCount,
+                                  snapshot.createdPaneWindowCount,
+                                  snapshot.visiblePaneWindowCount,
+                                  snapshot.currentPageDxHostResizeFailureCount,
+                                  snapshot.keyboardCaptureActive));
+    }
     if (! state.failure.empty())
     {
         return false;

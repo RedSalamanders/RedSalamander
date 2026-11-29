@@ -15074,11 +15074,18 @@ struct StoredZipDeclaredEntryForCommandSelfTest
                 std::format(L"{} tree Pack must publish and preserve or remove exactly the expected sources.", scenario.name)))
             return false;
 
-        const auto archiveLocation = NavigationLocation::FormatHistoryPath(L"7z", target.wstring(), L"/");
+        const auto archivePath     = target.wstring();
+        const auto archiveLocation = NavigationLocation::FormatHistoryPath(L"7z", archivePath, L"/");
         g_folderWindow.SetFolderPath(FolderWindow::Pane::Left, archiveLocation);
-        if (! state.Require(WaitForPaneItems(FolderWindow::Pane::Left, {L"tree", L"peer.txt"}, SelfTest::Scale(4000ms)) &&
-                                OrdinalString::EqualsNoCase(g_folderWindow.GetFileSystemPluginShortId(FolderWindow::Pane::Left), L"7z"),
-                            L"Open the exact published archive through the archive provider."))
+        const bool archiveItems = WaitForPaneItems(FolderWindow::Pane::Left, {L"tree", L"peer.txt"}, SelfTest::Scale(4000ms));
+        const auto provider     = g_folderWindow.GetFileSystemPluginShortId(FolderWindow::Pane::Left);
+        const auto mountContext = g_folderWindow.GetFileSystemInstanceContext(FolderWindow::Pane::Left);
+        if (! state.Require(archiveItems && OrdinalString::EqualsNoCase(provider, L"7z") && OrdinalString::EqualsNoCase(mountContext, archivePath),
+                            std::format(L"Open the exact published archive through the archive provider. Case='{}' items={} provider='{}' mount='{}'.",
+                                        scenario.name,
+                                        archiveItems,
+                                        provider,
+                                        mountContext)))
             return false;
         const auto archive = g_folderWindow.GetFileSystem(FolderWindow::Pane::Left);
         wil::com_ptr<IFileSystemIO> io;

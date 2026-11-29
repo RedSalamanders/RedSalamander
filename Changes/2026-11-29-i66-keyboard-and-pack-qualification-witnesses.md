@@ -1,0 +1,1 @@
+- Give the Preferences Keyboard Assign fixture a deterministic shortcut baseline and diagnose setup failures. Verify that Pack round-trip checks reopen the exact published archive before reading its payload.
