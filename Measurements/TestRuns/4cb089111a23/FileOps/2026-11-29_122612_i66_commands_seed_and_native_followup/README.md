@@ -481,3 +481,90 @@ The original Commands result SHA-256 is
 `8F0318159926615EEC671DD0CEAEE56EDEAC147C84CC0919C9CCEB4B68903CE4`.
 The isolated hover result SHA-256 is
 `2DBA99010B31B5DF689CDF4318261D05972FBB7F1F412CBBDBF40D8759074415`.
+## Hosted x64 regression and replays
+
+[Native run 46276927454](https://github.com/RedSalamanders/RedSalamander/actions/runs/46276927454)
+tested `d4b8a257312a9057a7d73c6aad821744f23fc0af`. The
+[x64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46276927454/job/141395186077)
+built test-enabled Release and reached a terminal regression failure.
+The native run recorded 3,051 passed, one failed and 71 skipped. The
+original Commands order recorded 964 passed, one failed and five skipped.
+`cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation` failed while
+reopening the exact published archive through the archive provider. It passed
+the isolated retry and all three shuffled orders. The runner still classified
+the Commands entry as a blocking isolation/order regression because the
+shuffles had other failures.
+
+| Commands attempt | Passed | Failed | Skipped | Failed witnesses |
+| --- | ---: | ---: | ---: | --- |
+| Original | 964 | 1 | 5 | Pack archive reopen |
+| Isolated retry | 1 | 0 | 0 | None |
+| Seed `1546250464` | 963 | 2 | 5 | Keyboard Assign setup, queued FolderView paint timer after warm quiescence |
+| Seed `1941029980` | 951 | 14 | 5 | Keyboard Assign setup and 13 other Commands cases |
+| Seed `426157067` | 963 | 2 | 5 | Keyboard Assign setup, Find persisted sort setup with zero files scanned |
+
+File Operations recorded 294 passed, zero failed and 36 skipped. Viewer PE,
+Viewer SQLite, and the Viewer Text Find and Go To desktop checks passed.
+The combined native test gate and production jobs were skipped.
+
+The x64 job log is archived as
+`20261129T185053Z-64048-2398dbebfe9f44b9abb1facba7daeaba` with SHA-256
+`961D11D94B2AF9F47E6B16E37A5EC2A40D043B5DA99421D09E7640E94C261EE0`.
+[Raw x64 artifact](https://github.com/RedSalamanders/RedSalamander/actions/runs/46276927454/artifacts/15323689037)
+is archived as `20261129T185052Z-44092-5b6ff8eda972444a81ca471f9e573f62`
+with ZIP SHA-256
+`21DD1098150A07FDD4638C825D3C9BB66D59E3F5730AE69FC46CEE8A62202AEB`.
+
+| Commands trace in artifact | SHA-256 |
+| --- | --- |
+| Original `2026-11-29_165004` | `C44D5DC6167D1AA8F22B2B2613BAF3157FB1F9C0C86E8A89984F0719C6BFDB0B` |
+| Isolated `2026-11-29_165012` | `4B1A906648996276FAA4558F5EC2185DE070E02EEE61E88609314DB8DC2D35F4` |
+| Seed `1546250464`, `2026-11-29_171419` | `37729A814DE3952515F271A206315F66B45EB494A840168665D4DA0FA4EFFA39` |
+| Seed `1941029980`, `2026-11-29_173923` | `8CF33EC5BDA18E94FAD04598A849627EC64739BE8ADA6D01B59D41F16540D49D` |
+| Seed `426157067`, `2026-11-29_180345` | `52AFE1AC30A97B01108A4235FF358A98CB5D1135EF13EF274F52B81911ACFE99` |
+
+The local x64 Release focused selections ran on
+`43bdc619fb6a4bedc21021d0050d3d6ee7a61678`, the tested combined fixture
+source integrated by `d4b8a2573`. Receipt SHA-256 was
+`661de17ed4370d9dc7d1d9f2f0672891c5cd07cbb0312d926d49ac90c92803af`.
+
+| Local selection | Verdict | Native run | Collector | Native result SHA-256 |
+| --- | --- | --- | --- | --- |
+| Pack archive reopen | 3 passed, zero failed or skipped, non-activating | `20261129T185227Z-53988-577ac7b632cf441199511429d7278c7c` | `20261129T185225Z-75840-b1d566200b354edc8247293d9de1cda8` | `67F7E5417A4D7797C32116906FBBC79BAAA560604474FA09FC4F08CABA080E5B` |
+| Keyboard Assign | 2 passed, zero failed or skipped, focused | `20261129T185419Z-46420-e740d82de49c4511b91eef62b09055c5` | `20261129T185417Z-75332-aec22b3da758479298f0df9e50a9dd23` | `ED32FC0A19F5180D1D4E1B07D920920AFEEE3BA014F2EEDD83D0F4B82E932B6C` |
+
+The focused selections exited 2 under the canonical scoped runner and
+left the repository verdict unevaluated.
+### Local replay of hosted seed 1546250464
+
+The local replay completed on the same test-enabled x64 Release receipt.
+It returned 963 passed, two failed and five skipped. All 970 case names
+and both the order and identities of the five skips matched the original
+hosted seed. Keyboard Assign failed the same filtered single-row setup
+witness. FolderView warm quiescence and the Pack round trip passed.
+The local address-bar Paste command left its selected text unchanged
+despite unchanged owned focus, full edit selection and the seeded clipboard
+text being present immediately before dispatch. That case passed in the
+hosted seed.
+
+The hosted self-test trace records FolderView probe trial 4 with quiet
+return, a pending timer, zero recorded paints and zero product render
+delta. The following independent late probe was not reached in that
+hosted attempt.
+
+Native run `20261129T185547Z-23596-631fafd87b274d869c6a947c1b12f489`,
+collector `20261129T185546Z-67756-27e741f52ca94d7198497298bd8a478c`.
+The canonical runner exited 1 and the contained desktop replay drained
+at 20:23:57 CET.
+
+| Local seed artifact | SHA-256 |
+| --- | --- |
+| Native result | `CAD3EBA56A956A8A07E9543CB743F487D672DA4B8E6EDD114ED007CC096A7E6F` |
+| Commands trace | `22C802E2D5A9C9F213CA885E75BCE542AD0FDBE5FAA3D12EAE121C9C9893A019` |
+| Collector summary | `7C49F66FEDA69E9ACA281FA49FAE90025344ACA31E5359FD0ECA02184F73842E` |
+The two focused address-bar Paste repetitions passed on the original
+receipt with zero failures or skips. Native run
+`20261129T192413Z-81840-3fc3ddb7f3824ef399722dd567b4d692`,
+collector `20261129T192411Z-73712-70fccfafb8074469b71fe364cb4ce40c`.
+Result SHA-256 `D463790CBAFE10B6976172F41F030D1E52C64FEF6E55425D9B2D575AE106266A`.
+The canonical scoped runner exited 2 and the desktop cleared at 20:25:09 CET.
