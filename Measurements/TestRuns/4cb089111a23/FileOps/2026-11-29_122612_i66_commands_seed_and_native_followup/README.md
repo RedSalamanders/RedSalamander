@@ -345,3 +345,93 @@ ViewerPE output SHA-256
 Collector `20261129T145525Z-68148-aae3d042d84f4bb5881ac99054a8c617`
 transcript SHA-256
 `072E6FD7D07A0EBF5D59826718C667955466F5ED7CC2F7DCA4EEEDC1555FA114`.
+
+## Post-merge native qualification
+
+[PR #438](https://github.com/RedSalamanders/RedSalamander/pull/438) passed
+all five protected checks and merged at
+`d4b8a257312a9057a7d73c6aad821744f23fc0af`. The published tree matches
+reviewed source `2d898d7e56d4c61585f1324e1709f6add63d6244` exactly.
+The [merged-source native run](https://github.com/RedSalamanders/RedSalamander/actions/runs/46276927454)
+admitted the exact merge and started both test-enabled Release builds.
+
+On the earlier source `0cbe2ae354b90e370780486c6e0457d115038c22`,
+hosted [x64 Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/46263074530/job/141347101867)
+passed 3,051 executed checks and the Release assertion probe. It recorded
+72 expected skips, zero failures and zero unexpected skips at version
+`7.0.1159`. The job completed at 16:11:33 CET. The paired ARM64 job failed.
+
+The x64 log archive is `20261129T151210Z-72112-d36898fcad6148d18ffdf377f55c6435`,
+SHA-256 `DD71C33C7E735ECB1B83E324DFD2661E4B19918997F7B5F3284C7BE71018C6C0`.
+The [verified regression artifact](https://github.com/RedSalamanders/RedSalamander/actions/runs/46263074530/artifacts/15316017197)
+is archived as `20261129T151210Z-59496-bfc5b216e08b4e55900b0fa4bc85a8b8`,
+SHA-256 `AF28B2749EACDA5D126BAA65A3DFE24145283B547F13CB80DC2A7A9EB4FCBA1B`.
+
+[Fold PR #439](https://github.com/RedSalamanders/RedSalamander/pull/439)
+passed its five checks and merged at `60d4ecad1f89ed74f5c4b6f104d634d0ae95eb90`
+after the x64 and ARM64 jobs were admitted. The fold changes only the
+generated changelog and the eight admitted fragments.
+
+### Earlier hosted ARM64 verdict
+
+[ARM64 Release on `0cbe2ae3`](https://github.com/RedSalamanders/RedSalamander/actions/runs/46263074530/job/141347101892)
+built successfully. Its original Commands ran 965 passes and five skips
+with zero failures. File Operations reported 11 passes, one failure and
+318 skips. The one failure was `FileOps_OwnedProductionShutdown`.
+
+The owned child exited 0 in 3.432 seconds. Its receipt recorded both real
+close attempts, deferred close, successful settings save, quiet before
+normal destruction, exactly one canceled completion and a 2 MiB stage
+with a digest. The before and after inventories matched all three files by size and BLAKE3 digest. The parent then reported `parent foreground/quiet point changed`.
+The combined predicate did not identify the failing side. On retirement,
+the outer guard refused restoration over `ConsoleWindowClass` PID 8064.
+The diagnostic did not establish exact job membership or producer identity.
+The ARM64 regression failed and the combined test gate and production
+jobs were skipped.
+
+ARM64 log archive `20261129T152708Z-68508-2eec673963b14c7ea0c50cc1d887cc15`,
+SHA-256 `EC244EFA495C8846876C477AB3780B534AE285A60ACDDF7F7BF3C6EF12842958`.
+[Raw ARM64 evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/46263074530/artifacts/15317132062)
+archived as `20261129T152707Z-5456-619efb2570b545c3b037fead62d5eee6`,
+SHA-256 `8ACA1A1B6D0484DE522C10FFB9A5F86FF90ABA3B9F15549A891F0A53933CB921`.
+The original Commands result SHA-256 is
+`4A1611F8CF5CF29BE4CE1685188590F58FF3458EDE1D37FFF193DDDBAA833780`,
+File Operations result SHA-256
+`7EBB1B1C4198EAB27708CC41718F9DC3E3698326E03A90E585BFE7849A77EDE8`,
+and child shutdown receipt SHA-256
+`83E2C8568BE28C18C5679CF922498FEE9C75FBA1618FA3DBF2A0DE7871E2EE29`.
+
+## Final combined-source Commands seed
+
+Seed `1426073894` on exact x64 Release source `43bdc619f` returned
+965 passed, zero failed and five skipped. All 970 names, their order and
+the five skip identities matched the shutdown baseline. Both previously
+intermittent cases passed at their original positions. The FolderView
+case recorded 18 repeated boundary requests with unchanged viewports and
+zero product paints. Its 71 changing gestures still recorded product paints.
+
+Native run `20261129T150113Z-65472-7ffa50cddb47483aaf9a075930bb0c0c`.
+Result SHA-256 `3D20198DCE0EA1A8D7EF74612229A0AFECD47AA972554B5FD34F445A6D167323`.
+Trace SHA-256 `4F35D0B0201AAF4369F253A72416F3468E3FE6C1529F3E4CE5BDCFF224ACF961`.
+FolderView metrics SHA-256 `C467EA83850E2927FD414843C3A89C0B4A2FB9C26303A896BB300B62E4337564`.
+Collector `20261129T150112Z-3872-8387287c695748bc8494bffb213f854f` summary
+SHA-256 `3850F277BE430F1B266EEA6E587F882BFED7F15E1561803A2D2F932D294132CC`.
+The Commands selection passed and the runner returned 2 for the broader
+unevaluated plan. Desktop cleared at 16:27:10 CET.
+
+## Focused x64 owned shutdown
+
+`FileOps_OwnedProductionShutdown` passed setup, the selected case and
+cleanup with zero failures or skips on `43bdc619f`. The child drove
+actual `WM_CLOSE`, normal settings save and `WM_DESTROY` before
+natural process exit. The parent verified its quiet/foreground check and
+retained the same external fixture inventory. Its exact positive witness
+keeps the earlier hosted ARM64 failure open on that separate run.
+
+Native run `20261129T153201Z-58772-93ff3f54447b42a5aa9802dc56d71ae1`.
+Result SHA-256 `E107CCA840D767E92CEE9BF98210BF29BA4AF90D7D9FB430ECE0436B47D205FA`.
+Child shutdown receipt SHA-256
+`D0E30D90F87EE5BD7BDC0F9EF07B3343413A140A3B8F0C2BA740897F584D1DCE`.
+Collector `20261129T153159Z-54572-9103bcd357c64543b5fcdb35b1ede553`
+transcript SHA-256 `A1AFAB7A5DD32AE0B3ADCC948DB68BB2C6729AB4F4EA78CB54992518B7624D3F`.
+The scoped runner returned 2 and the desktop cleared at 16:32:52 CET.
