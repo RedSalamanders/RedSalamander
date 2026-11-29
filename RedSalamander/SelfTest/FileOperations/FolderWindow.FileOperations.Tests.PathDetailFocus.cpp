@@ -1068,34 +1068,28 @@
         discovering.currentDestinationPath = L"D:\\Status\\Discovering\\source.raw";
         present({running, discovering});
         const auto actionId = [](Kind kind, uint64_t taskId) { return std::format(L"FileOperations.Action.{}.{}.0", static_cast<uint32_t>(kind), taskId); };
-        const auto press    = [&](std::wstring_view id, UINT message, LPARAM keyData, bool ctrl) noexcept -> std::optional<uint64_t>
+        const auto press    = [&](std::wstring_view id, UINT message, LPARAM keyData, UINT modifierKey) noexcept -> std::optional<uint64_t>
         {
             if (! popupState->DebugSetHostedButtonFocusForSelfTest(popup.get(), id))
                 return std::nullopt;
-            std::array<BYTE, 256> saved{};
-            if (ctrl && GetKeyboardState(saved.data()) == FALSE)
-                return std::nullopt;
-            auto restoreKeys = wil::scope_exit([&]() noexcept
+
+            constexpr LPARAM keyUp = LPARAM{1} | (LPARAM{1} << 30) | (LPARAM{1} << 31);
+            if (modifierKey != 0u)
+                SendMessageW(popup.get(), WM_KEYDOWN, modifierKey, 1);
+            const auto releaseModifier = wil::scope_exit([&]() noexcept
             {
-                if (ctrl)
-                    static_cast<void>(SetKeyboardState(saved.data()));
+                if (modifierKey != 0u)
+                    SendMessageW(popup.get(), WM_KEYUP, modifierKey, keyUp);
             });
-            if (ctrl)
-            {
-                std::array<BYTE, 256> chord = saved;
-                chord[VK_CONTROL]           = 0x80u;
-                chord[VK_LCONTROL]          = 0x80u;
-                if (SetKeyboardState(chord.data()) == FALSE)
-                    return std::nullopt;
-            }
+
             const uint64_t before = popupState->DebugHostedActionCountForSelfTest();
             SendMessageW(popup.get(), message, VK_SPACE, keyData);
-            SendMessageW(popup.get(), message == WM_SYSKEYDOWN ? WM_SYSKEYUP : WM_KEYUP, VK_SPACE, LPARAM{1} | (LPARAM{1} << 30) | (LPARAM{1} << 31));
+            SendMessageW(popup.get(), message == WM_SYSKEYDOWN ? WM_SYSKEYUP : WM_KEYUP, VK_SPACE, keyUp);
             return popupState->DebugHostedActionCountForSelfTest() - before;
         };
-        const auto expectPress = [&](std::wstring_view what, std::wstring_view id, UINT message, LPARAM keyData, bool ctrl, uint64_t expected) noexcept
+        const auto expectPress = [&](std::wstring_view what, std::wstring_view id, UINT message, LPARAM keyData, UINT modifierKey, uint64_t expected) noexcept
         {
-            const std::optional<uint64_t> actions = press(id, message, keyData, ctrl);
+            const std::optional<uint64_t> actions = press(id, message, keyData, modifierKey);
             AppendLog(std::format(L"FileOps popup status accessibility: {} ran {} hosted action(s), expected {}",
                                   what,
                                   actions.has_value() ? std::format(L"{}", *actions) : std::wstring(L"no"),
@@ -1109,11 +1103,12 @@
         if (! layoutFor(skipId, discoveryLayout) || ! discoveryLayout.taskSkipVisible)
             passed = reject(L"popup-b#4: fixture precondition: the discovering task shows no Skip button");
         else
-            expectPress(L"Space on a focused Skip", actionId(Kind::TaskSkip, skipId), WM_KEYDOWN, 1, false, 1u);
-        expectPress(L"Space on a focused Cancel", cancelId, WM_KEYDOWN, 1, false, 1u);
-        expectPress(L"Ctrl+Space on a focused Cancel", cancelId, WM_KEYDOWN, 1, true, 0u);
-        expectPress(L"Alt+Space on a focused Cancel", cancelId, WM_SYSKEYDOWN, altContext, false, 0u);
-        expectPress(L"Space on a focused Cancel after the chords", cancelId, WM_KEYDOWN, 1, false, 1u);
+            expectPress(L"Space on a focused Skip", actionId(Kind::TaskSkip, skipId), WM_KEYDOWN, 1, 0u, 1u);
+        expectPress(L"Space on a focused Cancel", cancelId, WM_KEYDOWN, 1, 0u, 1u);
+        expectPress(L"Ctrl+Space on a focused Cancel", cancelId, WM_KEYDOWN, 1, VK_CONTROL, 0u);
+        expectPress(L"Routed Alt+Space on a focused Cancel", cancelId, WM_KEYDOWN, 1, VK_MENU, 0u);
+        expectPress(L"System Alt+Space on a focused Cancel", cancelId, WM_SYSKEYDOWN, altContext, 0u, 0u);
+        expectPress(L"Space on a focused Cancel after the chords", cancelId, WM_KEYDOWN, 1, 0u, 1u);
         return passed;
     };
 

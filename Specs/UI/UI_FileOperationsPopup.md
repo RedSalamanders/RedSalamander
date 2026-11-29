@@ -903,7 +903,8 @@ Tests: FileOps `FileOpsFamily_DecisionMirror` (`FileOps_AlertOverlayModelessDeci
 `FileOps_DecisionMirror`, `FileOps_DecisionMirrorSameHostOverlap`, `FileOps_DecisionMirrorIngressAnchor`,
 `FileOps_DecisionMirrorCompareWindow`, `FileOps_DecisionMirrorConsecutivePrompts`,
 `FileOps_DecisionMirrorQueueOrder`; they stand in the focus, the foreground window and the key message
-time, hold the reconcile back to order the card first, and make a show fail) and Commands
+time, route navigation modifiers to the owned overlay, hold the reconcile back to order the card first,
+and make a show fail) and Commands
 `cmd_pane_fileops_decision_mirror_real_focus` (the real focus the mirror takes by itself, immediate Tab,
 arrow, F6 and Escape key presses, status-bar segment and UI Automation names).
 

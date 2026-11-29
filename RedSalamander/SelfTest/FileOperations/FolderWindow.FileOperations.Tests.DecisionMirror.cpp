@@ -77,17 +77,6 @@ void PressMirrorKey(HWND overlay, WPARAM vk, LONG afterArmMs, bool repeat = fals
     RedSalamander::Ui::DebugSetAlertOverlayKeyMessageTimeOverride(std::nullopt);
 }
 
-// Sets or clears a key in the calling thread's keyboard state (a modifier held for a chord).
-[[nodiscard]] bool SetMirrorKeyDown(int virtualKey, bool down) noexcept
-{
-    std::array<BYTE, 256> keyboard{};
-    if (GetKeyboardState(keyboard.data()) == FALSE)
-        return false;
-    BYTE& state = keyboard[static_cast<size_t>(virtualKey)];
-    state       = down ? static_cast<BYTE>(state | 0x80u) : static_cast<BYTE>(state & 0x7Fu);
-    return SetKeyboardState(keyboard.data()) != FALSE;
-}
-
 // Owns the settings, prompt, focus, foreground and pane state a mirror case changes, and every task it
 // starts. By default nothing has the focus and no window is the foreground window, so the mirror never
 // takes the focus or flashes unless a step says so.
@@ -122,7 +111,6 @@ public:
             EnableWindow(root, TRUE);
         _operations->DebugSetDecisionMirrorReconcilePaused(false);
         _operations->DebugFailNextDecisionMirrorShows(0u);
-        static_cast<void>(SetMirrorKeyDown(VK_CONTROL, false));
         const bool quiet = CancelOutstandingSelfTestOperations(_operations);
         for (const uint64_t taskId : _tasks)
         {
@@ -583,12 +571,20 @@ private:
     PressMirrorKey(mirror.overlay, VK_TAB, 0);
     if (OverlayState(mirror.overlay).focusedButtonId != std::optional<uint32_t>{deleteId})
         return reject(L"Tab from the close affordance did not wrap to the first published action");
-    const bool shiftDown = SetMirrorKeyDown(VK_SHIFT, true);
-    PressMirrorKey(mirror.overlay, VK_TAB, 0);
-    const bool reverseClose = OverlayState(mirror.overlay).focusedClose;
-    PressMirrorKey(mirror.overlay, VK_TAB, 0);
-    const bool shiftReleased = SetMirrorKeyDown(VK_SHIFT, false);
-    if (! shiftDown || ! shiftReleased || ! reverseClose || OverlayState(mirror.overlay).focusedButtonId != std::optional<uint32_t>{cancelId})
+    bool reverseClose = false;
+    {
+        const HWND overlayWindow = mirror.overlay;
+        SendMessageW(overlayWindow, WM_KEYDOWN, VK_SHIFT, 1);
+        const auto releaseShift = wil::scope_exit([overlayWindow]() noexcept
+        {
+            constexpr LPARAM keyUp = LPARAM{1} | (LPARAM{1} << 30) | (LPARAM{1} << 31);
+            SendMessageW(overlayWindow, WM_KEYUP, VK_SHIFT, keyUp);
+        });
+        PressMirrorKey(overlayWindow, VK_TAB, 0);
+        reverseClose = OverlayState(overlayWindow).focusedClose;
+        PressMirrorKey(overlayWindow, VK_TAB, 0);
+    }
+    if (! reverseClose || OverlayState(mirror.overlay).focusedButtonId != std::optional<uint32_t>{cancelId})
         return reject(L"Shift+Tab did not reverse through the close affordance to the final Cancel action");
     PressMirrorKey(mirror.overlay, VK_LEFT, 0);
     if (OverlayState(mirror.overlay).focusedButtonId != std::optional<uint32_t>{deleteId})

@@ -23,8 +23,11 @@ messages pending cannot establish a quiet interval. Preserve the existing stable
 interval and timeout; do not compensate by allowing extra no-op paints or moving
 synthetic preparation into a measured product request. The native
 `folder_view_warm_quiescence_drains_pending_paint` control schedules a real pane
-paint through a window-owned timer, rejects a quiet return with that timer still
-queued, and dispatches its positive control while borrowed state remains alive.
+paint through a window-owned timer. Observe the timer queued without dispatch
+in five trials immediately after the observation delay and in a separate
+trial at the final quiet decision. For every trial the helper must dispatch
+the owned timer once, observe a real pane render and leave no queued control
+timer by the time it returns.
 This control is separate from the unchanged scroll measurement. A passing replay
 does not identify the cause of an earlier failed repaint observation.
 

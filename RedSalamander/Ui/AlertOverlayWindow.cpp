@@ -120,13 +120,6 @@ thread_local std::vector<DebugUiaEventRecord> g_debugUiaEvents;
     return ::GetForegroundWindow();
 }
 
-// Whether a key is down for this thread (its message queue state) or physically (a held key whose
-// messages went to another window).
-[[nodiscard]] bool IsKeyHeldDown(int virtualKey) noexcept
-{
-    return (::GetKeyState(virtualKey) & 0x8000) != 0 || (::GetAsyncKeyState(virtualKey) & 0x8000) != 0;
-}
-
 // The keys the guard of a decision overlay lets act (and the Ctrl of its Ctrl+Tab chord), one bit each.
 constexpr std::array<WPARAM, 5u> kGuardKeys{{VK_RETURN, VK_ESCAPE, VK_F6, VK_TAB, VK_CONTROL}};
 
@@ -139,6 +132,13 @@ constexpr std::array<WPARAM, 5u> kGuardKeys{{VK_RETURN, VK_ESCAPE, VK_F6, VK_TAB
     }
     return 0u;
 }
+
+#if defined(ENABLE_TESTS)
+[[nodiscard]] uint8_t RoutedKeyBit(WPARAM key) noexcept
+{
+    return key == VK_SHIFT ? static_cast<uint8_t>(1u << kGuardKeys.size()) : GuardKeyBit(key);
+}
+#endif
 
 // `candidate` is the overlay, a window inside it, or a window its owner chain ties to it (its own menu).
 [[nodiscard]] bool IsWindowOfOverlay(HWND overlay, HWND candidate) noexcept
@@ -1273,6 +1273,14 @@ LRESULT AlertOverlayWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) n
     if (const UINT uiaCallMessage = AlertOverlayUiaCallMessage(); uiaCallMessage != 0u && msg == uiaCallMessage)
         return DispatchAlertUiaCall(hwnd, msg, lp);
 
+#if defined(ENABLE_TESTS)
+    if ((msg == WM_KEYDOWN || msg == WM_KEYUP) && RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+    {
+        const uint8_t bit = RoutedKeyBit(wp);
+        _routedKeysDown   = static_cast<uint8_t>(msg == WM_KEYDOWN ? _routedKeysDown | bit : _routedKeysDown & ~bit);
+    }
+#endif
+
     switch (msg)
     {
         case WM_ERASEBKGND: return 1;
@@ -1672,7 +1680,7 @@ void AlertOverlayWindow::OnKeyDown(WPARAM key, LPARAM flags) noexcept
         // The overlay got the focus without a deliberate interaction: the user may still be typing for the
         // pane. Only a fresh Enter (the default), Escape (the escape binding), F6 (the focus back to the
         // pane) or Ctrl+Tab (the guard lifted) acts.
-        const bool liftChord = key == VK_TAB && (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool liftChord = key == VK_TAB && IsKeyHeldDown(VK_CONTROL);
         if ((key != VK_RETURN && key != VK_ESCAPE && key != VK_F6 && ! liftChord) || ! PassesKeyGuard(key, liftChord))
         {
             return;
@@ -1728,7 +1736,7 @@ void AlertOverlayWindow::OnKeyDown(WPARAM key, LPARAM flags) noexcept
 
     if (key == VK_TAB)
     {
-        const bool reverse = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool reverse = IsKeyHeldDown(VK_SHIFT);
         static_cast<void>(EnsureOverlayLayoutForInput());
         // A modeless overlay has no other keyboard route to its close affordance: Tab reaches it last.
         if (_overlay.FocusNextInteractive(reverse, ! _blocksInput && _keysRequireFocus))
@@ -1804,6 +1812,18 @@ void AlertOverlayWindow::OnKeyUp(WPARAM key) noexcept
     _guardHeldKeys = static_cast<uint8_t>(_guardHeldKeys & ~GuardKeyBit(key));
 }
 
+bool AlertOverlayWindow::IsKeyHeldDown(int virtualKey, bool includePhysicalState) const noexcept
+{
+#if defined(ENABLE_TESTS)
+    if (RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+    {
+        return (_routedKeysDown & RoutedKeyBit(static_cast<WPARAM>(virtualKey))) != 0u;
+    }
+#endif
+    // Guard arming also accounts for a held key whose messages went to another window.
+    return (::GetKeyState(virtualKey) & 0x8000) != 0 || (includePhysicalState && (::GetAsyncKeyState(virtualKey) & 0x8000) != 0);
+}
+
 void AlertOverlayWindow::OnSetFocus(HWND previousFocus) noexcept
 {
     // A focus the overlay gets without a click on it or a UI Automation request (an activation that returns
@@ -1819,6 +1839,9 @@ void AlertOverlayWindow::OnSetFocus(HWND previousFocus) noexcept
 
 void AlertOverlayWindow::OnKillFocus(HWND newFocus) noexcept
 {
+#if defined(ENABLE_TESTS)
+    _routedKeysDown = 0u;
+#endif
     // The user moved the focus away from a modeless overlay that took it: a later hide must not take the
     // focus back to the window it came from. Its own controls and its own menu (an owned popup) keep it.
     if (_blocksInput || ! _modelessRestoresFocus || ! _hwnd || IsWindowOfOverlay(_hwnd.get(), newFocus))
@@ -1849,7 +1872,7 @@ void AlertOverlayWindow::ArmKeyGuard() noexcept
     _guardHeldKeys  = 0u;
     for (const WPARAM key : kGuardKeys)
     {
-        if (IsKeyHeldDown(static_cast<int>(key)))
+        if (IsKeyHeldDown(static_cast<int>(key), true))
             _guardHeldKeys = static_cast<uint8_t>(_guardHeldKeys | GuardKeyBit(key));
     }
 }
@@ -2335,6 +2358,9 @@ HRESULT AlertOverlayWindow::TransitionVisibility(
         _animateUntilTickMs = 0;
         _startTickMs        = 0;
         _pressedHit         = {};
+#if defined(ENABLE_TESTS)
+        _routedKeysDown = 0u;
+#endif
 
         if (_hwnd && GetCapture() == _hwnd.get())
         {
@@ -3977,24 +4003,6 @@ bool DebugRunAlertOverlayModelessSelfTest(HWND placement, AlertOverlayModelessSe
         g_debugForegroundOverride       = nullptr;
         g_debugUiaEvents.clear();
     });
-    // Held keys and modifiers are stood in the thread's keyboard state, which is given back at the end.
-    std::array<BYTE, 256> keyboardBefore{};
-    const bool keyboardSaved   = GetKeyboardState(keyboardBefore.data()) != FALSE;
-    const auto restoreKeyboard = wil::scope_exit([&]() noexcept
-    {
-        if (keyboardSaved)
-            static_cast<void>(SetKeyboardState(keyboardBefore.data()));
-    });
-    const auto setKeyDown      = [](int virtualKey, bool down) noexcept
-    {
-        std::array<BYTE, 256> keyboard{};
-        if (GetKeyboardState(keyboard.data()) == FALSE)
-            return false;
-        BYTE& state = keyboard[static_cast<size_t>(virtualKey)];
-        state       = down ? static_cast<BYTE>(state | 0x80u) : static_cast<BYTE>(state & 0x7Fu);
-        return SetKeyboardState(keyboard.data()) != FALSE;
-    };
-
     // A top-level window holding a child "Folder window" with two child "panes", like the main window:
     // the overlay is owned by the top-level window and anchored to a pane two levels below it.
     const int scale  = static_cast<int>(dpi);
@@ -4086,6 +4094,11 @@ bool DebugRunAlertOverlayModelessSelfTest(HWND placement, AlertOverlayModelessSe
         static_cast<void>(SendMessageW(window->_hwnd.get(), message, vk, repeat ? kKeyPreviouslyDownFlag : 0));
         g_debugKeyMessageTimeActive = false;
     };
+    const auto press = [&](WPARAM vk, LONG afterArmMs, bool repeat = false) noexcept
+    {
+        key(WM_KEYDOWN, vk, afterArmMs, repeat);
+        key(WM_KEYUP, vk, afterArmMs);
+    };
     constexpr LONG kLate = static_cast<LONG>(kModelessKeyGuardTypeaheadMs) + 100;
 
     // 1. Shown while the pane had the focus: takes it, announces, and gives it back when it hides. The
@@ -4103,46 +4116,40 @@ bool DebugRunAlertOverlayModelessSelfTest(HWND placement, AlertOverlayModelessSe
                SUCCEEDED(record.result);
     }) && window->_debugLastAnnouncement == L"Waiting for your decision. An item with this name already exists.";
     // Tab, the arrows and Space (the pane's own navigation keys) are inert; the focus stays on the default.
-    key(WM_KEYDOWN, VK_TAB, kLate);
-    key(WM_KEYDOWN, VK_LEFT, kLate);
-    key(WM_KEYDOWN, VK_RIGHT, kLate);
-    key(WM_KEYDOWN, VK_SPACE, kLate);
+    press(VK_TAB, kLate);
+    press(VK_LEFT, kLate);
+    press(VK_RIGHT, kLate);
+    press(VK_SPACE, kLate);
     out.guardKeepsFocusOnDefault = window->_keysGuarded && window->_overlay.GetFocusedButtonId() == std::optional<uint32_t>{kDefaultId} &&
                                    pressed.buttonCount == 0u && pressed.closes == 0u;
     // An auto-repeated key (a key held for the pane) acts on nothing, guarded or not.
-    key(WM_KEYDOWN, VK_ESCAPE, kLate, true);
-    key(WM_KEYDOWN, VK_RETURN, kLate, true);
+    press(VK_ESCAPE, kLate, true);
+    press(VK_RETURN, kLate, true);
     out.guardIgnoresRepeat = pressed.buttonCount == 0u && window->IsVisible();
     // Typed before the show or within the typeahead window: meant for the pane.
-    key(WM_KEYDOWN, VK_RETURN, -40);
-    key(WM_KEYDOWN, VK_ESCAPE, 120);
+    press(VK_RETURN, -40);
+    press(VK_ESCAPE, 120);
     out.guardIgnoresTypeahead = pressed.buttonCount == 0u && window->IsVisible();
     // A fresh Enter after the window submits only the default, a fresh Escape only the escape binding.
-    key(WM_KEYDOWN, VK_RETURN, kLate);
+    press(VK_RETURN, kLate);
     out.guardEnterSubmitsDefault = pressed.buttonCount == 1u && pressed.buttons[0] == kDefaultId;
-    key(WM_KEYDOWN, VK_ESCAPE, kLate);
+    press(VK_ESCAPE, kLate);
     out.focusedEscapeRunsBinding = pressed.buttonCount == 2u && pressed.buttons[1] == kEscapeId && pressed.closes == 0u && window->IsVisible();
     window->Hide();
     out.hideRestoresFocus = g_debugFocusOverride == pane.get() && ! window->IsVisible() && ! window->_keysGuarded;
 
     // 1b. An Escape still held when the overlay took the focus acts only after it was released.
     {
-        std::array<BYTE, 256> keyboard{};
-        const bool keyboardRead = GetKeyboardState(keyboard.data()) != FALSE;
-        const BYTE escapeState  = keyboard[VK_ESCAPE];
-        keyboard[VK_ESCAPE]     = static_cast<BYTE>(keyboard[VK_ESCAPE] | 0x80u);
-        const bool held         = keyboardRead && SetKeyboardState(keyboard.data()) != FALSE;
-        g_debugFocusOverride    = pane.get();
-        const bool shown        = show(true, {});
-        keyboard[VK_ESCAPE]     = escapeState;
-        static_cast<void>(SetKeyboardState(keyboard.data()));
-        if (! shown)
+        key(WM_KEYDOWN, VK_ESCAPE, kLate);
+        g_debugFocusOverride = pane.get();
+        if (! show(true, {}))
             return false;
+        const bool armedWithEscape = (window->_guardHeldKeys & GuardKeyBit(VK_ESCAPE)) != 0u;
         key(WM_KEYDOWN, VK_ESCAPE, kLate);
         const bool ignoredWhileHeld = pressed.buttonCount == 0u;
         key(WM_KEYUP, VK_ESCAPE, kLate);
-        key(WM_KEYDOWN, VK_ESCAPE, kLate + 50);
-        out.guardIgnoresHeldKey = held && ignoredWhileHeld && pressed.buttonCount == 1u && pressed.buttons[0] == kEscapeId;
+        press(VK_ESCAPE, kLate + 50);
+        out.guardIgnoresHeldKey = armedWithEscape && ignoredWhileHeld && pressed.buttonCount == 1u && pressed.buttons[0] == kEscapeId;
     }
 
     // 1c. A click on the overlay lifts the guard: then Tab moves the focus and reaches the close glyph last,
@@ -4151,13 +4158,13 @@ bool DebugRunAlertOverlayModelessSelfTest(HWND placement, AlertOverlayModelessSe
     static_cast<void>(SendMessageW(window->_hwnd.get(), WM_LBUTTONUP, 0, MAKELPARAM(2, 2)));
     out.clickLiftsGuard = ! window->_keysGuarded;
     bool reachedClose   = false;
-    for (int press = 0; press < 4 && ! reachedClose; ++press)
+    for (int attempt = 0; attempt < 4 && ! reachedClose; ++attempt)
     {
-        key(WM_KEYDOWN, VK_TAB, kLate);
+        press(VK_TAB, kLate);
         reachedClose = window->_overlay.GetFocusedControl().part == AlertHitTest::Part::Close;
     }
     out.unguardedTabReachesClose = reachedClose;
-    key(WM_KEYDOWN, VK_TAB, kLate, true);
+    press(VK_TAB, kLate, true);
     out.repeatIgnoredWhenUnguarded = window->_overlay.GetFocusedControl().part == AlertHitTest::Part::Close;
 
     // 1d. Losing the focus to the overlay's own menu keeps the focus-return target; losing it to another
@@ -4189,19 +4196,18 @@ bool DebugRunAlertOverlayModelessSelfTest(HWND placement, AlertOverlayModelessSe
     //     F6: one held since the show, one typed within the typeahead window and an auto-repeated one act
     //     on nothing.
     {
-        const bool held      = setKeyDown(VK_F6, true);
+        key(WM_KEYDOWN, VK_F6, kLate);
         g_debugFocusOverride = pane.get();
-        const bool shown     = show(true, {});
-        static_cast<void>(setKeyDown(VK_F6, false));
-        if (! shown)
+        if (! show(true, {}))
             return false;
+        const bool armedWithF6 = (window->_guardHeldKeys & GuardKeyBit(VK_F6)) != 0u;
         key(WM_KEYDOWN, VK_F6, kLate); // held since the show
         key(WM_KEYUP, VK_F6, kLate);
-        key(WM_KEYDOWN, VK_F6, 120);         // within the typeahead window
-        key(WM_KEYDOWN, VK_F6, kLate, true); // auto-repeated
+        press(VK_F6, 120);         // within the typeahead window
+        press(VK_F6, kLate, true); // auto-repeated
         out.f6IgnoresRepeatTypeaheadAndHeld =
-            held && window->_keysGuarded && g_debugFocusOverride == window->_hwnd.get() && pressed.focusReturns == 0u && pressed.buttonCount == 0u;
-        key(WM_KEYDOWN, VK_F6, kLate + 20);
+            armedWithF6 && window->_keysGuarded && g_debugFocusOverride == window->_hwnd.get() && pressed.focusReturns == 0u && pressed.buttonCount == 0u;
+        press(VK_F6, kLate + 20);
         out.f6ReturnsFocusToPane = g_debugFocusOverride == pane.get() && pressed.focusReturns == 1u && pressed.buttonCount == 0u && pressed.closes == 0u &&
                                    window->IsVisible() && ! window->_modelessRestoresFocus && window->_restoreFocus == nullptr;
     }
@@ -4213,7 +4219,7 @@ bool DebugRunAlertOverlayModelessSelfTest(HWND placement, AlertOverlayModelessSe
         g_debugFocusOverride = window->_hwnd.get();
         static_cast<void>(SendMessageW(window->_hwnd.get(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(2, 2)));
         static_cast<void>(SendMessageW(window->_hwnd.get(), WM_LBUTTONUP, 0, MAKELPARAM(2, 2)));
-        key(WM_KEYDOWN, VK_TAB, kLate);
+        press(VK_TAB, kLate);
         const bool movedUnguarded = ! window->_keysGuarded && window->_overlay.GetFocusedButtonId() != std::optional<uint32_t>{kDefaultId};
         wil::unique_hwnd menu(
             CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 8, 8, window->_hwnd.get(), nullptr, GetModuleHandleW(nullptr), nullptr));
@@ -4223,32 +4229,33 @@ bool DebugRunAlertOverlayModelessSelfTest(HWND placement, AlertOverlayModelessSe
         menu.reset();
         static_cast<void>(SendMessageW(window->_hwnd.get(), WM_SETFOCUS, reinterpret_cast<WPARAM>(otherPane.get()), 0));
         out.focusGainArmsGuard = movedUnguarded && window->_keysGuarded && window->_overlay.GetFocusedButtonId() == std::optional<uint32_t>{kDefaultId};
-        const bool shifted     = setKeyDown(VK_SHIFT, true);
-        key(WM_KEYDOWN, VK_F6, kLate);
-        static_cast<void>(setKeyDown(VK_SHIFT, false));
-        out.shiftF6ReturnsFocusToPane =
-            shifted && g_debugFocusOverride == pane.get() && pressed.focusReturns == 2u && pressed.buttonCount == 0u && window->IsVisible();
+        key(WM_KEYDOWN, VK_SHIFT, kLate);
+        press(VK_F6, kLate);
+        key(WM_KEYUP, VK_SHIFT, kLate);
+        out.shiftF6ReturnsFocusToPane = g_debugFocusOverride == pane.get() && pressed.focusReturns == 2u && pressed.buttonCount == 0u && window->IsVisible();
     }
 
     // 1h. Ctrl+Tab lifts the guard and puts the focus ring on the default, but only a fresh chord: one typed
     //     within the typeahead window, an auto-repeated one and one whose Ctrl was held since the focus arrived
     //     act on nothing. Unguarded, Tab then moves the focus ring off the default.
     {
-        const bool controlHeld = setKeyDown(VK_CONTROL, true);
-        g_debugFocusOverride   = window->_hwnd.get();
+        key(WM_KEYDOWN, VK_CONTROL, kLate);
+        g_debugFocusOverride = window->_hwnd.get();
         static_cast<void>(SendMessageW(window->_hwnd.get(), WM_SETFOCUS, reinterpret_cast<WPARAM>(otherPane.get()), 0));
         const bool armedWithControl = window->_keysGuarded && (window->_guardHeldKeys & GuardKeyBit(VK_CONTROL)) != 0u;
-        key(WM_KEYDOWN, VK_TAB, kLate); // its Ctrl held since the focus arrived
+        press(VK_TAB, kLate); // its Ctrl held since the focus arrived
+        const bool ignoredWhileHeld = window->_keysGuarded;
         key(WM_KEYUP, VK_CONTROL, kLate);
-        key(WM_KEYDOWN, VK_TAB, 120);         // within the typeahead window
-        key(WM_KEYDOWN, VK_TAB, kLate, true); // auto-repeated
+        key(WM_KEYDOWN, VK_CONTROL, kLate);
+        press(VK_TAB, 120);         // within the typeahead window
+        press(VK_TAB, kLate, true); // auto-repeated
         out.ctrlTabIgnoresRepeatTypeaheadAndHeld =
-            controlHeld && armedWithControl && window->_keysGuarded && g_debugFocusOverride == window->_hwnd.get() && pressed.buttonCount == 0u;
-        key(WM_KEYDOWN, VK_TAB, kLate + 20);
+            armedWithControl && ignoredWhileHeld && window->_keysGuarded && g_debugFocusOverride == window->_hwnd.get() && pressed.buttonCount == 0u;
+        press(VK_TAB, kLate + 20);
         out.ctrlTabLiftsGuardToDefault =
             ! window->_keysGuarded && window->_overlay.GetFocusedButtonId() == std::optional<uint32_t>{kDefaultId} && pressed.buttonCount == 0u;
-        static_cast<void>(setKeyDown(VK_CONTROL, false));
-        key(WM_KEYDOWN, VK_TAB, kLate + 40);
+        key(WM_KEYUP, VK_CONTROL, kLate + 20);
+        press(VK_TAB, kLate + 40);
         out.tabAfterCtrlTabLeavesDefault =
             out.ctrlTabLiftsGuardToDefault && window->_overlay.GetFocusedButtonId() != std::optional<uint32_t>{kDefaultId} && pressed.buttonCount == 0u;
     }
