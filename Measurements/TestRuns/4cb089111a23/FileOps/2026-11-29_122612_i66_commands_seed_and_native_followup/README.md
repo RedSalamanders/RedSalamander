@@ -435,3 +435,49 @@ Child shutdown receipt SHA-256
 Collector `20261129T153159Z-54572-9103bcd357c64543b5fcdb35b1ede553`
 transcript SHA-256 `A1AFAB7A5DD32AE0B3ADCC948DB68BB2C6729AB4F4EA78CB54992518B7624D3F`.
 The scoped runner returned 2 and the desktop cleared at 16:32:52 CET.
+
+## Hosted qualification on the fixture merge
+
+[Run 46276927454](https://github.com/RedSalamanders/RedSalamander/actions/runs/46276927454)
+froze source `d4b8a257312a9057a7d73c6aad821744f23fc0af`, version
+`7.0.1171`, and native-input digest
+`a1acec8844cfd9bbddef01d12422bcfb4bfa9d67fa47653d313e86985f716ce8`.
+The verified admission artifact is `15317330657` with ZIP SHA-256
+`C1E0DF60D6837AB614165ED5FA65D5B128465F25F9A20D9777583F929AD4FCF5`.
+The x64 build completed at 17:08:23 CET and the ARM64 build at
+17:10:26 CET. Both builds passed.
+
+[ARM64 regression](https://github.com/RedSalamanders/RedSalamander/actions/runs/46276927454/job/141395186074)
+ended in failure at 18:34:30 CET. The original Commands selection
+recorded 963 passed, one failed and six skipped. The extra skip was the
+Preferences category churn case after the desktop foreground changed.
+`cmd_viewer_space_hover_does_not_rebuild_static_cache` failed at hover
+sample 29. Its isolated retry failed at sample 93. Both recorded zero
+hover and tooltip identity and a `ConsoleWindowClass` window at the
+physical pointer. The isolated retry passed the initial idle-cache
+witness before this failure.
+
+The settings parent and all four private children passed, each selected
+child at 1/0/0. The repaired non-activating ViewerSpace lifecycle child
+also exited 0 and verified the initial Done model, the directed
+mouse-move isolation and the presented Done bitmap before refusal.
+
+Before the hover retry, stock preparation closed a positively identified
+WSL startup process and verified its retirement. The outer guard later
+refused foreground replacement over an unclassified console PID 9756.
+The console path digest matched the earlier unidentified console. Its
+exact test-job membership and producer were still unavailable. The
+pointer observation identifies a window class. The later console's
+identity alone cannot bind that pointer observation to the same window.
+File Operations and the remaining interactive viewer suites did not
+qualify in this ARM64 job.
+
+ARM64 log archive `20261129T173618Z-52904-fbcfd8b90ae14bdfb20dfc376f710b8a`,
+SHA-256 `EC08DD0F1EDB19C502A7227049E5E046EF4CBD0695B817F4C4019A54B953956F`.
+[Raw ARM64 artifact](https://github.com/RedSalamanders/RedSalamander/actions/runs/46276927454/artifacts/15320594730)
+archived as `20261129T173634Z-58072-437a7aae4cee4b01b69f4a01dd7fb865`,
+SHA-256 `D8D2A037635DEE0E30FF76B90D4BDEB1DA4795F51C44EDEB0AC6F1ACA9926FBB`.
+The original Commands result SHA-256 is
+`8F0318159926615EEC671DD0CEAEE56EDEAC147C84CC0919C9CCEB4B68903CE4`.
+The isolated hover result SHA-256 is
+`2DBA99010B31B5DF689CDF4318261D05972FBB7F1F412CBBDBF40D8759074415`.
