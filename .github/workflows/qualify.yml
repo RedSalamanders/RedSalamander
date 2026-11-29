@@ -34,9 +34,9 @@ concurrency:
 jobs:
   qualify:
     if: github.ref == 'refs/heads/main'
-    uses: RedSalamanders/.github/.github/workflows/native.yml@a5c9579018d21fbdec1fcdee5f613f1c868ace5a
+    uses: RedSalamanders/.github/.github/workflows/native.yml@73bae6d3f59f309217e10d0ae4df49c7c3a6da46
     with:
-      engine_ref: a5c9579018d21fbdec1fcdee5f613f1c868ace5a
+      engine_ref: 73bae6d3f59f309217e10d0ae4df49c7c3a6da46
       commit: ${{ inputs.commit }}
       mode: ${{ inputs.mode }}
       retry: ${{ inputs.retry }}
