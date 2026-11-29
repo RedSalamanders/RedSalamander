@@ -15074,13 +15074,13 @@ struct StoredZipDeclaredEntryForCommandSelfTest
                 std::format(L"{} tree Pack must publish and preserve or remove exactly the expected sources.", scenario.name)))
             return false;
 
-        const auto archivePath     = target.wstring();
-        const auto archiveLocation = NavigationLocation::FormatHistoryPath(L"7z", archivePath, L"/");
+        const auto expectedMount   = target.wstring();
+        const auto archiveLocation = NavigationLocation::FormatHistoryPath(L"7z", expectedMount, L"/");
         g_folderWindow.SetFolderPath(FolderWindow::Pane::Left, archiveLocation);
         const bool archiveItems = WaitForPaneItems(FolderWindow::Pane::Left, {L"tree", L"peer.txt"}, SelfTest::Scale(4000ms));
         const auto provider     = g_folderWindow.GetFileSystemPluginShortId(FolderWindow::Pane::Left);
         const auto mountContext = g_folderWindow.GetFileSystemInstanceContext(FolderWindow::Pane::Left);
-        if (! state.Require(archiveItems && OrdinalString::EqualsNoCase(provider, L"7z") && OrdinalString::EqualsNoCase(mountContext, archivePath),
+        if (! state.Require(archiveItems && OrdinalString::EqualsNoCase(provider, L"7z") && OrdinalString::EqualsNoCase(mountContext, expectedMount),
                             std::format(L"Open the exact published archive through the archive provider. Case='{}' items={} provider='{}' mount='{}'.",
                                         scenario.name,
                                         archiveItems,
