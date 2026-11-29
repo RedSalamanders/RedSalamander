@@ -1,0 +1,347 @@
+# I66 Commands shuffle and hosted follow-up
+
+## Hosted native results
+
+Both qualification runs completed their x64 and ARM64 test-enabled Release builds.
+Both x64 regressions discovered and executed 3,052 checks, with zero failures or
+unexpected skips and 71 expected skips. Both passed the Release assertion probe.
+The ARM64 regression failed in each run, so the combined test gate and production
+jobs were skipped.
+
+| Hosted run | Frozen source | Version | Original ARM64 Commands | x64 |
+| --- | --- | --- | --- | --- |
+| [46197308735](https://github.com/RedSalamanders/RedSalamander/actions/runs/46197308735) | `cc1ac275535177f2454326e099788b107c9642aa` | `7.0.1154` | 964 passed, 1 failed, 5 skipped | 3,052 passed |
+| [46202023036](https://github.com/RedSalamanders/RedSalamander/actions/runs/46202023036) | `40e1d100ed00597a59f85c8348282fb29f7fb1d2` | `7.0.1157` | 964 passed, 1 failed, 5 skipped | 3,052 passed |
+
+The first ARM64 run failed ViewerSpace hover while the physical pointer was over
+a console. Its one-case retry failed at hover sample 38 with a different missed
+tile observation. [First ARM64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46197308735/job/141146509641)
+
+The second ARM64 run includes the ViewerSpace readiness repair. The original
+ViewerSpace hover case passed. Three private settings-save children passed. The
+session-end child reached its Commands input-settling boundary and failed before
+body dispatch. Its observed foreground was a `ConsoleWindowClass` window on
+PID 9004. The child expected its own main window on PID 1448. Outer desktop
+retirement then observed a separate console on PID 8912 and refused to replace
+it. Exact test-job membership and the console creator were unproved. The
+session-end child and the outer desktop retirement are separate failures.
+[Second ARM64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46202023036/job/141180618253)
+
+### Preserved hosted evidence
+
+| Run | Evidence | Local archive ID | SHA-256 |
+| --- | --- | --- | --- |
+| 46197308735 | [ARM64 ZIP 15289126043](https://github.com/RedSalamanders/RedSalamander/actions/runs/46197308735/artifacts/15289126043) | `20261129T112612Z-16420-dea41b136c65493ca1ab0c24d906788a` | `86A5D40095A460F15DB9CF706337513FA0A6AF625A5CB9E9CE0A5A84198980B8` |
+| 46197308735 | ARM64 job 141146509641 log | `20261129T112612Z-47528-b555d872e9a748db8dbd526275bc892e` | `E26E70C1202527AC056EF41F352CCC546A93865D973F2FED68809DC5F2E5CFDD` |
+| 46197308735 | [x64 regression receipt 15288584251](https://github.com/RedSalamanders/RedSalamander/actions/runs/46197308735/artifacts/15288584251) | `20261129T112612Z-51044-d1ee5b333f7646929b33cde1a32a70ad` | `24B619C3471398B36FEBE9A632F30BE7B7AF81D02DB4940B6ADEE8961C3CA0C3` |
+| 46202023036 | [ARM64 ZIP 15292958212](https://github.com/RedSalamanders/RedSalamander/actions/runs/46202023036/artifacts/15292958212) | `20261129T112612Z-40424-79a38bd8fd674771b2a54e5b94ae3dfd` | `63D73CE906AC35C05739B12770CC7FB62380872B70650C8396A3A4B7F39A2FB6` |
+| 46202023036 | ARM64 job 141180618253 log | `20261129T112612Z-41800-6dc066afc6fc4228a95f770146cdd8a3` | `44124B48805D41464F8D9774AB2ADA878A63DDE74FB20BB6E44C6E79134EB15E` |
+| 46202023036 | [x64 regression receipt 15293023004](https://github.com/RedSalamanders/RedSalamander/actions/runs/46202023036/artifacts/15293023004) | `20261129T112613Z-51044-d1ef45e00b7e4cbf8d48a00590a95cc5` | `AD9A69612D25C7F16FEE44C6D2D7C78AA8D2D044FE9359513CDA4862E7B2A416` |
+
+## Original local seed
+
+The local test-enabled x64 Release replay used seed `1426073894` and timeout
+multiplier 2 on `0d2ee65652de49264632a9f705ae99ccaafe1c1b`, receipt
+`ac7e096e0f9eb2242895ea78405054559b2da11d7368f661bb460d12301c26e7`.
+The native run returned 953 passes, 12 failures and five skips. It reproduced all
+11 failures from the corresponding hosted x64 shuffle. A twelfth local failure
+combined the expected reflow target, foreground and native focus in the
+two-pending-task File Operations case. ViewerSpace hover passed.
+
+| Local failure group | Count |
+| --- | ---: |
+| File Operations throughput and footer settings persistence | 2 |
+| Connection Manager close, connect and profile save | 6 |
+| General backdrop settings and Compare Directories options | 2 |
+| Top-level main-menu geometry | 1 |
+| Two-pending-task File Operations focus | 1 |
+
+Native run `20261128T232156Z-89492-df60c121273c4c33a17deb1479cf7a21`. Native
+result SHA-256 `4C8581DC76BD766E916423CDFE492FCD14ECBD7659CFCF6CA3A6EF01595B1945`.
+The original transcript is in collector archive
+`20261128T232156Z-89492-54c0a9faf1fc47799bbdb884b5486f2e`. The verified
+results and trace copies are in archive
+`20261128T235200Z-90332-e6f0885ed48a4847b71d2e2331c4e1a2`. Desktop work
+cleared at 00:48:49 CET.
+
+## Rebuilt test profile
+
+The interrupted profile and its shared dependency phase required the matching
+pinned x64 repair followed by a full-solution rebuild. The first full rebuild of
+`c0482b1111da05638e8d043492ee5987db241ef0` stopped on an unqualified snapshot
+type in the test-only settings coordinator. MSBuild recorded zero warnings and
+11 related errors. Its log SHA-256 is
+`EBE1F17A4343186E546E068826773D820E9967AFE6A75873F03D4E7DA8E05603`.
+
+The corrected `2a75235731ffc10794168fadb55cc70396c46347` test-enabled x64
+Release rebuild succeeded with zero warnings and errors. The verified receipt is
+`f36b8f89867badd429b7248c8f86b9d49d8940c8239f91bcebf7b97991f1c32c`.
+
+## Focused checks on the corrected x64 Release build
+
+Each selected case passed with zero failures or skips. The Copy links case
+exercised the real Preferences Apply and Cancel flow and a sandboxed settings
+checkpoint. It accepted a runtime snapshot from before an earlier queued
+internal save after restoring the file and save lineage. It rejected a stale
+save after an independent file revision and preserved that revision.
+
+| Selection | Native run ID |
+| --- | --- |
+| Copy links Apply and Cancel, with the settings rollback witness | `20261129T114640Z-57388-48fe0c5fc48a4469bb9bb527c5004c38` |
+| File Operations throughput disclosure | `20261129T114850Z-62684-fe5a5a5f420f4bbda9e540bea0f545cc` |
+| File Operations footer menu | `20261129T115000Z-63352-99e3c1f41731468a91098fdd384f45cc` |
+| Connection Manager modeless interaction | `20261129T115049Z-736-318643eaa84c48bd9b1e98818e47e99f` |
+| General window backdrop Apply | `20261129T115139Z-62932-4b66e5723261414da7eddc94294dd3e9` |
+| Compare Directories live options | `20261129T115228Z-57484-0abf1a10a8ec4f7596b7e90001f29e4b` |
+| Two-pending-task File Operations focus | `20261129T115345Z-62932-5678fc3235cf4ec9a33a16d1c70cc1f4` |
+| Top-level menu geometry | `20261129T115438Z-11328-96665daf78a449aca173c184d265d113` |
+
+Group `20261129T114639Z-59636-d8d273ce9afa4223ab4245c0ca552d72` retains all
+eight result digests. Group log SHA-256
+`45175B4C70FA5E4AB45DBF8E8D4C3211EBB57923F977FAC6E6C8BFE378ADE6DF`.
+The desktop cleared at 12:55:23 CET. This was focused coverage.
+
+## Corrected seed on the settings and menu candidate
+
+Seed `1426073894` repeated on the same `2a7523573` build with timeout
+multiplier 2. The two native reports contained the same 970 case names in the
+same order and the same five skip identities. The corrected run returned
+**964 passed, one failed and five skipped**. The ten settings and prompt-close
+failures and the top-level menu geometry failure passed. ViewerSpace hover
+passed. The two-pending-task File Operations case reproduced its earlier
+failure. The replay recorded zero new failing case names.
+
+Native run `20261129T115537Z-51036-382d82acf5404fafba3592536481c73d` contains
+the exact result SHA-256
+`702BC336B5491D077CFF2DC2CB7A2BCF1D59FDD9EF0907A8225945A1391D5C24`.
+Collector `20261129T115536Z-56996-8c25cb98e0c1488bac70806b1385f8d2` summary
+SHA-256 `AE961CA55BD35F46551D6C0A5215811A0C3EB968AB427781D9D9FA7D2972D7C1`.
+The desktop cleared at 13:21:10 CET.
+
+The remaining assertion combined three facts in one condition. It required a
+visible accessibility rectangle for the replacement disclosure alongside
+retained identity and native focus. The popup contract permits the retained
+disclosure to be offscreen to preserve list scroll. The original trace
+does not identify the failing predicate.
+
+## Integrated private settings children and background focus
+
+Test-enabled x64 Release `25c919e09b1ff78803057590e1f6b6bd3d3ca427` built
+with zero warnings or errors. Receipt
+`7677a77f640a6b1415494bfebad55c018ae2aecf19dcaa9ca41f5dfc3978d289`.
+
+The parent settings queue check and its ordering, owned shutdown, teardown and
+session-end children each passed with zero failures or skips. All four children
+recorded body dispatch under the no-activation guard. The session-end trace
+records entry and return for the real `WM_ENDSESSION` message. Parent native
+run `20261129T123006Z-22268-a962b11d842045c3842cafc9cdea4e99` result SHA-256
+`552066B9AE49FBB8A5105E2A0BA7730DC6755B8C0D7C5F638599ADF103DB8501`. All
+244 source checks passed. This is x64 evidence.
+
+The first background-focus candidate deliberately shortened the viewport. The
+focused result measured the exact task B disclosure, its UIA provider,
+scroll `0 -> 0` and unchanged foreground and native focus. The fixture
+also expected an offscreen flag. UIA reported the disclosure visible, so the
+case failed that extra assertion. Native run
+`20261129T122914Z-65652-89165ef85ec440009efe5fb0dc11b1f7` result SHA-256
+`FB3105ABB2240B0D5949388C9ADB73D138224A55A4FD6C1B77721470736377C6`.
+The desktop cleared at 13:30:57 CET. The correction uses visibility as a
+recorded observation while verifying the required focus and scroll conditions.
+
+## Focused confirmation after the background fixture correction
+
+Test-enabled x64 Release `e45ab1ba0e2a351e892b55d9793772c4595cf2e6` built
+with zero warnings and errors. Receipt
+`5ed81227c3ed10b71bc41a9e8e02505938a1442f78ec321d19dad7dd093ab3e9`.
+Both selections passed with zero failures or skips. The background fallback
+recorded the expected task B automation ID and provider, scroll `0 -> 0`,
+and unchanged foreground and native focus. Its visibility observation was
+`offscreen=false`. The retained geometry controls, disabled bindings and
+global Options fallback each passed. The parent settings queue case and all
+four private children passed again, including the actual session-end save.
+
+| Selection | Native run ID | Result SHA-256 |
+| --- | --- | --- |
+| Two-pending-task focus | `20261129T124007Z-31736-9fe8512aba5e47a0ae81bd9c7b31f42e` | `7FF28ED45E8CAACBA23CE03566E431D195D092BE4CE54ADA7B86D16AD674B898` |
+| Private settings-save children | `20261129T124103Z-61712-20d000acfbdb4beda79652acdd33cd81` | `7093F52BD5A2E41766590293D834DB1F12377A119B1CB659D0DEF5BCA6A0FA52` |
+
+The desktop cleared at 13:42:00 CET.
+
+## Seed with all original failures resolved
+
+The exact integrated `e45ab1ba0` replay recorded 964 passes, one failure and
+five skips. All 970 case names and the five skip names matched the original
+seed. Every one of the twelve original failures passed. The trace confirms
+B's exact disclosure and UIA provider, unchanged scroll and unchanged native
+foreground and focus after background replacement.
+
+The new failure was `folderView_perf_scroll_render_stress`. A repeated right
+boundary request in Brief mode measured one full-client product paint and
+1,862,475 dirty pixels. This case had passed both earlier exact replays. The
+raw perf stream shows queued icon work after the previous changing gesture
+during the measured no-op interval. The synchronous boundary handler returns
+before invalidation for an unchanged horizontal offset. The correction
+settles the preceding gesture before sampling the repeated request and
+retains the unchanged viewport and zero-paint assertions.
+
+Native run `20261129T124230Z-23240-4c7ccfba368f4536bd097c7693af863a`.
+Result SHA-256 `B99D0212ED9780B24677A13CBA735534D5664376C1278545D4B26CE3EDC2A3E1`.
+Trace SHA-256 `27B7844AD760678C607202A0EE86C0873E2B2839B2367751DC841F5A208D6805`.
+Perf stream SHA-256 `BA6D854B9E7AF51D83098CB3073F74002EBC8E9E7A4A4A55B4414533E7786AE0`.
+Collector `20261129T124229Z-33852-3f4b53c4ceba428ba9102026a522e233` summary
+SHA-256 `08871F95F9CBEE594341C3A3AFD9EEF6CC641F37AAD150543658E09D29EB2797`.
+Desktop cleared at 14:08:03 CET.
+
+## Focused FolderView boundary measurements
+
+Test-enabled x64 Release `df25de35d31196e5c5b83a00cede30b83cd4cc2c` built with
+zero warnings and errors. Build receipt
+`d57d9be94dc087c4c3d282cf4b58ea8d17d9d67f56fee18f0a8523abf3211004`.
+It includes reviewed main `0cbe2ae354b90e370780486c6e0457d115038c22` and
+its pinned shared engine `73bae6d3f59f309217e10d0ae4df49c7c3a6da46`.
+
+All three independent runs passed. Each used the 1,600-item fixture in Brief,
+Detailed and Extra Detailed modes. Each reported 18 repeated left/right
+requests with unchanged viewport, zero product paints, zero full-client
+paints and zero dirty pixels. Each recorded 71 changing gestures with
+actual product paints. The pause to settle the preceding gesture runs before
+the measured input interval. This verifies the test protocol.
+
+| Native run ID | Repeated requests | Maximum paints on changing requests | Metrics SHA-256 |
+| --- | ---: | ---: | --- |
+| `20261129T131637Z-51252-e4568495033e427f95712d1ba7badc1d` | 18 | 2 | `46790A6ADB3C127578AA553A726104F9DB38C3750ADD9201BF4D02310088AF5B` |
+| `20261129T131742Z-67972-49fa92ba660045df9de6c9defcc86792` | 18 | 1 | `4C2B032EE57623B5DFEDFCDB85B1C90B9B78E12E600606E2337A484B6F413C7F` |
+| `20261129T131842Z-31876-3ef10da3d1d0487d893509deb9ef0db2` | 18 | 1 | `68AADC113EECFAB051836A2D039CEB7AD3F2ED7B32AFA6EFA33BC2151F95EA2C` |
+
+The earlier passing `2a7523573` seed retained 18 equivalent boundary
+samples in its metrics digest
+`9B74A8677B20B41F596E5D0D92395F47D2AE6159D752DF0B35718859D8C7BC8A`.
+The three focused runs cleared the desktop at 14:19:45 CET.
+
+## Seed on the reviewed main base
+
+Commands seed `1426073894` on `df25de35d` returned 963 passed, two failed
+and five skipped in the same 970-case order and with the same skip names as
+the shutdown run. All twelve original failure cases passed again. The
+FolderView stress case passed in its original order position with 18
+repeated requests, unchanged viewports, zero product paints and 71 changing
+gestures that still recorded product paints.
+
+The reduced-motion theme case failed to acquire stable main FolderView
+focus before its body. The nonstandard navigation case observed only
+`0:File System Dummy` at the root where it expected a Common Folders submenu.
+Both had passed the three earlier same-order runs. The seeded result is
+a failure. Individual replays investigate the two new failures.
+
+Native run `20261129T132005Z-38080-d2e3cb1e2bc84521aa4efa98eeedf1fa`.
+Result SHA-256 `440C840F1C68CE6CE651209774113ADA1139A7D67F9B1CF57901DC356B4ACCB1`.
+Trace SHA-256 `5175988AEFE5152CDECFA5181F80F217358D90E1007C9D28DF1116375445B190`.
+FolderView metrics SHA-256 `5A1F06FC5610EE3247FE3F6CFC0233A64198942DB53009435335FA23BA7990E4`.
+Collector `20261129T132004Z-66348-28ee38fb102f40108bd73781db166f40` summary
+SHA-256 `1733232D071615A807CC587211FCD29F8656785E4A3A8BB959A8B78ABD5CD81F`.
+Desktop cleared at 14:46:14 CET.
+
+### Isolation replays
+
+Both new failures passed in two independent x64 Release processes each on
+the same receipt. Each selection ran one case with zero failures or skips.
+The filtered runner left the rest of its plan unevaluated and returned
+exit 2 in all four invocations. The seeded verdict above remains a failure.
+
+| Case | Native run ID | Duration | Result SHA-256 |
+| --- | --- | ---: | --- |
+| Reduced-motion theme overlay | `20261129T134835Z-58876-9c666289f5534519ac8ee594e5e3f55d` | 66 ms | `7D7EF73C79EA94AF7F80E6369A16B12860BEEF57157D5FBF7B47D83452ACAF82` |
+| Reduced-motion theme overlay | `20261129T134929Z-69744-49bdd2c5b74849c8882049c56402d45f` | 121 ms | `1F1E03032FDB617F2F7B7B182D96D337AA1EC71CDD008E6420BE7FAD7BE04A0C` |
+| Nonstandard Common Folders menu | `20261129T135024Z-3836-0e030f85d591490886a997f5f2f0b016` | 361 ms | `E31692532623174926A0A1B33D21E7B92EF665DAA8ED0ADB80FE72A18D91B881` |
+| Nonstandard Common Folders menu | `20261129T135120Z-66824-08e50d67600d4395a8d0bfe4656c007a` | 377 ms | `C893638472633E2CFC0DDACBEC7A6E6A8F7BA2BB1FC2D435EE23BECC8F844FD6` |
+
+The final focused runner ended at 14:52:12 CET and the application had
+drained when checked at 14:52:43 CET.
+
+## Unattended PrePush and ViewerSpace lifecycle
+
+Unattended x64 Release PrePush began on receipt
+`d57d9be94dc087c4c3d282cf4b58ea8d17d9d67f56fee18f0a8523abf3211004`.
+All 35 toolchain tests passed. The artifact-changing suite triggered the
+governed re-attestation of the same source. That rebuild had zero warnings
+and errors and produced receipt
+`af89c790c9e0ed49f63f818f34aa5095a3d62be76a3dd05ca8754f5743c8e6da`.
+All 1,524 repository tooling checks passed. The filtered run accepted 13
+of its 14 entries and reported 1,823 passes, one failure and 30 skips.
+The native result is `FAILED`. Its interactive desktop entries were outside
+this invocation.
+
+Native run `20261129T135247Z-68924-086b09d531094ea9a53df32b759b8bcb`.
+Result SHA-256 `9384AF36D28E591D428C0AC0BF46D00DA468E7D97CEFC87D5E094FFC503CC303`.
+Collector `20261129T135244Z-7676-e17a47c346c44e2a84519e9074451db4`.
+Collector stdout SHA-256 `9FCE723BF1C265635599DF38D8DAB1E3F06DC3ACCE2CDF9D6C47D31F37D2DFFE`.
+
+`ViewerPETests.Noninteractive` failed on `TestViewerSpaceLifecycleCaptures`.
+Its initial and partial-scan pictures passed the foreground and image
+witnesses. The initial settled Done wait failed after 15 seconds. The
+callback and window retired. The harness displayed a reserved dump path
+and the run contained no dump at that path. The retained ViewerPE log is
+under `artifacts/selftest/previous_run` and has SHA-256
+`A5E218B650CDF3C9C6114BBBEAD86895FDB9E582E28FE25B90E8C47E9C46DEC1`.
+The 144-DPI partial-scan provenance recorded 384 bytes, two files, three
+analysis rows and one in-flight callback. Its SHA-256 is
+`875E368E0FED8218F606D6321759D0833189C2249B03CA6022262D7B5E962AEF`.
+
+Two isolated non-activating replays used the byte-identical ViewerPE executable
+and ViewerSpace plugin from that run. Both exited 1.
+
+| Native run | Captures | Failed witness | Transcript SHA-256 |
+| --- | ---: | --- | --- |
+| `20261129T144142Z-67344-5ebd7599afd444ab87250e86f150548f` | 10 | Initial Done passed. The later Done-cache wait saw status 5005, present S_OK, cache bytes 0, one prior record, and hover and tooltip node 1073741826. Layout and its timer were idle. | `8857E9ED4AF6A34D257296A2699EE55ED7E5492414933F816D07CD885E0FCBE9` |
+| `20261129T144155Z-67344-91439d39c8614628b809084cc41c5b78` | 2 | Initial settled Done wait failed again. | `40172BB3A8B68AC40A5AB91DA1BBE8566E0DF051F30228719C8CE3F1FE9BCBE4` |
+
+ViewerPETests.exe SHA-256 `962D4C464280A6F2FA39DCAB940175D31844311ABAD9B0731AE1C5E13F603CA6`.
+ViewerSpace.dll SHA-256 `056DEB6767E84A091F9C9F40F854A9847583F5209362865B804643847B3A27BE`.
+
+The idle bitmap excludes hover and tooltip state. The lifecycle fixture's
+one-time leave message could be followed by more mouse movement into its
+visible window. Candidate `43bdc619f` uses the existing Win32 window
+procedure hook on the fixture-owned ViewerSpace child for `WM_MOUSEMOVE`.
+An exact tile move checks that hover remains clear. The original Done,
+presented bitmap, selection, F5, WGC and close predicates remain in force.
+
+### Lifecycle repair focused results
+
+Test-enabled x64 Release `43bdc619fb6a4bedc21021d0050d3d6ee7a61678` built
+with zero warnings and errors. Receipt
+`661de17ed4370d9dc7d1d9f2f0672891c5cd07cbb0312d926d49ac90c92803af`.
+Build log `msbuild-20261129_154639_745-pid14940-5f88a9d1.log`.
+
+Both exact ViewerPE runs exited 0. Each recorded the initial Done state,
+the directed tile movement without hover, the real selection and F5
+controls and the Done bitmap before the refusal. Each emitted all 13
+non-activating provenance records at 144 DPI. Every record was valid,
+preserved the guarded foreground witness and matched both binary digests.
+
+| Native run | Valid captures | Transcript SHA-256 |
+| --- | ---: | --- |
+| `20261129T145435Z-72284-1462bdfb80f845f088423d9a37c71694` | 13 | `F842ECA8FBC36A3B7B1D3276251103609DD08217D0084899756F54A07BEFE245` |
+| `20261129T145441Z-72284-0690d82f07bf43359b435cd821731033` | 13 | `7198E43F24BE4EE935A06E3973B91ABB0AC41D3529FCDAFA84A7F91F138737B9` |
+
+The private collector returned 2 because it checked the test guide's
+outdated count of 11. The archived native exits are both 0. The two sets
+include every numbered scenario from 01 through 13. The guide now records
+the actual count.
+
+### Affected ViewerPE group
+
+The affected plan selected `viewer-pe.noninteractive` for the fixture
+repair. The canonical scoped invocation executed the complete
+non-activating group on the same rebuilt receipt. It passed its one
+selected entry with zero failures or skips. The entry was accepted,
+the change verdict was `PASSED`, and the repository verdict remained
+`NOT_EVALUATED` because this was a scoped run.
+
+Native run `20261129T145527Z-65180-c0eb7c87b49848faa0260a3b5bd749cb` ended
+at 15:57:49 CET. Result SHA-256
+`D3AA01BF88B310AD5357DFFC67450646952E2CC35415B95675ECA216D8B8D1BB`.
+ViewerPE output SHA-256
+`C4D7F15DC7FE6E27BF4906B015AFFB6352CA85537635D28C7FD19222E6DE1C8E`.
+Collector `20261129T145525Z-68148-aae3d042d84f4bb5881ac99054a8c617`
+transcript SHA-256
+`072E6FD7D07A0EBF5D59826718C667955466F5ED7CC2F7DCA4EEEDC1555FA114`.

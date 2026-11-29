@@ -144,11 +144,7 @@ Describe 'Product documentation capture fixtures' {
         $startupAdmission.Success | Should Be $true
         $startupAdmission.Value | Should Match 'hasArg\(L"--commands-selftest"\)'
         $startupAdmission.Value | Should Match 'selectedCaptureCase == L"cmd_product_documentation_gallery"'
-        $startupAdmission.Value | Should Match 'selectedCaptureCase == L"cmd_directory_cache_invalidation_during_enumeration_is_retained"'
-        $startupAdmission.Value | Should Match 'selectedCaptureCase == L"folderView_drop_integrity_guards"'
-        $startupAdmission.Value | Should Match 'selectedCaptureCase == L"cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation"'
-        $startupAdmission.Value | Should Match 'selectedCaptureCase == L"cmd_pane_batchRename_admission_worker_owned_cancellable"'
-        $startupAdmission.Value | Should Match 'selectedCaptureCase == L"main_menu_information_architecture"'
+        $startupAdmission.Value | Should Match 'CommandsSelfTest::CanRunWithoutActivation\(selectedCaptureCase\)'
         $menuCase = [regex]::Match($settingsCommands, '(?ms)\[\[nodiscard\]\] bool TestMainMenuInformationArchitecture\(.*?^}')
         $menuCase.Success | Should Be $true
         $menuCase.Value | Should Match 'SendMessageW\(mainWindow,\s*WM_INITMENUPOPUP'
@@ -161,7 +157,16 @@ Describe 'Product documentation capture fixtures' {
         }
         $startupAdmission.Value | Should Not Match '_wcsicmp|starts_with|SelfTestCaseNameEquals'
         $runner = Get-RSText -Path 'RedSalamander/SelfTest/Commands/Commands.Tests.Runner.cpp'
-        $runner | Should Match 'const bool noActivationDirectCase\s*=\s*\(\s*options\.caseFilter == L"cmd_directory_cache_invalidation_during_enumeration_is_retained"\s*\|\|\s*options\.caseFilter == L"folderView_drop_integrity_guards"\s*\|\|\s*options\.caseFilter == L"cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation"\s*\|\|\s*options\.caseFilter == L"cmd_pane_batchRename_admission_worker_owned_cancellable"\s*\|\|\s*options\.caseFilter == L"main_menu_information_architecture"\s*\)\s*&&\s*options\.flakyProofCaseName\.empty\(\)\s*&&\s*options\.orderProofCaseName\.empty\(\)'
+        $eligibility = [regex]::Match($runner, '(?ms)^bool CommandsSelfTest::CanRunWithoutActivation\(.*?^\}')
+        $eligibility.Success | Should Be $true
+        foreach ($name in @('cmd_directory_cache_invalidation_during_enumeration_is_retained', 'folderView_drop_integrity_guards',
+                'cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation', 'cmd_pane_batchRename_admission_worker_owned_cancellable',
+                'main_menu_information_architecture')) {
+            $eligibility.Value | Should Match ([regex]::Escape('name == L"' + $name + '"'))
+        }
+        $eligibility.Value | Should Match 'name == kSettingsSaveQueueCase && GetSettingsSaveChildMode\(\) != SettingsSaveChildMode::None'
+        $eligibility.Value | Should Not Match '_wcsicmp|starts_with|SelfTestCaseNameEquals'
+        $runner | Should Match 'const bool noActivationDirectCase\s*=\s*CanRunWithoutActivation\(options\.caseFilter\)\s*&&\s*options\.flakyProofCaseName\.empty\(\)\s*&&\s*options\.orderProofCaseName\.empty\(\)'
         $bypass = [regex]::Match($runner, '(?s)if \(! options\.listCasesOnly && noActivationDirectCase &&\s*RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread\(\)\)\s*\{\s*runRegisteredCases\(options\);\s*\}')
         $bypass.Success | Should Be $true
         $warningIndex = $runner.IndexOf('const DirectedSelfTestInputWarning inputWarning', [StringComparison]::Ordinal)
@@ -1261,6 +1266,8 @@ Describe 'Test harness source contracts' {
         $childLauncher | Should Match 'childSelfTestRoot\s*/\s*L"runs"\s*/\s*childTestRunId'
         $childLauncher | Should Match 'SelfTest::RemoveAll\(childRunRoot\)'
         $childLauncher | Should Not Match 'AcquireTestSandbox'
+        $childLauncher | Should Match '(?<!\S)--commands-selftest --selftest-no-activate'
+        $settingsTests | Should Match 'childMode != SettingsSaveChildMode::None\)\s*\{\s*if \(! state\.Require\(RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread\(\)'
     }
 
     It 'routes FileOperations cross-volume scratch through the sanctioned alternate TestSandbox root' {

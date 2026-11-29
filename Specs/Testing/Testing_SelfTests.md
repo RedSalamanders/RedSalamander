@@ -331,8 +331,12 @@ its installation-error capture MUST show only the invented leaf name and MUST NO
 expose the sandbox path. It MUST keep runtime autodetection disabled and prove the
 installation error offers the download action, rather than a file-access error.
 `TestViewerSpaceLifecycleCaptures --no-activate` renders the synthetic scan,
-refresh, empty/error and Explorer/Analyst states. Publication MUST retain complete
-frames, scenario/DPI/build provenance and whole-frame privacy review. A rendered
+refresh, empty/error and Explorer/Analyst states. Its fixture-owned ViewerSpace
+window filters `WM_MOUSEMOVE` and clears any earlier hover before capture. An
+owned tile mouse move checks this isolation while directed selection clicks
+and F5 remain active. The completion timer must still settle and record the
+successfully presented Done bitmap through the ordinary renderer. Publication
+MUST retain complete frames, scenario/DPI/build provenance and whole-frame privacy review. A rendered
 VLC unavailable-runtime example MUST be labelled as such, never as playback proof.
 Focused presentation evidence does not qualify real input, hardware, network
 providers, storage performance or Full validation.
@@ -1043,10 +1047,11 @@ Environment variables may select alternate test inputs such as profile names, bu
   for evidence without inheriting them into the next invocation. Preserve immediate private-name
   disappearance, retained-reader bytes, prior-target integrity, entry/byte limits, reparse rejection
   and concurrent-reader assertions unchanged.
-- The parent of a private settings-save child must service its bounded UI message queue while
-  probing child exit. Child Commands isolation must still acquire real notified foreground input;
-  the original scaled 12-second deadline, natural-exit requirement and contained-timeout handling
-  remain unchanged. Record dispatched messages alongside exit/wait diagnostics.
+- Private settings-save children run the exact Commands selection with the process-lifetime
+  no-activation guard. They use owned settings state and directed messages, including the real
+  `WM_ENDSESSION` handler on the child window. An ordinary Commands run keeps its desktop lease.
+  The parent services its bounded UI message queue while probing child exit. Preserve the scaled
+  12-second deadline, natural exit, contained timeout and dispatched-message diagnostics.
   Configure the child with the canonical child-only Unicode environment block, never temporary
   parent environment overrides. Probe exact parent environment invariance while pumping and
   after child exit, including missing versus present-empty values.
@@ -1078,10 +1083,22 @@ Environment variables may select alternate test inputs such as profile names, bu
   A prior hover or pointer over the client must not prevent this baseline. A foreground or pointer
   ownership loss during warmup fails the case. Keep the real tile-hover, cache hit, generation,
   record-count and tooltip presentation assertions after the baseline.
+- A Preferences Commands fixture that backs up canonical settings drains prior saves before capture
+  and restores the original file identity together with its saved coordinator lineage. A retained
+  runtime snapshot from before an internal asynchronous commit must still persist after rollback.
+  The focused File Operations Copy links case checks that sequence with an owned app ID and verifies
+  that a later independent settings revision still rejects a stale save.
+- The main menu top-level mapping case first acquires a visible menu bar through the existing View
+  command and restores its observed prior visibility. Raw indices, retained labels, screen geometry,
+  and hit tests apply to the live visible surface in each case order.
 - Failure-only process enrichment is separate from that narrow HWND sampler. Query only the captured HWND/PID, retain query-only noninheritable process handles through the final HWND/thread/PID relation sample, and report per-API availability/errors, creation time, session, any-job membership and bounded parent creation compatibility with NTSTATUS. The hosted boundary may capture minimal original-process creation identity at entry; extended queries remain failure-only. Known image categories are fixed; unknown images stay `other`. Log only canonical SHA256 of the exact UTF-16LE image-path bytes, never the raw path, arbitrary basename, title or command line. Sequential relation stability does not eliminate HWND ABA, parent creation compatibility is not creator/ownership proof, and any-job membership is not exact test-job membership. These facts never authorize close, input, restoration or another activation attempt. Existing help-case fake controls and focused source guards cover the variant; live native query outcomes remain separate evidence.
 - Hosted ARM64 stock preparation also captures minimal creation identity and UTC from its already held query-only process lease before the existing HWND/PID/thread recheck. Its completion retains only the first minimal foreground snapshot and the existing last-observation record, with observation counts. An Unknown refusal invokes the same managed observer synchronously on that exact tuple and borrowed lease; it never reopens the captured PID or selects a new foreground target. A positive captured creation time must match before parent enrichment; unavailable facts and changed relations remain explicit. Extended work is failure-only: one child read, at most one parent read and one final relation check, with held leases through that check. Nonfatal enrichment failure preserves the original refusal; fatal diagnostic exceptions follow existing propagation. These snapshots cannot establish background-process absence, process creator or hosted-runner ownership, and grant no additional stock classification, close, input, restoration or retry authority. Existing observation windows, polling, interactive leases and approved close predicates are unchanged. Managed fake controls and the durable source guard cover this pre-boundary variant; a compiler-free pass does not qualify actual ARM64 query outcomes.
 - On GitHub-hosted native ARM64, the adapter uses the existing stock-preparation role selection to set the default terminal for new consoles to Windows Console Host. It records both verified delegation settings with the source and attempt in the lane evidence. In run 44665794670, Terminal windows took foreground during Commands and the fixture refused foreign foreground restoration at retirement. Retain that refusal and all ownership checks. The native replay verifies the effect on the affected Commands cases and retirement.
 - Positive text/keyboard fixtures recheck native focus and foreground ownership by the admitted popup or its children immediately before the action after message pumping. Compare and diagnose the same captured HWNDs. Lost ownership is a failed prerequisite, never a skip or permission to reacquire foreign foreground. Background-negative controls retain logical targets and require no native text-session activation.
+- The Commands two-pending-task reflow case verifies visible decision geometry before and after
+  resizing. Its background replacement trial scrolls above the focused task and checks the
+  exact retained disclosure by raw UIA identity at its existing viewport position. It verifies
+  list scroll, native focus, foreground, and the absence of another task's default or Escape binding separately.
 - The conflict hide/reopen case, `cmd_pane_fileops_conflict_close_hides_escape_cancels_snapshot`, has a
   fresh walkthrough mode selected by setting `REDSALAMANDER_SELFTEST_LONG_HIDDEN_FILEOPS_DECISION=1`
   for its exact Commands invocation under the interactive lease. Pump messages for one minute while

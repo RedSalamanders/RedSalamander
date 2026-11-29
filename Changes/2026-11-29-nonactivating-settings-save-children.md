@@ -1,0 +1,1 @@
+- Run private settings-save child fixtures in their nonactivating host, including the real session-end message path.

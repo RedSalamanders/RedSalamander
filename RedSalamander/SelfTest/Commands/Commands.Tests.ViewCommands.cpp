@@ -12564,10 +12564,33 @@ void CleanupStandaloneViewerPointerProbe(StandaloneViewerPointerProbe& probe) no
 
 [[nodiscard]] bool TestMainMenuTopLevelMappingMatchesRawMenu(HWND mainWindow, CaseState& state) noexcept
 {
+    using namespace std::chrono_literals;
+
     if (! mainWindow || ! IsWindow(mainWindow))
     {
         state.Require(false, L"Main window handle invalid.");
         return false;
+    }
+
+    const bool menuBarInitiallyVisible = DebugIsMainMenuBarSurfaceVisible(mainWindow);
+    const auto restoreMenuBar          = wil::scope_exit([&]
+    {
+        if (DebugIsMainMenuBarSurfaceVisible(mainWindow) != menuBarInitiallyVisible)
+        {
+            SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_VIEW_MENUBAR, 0), 0);
+            state.Require(WaitForMainMenuBarVisibility(mainWindow, menuBarInitiallyVisible, SelfTest::Scale(2000ms)),
+                          L"Restore the menu-bar visibility after validating top-level geometry.");
+        }
+    });
+
+    if (! menuBarInitiallyVisible)
+    {
+        SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_VIEW_MENUBAR, 0), 0);
+        if (! state.Require(WaitForMainMenuBarVisibility(mainWindow, true, SelfTest::Scale(2000ms)),
+                            L"Show the menu bar before validating top-level geometry."))
+        {
+            return false;
+        }
     }
 
     const HMENU mainMenu = DebugGetMainMenuModelHandle();
@@ -27886,9 +27909,17 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
             if (! state.failure.empty())
                 return false;
 
-            const auto driveStep = [&](UINT message, WPARAM request, std::wstring_view stepName) noexcept -> bool
+            const auto driveStep = [&](UINT message, WPARAM request, std::wstring_view stepName, bool repeatedBoundary = false) noexcept -> bool
             {
+                if (! state.failure.empty())
+                    return false;
+
                 const std::wstring stepDetail = std::format(L"pass{}:{}", gesturePassCount, stepName);
+                if (repeatedBoundary &&
+                    ! state.Require(WaitForFolderViewWarmPerfQuiescence(FolderWindow::Pane::Left, SelfTest::Scale(100ms), SelfTest::Scale(5000ms)),
+                                    std::format(L"Previous scroll work did not settle before {} / {}.", modeName, stepDetail)))
+                    return false;
+
                 ValidateRect(folderView, nullptr);
                 const auto perfBefore                                 = g_folderWindow.DebugGetWarmPanePerfSnapshot(FolderWindow::Pane::Left);
                 const FolderView::RenderingDebugSnapshot renderBefore = g_folderWindow.DebugGetPaneRenderingSnapshot(FolderWindow::Pane::Left);
@@ -27932,6 +27963,10 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
                 const bool viewportChanged = std::abs(snapshot.horizontalOffsetDip - beforeSnapshot.horizontalOffsetDip) > 0.01f ||
                                              snapshot.firstVisibleIndex != beforeSnapshot.firstVisibleIndex ||
                                              snapshot.lastVisibleIndex != beforeSnapshot.lastVisibleIndex;
+                if (repeatedBoundary)
+                {
+                    state.Require(! viewportChanged, std::format(L"Repeated boundary scroll moved the viewport for {} / {}.", modeName, stepDetail));
+                }
                 if (! viewportChanged)
                 {
                     state.Require(productPaintRenderCount == 0u,
@@ -28004,7 +28039,7 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
 
             state.Require(driveStep(WM_HSCROLL, SB_LEFT, L"h-left"),
                           std::format(L"Scroll/render failed at h-left for {} pass {}.", modeName, gesturePassCount));
-            state.Require(driveStep(WM_HSCROLL, SB_LEFT, L"h-left-noop"),
+            state.Require(driveStep(WM_HSCROLL, SB_LEFT, L"h-left-noop", true),
                           std::format(L"Scroll/render failed at h-left-noop for {} pass {}.", modeName, gesturePassCount));
             state.Require(driveStep(WM_HSCROLL, SB_LINERIGHT, L"h-line-right"),
                           std::format(L"Scroll/render failed at h-line-right for {} pass {}.", modeName, gesturePassCount));
@@ -28012,7 +28047,7 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
                           std::format(L"Scroll/render failed at h-page-right for {} pass {}.", modeName, gesturePassCount));
             state.Require(driveStep(WM_HSCROLL, SB_RIGHT, L"h-right"),
                           std::format(L"Scroll/render failed at h-right for {} pass {}.", modeName, gesturePassCount));
-            state.Require(driveStep(WM_HSCROLL, SB_RIGHT, L"h-right-noop"),
+            state.Require(driveStep(WM_HSCROLL, SB_RIGHT, L"h-right-noop", true),
                           std::format(L"Scroll/render failed at h-right-noop for {} pass {}.", modeName, gesturePassCount));
             state.Require(driveStep(WM_HSCROLL, SB_PAGELEFT, L"h-page-left"),
                           std::format(L"Scroll/render failed at h-page-left for {} pass {}.", modeName, gesturePassCount));

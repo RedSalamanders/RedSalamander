@@ -1,0 +1,1 @@
+- Check retained disclosure identity at the existing scroll position in the File Operations focus self-test.

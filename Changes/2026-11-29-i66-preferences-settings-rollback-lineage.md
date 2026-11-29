@@ -1,0 +1,1 @@
+- Preserve the settings save history when a Preferences self-test restores its previous settings file.

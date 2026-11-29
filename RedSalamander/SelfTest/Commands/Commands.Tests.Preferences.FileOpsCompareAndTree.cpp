@@ -295,6 +295,9 @@ void RequireUsefulIconCachePerfRows(CaseState& state) noexcept
 {
     using namespace std::chrono_literals;
 
+    if (copyLinksOnly && ! ValidateScopedSettingsArtifactBackupLineage(state))
+        return false;
+
     const Common::Settings::Settings baselineSettings = g_settings;
     const auto restoreSettings                        = wil::scope_exit([&]() noexcept
     {

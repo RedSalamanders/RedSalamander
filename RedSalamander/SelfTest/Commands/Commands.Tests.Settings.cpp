@@ -4959,6 +4959,7 @@ void RemoveTestShortcutBinding(std::vector<Common::Settings::ShortcutBinding>& b
     return state.failure.empty();
 }
 
+constexpr std::wstring_view kSettingsSaveQueueCase    = L"settings_save_queue_serializes_coalesces_and_flushes";
 constexpr wchar_t kSettingsSaveTeardownChildEnv[]     = L"REDSALAMANDER_SETTINGS_SAVE_TEARDOWN_CHILD";
 constexpr wchar_t kSettingsSaveTeardownChildRootEnv[] = L"REDSALAMANDER_SELFTEST_ROOT";
 constexpr wchar_t kSettingsSaveTeardownTestRootEnv[]  = L"REDSALAMANDER_TEST_ROOT";
@@ -5349,7 +5350,7 @@ enum class SettingsSaveChildMode : uint8_t
 
     const std::wstring executable(modulePath.data(), modulePathLength);
     std::wstring commandLine = std::format(
-        L"\"{}\" --commands-selftest --selftest-timeout-multiplier=3 --selftest-case=settings_save_queue_serializes_coalesces_and_flushes", executable);
+        L"\"{}\" --commands-selftest --selftest-no-activate --selftest-timeout-multiplier=3 --selftest-case={}", executable, kSettingsSaveQueueCase);
 
     STARTUPINFOW startupInfo{};
     startupInfo.cb          = sizeof(startupInfo);
@@ -5391,8 +5392,7 @@ enum class SettingsSaveChildMode : uint8_t
     const auto waitStarted        = std::chrono::steady_clock::now();
     DWORD waitResult              = WAIT_TIMEOUT;
     DWORD waitError               = ERROR_SUCCESS;
-    // The child must acquire foreground input from this parent during Commands
-    // isolation. Keep this UI queue responsive while retaining the same deadline.
+    // Keep the parent's UI queue responsive while the private child completes its owned work.
     bool parentEnvironmentStable = parentEnvironmentMatches();
     const auto childWait         = RedSalamander::TestSupport::PumpMessagesUntil(
         [&]() noexcept
@@ -5559,9 +5559,17 @@ enum class SettingsSaveChildMode : uint8_t
 [[nodiscard]] bool TestSettingsSaveQueueSerializesCoalescesAndFlushes(const HWND mainWindow, CaseState& state) noexcept
 {
     using namespace std::chrono_literals;
-    if (GetSettingsSaveChildMode() != SettingsSaveChildMode::None)
+    const SettingsSaveChildMode childMode = GetSettingsSaveChildMode();
+    if (childMode != SettingsSaveChildMode::None)
+    {
+        if (! state.Require(RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread(),
+                            L"The private settings-save fixture requires its nonactivating host."))
+        {
+            return false;
+        }
         SelfTest::AppendSuiteTrace(SelfTest::SelfTestSuite::Commands, L"Settings-save child phase=body-dispatch");
-    switch (GetSettingsSaveChildMode())
+    }
+    switch (childMode)
     {
         case SettingsSaveChildMode::FinalSaveOrdering: return RunSettingsFinalSaveOrderingChild(state);
         case SettingsSaveChildMode::BoundedTeardown: return RunSettingsSaveTeardownChild(state);
@@ -19705,7 +19713,7 @@ void RunSettingsCommandsSelfTestCases(HWND mainWindow, const SelfTest::SelfTestO
     SelfTest::RunCase(options, suite, L"settings_hot_reload_self_save_suppression", [=](CaseState& state) noexcept {
         return TestSettingsHotReloadSelfSaveSuppression(mainWindow, state);
     });
-    SelfTest::RunCase(options, suite, L"settings_save_queue_serializes_coalesces_and_flushes", [=](CaseState& state) noexcept {
+    SelfTest::RunCase(options, suite, kSettingsSaveQueueCase, [=](CaseState& state) noexcept {
         return TestSettingsSaveQueueSerializesCoalescesAndFlushes(mainWindow, state);
     });
     SelfTest::RunCase(options, suite, L"settings_hot_reload_invalid_external_file", [=](CaseState& state) noexcept {
