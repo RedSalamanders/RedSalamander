@@ -4,6 +4,9 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Give the Preferences Keyboard Assign fixture a deterministic shortcut baseline and diagnose setup failures. Verify that Pack round-trip checks reopen the exact published archive before reading its payload.
+- Make the FolderView warm-quiescence fixture observe an actual queued paint timer at both sampling checkpoints and verify that it renders before the helper returns.
+- Capture the FolderView filter and Hide Selected focus-repair reasons at the first matching completed enumeration while verifying the settled focus and selection separately.
 - Run private settings-save child fixtures in their nonactivating host, including the real session-end message path.
 - Keep ambient mouse movement out of non-activating ViewerSpace lifecycle captures while verifying the ordinary Done bitmap.
 - Settle the preceding gesture before measuring boundary scroll paints in the FolderView self-test.

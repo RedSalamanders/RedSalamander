@@ -15716,13 +15716,20 @@ void PumpPendingMessagesExceptWindowPaint(HWND excludedPaintWindow) noexcept
            left.batchIconUpdateCalls == right.batchIconUpdateCalls && left.incrementalSearchEffectUpdates == right.incrementalSearchEffectUpdates;
 }
 
-// The optional UI-thread observer lets the existing queued-paint case inject
-// work at the final quiet decision without changing production scheduling.
+enum class FolderViewQuietProbePoint : uint8_t
+{
+    AfterObservationDelay,
+    BeforeQuietCommit,
+};
+
+using FolderViewQuietProbe = void (*)(FolderViewQuietProbePoint, void*) noexcept;
+
+// An optional UI-thread probe can queue test work at an observation boundary.
 [[nodiscard]] bool WaitForFolderViewWarmPerfQuiescence(FolderWindow::Pane pane,
                                                        std::chrono::milliseconds stableFor,
                                                        std::chrono::milliseconds timeout,
-                                                       void (*beforeQuietCommit)(void*) noexcept = nullptr,
-                                                       void* quietCommitContext                  = nullptr) noexcept
+                                                       FolderViewQuietProbe probe = nullptr,
+                                                       void* probeContext         = nullptr) noexcept
 {
     using namespace std::chrono_literals;
 
@@ -15734,6 +15741,9 @@ void PumpPendingMessagesExceptWindowPaint(HWND excludedPaintWindow) noexcept
         PumpPendingMessages();
         std::this_thread::sleep_for(20ms);
 
+        if (probe)
+            probe(FolderViewQuietProbePoint::AfterObservationDelay, probeContext);
+
         // Work can arrive during the observation delay. Drain it before sampling;
         // a bounded pump that still leaves messages cannot establish quiescence.
         PumpPendingMessages();
@@ -15744,8 +15754,8 @@ void PumpPendingMessagesExceptWindowPaint(HWND excludedPaintWindow) noexcept
         {
             if (std::chrono::steady_clock::now() - stableSince >= stableFor)
             {
-                if (beforeQuietCommit)
-                    beforeQuietCommit(quietCommitContext);
+                if (probe)
+                    probe(FolderViewQuietProbePoint::BeforeQuietCommit, probeContext);
                 // Snapshot acquisition and the quiet-time check can make work
                 // due after the first queue observation. Drain and resample at
                 // the commit boundary instead of returning that stale result.
@@ -15801,60 +15811,20 @@ void PumpPendingMessagesExceptWindowPaint(HWND excludedPaintWindow) noexcept
             paintCounter->fetch_add(1u, std::memory_order_release);
         }
     };
-    for (uint32_t trial = 0u; trial < 5u; ++trial)
+    struct QueuedPaintProbe final
     {
-        std::atomic<uint32_t> paints{0u};
-        PaintProbe probe{.target = g_folderWindow.GetFolderViewHwnd(pane), .paints = &paints};
-        wil::unique_hwnd timerWindow(
-            CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr));
-        state.Require(static_cast<bool>(timerWindow), L"Could not create the owned queued-paint timer window.");
-        if (! timerWindow)
-            return false;
-        probe.timerOwner = std::addressof(timerWindow);
-        SetLastError(ERROR_SUCCESS);
-        const LONG_PTR previous = SetWindowLongPtrW(timerWindow.get(), GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&probe));
-        state.Require(previous != 0 || GetLastError() == ERROR_SUCCESS, L"Could not attach the queued-paint probe.");
-        // Due during the last 20 ms observation delay of a 100 ms quiet interval.
-        state.Require(SetTimer(timerWindow.get(), 1u, 81u, PaintProbe::OnTimer) != 0u, L"Could not schedule the queued-paint probe.");
-        if (! state.failure.empty())
-            return false;
-        const auto before             = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
-        const bool quiet              = WaitForFolderViewWarmPerfQuiescence(pane, 100ms, SelfTest::Scale(5000ms));
-        const auto atReturn           = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
-        const uint32_t paintsAtReturn = paints.load(std::memory_order_acquire);
-        MSG pending{};
-        const bool pendingAtReturn = timerWindow && PeekMessageW(&pending, timerWindow.get(), WM_TIMER, WM_TIMER, PM_NOREMOVE) != FALSE;
-        SelfTest::AppendSelfTestTrace(std::format(L"Warm quiescence probe: trial={} quiet={} pending={} paintsAtReturn={} renderDelta={}.",
-                                                  trial,
-                                                  quiet,
-                                                  pendingAtReturn,
-                                                  paintsAtReturn,
-                                                  atReturn.renderCalls - before.renderCalls));
-        state.Require(quiet, L"Queued-paint fixture did not become quiet within its original deadline.");
-        state.Require(! pendingAtReturn, L"Warm quiescence returned with a queued paint timer still undispatched.");
-        // Also dispatch any pending control while its borrowed state is alive.
-        // The separate probe must really paint; it never runs inside a scroll measurement.
-        state.Require(WaitForAtomicAtLeast(paints, 1u, SelfTest::Scale(5000ms)) &&
-                          g_folderWindow.DebugGetWarmPanePerfSnapshot(pane).renderCalls > before.renderCalls,
-                      L"The queued-paint positive control did not render through the real pane.");
-        if (! state.failure.empty())
-            return false;
-    }
-    // Independently queue a real pane paint after the helper's first empty-queue
-    // observation. The five original 81 ms timer trials above remain unchanged.
-    struct QuietCommitPaint final
-    {
-        HWND timerWindow = nullptr;
+        HWND timerWindow                = nullptr;
+        FolderViewQuietProbePoint point = FolderViewQuietProbePoint::AfterObservationDelay;
+        std::chrono::steady_clock::time_point deadline{};
         bool armed       = false;
         bool queued      = false;
         DWORD timerError = ERROR_SUCCESS;
         DWORD waitError  = ERROR_SUCCESS;
-        std::chrono::steady_clock::time_point deadline{};
 
-        static void Queue(void* context) noexcept
+        static void Queue(FolderViewQuietProbePoint point, void* context) noexcept
         {
-            auto& control = *static_cast<QuietCommitPaint*>(context);
-            if (control.armed)
+            auto& control = *static_cast<QueuedPaintProbe*>(context);
+            if (control.point != point || control.armed)
                 return;
             control.armed = true;
             if (SetTimer(control.timerWindow, 1u, 1u, PaintProbe::OnTimer) == 0u)
@@ -15862,10 +15832,8 @@ void PumpPendingMessagesExceptWindowPaint(HWND excludedPaintWindow) noexcept
                 control.timerError = GetLastError();
                 return;
             }
-            // Observe the real timer's readiness without dispatching it. A
-            // fixed sleep cannot promise readiness under timer coalescing.
-            // This control shares (and never extends) the original deadline;
-            // only the helper under test may drain the queued paint.
+
+            // Peek without dispatch so the helper sees real queued work.
             while (std::chrono::steady_clock::now() < control.deadline)
             {
                 MSG pending{};
@@ -15884,51 +15852,69 @@ void PumpPendingMessagesExceptWindowPaint(HWND excludedPaintWindow) noexcept
             }
         }
     };
-    std::atomic<uint32_t> latePaints{0u};
-    PaintProbe lateProbe{.target = g_folderWindow.GetFolderViewHwnd(pane), .paints = &latePaints};
-    wil::unique_hwnd lateTimerWindow(
-        CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr));
-    state.Require(static_cast<bool>(lateTimerWindow), L"Could not create the late queued-paint timer window.");
-    if (! lateTimerWindow)
-        return false;
-    lateProbe.timerOwner = std::addressof(lateTimerWindow);
-    SetLastError(ERROR_SUCCESS);
-    const LONG_PTR attached = SetWindowLongPtrW(lateTimerWindow.get(), GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&lateProbe));
-    state.Require(attached != 0 || GetLastError() == ERROR_SUCCESS, L"Could not attach the late queued-paint probe.");
-    if (! state.failure.empty())
-        return false;
-    const auto lateTimeout = SelfTest::Scale(5000ms);
-    QuietCommitPaint lateControl{.timerWindow = lateTimerWindow.get(), .deadline = std::chrono::steady_clock::now() + lateTimeout};
-    const auto beforeLate             = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
-    const bool lateQuiet              = WaitForFolderViewWarmPerfQuiescence(pane, 100ms, lateTimeout, QuietCommitPaint::Queue, &lateControl);
-    const auto atLateReturn           = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
-    const uint32_t latePaintsAtReturn = latePaints.load(std::memory_order_acquire);
-    MSG pendingLate{};
-    const bool latePendingAtReturn = lateTimerWindow && PeekMessageW(&pendingLate, lateTimerWindow.get(), WM_TIMER, WM_TIMER, PM_NOREMOVE) != FALSE;
-    SelfTest::AppendSelfTestTrace(std::format(L"Warm quiescence late probe: quiet={} armed={} queued={} pending={} paintsAtReturn={} renderDelta={} "
-                                              L"timerError={} waitError={}.",
-                                              lateQuiet,
-                                              lateControl.armed,
-                                              lateControl.queued,
-                                              latePendingAtReturn,
-                                              latePaintsAtReturn,
-                                              atLateReturn.renderCalls - beforeLate.renderCalls,
-                                              lateControl.timerError,
-                                              lateControl.waitError));
-    state.Require(lateQuiet && lateControl.armed && lateControl.queued,
-                  std::format(L"The independent late-paint control must actually queue work inside the original quiet deadline: quiet={} armed={} "
-                              L"queued={} timerError={} waitError={}.",
-                              lateQuiet,
-                              lateControl.armed,
-                              lateControl.queued,
-                              lateControl.timerError,
-                              lateControl.waitError));
-    state.Require(! latePendingAtReturn && latePaintsAtReturn == 1u && atLateReturn.renderCalls > beforeLate.renderCalls,
-                  L"Warm quiescence must drain and observe the real paint queued after its first empty-queue observation.");
-    // Drain any failed negative control while its borrowed probe is still alive.
-    if (lateControl.queued)
-        state.Require(WaitForAtomicAtLeast(latePaints, 1u, SelfTest::Scale(5000ms)), L"The independent late-paint positive control did not dispatch.");
-    return state.failure.empty();
+
+    const auto runTrial = [&](FolderViewQuietProbePoint point, uint32_t trial) noexcept
+    {
+        const std::wstring_view checkpoint = point == FolderViewQuietProbePoint::AfterObservationDelay ? L"observation" : L"commit";
+        std::atomic<uint32_t> paints{0u};
+        PaintProbe probe{.target = g_folderWindow.GetFolderViewHwnd(pane), .paints = &paints};
+        wil::unique_hwnd timerWindow(
+            CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr));
+        state.Require(static_cast<bool>(timerWindow), L"Could not create the owned queued-paint timer window.");
+        if (! timerWindow)
+            return false;
+        probe.timerOwner = std::addressof(timerWindow);
+        SetLastError(ERROR_SUCCESS);
+        const LONG_PTR previous = SetWindowLongPtrW(timerWindow.get(), GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&probe));
+        if (! state.Require(previous != 0 || GetLastError() == ERROR_SUCCESS, L"Could not attach the queued-paint probe."))
+            return false;
+
+        const auto timeout = SelfTest::Scale(5000ms);
+        QueuedPaintProbe control{.timerWindow = timerWindow.get(), .point = point, .deadline = std::chrono::steady_clock::now() + timeout};
+        const auto before             = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
+        const bool quiet              = WaitForFolderViewWarmPerfQuiescence(pane, 100ms, timeout, QueuedPaintProbe::Queue, &control);
+        const auto atReturn           = g_folderWindow.DebugGetWarmPanePerfSnapshot(pane);
+        const uint32_t paintsAtReturn = paints.load(std::memory_order_acquire);
+        MSG pending{};
+        const bool pendingAtReturn = timerWindow && PeekMessageW(&pending, timerWindow.get(), WM_TIMER, WM_TIMER, PM_NOREMOVE) != FALSE;
+        const auto renderDelta     = atReturn.renderCalls - before.renderCalls;
+        SelfTest::AppendSelfTestTrace(std::format(L"Warm quiescence {} probe: trial={} quiet={} armed={} queued={} pending={} paintsAtReturn={} "
+                                                  L"renderDelta={} timerError={} waitError={}.",
+                                                  checkpoint,
+                                                  trial,
+                                                  quiet,
+                                                  control.armed,
+                                                  control.queued,
+                                                  pendingAtReturn,
+                                                  paintsAtReturn,
+                                                  renderDelta,
+                                                  control.timerError,
+                                                  control.waitError));
+        state.Require(quiet && control.armed && control.queued,
+                      std::format(L"The {} paint control must queue work inside the original quiet deadline: trial={} quiet={} armed={} "
+                                  L"queued={} timerError={} waitError={}.",
+                                  checkpoint,
+                                  trial,
+                                  quiet,
+                                  control.armed,
+                                  control.queued,
+                                  control.timerError,
+                                  control.waitError));
+        state.Require(! pendingAtReturn && paintsAtReturn == 1u && renderDelta > 0u,
+                      std::format(L"Warm quiescence must drain and observe the real {} paint before returning: trial={}.", checkpoint, trial));
+
+        // Drain a failed control while its borrowed probe is still alive.
+        if (control.queued)
+            state.Require(WaitForAtomicAtLeast(paints, 1u, SelfTest::Scale(5000ms)), L"The queued-paint positive control did not dispatch.");
+        return state.failure.empty();
+    };
+
+    for (uint32_t trial = 0u; trial < 5u; ++trial)
+    {
+        if (! runTrial(FolderViewQuietProbePoint::AfterObservationDelay, trial))
+            return false;
+    }
+    return runTrial(FolderViewQuietProbePoint::BeforeQuietCommit, 0u);
 }
 
 [[nodiscard]] bool WaitForFolderViewSortAndWarmRender(FolderWindow::Pane pane,
@@ -28583,27 +28569,32 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
     g_folderWindow.SetSort(FolderWindow::Pane::Left, FolderView::SortBy::Name, FolderView::SortDirection::Ascending);
     g_folderWindow.DebugResetPaneVisibilityState(FolderWindow::Pane::Left);
 
-    // Observe the first completed Hide Selected transition on the UI thread.
-    // A later cache refresh may legitimately replace the latest reason with
-    // SurvivingIdentity before a message-pumping wait returns to this test.
-    bool observeHiddenRepair                               = false;
-    bool hiddenRepairObserved                              = false;
-    FolderView::CurrentResolutionReason hiddenRepairReason = FolderView::CurrentResolutionReason::Unresolved;
-    size_t hiddenRepairSelectionCount                      = 0u;
+    struct CurrentRepairWitness final
+    {
+        std::wstring_view currentName;
+        size_t itemCount = 0u;
+        std::optional<FolderView::CurrentResolutionReason> reason{};
+        size_t selectedCount = 0u;
+    };
+
+    // Capture the first completed repair on the UI thread. A later refresh
+    // can record the surviving identity before the pumping wait returns.
+    CurrentRepairWitness filterRepairWitness{.currentName = L"c.txt", .itemCount = 3u};
+    CurrentRepairWitness hiddenRepairWitness{.currentName = L"z.txt", .itemCount = 2u};
+    CurrentRepairWitness* activeRepair = nullptr;
     std::atomic<uint32_t> enumerationCount{0u};
     g_folderWindow.SetPaneEnumerationCompletedCallback(FolderWindow::Pane::Left,
                                                        [&](const std::filesystem::path& folder) noexcept
     {
         if (OrdinalString::EqualsNoCase(folder.generic_wstring(), root.generic_wstring()))
         {
-            if (observeHiddenRepair && ! hiddenRepairObserved)
+            if (activeRepair && ! activeRepair->reason)
             {
                 const auto completed = g_folderWindow.DebugGetFocusSelectionStateSnapshot(FolderWindow::Pane::Left);
-                if (completed.itemCount == 2u && completed.currentDisplayName == L"z.txt")
+                if (completed.itemCount == activeRepair->itemCount && completed.currentDisplayName == activeRepair->currentName)
                 {
-                    hiddenRepairObserved       = true;
-                    hiddenRepairReason         = completed.resolutionReason;
-                    hiddenRepairSelectionCount = completed.selectedCount;
+                    activeRepair->reason        = completed.resolutionReason;
+                    activeRepair->selectedCount = completed.selectedCount;
                 }
             }
             enumerationCount.fetch_add(1u, std::memory_order_release);
@@ -28759,31 +28750,41 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
     g_folderWindow.SetSort(FolderWindow::Pane::Left, FolderView::SortBy::Name, FolderView::SortDirection::Ascending);
     state.Require(g_folderWindow.DebugFocusItemByDisplayName(FolderWindow::Pane::Left, L"b.log"), L"Could not focus b.log before filter repair.");
     const uint32_t beforeFilter = enumerationCount.load(std::memory_order_acquire);
+    activeRepair                = std::addressof(filterRepairWitness);
     g_folderWindow.SetNameFilterState(FolderWindow::Pane::Left, FolderView::NameFilterState{.enabled = true, .text = L"*.txt"}, true);
     state.Require(WaitForAtomicAtLeast(enumerationCount, beforeFilter + 1u, SelfTest::Scale(10000ms)), L"Filter repair enumeration did not complete.");
     state.Require(WaitForFolderViewItemCount(FolderWindow::Pane::Left, 3u, SelfTest::Scale(10000ms)) &&
                       WaitForFolderViewFocusedItem(FolderWindow::Pane::Left, L"c.txt", SelfTest::Scale(3000ms)),
                   L"Filtering the current item did not choose the next item in resulting UI order.");
-    const auto filteredRepair = requireInvariant(L"c.txt", 3u, L"filter-removal successor");
-    state.Require(filteredRepair.resolutionReason == FolderView::CurrentResolutionReason::GenericSuccessor, L"Filter removal did not report GenericSuccessor.");
+    const auto filteredRepair        = requireInvariant(L"c.txt", 3u, L"filter-removal successor");
+    activeRepair                     = nullptr;
+    const std::wstring filterWitness = std::format(L"FolderView filter repair: observed={} reason={} latestReason={} enumerations={} beforeFilter={}.",
+                                                   filterRepairWitness.reason.has_value(),
+                                                   static_cast<uint32_t>(filterRepairWitness.reason.value_or(FolderView::CurrentResolutionReason::Unresolved)),
+                                                   static_cast<uint32_t>(filteredRepair.resolutionReason),
+                                                   enumerationCount.load(std::memory_order_acquire),
+                                                   beforeFilter);
+    SelfTest::AppendSelfTestTrace(filterWitness);
+    state.Require(filterRepairWitness.reason == FolderView::CurrentResolutionReason::GenericSuccessor,
+                  std::format(L"Filter removal did not report GenericSuccessor. {}", filterWitness));
 
     g_folderWindow.SetPaneSelectionByDisplayNamePredicate(FolderWindow::Pane::Left, [](std::wstring_view name) noexcept { return name == L"c.txt"; }, true);
     const uint32_t beforeHide = enumerationCount.load(std::memory_order_acquire);
-    observeHiddenRepair       = true;
+    activeRepair              = std::addressof(hiddenRepairWitness);
     g_folderWindow.CommandSelectionHideSelectedNames(FolderWindow::Pane::Left);
     state.Require(WaitForAtomicAtLeast(enumerationCount, beforeHide + 1u, SelfTest::Scale(10000ms)), L"Hide Selected repair enumeration did not complete.");
     state.Require(WaitForFolderViewItemCount(FolderWindow::Pane::Left, 2u, SelfTest::Scale(10000ms)) &&
                       WaitForFolderViewFocusedItem(FolderWindow::Pane::Left, L"z.txt", SelfTest::Scale(3000ms)),
                   L"Hiding the selected current item did not choose the next resulting visible item.");
     const auto hiddenRepair = requireInvariant(L"z.txt", 2u, L"hidden-name successor");
-    observeHiddenRepair     = false;
+    activeRepair            = nullptr;
     state.Require(
-        hiddenRepairObserved && hiddenRepairReason == FolderView::CurrentResolutionReason::GenericSuccessor && hiddenRepairSelectionCount == 0u,
+        hiddenRepairWitness.reason == FolderView::CurrentResolutionReason::GenericSuccessor && hiddenRepairWitness.selectedCount == 0u,
         std::format(L"Hidden current transition mismatch: observed={} reason={} expected={} selected={} latestReason={} enumerations={} beforeHide={}.",
-                    hiddenRepairObserved,
-                    static_cast<uint32_t>(hiddenRepairReason),
+                    hiddenRepairWitness.reason.has_value(),
+                    static_cast<uint32_t>(hiddenRepairWitness.reason.value_or(FolderView::CurrentResolutionReason::Unresolved)),
                     static_cast<uint32_t>(FolderView::CurrentResolutionReason::GenericSuccessor),
-                    hiddenRepairSelectionCount,
+                    hiddenRepairWitness.selectedCount,
                     static_cast<uint32_t>(hiddenRepair.resolutionReason),
                     enumerationCount.load(std::memory_order_acquire),
                     beforeHide));
