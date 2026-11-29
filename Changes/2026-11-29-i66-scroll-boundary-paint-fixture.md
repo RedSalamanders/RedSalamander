@@ -1,0 +1,1 @@
+- Settle the preceding gesture before measuring boundary scroll paints in the FolderView self-test.
