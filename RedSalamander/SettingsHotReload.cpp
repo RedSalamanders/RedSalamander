@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -669,7 +670,7 @@ public:
         _debugSaveDelayMs = delayMs;
     }
 
-    bool CaptureStampLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>& snapshot)
+    bool CaptureStampLineageForSelfTest(std::wstring_view appId, std::optional<SettingsHotReload::SettingsSaveLineageSnapshot>& snapshot)
     {
         if (appId.empty())
         {
@@ -690,12 +691,12 @@ public:
         }
         else
         {
-            snapshot = SettingsSaveLineageSnapshot{.sources = found->second.sources, .committed = found->second.committed};
+            snapshot = SettingsHotReload::SettingsSaveLineageSnapshot{.sources = found->second.sources, .committed = found->second.committed};
         }
         return true;
     }
 
-    bool RestoreStampLineageForSelfTest(std::wstring_view appId, std::optional<SettingsSaveLineageSnapshot>&& snapshot)
+    bool RestoreStampLineageForSelfTest(std::wstring_view appId, std::optional<SettingsHotReload::SettingsSaveLineageSnapshot>&& snapshot)
     {
         if (appId.empty())
         {
@@ -1066,7 +1067,7 @@ bool DebugCaptureSettingsSaveLineageForSelfTest(std::wstring_view appId, std::op
     {
         std::terminate();
     }
-    catch (const std::exception&)
+    catch (const std::system_error&)
     {
         // The noexcept fixture rejects a capture it cannot preserve.
         Debug::Error(L"SettingsHotReload: failed to capture the settings-save lineage for the test app ID.");
@@ -1084,7 +1085,7 @@ bool DebugRestoreSettingsSaveLineageForSelfTest(std::wstring_view appId, std::op
     {
         std::terminate();
     }
-    catch (const std::exception&)
+    catch (const std::system_error&)
     {
         // The noexcept fixture reports the failed rollback and keeps the save guards active.
         Debug::Error(L"SettingsHotReload: failed to restore the settings-save lineage for the test app ID.");
