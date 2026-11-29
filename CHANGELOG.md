@@ -4,6 +4,14 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Run private settings-save child fixtures in their nonactivating host, including the real session-end message path.
+- Keep ambient mouse movement out of non-activating ViewerSpace lifecycle captures while verifying the ordinary Done bitmap.
+- Settle the preceding gesture before measuring boundary scroll paints in the FolderView self-test.
+- Preserve the settings save history when a Preferences self-test restores its previous settings file.
+- Establish menu-bar visibility before the Commands test checks live top-level menu geometry.
+- Check retained disclosure identity at the existing scroll position in the File Operations focus self-test.
+- Use the three required GitHub Actions checks on the exact PR head for native candidate admission.
+- Stabilize the ViewerSpace cache-hover test by establishing an idle frame before sampling pointer input.
 - Exercise one checked Keep Both choice across three matching collisions in a 1,000-file copy, and verify that a hidden conflict keeps its decision and leaves the main window focused for one minute.
 - Keep the RedHome convergence links valid across plan archival.
 - Exercise mixed Native and Managed Move with Local and SMB destinations on the same live fixture.
