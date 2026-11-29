@@ -120,8 +120,9 @@ native/transitive vulnerability scan. See the common
 ## Optional isolated native shadow execution
 
 The generated manual `integration-execution.yml` caller runs one frozen candidate under a unique branch pointing at
-trusted current main. Trusted operator admission checks exact candidate/controller/caller identity before requesting
-read-only native x64/ARM64 test execution. It retains original attempt-bound inputs, receipts, profile bytes and
+trusted current main. Trusted operator admission verifies the candidate, controller and caller identities and the
+three successful required GitHub Actions checks on the exact PR head. The operator requests read-only native
+x64 and ARM64 test execution. The workflow retains original attempt-bound inputs, receipts, profile bytes and
 diagnostics. Shadow execution supplies no required merge check, local coverage delegation, production/package
 authorization or main-result adoption. Those gates remain with the current contracts until their separate implementation
 and hosted enforcement are qualified. Use the exact pinned shared engine's `Specs/Integration_Candidates.md` and

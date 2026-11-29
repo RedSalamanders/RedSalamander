@@ -483,7 +483,7 @@ policy and current manual-only legacy entrypoints; sanitizer and Full acceptance
 [PR 195](https://github.com/RedSalamanders/RedSalamander/pull/195) merged the action-order repair as
 4e9c773c93abeda7c2197e8caa4d6e3fbc29008f; canonical fold PR 196 merged as
 fe402964573357fb031280893de89e2abf11a891. Both exact heads passed the three required GitHub checks,
-without an administrator override. The fold's optional Entire status reported missing trail approval
+without an administrator override. The fold's optional external review reported missing trail approval
 and no blocking findings; its exact generated fragment fold was independently reviewed. I55's blob
 remains f4a767eab9599c04f6acdb7852a1139f589033dd.
 
@@ -543,8 +543,8 @@ owner cancellation exception, not authority to cancel another run or bypass an a
 cd7f31226bdc8ce94f7c7baf379a3041be98d51c; canonical fold
 [PR 198](https://github.com/RedSalamanders/RedSalamander/pull/198) merged as
 eb779e0bd83694492cd1717bb39eaff3cdcee7cb. Both exact heads passed all three required checks.
-The fold's optional Entire result reported missing trail approval and no blocking findings; the
-generated fold was independently reviewed and merged normally, without an administrator override.
+The fold's optional external review reported missing trail approval and no blocking findings.
+The generated fold was independently reviewed and merged normally, without an administrator override.
 The fold preserves native digest 8dc114ddee0c8b712991a07c6685351e66b50643e56d7ef322af7f29c8c3aa22.
 After five continuous quiet minutes, coordinator 41244534379 submitted candidate 41244955336 for
 that reviewed main. Its actual admission at 22:19 UTC matches the source, engine, 1402 meaningful
