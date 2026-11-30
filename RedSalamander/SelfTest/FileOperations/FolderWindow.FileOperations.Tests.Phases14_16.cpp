@@ -516,8 +516,12 @@ case SelfTestState::Step::Phase16_RemoteSftpInlineRename:
     }
     if (prerequisite.status == SelfTest::SelfTestCaseResult::Status::passed)
     {
-        const auto resolved = ResolveRemoteConnectionProfile(kSelfTestEnvConnSftp, kSelfTestDefaultConnSftp, kPluginIdSftp);
-        const HRESULT hr    = resolved.profile ? RunLiveSftpInlineRenameForSelfTest(*resolved.profile) : E_UNEXPECTED;
+        const auto resolved   = ResolveRemoteConnectionProfile(kSelfTestEnvConnSftp, kSelfTestDefaultConnSftp, kPluginIdSftp);
+        const HRESULT enabled = FileSystemPluginManager::GetInstance().EnablePlugin(kPluginIdSftp, g_settings);
+        const auto* entry     = SUCCEEDED(enabled) ? FindLoadedPluginEntry(kPluginIdSftp) : nullptr;
+        const HRESULT hr      = resolved.profile && entry && entry->fileSystem
+                                    ? RunLiveCurlRenameFixture(entry->fileSystem, *resolved.profile, kPluginIdSftp, L"SFTP")
+                                    : (FAILED(enabled) ? enabled : E_UNEXPECTED);
         if (hr != S_OK)
         {
             Fail(std::format(L"Live SFTP Rename or owned fixture cleanup failed (hr=0x{:08X}).", static_cast<unsigned long>(hr)));

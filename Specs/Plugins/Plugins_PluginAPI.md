@@ -155,6 +155,13 @@ present and `mutationAttempted == FALSE`. Other pre-dispatch failures leave the 
 Commit or uncertain dispatch retires the token. The contract preserves provider-specific
 semantics if the namespace changes after the destination probe. Dummy exercises the host route.
 
+`IFileSystemScheduledProbedRename` opts an identity-less provider into Batch Rename and Change Case.
+It captures the observed file or directory kind and one `IFileSystemProbedRenameSource` token per
+row. The interface uses the same free-sibling result contract. The companion `IFileSystemIO`
+provides exact-name attribute lookups for destination preflight and recursive Change Case
+discovery. The host schedules per-row calls and keeps conservative write scopes. See the
+[interface declaration](../../Common/PlugInterfaces/FileSystem.h).
+
 `IFileSystemRouteCapabilities` (`{1e924d87-2e62-4ab4-9f37-c565d465f25e}`)
 is a separate interface queried from `IFileSystem`. It is the sole executable
 route-capability authority for the current source-tree/release generation.

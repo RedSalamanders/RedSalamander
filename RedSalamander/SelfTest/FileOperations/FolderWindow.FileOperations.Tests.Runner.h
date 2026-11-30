@@ -14,6 +14,12 @@
 #endif
 
 class FolderWindow;
+struct IFileSystem;
+
+namespace Common::Settings
+{
+struct ConnectionProfile;
+}
 
 namespace FileOperationsSelfTest
 {
@@ -39,6 +45,10 @@ bool IsDone() noexcept;
 SelfTest::SelfTestSuiteResult GetSuiteResult() noexcept;
 // Failed storage witnesses retain scratch and must stop aggregate reseeding.
 bool HasRetainedFailureEvidence() noexcept;
+[[nodiscard]] HRESULT RunLiveCurlRename(IFileSystem& fileSystem,
+                                        const Common::Settings::ConnectionProfile& profile,
+                                        std::wstring_view pluginId,
+                                        std::wstring_view protocolLabel) noexcept;
 #endif
 
 // Returns true if the self-test finished with a failure.

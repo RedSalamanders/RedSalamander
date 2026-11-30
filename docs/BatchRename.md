@@ -17,6 +17,12 @@ This page covers the user-facing window first, then the developer-facing engine,
 
 The window is modeless, so you can keep working in the panes while it is open.
 
+On a configured FTP, SFTP or SCP connection, **Batch Rename** and **Change Case** can rename files
+and folders within their current folders. RedSalamander checks each source and proposed name before
+asking the server to rename it. An occupied name can stop the affected row. A name created by
+another client after that check can still be replaced by the server. Review the File Operations
+results if a batch completes only some rows.
+
 ## Scope
 
 The top row uses the same address-bar **NavigationView** as [Find Files](FindFiles.md), seeded from the launching pane's plugin, instance, and current folder.
@@ -246,7 +252,7 @@ The **Change Case** command (`cmd/pane/changeCase`, default shortcut `Ctrl+F7`) 
 | `OnlyName` | The stem only (extension preserved). |
 | `OnlyExtension` | The extension only (stem preserved). |
 
-`ChangeCase::BuildRenameOperations` discovers the full selection and validates the resulting mapping before mutation. It binds selected roots without following links and uses iterative directory discovery with cooperative cancellation and progress reporting. Once discovery succeeds, the command submits the immutable mappings as `RenamePlan(ChangeCase)`. The File Operations worker owns exact binding, execution order, conflicts, cancellation and typed outcomes.
+`ChangeCase::BuildRenameOperations` discovers the full selection and validates the resulting mapping before mutation. It identifies selected files and plain folders through exact binding or the remote provider's listing and uses iterative discovery with cooperative cancellation and progress reporting. Once discovery succeeds, the command submits the mappings as `RenamePlan(ChangeCase)`. The File Operations worker owns source qualification, execution order, conflicts, cancellation and typed outcomes.
 
 ## Cross-links
 

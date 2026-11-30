@@ -1424,6 +1424,16 @@ interface __declspec(uuid("f87b3f7a-3d43-4e37-aa12-b70dbaec3fdd")) __declspec(no
         const wchar_t* path, const FileSystemOptions* options, IFileSystemProbedRenameSource** source) noexcept = 0;
 };
 
+// Optional opt-in to scheduled same-parent Rename through one probed source token
+// per row. The returned kind is a listing observation. IFileSystemIO::GetAttributes
+// must distinguish a missing exact sibling from a failed lookup for destination
+// preflight. A sibling publication must leave independently captured rows usable.
+interface __declspec(uuid("10e0f8b9-0b07-430a-b782-c36dd8bead2f")) __declspec(novtable) IFileSystemScheduledProbedRename : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE CaptureScheduledProbedRenameSource(
+        const wchar_t* path, const FileSystemOptions* options, FileSystemBoundObjectKind* kind, IFileSystemProbedRenameSource** source) noexcept = 0;
+};
+
 // The facts a provider reads on an existing destination it can open and cannot identify. The host
 // keeps them from the user's decision to the publication and never interprets them.
 struct FileSystemExpectedOccupant

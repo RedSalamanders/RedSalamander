@@ -2543,6 +2543,12 @@ const auto runRemoteCurlNativeRename = [&](std::wstring_view caseName,
             retired                       = removedSource && removedDestination && removedOccupant && remove(fixture);
         }
         state.Require(retired, std::format(L"Native Rename could not retire its owned fixture {}.", fixture.filename().wstring()));
+        if (retired && state.failure.empty())
+        {
+            const HRESULT scheduled = FileOperationsSelfTest::RunLiveCurlRename(*fs.get(), *resolved.profile, pluginId, protocolLabel);
+            state.Require(scheduled == S_OK,
+                          std::format(L"Live File Operations Rename or fixture cleanup failed. hr=0x{:08X}.", static_cast<unsigned long>(scheduled)));
+        }
         Debug::Perf::Emit(L"compare.selftest.curl_native_rename",
                           protocolLabel,
                           Debug::Perf::ElapsedUs(started),

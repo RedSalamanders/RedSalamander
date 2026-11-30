@@ -273,6 +273,13 @@ std::wstring TransformLeafName(std::wstring_view leafName, const Options& option
             bool provenDirectory = false;
         };
 
+        wil::com_ptr_nothrow<IFileSystemScheduledProbedRename> probedRename;
+        wil::com_ptr_nothrow<IFileSystemIO> probeIo;
+        if (fileSystem.QueryInterface(IID_PPV_ARGS(probedRename.put())) == S_OK && probedRename)
+        {
+            static_cast<void>(fileSystem.QueryInterface(IID_PPV_ARGS(probeIo.put())));
+        }
+
         std::vector<PendingDirectory> pending;
         pending.reserve(inputPaths.size());
         for (const auto& root : inputPaths)
@@ -281,11 +288,22 @@ std::wstring TransformLeafName(std::wstring_view leafName, const Options& option
                 static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_RENAME);
             FileOperations::ObjectBindingResult selectedRoot =
                 FileOperations::BindObjectAuthority(&fileSystem, root.native(), routeResult.snapshot.pathProfileId, selectedRootBindFlags);
-            if (selectedRoot.state != FileOperations::ObjectBindingState::Bound)
+            bool isDirectory = selectedRoot.authority.kind == FILESYSTEM_BOUND_DIRECTORY;
+            if (selectedRoot.state == FileOperations::ObjectBindingState::Unsupported && probeIo)
+            {
+                unsigned long attributes   = 0u;
+                const HRESULT attributesHr = probeIo->GetAttributes(root.c_str(), &attributes);
+                if (attributesHr != S_OK)
+                    return FAILED(attributesHr) ? attributesHr : E_UNEXPECTED;
+                if (attributes == 0u || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+                    return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                isDirectory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+            }
+            else if (selectedRoot.state != FileOperations::ObjectBindingState::Bound)
             {
                 return FAILED(selectedRoot.status) ? selectedRoot.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
             }
-            if (selectedRoot.authority.kind == FILESYSTEM_BOUND_DIRECTORY)
+            if (isDirectory)
             {
                 pending.push_back(PendingDirectory{.path = root, .provenDirectory = true});
             }

@@ -2999,7 +2999,7 @@ FileSystemCurl::DeleteItem(const wchar_t* path, FileSystemFlags flags, const Fil
 
 namespace
 {
-struct SftpRenameSelection final
+struct CurlRenameSelection final
 {
     std::wstring profileId;
     std::wstring remotePath;
@@ -3011,13 +3011,19 @@ struct SftpRenameSelection final
     FilesInformationCurl::Entry parent;
     FilesInformationCurl::Entry source;
 
-    [[nodiscard]] bool Matches(const SftpRenameSelection& current) const noexcept
+    [[nodiscard]] bool Matches(const CurlRenameSelection& current, bool scheduled) const noexcept
     {
-        const auto sameEntry = [](const FilesInformationCurl::Entry& expected, const FilesInformationCurl::Entry& observed) noexcept
+        const auto sameEntry = [scheduled](const FilesInformationCurl::Entry& expected, const FilesInformationCurl::Entry& observed) noexcept
         {
             const bool directory = (expected.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
-            return expected.name == observed.name && expected.attributes == observed.attributes && expected.creationTime == observed.creationTime &&
-                   expected.lastWriteTime == observed.lastWriteTime && expected.changeTime == observed.changeTime &&
+            if (expected.name != observed.name || expected.attributes != observed.attributes || expected.creationTime != observed.creationTime)
+                return false;
+
+            // Earlier sibling or descendant renames can change directory write and change times.
+            if (scheduled && directory)
+                return true;
+
+            return expected.lastWriteTime == observed.lastWriteTime && expected.changeTime == observed.changeTime &&
                    (directory || (expected.sizeKnown == observed.sizeKnown && (! expected.sizeKnown || expected.sizeBytes == observed.sizeBytes)));
         };
         return profileId == current.profileId && remotePath == current.remotePath && host == current.host && port == current.port && user == current.user &&
@@ -3029,10 +3035,11 @@ struct SftpRenameSelection final
 class FileSystemCurl::ProbedRenameSource final : public IFileSystemProbedRenameSource
 {
 public:
-    ProbedRenameSource(FileSystemCurl* owner, std::wstring path, SftpRenameSelection selection)
+    ProbedRenameSource(FileSystemCurl* owner, std::wstring path, CurlRenameSelection selection, bool scheduled)
         : _owner(owner),
           _path(std::move(path)),
-          _selection(std::move(selection))
+          _selection(std::move(selection)),
+          _scheduled(scheduled)
     {
     }
 
@@ -3069,7 +3076,7 @@ public:
     [[nodiscard]] static HRESULT ReadSelection(FileSystemCurl& owner,
                                                std::wstring_view path,
                                                ResolvedLocation& location,
-                                               SftpRenameSelection& selection) noexcept
+                                               CurlRenameSelection& selection) noexcept
     {
         Settings settings;
         {
@@ -3095,7 +3102,7 @@ public:
 
         // Keep the route and listing facts across queueing. Resolve credentials
         // again for execution so the token holds no connection secret.
-        selection = SftpRenameSelection{.profileId  = connection.connectionId,
+        selection = CurlRenameSelection{.profileId  = connection.connectionId,
                                         .remotePath = remotePath,
                                         .host       = connection.host,
                                         .port       = connection.port,
@@ -3133,10 +3140,10 @@ public:
         const CurlOperationOptionsScope operationOptionsScope(options);
         RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
         ResolvedLocation currentLocation;
-        SftpRenameSelection current;
+        CurlRenameSelection current;
         const HRESULT read = ReadSelection(*_owner, _path, currentLocation, current);
         if (read == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || read == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) ||
-            read == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || (read == S_OK && ! _selection.Matches(current)))
+            read == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || (read == S_OK && ! _selection.Matches(current, _scheduled)))
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         RETURN_IF_FAILED(read);
 
@@ -3161,7 +3168,7 @@ public:
         result->mutation             = BuildExplicitRenameReceipt(publication, false);
         if (publication.primaryCommitted)
             _owner->NotifySyntheticPathMoved(_path, JoinPluginPath(parent, leaf));
-        Debug::Perf::Emit(L"fileops.curl.probed_rename_us", L"sftp", Debug::Perf::ElapsedUs(started), 3u, 1u, renamed);
+        Debug::Perf::Emit(L"fileops.curl.probed_rename_us", _scheduled ? L"scheduled" : L"inline", Debug::Perf::ElapsedUs(started), 3u, 1u, renamed);
         return renamed;
     }
 
@@ -3169,7 +3176,8 @@ private:
     std::atomic_ulong _refs{1u};
     const wil::com_ptr<FileSystemCurl> _owner;
     const std::wstring _path;
-    const SftpRenameSelection _selection;
+    const CurlRenameSelection _selection;
+    const bool _scheduled;
     std::mutex _mutationMutex;
     bool _mutationDispatched = false;
 };
@@ -3178,28 +3186,51 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::CaptureProbedRenameSource(const wchar_
                                                                     const FileSystemOptions* options,
                                                                     IFileSystemProbedRenameSource** source) noexcept
 {
+    return CaptureRenameSource(path, options, nullptr, source);
+}
+
+HRESULT STDMETHODCALLTYPE FileSystemCurl::CaptureScheduledProbedRenameSource(const wchar_t* path,
+                                                                             const FileSystemOptions* options,
+                                                                             FileSystemBoundObjectKind* kind,
+                                                                             IFileSystemProbedRenameSource** source) noexcept
+{
+    if (! kind)
+        return E_POINTER;
+    *kind = FILESYSTEM_BOUND_OTHER;
+    return CaptureRenameSource(path, options, kind, source);
+}
+
+HRESULT FileSystemCurl::CaptureRenameSource(const wchar_t* path,
+                                            const FileSystemOptions* options,
+                                            FileSystemBoundObjectKind* scheduledKind,
+                                            IFileSystemProbedRenameSource** source) noexcept
+{
     if (! source)
         return E_POINTER;
     *source = nullptr;
     if (! path || path[0] == L'\0' || ! FileSystemOptionsHaveValidHeader(options))
         return E_INVALIDARG;
-    if (_protocol != FileSystemCurlProtocol::Sftp)
+    if (_protocol == FileSystemCurlProtocol::Imap)
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 
     const auto started = std::chrono::steady_clock::now();
     const CurlOperationOptionsScope operationOptionsScope(options);
     RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
     ResolvedLocation location;
-    SftpRenameSelection selection;
+    CurlRenameSelection selection;
     RETURN_IF_FAILED(ProbedRenameSource::ReadSelection(*this, path, location, selection));
     RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
 
+    const bool scheduled = scheduledKind != nullptr;
+    const auto kind      = (selection.source.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u ? FILESYSTEM_BOUND_DIRECTORY : FILESYSTEM_BOUND_REGULAR_FILE;
     wil::com_ptr<IFileSystemProbedRenameSource> captured;
-    captured.attach(new (std::nothrow) ProbedRenameSource(this, path, std::move(selection)));
+    captured.attach(new (std::nothrow) ProbedRenameSource(this, path, std::move(selection), scheduled));
     if (! captured)
         return E_OUTOFMEMORY;
+    if (scheduledKind)
+        *scheduledKind = kind;
     *source = captured.detach();
-    Debug::Perf::Emit(L"fileops.curl.probed_rename_capture_us", L"sftp", Debug::Perf::ElapsedUs(started), 2u, 0u, S_OK);
+    Debug::Perf::Emit(L"fileops.curl.probed_rename_capture_us", scheduled ? L"scheduled" : L"inline", Debug::Perf::ElapsedUs(started), 2u, 0u, S_OK);
     return S_OK;
 }
 
@@ -4379,13 +4410,61 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
         static_cast<void>(firstFailure.compare_exchange_strong(expected, failure, std::memory_order_acq_rel));
     };
 
-    const unsigned long maxWorkers         = 4u;
-    const unsigned long desiredParallelism = std::min(maxWorkers, count);
-    const unsigned int concurrency         = std::max(1u, static_cast<unsigned int>(desiredParallelism));
+    struct PreparedRename final
+    {
+        ResolvedLocation source;
+        ResolvedLocation destination;
+        std::wstring sourceDisplay;
+        std::wstring destinationDisplay;
+        HRESULT status = S_OK;
+    };
+
+    // Named profiles can synchronously ask the host window for connection data.
+    // Resolve them on the caller before it waits for the scheduler workers.
+    std::vector<PreparedRename> prepared;
+    prepared.reserve(count);
+    const auto prepareStarted = std::chrono::steady_clock::now();
+    const auto prepare        = [&](const FileSystemRenamePair& pair, PreparedRename& item) noexcept -> HRESULT
+    {
+        if (! pair.sourcePath || ! pair.newName || pair.sourcePath[0] == L'\0' || pair.newName[0] == L'\0')
+        {
+            return E_INVALIDARG;
+        }
+
+        const std::wstring_view newName = pair.newName;
+        if (newName.find_first_of(L"\\/") != std::wstring_view::npos)
+        {
+            return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+        }
+
+        const std::wstring source      = NormalizePluginPath(pair.sourcePath);
+        const std::wstring destination = JoinPluginPath(ParentPath(source), newName);
+        item.sourceDisplay             = BuildDisplayPath(_protocol, source);
+        item.destinationDisplay        = BuildDisplayPath(_protocol, destination);
+
+        RETURN_IF_FAILED(ResolveLocation(_protocol, settings, source, _hostConnections.get(), true, item.source));
+        RETURN_IF_FAILED(ResolveLocation(_protocol, settings, destination, _hostConnections.get(), true, item.destination));
+        return CanServerSideRename(item.source.connection, item.destination.connection) ? S_OK : HRESULT_FROM_WIN32(ERROR_NOT_SAME_DEVICE);
+    };
+    for (unsigned long index = 0; index < count; ++index)
+    {
+        RETURN_IF_FAILED(progress.CheckCancel());
+        auto& item  = prepared.emplace_back();
+        item.status = prepare(items[index], item);
+        if (FAILED(item.status) && (! continueOnError || NormalizeCancellation(item.status) == HRESULT_FROM_WIN32(ERROR_CANCELLED)))
+        {
+            break;
+        }
+    }
+    Debug::Perf::Emit(
+        L"fileops.curl.bulk_rename_prepare_us", L"resolve", Debug::Perf::ElapsedUs(prepareStarted), count, prepared.size(), prepared.back().status);
+
+    constexpr unsigned int maxWorkers = 4u;
+    const auto concurrency            = static_cast<unsigned int>(std::min<size_t>(maxWorkers, prepared.size()));
 
     const auto processTask = [&](size_t taskIndex, uint64_t schedulerStreamId) noexcept
     {
-        if (taskIndex >= count)
+        if (taskIndex >= prepared.size())
         {
             return;
         }
@@ -4400,89 +4479,42 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
         const uint64_t progressStreamId = schedulerStreamId;
         FileOperationProgress::ProgressStreamScope streamScope(progressStreamId);
 
-        std::wstring sourceDisplay;
-        std::wstring destDisplay;
+        const CurlOperationOptionsScope workerOptionsScope(options);
+        const PreparedRename& item         = prepared[taskIndex];
         bool sourceObservedWithoutMutation = false;
         std::optional<FileSystemItemMutationResult> renameReceipt;
 
         HRESULT itemHr = progress.CheckCancel();
-
-        const FileSystemRenamePair& pair = items[index];
+        if (SUCCEEDED(itemHr) && ! item.sourceDisplay.empty())
+        {
+            const HRESULT progressHr = progress.ReportProgress(0, 0, item.sourceDisplay, item.destinationDisplay);
+            if (FAILED(progressHr))
+            {
+                recordFailure(progressHr);
+                progress.internalCancel.store(true, std::memory_order_release);
+                return;
+            }
+        }
         if (SUCCEEDED(itemHr))
         {
-            if (! pair.sourcePath || ! pair.newName || pair.sourcePath[0] == L'\0' || pair.newName[0] == L'\0')
+            itemHr = item.status;
+        }
+        if (SUCCEEDED(itemHr))
+        {
+            FilesInformationCurl::Entry sourceInfo{};
+            itemHr                        = GetEntryInfo(item.source.connection, item.source.remotePath, sourceInfo);
+            sourceObservedWithoutMutation = SUCCEEDED(itemHr);
+            if (sourceObservedWithoutMutation)
             {
-                itemHr = E_INVALIDARG;
-            }
-            else
-            {
-                const std::wstring_view newName = pair.newName;
-                if (newName.find_first_of(L"\\/") != std::wstring_view::npos)
+                // A directory rename discovers only the directory itself.
+                progress.NoteDiscoveredEntry(sourceInfo);
+                if (! IsCaseSensitiveSelfRename(item.source.remotePath, item.destination.remotePath))
                 {
-                    itemHr = HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
-                }
-                else
-                {
-                    const std::wstring source = NormalizePluginPath(pair.sourcePath);
-                    const std::wstring dest   = JoinPluginPath(ParentPath(source), newName);
-
-                    sourceDisplay = BuildDisplayPath(_protocol, source);
-                    destDisplay   = BuildDisplayPath(_protocol, dest);
-
-                    const HRESULT progressHr = progress.ReportProgress(0, 0, sourceDisplay, destDisplay);
-                    if (FAILED(progressHr))
-                    {
-                        recordFailure(progressHr);
-                        progress.internalCancel.store(true, std::memory_order_release);
-                        return;
-                    }
-
-                    ResolvedLocation sourceResolved{};
-                    itemHr = ResolveLocation(_protocol, settings, source, _hostConnections.get(), true, sourceResolved);
-                    if (SUCCEEDED(itemHr))
-                    {
-                        FilesInformationCurl::Entry sourceInfo{};
-                        itemHr                        = GetEntryInfo(sourceResolved.connection, sourceResolved.remotePath, sourceInfo);
-                        sourceObservedWithoutMutation = SUCCEEDED(itemHr);
-                        if (SUCCEEDED(itemHr))
-                        {
-                            // A rename relocates the object itself, so a directory discovers one
-                            // directory and none of its descendants. Emission is serialized inside
-                            // the scope, so the rename workers may report concurrently.
-                            progress.NoteDiscoveredEntry(sourceInfo);
-                        }
-                    }
-                    if (SUCCEEDED(itemHr))
-                    {
-                        ResolvedLocation destinationResolved{};
-                        itemHr = ResolveLocation(_protocol, settings, dest, _hostConnections.get(), true, destinationResolved);
-                        if (SUCCEEDED(itemHr))
-                        {
-                            if (! CanServerSideRename(sourceResolved.connection, destinationResolved.connection))
-                            {
-                                itemHr = HRESULT_FROM_WIN32(ERROR_NOT_SAME_DEVICE);
-                            }
-                            else
-                            {
-                                const bool isSelfRename = IsCaseSensitiveSelfRename(sourceResolved.remotePath, destinationResolved.remotePath);
-                                if (! isSelfRename)
-                                {
-                                    const CurlPublicationResult renameResult = RenameWithOverwriteRollback(destinationResolved.connection,
-                                                                                                           sourceResolved.remotePath,
-                                                                                                           destinationResolved.remotePath,
-                                                                                                           allowOverwrite,
-                                                                                                           sourceObservedWithoutMutation);
-                                    publicationAccumulator.Merge(renameResult);
-                                    renameReceipt = BuildExplicitRenameReceipt(renameResult, sourceObservedWithoutMutation);
-                                    itemHr        = renameResult.OperationResult();
-                                }
-                                else
-                                {
-                                    itemHr = S_OK;
-                                }
-                            }
-                        }
-                    }
+                    const CurlPublicationResult renameResult = RenameWithOverwriteRollback(
+                        item.destination.connection, item.source.remotePath, item.destination.remotePath, allowOverwrite, sourceObservedWithoutMutation);
+                    publicationAccumulator.Merge(renameResult);
+                    renameReceipt = BuildExplicitRenameReceipt(renameResult, sourceObservedWithoutMutation);
+                    itemHr        = renameResult.OperationResult();
                 }
             }
         }
@@ -4501,7 +4533,7 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
         progress.SetCompletedItems(done);
 
         const HRESULT cbHr = progress.ReportItemCompleted(
-            index, sourceDisplay, destDisplay, itemHr, sourceObservedWithoutMutation, renameReceipt ? &renameReceipt.value() : nullptr);
+            index, item.sourceDisplay, item.destinationDisplay, itemHr, sourceObservedWithoutMutation, renameReceipt ? &renameReceipt.value() : nullptr);
         if (FAILED(cbHr))
         {
             recordFailure(cbHr);
@@ -4510,7 +4542,7 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
         }
     };
 
-    auto job = GetSharedCopyMoveJobScheduler().StartJob(concurrency, count, processTask);
+    auto job = GetSharedCopyMoveJobScheduler().StartJob(concurrency, prepared.size(), processTask);
     GetSharedCopyMoveJobScheduler().WaitJob(job);
 
     const HRESULT failureHr = static_cast<HRESULT>(firstFailure.load(std::memory_order_acquire));

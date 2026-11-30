@@ -1600,6 +1600,7 @@ Base Rename capability admits a task. Executing the task also requires qualified
 |---|---:|---:|---|
 | Local FileSystem | `true` | Implemented and contract-tested | `RenamePlan(InlineRename)` executes on a File Operations worker with exact binding, or through qualified corroboration when its parent chain and source lack exact identity. |
 | FileSystemDummy | `false` by default. Enabled per instance in the owned selftest. | Probed same-parent source token in the selftest | The fixture verifies single-item inline Rename to a free sibling. An occupied name offers Keep both or Cancel. |
+| Connection Manager FTP, SFTP and SCP | `true` | Probed same-parent source token | Inline Rename uses the provider's listing and server Rename rules. The scheduled opt-in also admits Batch Rename and Change Case. |
 | Other providers advertising `rename: true` without exact, corroborated or probed authority | `true` | Additional provider qualification required | Preparation refuses before mutation and the failed task remains visible. |
 | Any profile advertising `rename: false` | `false` | Unavailable | Admission rejects before task publication and FolderView shows its pane error overlay. |
 
@@ -1638,7 +1639,15 @@ A refused call before dispatch proves no application mutation. It can leave sour
 unobserved if revalidation failed. The host records publication as NotAttempted and retains the
 failure reason. A known collision keeps both names. A missing or contradictory receipt or
 unconfirmed result after dispatch yields an indeterminate outcome and ends recovery.
-Batch Rename, Change Case, and exact destination Replace keep their own authority requirements.
+#### Scheduled probed Rename
+
+A provider without object binding can opt into Batch Rename and Change Case through
+`IFileSystemScheduledProbedRename` and `IFileSystemIO`. It captures a same-parent token and a
+supported source kind for each row. Captures retain provider-observable corroboration. They carry
+no exact object identity or Replace authority. A successful row must leave independently captured
+rows usable after the directory metadata changes caused by that row. The host retains its shared
+dependency, conflict preflight, cancellation and per-row receipt rules. Uncertain dispatch retires
+the affected token. [FTP, SFTP and SCP provider behavior](../FileSystem/FileSystem_FtpSftpScp.md#scheduled-rename)
 
 #### Provider path-name identity (`names`) (mandatory)
 

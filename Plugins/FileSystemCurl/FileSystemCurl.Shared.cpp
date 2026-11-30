@@ -4318,9 +4318,16 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::QueryInterface(REFIID riid, void** ppv
         return S_OK;
     }
 
-    if (riid == __uuidof(IFileSystemProbedRename) && _protocol == FileSystemCurlProtocol::Sftp)
+    if (riid == __uuidof(IFileSystemProbedRename) && _protocol != FileSystemCurlProtocol::Imap)
     {
         *ppvObject = static_cast<IFileSystemProbedRename*>(this);
+        AddRef();
+        return S_OK;
+    }
+
+    if (riid == __uuidof(IFileSystemScheduledProbedRename) && _protocol != FileSystemCurlProtocol::Imap)
+    {
+        *ppvObject = static_cast<IFileSystemScheduledProbedRename*>(this);
         AddRef();
         return S_OK;
     }

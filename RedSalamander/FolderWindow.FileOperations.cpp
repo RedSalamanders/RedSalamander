@@ -388,14 +388,17 @@ enum class ObjectBindingSupport : uint8_t
             if (scheduledRename && std::ranges::any_of(typedPlan.finalMappings,
                                                        [&](const FileOperations::RenameStep& step) noexcept
             {
+                if (step.providerParentKey.empty() || step.providerSourceCollisionKey.empty())
+                    return true;
+                if (typedPlan.scheduledProbed)
+                    return step.source.ingressSnapshot.has_value();
                 return ! step.source.ingressSnapshot.has_value() || step.source.ingressSnapshot->objectId.empty() ||
-                       step.source.ingressSnapshot->pathProfileId != typedPlan.endpoint.profileId || step.providerParentKey.empty() ||
-                       step.providerSourceCollisionKey.empty();
+                       step.source.ingressSnapshot->pathProfileId != typedPlan.endpoint.profileId;
             }))
             {
                 return RejectPlan(PlanRejectionBucket::MalformedSource, rejectionBucket);
             }
-            if (scheduledRename)
+            if (scheduledRename && ! typedPlan.scheduledProbed)
             {
                 std::unordered_set<std::string> sourceIdentities;
                 sourceIdentities.reserve(typedPlan.finalMappings.size());
@@ -413,7 +416,7 @@ enum class ObjectBindingSupport : uint8_t
             }
             if (typedPlan.origin == FileOperations::RenameOrigin::InlineRename)
             {
-                if (! typedPlan.schedule.layers.empty() || ! typedPlan.schedule.cycleOperationIndices.empty())
+                if (typedPlan.scheduledProbed || ! typedPlan.schedule.layers.empty() || ! typedPlan.schedule.cycleOperationIndices.empty())
                 {
                     return RejectPlan(PlanRejectionBucket::InvalidRename, rejectionBucket);
                 }
@@ -3182,6 +3185,18 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareBatchRenameAdmission() no
         result = FAILED(routeHr) ? routeHr : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         return result;
     }
+    const auto probedRename = _fileSystem.try_query<IFileSystemScheduledProbedRename>();
+    rename.scheduledProbed  = probedRename && ! _fileSystem.try_query<IFileSystemObjectBinding>();
+    if (rename.scheduledProbed)
+    {
+        if (! _fileSystem.try_query<IFileSystemIO>())
+        {
+            result = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+            return result;
+        }
+        _scheduledProbedRenameSources.reserve(input.operations.size());
+    }
+
     std::optional<FileSystemCapabilitiesV2> firstCapabilities;
     for (BatchRenameExecutionOp& operation : input.operations)
     {
@@ -3273,26 +3288,45 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareBatchRenameAdmission() no
             return result;
         }
 
-        ++bindCallCount;
-        FileOperations::ObjectBindingResult ingress =
-            FileOperations::BindObjectAuthority(_fileSystem.get(), operation.originalSource.native(), capabilities->pathProfileId, ingressBindFlags);
-        if (_cancelled.load(std::memory_order_acquire) || _stopToken.stop_requested())
+        FileOperations::QualifiedSourceItem source{.providerPath = operation.originalSource.native()};
+        if (rename.scheduledProbed)
+        {
+            FileSystemOptions options{};
+            InitializeFileSystemOptions(options);
+            ScheduledProbedRenameSource captured;
+#ifdef ENABLE_TESTS
+            _dbgCallbackActiveScopeCount.fetch_add(1u, std::memory_order_relaxed);
+            const auto dbgCallbackScope = wil::scope_exit([&] noexcept { _dbgCallbackActiveScopeCount.fetch_sub(1u, std::memory_order_relaxed); });
+#endif
+            result = probedRename->CaptureScheduledProbedRenameSource(source.providerPath.c_str(), &options, &captured.kind, captured.token.put());
+            if (result != S_OK || ! captured.token || (captured.kind != FILESYSTEM_BOUND_REGULAR_FILE && captured.kind != FILESYSTEM_BOUND_DIRECTORY))
+            {
+                result = FAILED(result) ? result : E_UNEXPECTED;
+                return result;
+            }
+            operation.isDirectory = captured.kind == FILESYSTEM_BOUND_DIRECTORY;
+            _scheduledProbedRenameSources.push_back(std::move(captured));
+        }
+        else
+        {
+            ++bindCallCount;
+            FileOperations::ObjectBindingResult ingress =
+                FileOperations::BindObjectAuthority(_fileSystem.get(), source.providerPath, capabilities->pathProfileId, ingressBindFlags);
+            if (ingress.state != FileOperations::ObjectBindingState::Bound)
+            {
+                result = FAILED(ingress.status) ? ingress.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                return result;
+            }
+            operation.isDirectory  = ingress.authority.kind == FILESYSTEM_BOUND_DIRECTORY;
+            source.ingressSnapshot = std::move(ingress.authority.identity);
+        }
+        if (CancelRequestedDurable())
         {
             result = HRESULT_FROM_WIN32(ERROR_CANCELLED);
             return result;
         }
-        if (ingress.state != FileOperations::ObjectBindingState::Bound)
-        {
-            result = FAILED(ingress.status) ? ingress.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-            return result;
-        }
-        operation.isDirectory = ingress.authority.kind == FILESYSTEM_BOUND_DIRECTORY;
         rename.finalMappings.emplace_back(FileOperations::RenameStep{
-            .source =
-                FileOperations::QualifiedSourceItem{
-                    .providerPath    = operation.originalSource.native(),
-                    .ingressSnapshot = std::move(ingress.authority.identity),
-                },
+            .source                     = std::move(source),
             .finalLeafName              = operation.finalLeaf,
             .providerJoinedPath         = finalName.joinedPath,
             .providerParentKey          = parentKey.value(),

@@ -94,6 +94,7 @@ class FileSystemCurl final : public IFileSystem,
                              public IFileSystemDirectoryOperations,
                              public IFileSystemDirectoryWatch,
                              public IFileSystemProbedRename,
+                             public IFileSystemScheduledProbedRename,
                              public IInformations,
                              public INavigationMenu,
                              public IDriveInfo
@@ -210,6 +211,11 @@ public:
                                                         const FileSystemOptions* options,
                                                         IFileSystemProbedRenameSource** source) noexcept override;
 
+    HRESULT STDMETHODCALLTYPE CaptureScheduledProbedRenameSource(const wchar_t* path,
+                                                                 const FileSystemOptions* options,
+                                                                 FileSystemBoundObjectKind* kind,
+                                                                 IFileSystemProbedRenameSource** source) noexcept override;
+
     // IFileSystemDirectoryOperations
     HRESULT STDMETHODCALLTYPE CreateDirectory(const wchar_t* path) noexcept override;
     HRESULT STDMETHODCALLTYPE GetDirectorySize(const wchar_t* path,
@@ -226,6 +232,10 @@ protected:
 
 private:
     class ProbedRenameSource;
+    HRESULT CaptureRenameSource(const wchar_t* path,
+                                const FileSystemOptions* options,
+                                FileSystemBoundObjectKind* scheduledKind,
+                                IFileSystemProbedRenameSource** source) noexcept;
     ~FileSystemCurl();
 
     static constexpr wchar_t kPluginIdFtp[]  = L"builtin/file-system-ftp";

@@ -2,12 +2,14 @@
 // One real local batch-rename hop per round. The test pause is after the worker's
 // final-slot preflight, so the destination appears only between preflight and mutation.
 
-[[nodiscard]] HRESULT PopulateBatchRenameExactResultProviderFacts(IFileSystem* fileSystem, BatchRenameExecutionOp& operation) noexcept
+[[nodiscard]] HRESULT PopulateBatchRenameExactResultProviderFacts(IFileSystem* fileSystem,
+                                                                  BatchRenameExecutionOp& operation,
+                                                                  const FileSystemPathIdentity& identity,
+                                                                  std::wstring_view pluginId) noexcept
 {
     if (! fileSystem || operation.originalSource.empty() || operation.finalLeaf.empty())
         return E_INVALIDARG;
 
-    const FileSystemPathIdentity identity = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem();
     std::wstring parentPath;
     std::wstring sourceLeaf;
     if (! TryGetFileSystemParentPath(identity, operation.originalSource.native(), parentPath) ||
@@ -17,8 +19,8 @@
     if (! parentKey.has_value())
         return E_INVALIDARG;
 
-    const auto source = FileSystemRouteContract::QueryChildNameContract(fileSystem, parentPath, sourceLeaf, FILESYSTEM_RENAME, L"builtin/file-system");
-    const auto final  = FileSystemRouteContract::QueryChildNameContract(fileSystem, parentPath, operation.finalLeaf, FILESYSTEM_RENAME, L"builtin/file-system");
+    const auto source    = FileSystemRouteContract::QueryChildNameContract(fileSystem, parentPath, sourceLeaf, FILESYSTEM_RENAME, pluginId);
+    const auto final     = FileSystemRouteContract::QueryChildNameContract(fileSystem, parentPath, operation.finalLeaf, FILESYSTEM_RENAME, pluginId);
     const auto statusFor = [](const FileSystemRouteContract::ChildNameContractResult& result) noexcept
     {
         if (result.state == FileSystemRouteContract::QueryState::Available && result.nameStatus == FILESYSTEM_CHILD_NAME_INVALID &&
