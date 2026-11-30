@@ -104,3 +104,24 @@ identity. The final build receipt is
 `008b79091c16eb7afbe93fc0efd1ff7c2823652287b3bc474157c76e95ab5455`.
 The four desktop entries are outside this local selection. The repository verdict is
 NOT_EVALUATED and exit code 2 is the expected restricted-scope result.
+
+## Preceding hosted ARM64 timeout
+
+The ARM64 job on `852fbfa8e` built test-enabled Release and entered the native
+runner. The retained Commands report recorded 962 passes, three failures and five
+skips. The host-services test lacked the active pane filesystem or path it needed
+to dispatch the missing-viewer request. The throughput detail test recorded a
+foreign console in the foreground before Enter. ViewerSpace hover recorded a
+console under the pointer. Neither record identifies the console owner sufficiently
+to attribute it to WSL. The old general tooling entry also failed on this tree.
+
+The outer PowerShell invocation reached its 18,000-second deadline with the
+File Operations entry still running. The retained parent ledger
+`20261130T131804Z-10968-2e9aa702bb994ecc9e412e6684b5a947` has no terminal native aggregate
+and does not identify a stalled File Operations case. These are results for the
+preceding baseline. [ARM64 job and evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/46419419739/job/141850783286)
+
+The [next run](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307)
+admitted exact `907088a0e`. The generated changelog fold in
+[PR #462](https://github.com/RedSalamanders/RedSalamander/pull/462) merged at
+`2ab3cce38` after that admission.
