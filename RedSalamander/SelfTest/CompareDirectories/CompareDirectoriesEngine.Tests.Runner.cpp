@@ -11,6 +11,7 @@
 #include "SearchFallbackEngine.h"
 #include "SearchServiceBroker.h"
 #include "SearchTextHelpers.h"
+#include "SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Runner.h"
 #include "SqliteIndexStore.h"
 #include "TestSupport/TestSupport.Tests.ChildProcess.h"
 #include "TestSupport/TestSupport.Tests.Runner.h"

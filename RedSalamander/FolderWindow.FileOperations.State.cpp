@@ -12264,7 +12264,12 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
                     {
                         return E_INVALIDARG;
                     }
-                    HRESULT hr = builder.Add(_fileSystem.get(), typedPlan.endpoint, parent, FileOperations::MutationInterlockAccess::WriteSource, true, false);
+                    HRESULT hr = builder.Add(_fileSystem.get(),
+                                             typedPlan.endpoint,
+                                             parent,
+                                             FileOperations::MutationInterlockAccess::WriteSource,
+                                             ! typedPlan.scheduledProbed,
+                                             false);
                     if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && typedPlan.origin == FileOperations::RenameOrigin::InlineRename &&
                         plans->size() == 1u && typedPlan.finalMappings.size() == 1u && FileOperations::IsLocalFileSystemEndpoint(typedPlan.endpoint))
                     {
@@ -16002,6 +16007,71 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteInlineRename() noexcept
     }
 }
 
+HRESULT FolderWindow::FileOperationState::Task::ExecuteScheduledProbedRenameMutation(size_t operationIndex, const FileOperations::RenameStep& step) noexcept
+{
+    if (operationIndex >= _scheduledProbedRenameSources.size() || ! _scheduledProbedRenameSources[operationIndex].token)
+        return E_UNEXPECTED;
+
+    FileSystemOptions options{};
+    InitializeFileSystemOptions(options);
+    FileSystemCorroboratedRenameResult attempt{};
+    attempt.mutationAttempted     = 2;
+    attempt.mutation.outcomeKnown = 2;
+    MarkSourceItemMutationPossible(operationIndex);
+    const HRESULT status = [&]() noexcept
+    {
+#ifdef ENABLE_TESTS
+        _dbgCallbackActiveScopeCount.fetch_add(1u, std::memory_order_relaxed);
+        const auto dbgCallbackScope = wil::scope_exit([&] noexcept { _dbgCallbackActiveScopeCount.fetch_sub(1u, std::memory_order_relaxed); });
+#endif
+        return _scheduledProbedRenameSources[operationIndex].token->RenameToFreeSibling(step.finalLeafName.c_str(), &options, &attempt);
+    }();
+
+    const auto& receipt = attempt.mutation;
+    const bool valid    = attempt.sizeBytes == sizeof(attempt) && (attempt.mutationAttempted == TRUE || attempt.mutationAttempted == FALSE) &&
+                          receipt.sizeBytes == sizeof(receipt) && FileSystemRouteContract::IsValidItemMutationResultPrefix(receipt) &&
+                          receipt.ownedStageDisposition == FileSystemOwnedStageDisposition::NotApplicable;
+    FileOperations::FileOperationItemResult result{};
+    result.sourceIndex          = operationIndex;
+    result.strategy             = FileOperations::OperationStrategy::Native;
+    result.verification         = FileOperations::VerificationState::NotApplicable;
+    result.finalSourcePath      = step.source.providerPath;
+    result.finalDestinationPath = step.providerJoinedPath;
+    result.status               = status;
+    if (valid && attempt.mutationAttempted == TRUE && status == S_OK && receipt.outcomeKnown == TRUE && receipt.mutationCommitted == TRUE &&
+        receipt.originalStillPresent == FALSE)
+    {
+        result.publication       = FileOperations::PublicationState::Published;
+        result.sourceDisposition = FileOperations::SourceDisposition::Removed;
+        result.completion        = FileOperations::ItemCompletion::Completed;
+    }
+    else if (valid && FAILED(status) && attempt.mutationAttempted == FALSE && receipt.mutationCommitted == FALSE)
+    {
+        result.publication       = FileOperations::PublicationState::NotAttempted;
+        result.sourceDisposition = receipt.outcomeKnown == TRUE && receipt.originalStillPresent == TRUE ? FileOperations::SourceDisposition::Retained
+                                                                                                        : FileOperations::SourceDisposition::Unknown;
+        result.completion        = IsCancellationOutcome(status) ? FileOperations::ItemCompletion::Canceled : FileOperations::ItemCompletion::Failed;
+    }
+    else if (valid &&
+             FileSystemRouteContract::ClassifyFailedMutation(true, status, &receipt) == FileSystemRouteContract::MutationClassification::RetryableNoCommit)
+    {
+        result.publication       = FileOperations::PublicationState::NotPublished;
+        result.sourceDisposition = FileOperations::SourceDisposition::Retained;
+        result.completion        = IsCancellationOutcome(status) ? FileOperations::ItemCompletion::Canceled : FileOperations::ItemCompletion::Failed;
+    }
+    else
+    {
+        result.status            = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+        result.publication       = FileOperations::PublicationState::Unknown;
+        result.sourceDisposition = FileOperations::SourceDisposition::Unknown;
+        result.completion        = FileOperations::ItemCompletion::Indeterminate;
+    }
+
+    const HRESULT resultStatus = result.status;
+    static_cast<void>(StoreTypedItemResult(std::move(result)));
+    return resultStatus;
+}
+
 HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRenameMutation(const size_t operationIndex,
                                                                            const std::filesystem::path& sourcePath,
                                                                            const std::filesystem::path& destinationPath,
@@ -16041,7 +16111,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRenameMutation(const
     {
         return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     }
-    switch (GuardLiveOutputBeforeInvalidation(sourcePath.native(), FileOperations::MutationInterlockAccess::WriteSource))
+    switch (GuardLiveOutputBeforeInvalidation(sourcePath.native(), FileOperations::MutationInterlockAccess::WriteSource, ! rename->scheduledProbed))
     {
         case LiveOutputGuardDisposition::Skip: return S_FALSE;
         case LiveOutputGuardDisposition::Cancel: return HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -16077,6 +16147,12 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRenameMutation(const
         }
         return FAILED(current.status) ? current.status : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     };
+
+    if (rename->scheduledProbed)
+    {
+        RETURN_IF_FAILED(revalidateProviderName());
+        return ExecuteScheduledProbedRenameMutation(operationIndex, admittedStep);
+    }
 
     constexpr FileSystemBindFlags sourceBindFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_RENAME);
@@ -16410,6 +16486,16 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRename() noexcept
             static_cast<void>(StoreTypedItemResult(std::move(result)));
         }
     };
+    wil::com_ptr<IFileSystemIO> probeIo;
+    if (rename->scheduledProbed)
+    {
+        if (_scheduledProbedRenameSources.size() != rename->finalMappings.size())
+            return E_UNEXPECTED;
+        probeIo = _fileSystem.try_query<IFileSystemIO>();
+        if (! probeIo)
+            return E_UNEXPECTED;
+    }
+
     std::vector<FileSystemBoundObjectKind> sourceKinds;
     std::vector<BatchRenameExecutionOp> operations;
     sourceKinds.reserve(rename->finalMappings.size());
@@ -16417,29 +16503,36 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRename() noexcept
     for (size_t index = 0u; index < rename->finalMappings.size(); ++index)
     {
         const FileOperations::RenameStep& step = rename->finalMappings[index];
-        if (! step.source.ingressSnapshot.has_value())
+        FileSystemBoundObjectKind sourceKind   = FILESYSTEM_BOUND_OTHER;
+        if (rename->scheduledProbed)
         {
-            storePreMutationFailure(index, E_UNEXPECTED);
-            return E_UNEXPECTED;
+            sourceKind = _scheduledProbedRenameSources[index].kind;
         }
-        FileOperations::ObjectBindingResult bound =
-            FileOperations::BindObjectAuthority(_fileSystem.get(), step.source.providerPath, rename->endpoint.profileId, sourceBindFlags);
-        if (bound.state != FileOperations::ObjectBindingState::Bound)
+        else
         {
-            const HRESULT status = FAILED(bound.status) ? bound.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-            storePreMutationFailure(index, status);
-            return status;
+            if (! step.source.ingressSnapshot.has_value())
+            {
+                storePreMutationFailure(index, E_UNEXPECTED);
+                return E_UNEXPECTED;
+            }
+            FileOperations::ObjectBindingResult bound =
+                FileOperations::BindObjectAuthority(_fileSystem.get(), step.source.providerPath, rename->endpoint.profileId, sourceBindFlags);
+            if (bound.state != FileOperations::ObjectBindingState::Bound)
+            {
+                const HRESULT status = FAILED(bound.status) ? bound.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                storePreMutationFailure(index, status);
+                return status;
+            }
+            const FileOperations::ProviderIdentitySnapshot& ingress = step.source.ingressSnapshot.value();
+            if (ingress.pathProfileId != bound.authority.identity.pathProfileId || ingress.objectId != bound.authority.identity.objectId ||
+                ingress.revisionId != bound.authority.identity.revisionId)
+            {
+                storePreMutationFailure(index, HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            }
+            sourceKind = bound.authority.kind;
         }
-        const FileOperations::ProviderIdentitySnapshot& ingress = step.source.ingressSnapshot.value();
-        if (ingress.pathProfileId != bound.authority.identity.pathProfileId || ingress.objectId != bound.authority.identity.objectId ||
-            ingress.revisionId != bound.authority.identity.revisionId)
-        {
-            storePreMutationFailure(index, HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
-            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
-        }
-        const FileSystemBoundObjectKind sourceKind = bound.authority.kind;
         sourceKinds.push_back(sourceKind);
-        bound.authority.boundObject.reset();
         const std::filesystem::path sourcePath(step.source.providerPath);
         std::wstring parentPath;
         std::wstring sourceLeaf;
@@ -16498,15 +16591,29 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRename() noexcept
             continue;
         }
 
-        FileOperations::ObjectBindingResult destination =
-            FileOperations::BindObjectAuthority(_fileSystem.get(), operation.providerFinalPath.native(), rename->endpoint.profileId, destinationBindFlags);
-        if (destination.state == FileOperations::ObjectBindingState::Missing)
+        if (CancelRequestedDurable())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+
+        HRESULT status = E_UNEXPECTED;
+        if (probeIo)
         {
-            continue;
+            unsigned long attributes = 0u;
+            const HRESULT probed     = probeIo->GetAttributes(operation.providerFinalPath.c_str(), &attributes);
+            Debug::Perf::EmitValue(L"batchrename.probed_destination_preflight", index, probed);
+            if (probed == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+                continue;
+            status = probed == S_OK ? HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) : (FAILED(probed) ? probed : E_UNEXPECTED);
         }
-        const HRESULT status = destination.state == FileOperations::ObjectBindingState::Bound
-                                   ? HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)
-                                   : (FAILED(destination.status) ? destination.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+        else
+        {
+            const auto destination =
+                FileOperations::BindObjectAuthority(_fileSystem.get(), operation.providerFinalPath.native(), rename->endpoint.profileId, destinationBindFlags);
+            if (destination.state == FileOperations::ObjectBindingState::Missing)
+                continue;
+            status = destination.state == FileOperations::ObjectBindingState::Bound
+                         ? HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)
+                         : (FAILED(destination.status) ? destination.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+        }
         storePreMutationFailure(index, status);
         return status;
     }
@@ -16558,7 +16665,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRename() noexcept
 
     // Read-only source and destination preflight is finished. The scheduler may
     // now dispatch any admitted row, so fallback receipts become conservative.
-    MarkSourceItemsMutationPossible();
+    if (! rename->scheduledProbed)
+        MarkSourceItemsMutationPossible();
     const auto executionStartedAt        = std::chrono::steady_clock::now();
     BatchRenameExecutionResult execution = RunBatchRenameExecutionEngine(_cancelled,
                                                                          rename->endpoint.pathIdentity.value(),

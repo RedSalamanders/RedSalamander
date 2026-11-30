@@ -341,7 +341,7 @@ Describe 'Commands attribution and UI prerequisite source contracts' {
         $first.Value|Should Match 'creation_file_time_100ns=\$surface.CreationFileTime100ns'
         $first.Value|Should Not Match '\b(?:title|image|application_id|process_diagnostic)='
         $unknown=[regex]::Match($source,'(?ms)^            if\(\$surface.Kind -cnotin.*?^            \}')
-        $unknown.Value|Should Match '\$surface.Kind -cnotin @\(''Empty'',''Shell'',''RunnerConsole'',''Account'',''Search'',''WslStartup''\)'
+        $unknown.Value|Should Match '\$surface.Kind -cnotin @\(''Empty'',''Shell'',''RunnerConsole'',''Account'',''Search'',''WslStartup'',''HiddenWsl''\)'
         $unknown.Value|Should Match '(?s)CreateDelegate\(.*?\$extendedCount\+\+.*DescribeCapturedProcess\(\$observer\).*throw ''An unapproved foreground surface prevents hosted preparation\.'''
         $unknown.Value|Should Not Match 'RequestClose|Start-Sleep|SetForeground|SendInput|GetForegroundWindow|Process\.GetProcesses|Get-CimInstance'
         $source|Should Match 'absence is not background-process absence or creator proof'

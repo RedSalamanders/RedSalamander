@@ -72,6 +72,7 @@
 #include "BatchRenameExecutionEngine.h"
 #include "BatchRenameWindow.h"
 #include "Blake3Digest.h"
+#include "ChangeCase.h"
 #include "Common.Tests.PerfJsonl.h"
 #include "Common.Tests.SandboxPath.h"
 #include "Common.Tests.WindowActivationGuard.h"
@@ -7883,7 +7884,11 @@ namespace
 {
 using TickResult = std::optional<bool>;
 
-[[nodiscard]] HRESULT PopulateBatchRenameExactResultProviderFacts(IFileSystem* fileSystem, BatchRenameExecutionOp& operation) noexcept;
+[[nodiscard]] HRESULT PopulateBatchRenameExactResultProviderFacts(
+    IFileSystem* fileSystem,
+    BatchRenameExecutionOp& operation,
+    const FileSystemPathIdentity& identity = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem(),
+    std::wstring_view pluginId             = L"builtin/file-system") noexcept;
 
 [[nodiscard]] bool RunFileOpsCommittedRetainedDeleteChecks(SelfTestState& state) noexcept
 {
@@ -15466,11 +15471,12 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
     return true;
 }
 
-[[nodiscard]] HRESULT RunRemoteInlineRenameForSelfTest(const wil::com_ptr<IFileSystem>& fileSystem,
-                                                       std::wstring_view pluginId,
-                                                       const std::filesystem::path& source,
-                                                       std::wstring_view destinationLeaf,
-                                                       bool verifyScheduledRenameRefusal = false) noexcept
+[[nodiscard]] HRESULT RunRemoteRenameForSelfTest(const wil::com_ptr<IFileSystem>& fileSystem,
+                                                 std::wstring_view pluginId,
+                                                 size_t rowCount,
+                                                 HRESULT expectedStatus,
+                                                 std::wstring_view expectedInlineLeaf,
+                                                 auto&& submit) noexcept
 {
     RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
     if (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! blocker.Start())
@@ -15490,29 +15496,6 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
         return E_UNEXPECTED;
     RETURN_IF_FAILED(owner.SetFileSystemInstanceForPane(pane, fileSystem, std::wstring(pluginId), metadata->shortId, L"remote-rename-selftest"));
 
-    if (verifyScheduledRenameRefusal)
-    {
-        // The Files menu and both shortcut ingresses must agree on the live provider.
-        // Stop before invoking either command if that provider now supports scheduled Rename.
-        if (owner.CanScheduleRename(pane))
-            return E_UNEXPECTED;
-        const auto verifyRefusal = [&](std::wstring_view command, auto&& invoke) noexcept
-        {
-            const auto started = std::chrono::steady_clock::now();
-            invoke();
-            FolderView::AlertOverlayDebugSnapshot alert{};
-            const bool refused =
-                owner.DebugGetPaneAlertSnapshot(pane, alert) && alert.visible && ! alert.blocksInput && alert.hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-            Debug::Perf::Emit(L"FileOps.SelfTest.SftpScheduledRenameRefusalUs", command, Debug::Perf::ElapsedUs(started), 1u, 0u, refused ? S_OK : E_FAIL);
-            owner.DismissPaneAlertOverlay(pane);
-            return refused;
-        };
-        if (! verifyRefusal(L"Batch Rename", [&] { owner.CommandBatchRename(pane, source.parent_path(), {source}); }) ||
-            ! verifyRefusal(L"Change Case", [&] { owner.CommandChangeCase(pane); }))
-            return E_UNEXPECTED;
-        AppendLog(L"Live SFTP Batch Rename and Change Case refused before showing a prompt.");
-    }
-
     auto* operations = owner.DebugGetFileOperationState();
     if (! operations)
         return E_UNEXPECTED;
@@ -15522,42 +15505,75 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
     const auto unsubscribe  = wil::scope_exit([&]() noexcept { owner.RemoveFileOperationCompletedCallback(callback); });
 
     uint64_t id            = 0u;
-    const HRESULT admitted = operations->AdmitInlineRename(pane, fileSystem, source, std::wstring(destinationLeaf), &id);
+    const HRESULT admitted = submit(owner, *operations, pane, &id);
     if (admitted != S_OK || id == 0u)
         return FAILED(admitted) ? admitted : E_UNEXPECTED;
     const auto finished = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
         return completion.has_value() && completion->taskId == id && operations->FindTask(id) == nullptr;
-    }, {.timeout = SelfTest::Scale(std::chrono::seconds(30)), .operationName = L"Remote inline Rename completion"});
+    }, {.timeout = SelfTest::Scale(std::chrono::seconds(30)), .operationName = L"Remote File Operations Rename completion"});
     if (! finished.conditionMet)
         return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-    if (completion->hr != S_OK || completion->itemOutcomes.size() != 1u)
-        return FAILED(completion->hr) ? completion->hr : E_UNEXPECTED;
+    if (completion->hr != expectedStatus || completion->operation != FILESYSTEM_RENAME || completion->itemOutcomes.size() != rowCount)
+    {
+        AppendLog(std::format(L"Remote Rename expected 0x{:08X} and {} rows. Got 0x{:08X} and {} rows.",
+                              static_cast<uint32_t>(expectedStatus),
+                              rowCount,
+                              static_cast<uint32_t>(completion->hr),
+                              completion->itemOutcomes.size()));
+        return FAILED(completion->hr) && completion->hr != expectedStatus ? completion->hr : E_UNEXPECTED;
+    }
 
-    const auto& result = completion->itemOutcomes.front();
-    if (result.status != S_OK || result.publication != FileOperations::PublicationState::Published ||
-        result.sourceDisposition != FileOperations::SourceDisposition::Removed || result.completion != FileOperations::ItemCompletion::Completed ||
-        result.finalDestinationPath.filename().native() != destinationLeaf)
-        return E_UNEXPECTED;
+    for (const auto& result : completion->itemOutcomes)
+    {
+        const bool valid =
+            expectedStatus == S_OK
+                ? (result.status == S_OK && result.publication == FileOperations::PublicationState::Published &&
+                   result.sourceDisposition == FileOperations::SourceDisposition::Removed && result.completion == FileOperations::ItemCompletion::Completed &&
+                   (expectedInlineLeaf.empty() || result.finalDestinationPath.filename().native() == expectedInlineLeaf))
+                : (result.status == expectedStatus &&
+                   (result.publication == FileOperations::PublicationState::NotAttempted ||
+                    result.publication == FileOperations::PublicationState::NotPublished) &&
+                   result.sourceDisposition == FileOperations::SourceDisposition::Retained && result.completion == FileOperations::ItemCompletion::Failed);
+        if (! valid)
+        {
+            AppendLog(std::format(L"Remote Rename row {} returned 0x{:08X}, publication {}, source {}, completion {}.",
+                                  result.sourceIndex,
+                                  static_cast<uint32_t>(result.status),
+                                  static_cast<uint32_t>(result.publication),
+                                  static_cast<uint32_t>(result.sourceDisposition),
+                                  static_cast<uint32_t>(result.completion)));
+            return E_UNEXPECTED;
+        }
+    }
     return S_OK;
 }
 
-[[nodiscard]] HRESULT RunLiveSftpInlineRenameForSelfTest(const Common::Settings::ConnectionProfile& profile) noexcept
+[[nodiscard]] HRESULT RunRemoteInlineRenameForSelfTest(const wil::com_ptr<IFileSystem>& fileSystem,
+                                                       std::wstring_view pluginId,
+                                                       const std::filesystem::path& source,
+                                                       std::wstring_view destinationLeaf) noexcept
 {
-    const auto reject = [](std::wstring_view stage, HRESULT status = E_UNEXPECTED) noexcept
+    return RunRemoteRenameForSelfTest(fileSystem, pluginId, 1u, S_OK, destinationLeaf, [&](auto&, auto& operations, auto pane, uint64_t* id) {
+        return operations.AdmitInlineRename(pane, fileSystem, source, std::wstring(destinationLeaf), id);
+    });
+}
+
+[[nodiscard]] HRESULT RunLiveCurlRenameFixture(const wil::com_ptr<IFileSystem>& fs,
+                                               const Common::Settings::ConnectionProfile& profile,
+                                               std::wstring_view pluginId,
+                                               std::wstring_view protocolLabel) noexcept
+{
+    const auto reject = [&](std::wstring_view stage, HRESULT status = E_UNEXPECTED) noexcept
     {
-        AppendLog(std::format(L"Live SFTP Rename: {} (hr=0x{:08X}).", stage, static_cast<unsigned long>(status)));
+        AppendLog(std::format(L"Live {} Rename: {} (hr=0x{:08X}).", protocolLabel, stage, static_cast<unsigned long>(status)));
         return FAILED(status) ? status : E_UNEXPECTED;
     };
-    RETURN_IF_FAILED(FileSystemPluginManager::GetInstance().EnablePlugin(kPluginIdSftp, g_settings));
-    const auto* entry = FindLoadedPluginEntry(kPluginIdSftp);
-    if (! entry || ! entry->fileSystem)
-        return reject(L"the registered provider instance is unavailable");
-
-    const auto fs          = entry->fileSystem;
     const auto io          = fs.try_query<IFileSystemIO>();
     const auto directories = fs.try_query<IFileSystemDirectoryOperations>();
     const auto probed      = fs.try_query<IFileSystemProbedRename>();
-    if (! io || ! directories || ! probed)
+    const auto scheduled   = fs.try_query<IFileSystemScheduledProbedRename>();
+    const auto route       = fs.try_query<IFileSystemRouteCapabilities>();
+    if (! io || ! directories || ! probed || ! scheduled || ! route)
         return reject(L"the selected provider did not expose the required interfaces", E_NOINTERFACE);
 
     const auto isPlainDirectory = [&](const std::wstring& providerPath) noexcept
@@ -15572,14 +15588,14 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
     const std::wstring guid = NewGuidString();
     if (guid.empty())
         return reject(L"could not generate a fresh fixture name");
-    const std::wstring root =
-        MakeConnectionPathForSelfTest(profile.name, JoinPluginPathForSelfTest(profile.initialPath, std::format(L"fileops-selftest-sftp-rename-{}", guid)));
+    const std::wstring root = MakeConnectionPathForSelfTest(
+        profile.name, JoinPluginPathForSelfTest(profile.initialPath, std::format(L"fileops-selftest-curl-rename-{}-{}", protocolLabel, guid)));
     if (root.empty())
         return E_INVALIDARG;
     const HRESULT created = directories->CreateDirectory(root.c_str());
     if (created != S_OK)
         return reject(L"could not create the fresh fixture", created);
-    AppendLog(std::format(L"Live SFTP Rename created owned fixture {}.", guid));
+    AppendLog(std::format(L"Live {} Rename created owned fixture {}.", protocolLabel, guid));
 
     const auto notFound = [&](const std::filesystem::path& path) noexcept
     {
@@ -15604,10 +15620,28 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
     const auto caseOnly      = parent / L"Renamed.txt";
     const auto folder        = parent / L"folder-before";
     const auto renamedFolder = parent / L"folder-after";
-    const auto fileBytes     = std::format("owned live SFTP source {}", Common::Strings::Utf8FromUtf16StrictOrEmpty(guid));
-    const auto occupiedBytes = std::format("owned live SFTP occupant {}", Common::Strings::Utf8FromUtf16StrictOrEmpty(guid));
-    const auto started       = std::chrono::steady_clock::now();
-    const HRESULT result     = [&]() noexcept -> HRESULT
+    const auto batchFile     = parent / L"batch-result.txt";
+    const auto batchOccupant = parent / L"batch-sibling.txt";
+    const auto upperFile     = parent / L"BATCH-RESULT.TXT";
+    const auto upperFolder   = parent / L"FOLDER-AFTER";
+    const auto fileBytes     = std::format("owned live Curl source {}", Common::Strings::Utf8FromUtf16StrictOrEmpty(guid));
+    const auto occupiedBytes = std::format("owned live Curl occupant {}", Common::Strings::Utf8FromUtf16StrictOrEmpty(guid));
+    const auto runScheduled  = [&](FileOperations::RenameOrigin origin, std::vector<BatchRenameExecutionOp> rows, HRESULT expected) noexcept
+    {
+        return RunRemoteRenameForSelfTest(fs,
+                                          pluginId,
+                                          rows.size(),
+                                          expected,
+                                          {},
+                                          [&](auto& owner, auto& operations, auto pane, uint64_t* id)
+        {
+            if (! owner.CanScheduleRename(pane))
+                return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+            return operations.AdmitScheduledRename(pane, fs, origin, std::move(rows), {}, {}, id);
+        });
+    };
+    const auto started   = std::chrono::steady_clock::now();
+    const HRESULT result = [&]() noexcept -> HRESULT
     {
         if (! WriteFileTextFsIo(io, original, fileBytes) || ! WriteFileTextFsIo(io, occupant, occupiedBytes) ||
             directories->CreateDirectory(ToPluginPathText(folder).c_str()) != S_OK || ! WriteFileTextFsIo(io, folder / L"inside.txt", fileBytes))
@@ -15624,15 +15658,80 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
             return reject(L"occupied-name refusal did not keep both exact files before dispatch", collision);
         source.reset();
 
-        const HRESULT renamedHr = RunRemoteInlineRenameForSelfTest(fs, kPluginIdSftp, original, L"renamed.txt", /*verifyScheduledRenameRefusal=*/true);
+        const HRESULT renamedHr = RunRemoteInlineRenameForSelfTest(fs, pluginId, original, L"renamed.txt");
         if (renamedHr != S_OK || ! notFound(original) || ! hasBytes(renamed, fileBytes))
-            return reject(L"scheduled Rename refusals or Inline Rename did not prove the required results and bytes", renamedHr);
-        const HRESULT caseHr = RunRemoteInlineRenameForSelfTest(fs, kPluginIdSftp, renamed, L"Renamed.txt");
+            return reject(L"Inline Rename did not prove the required results and bytes", renamedHr);
+        const HRESULT caseHr = RunRemoteInlineRenameForSelfTest(fs, pluginId, renamed, L"Renamed.txt");
         if (caseHr != S_OK || ! notFound(renamed) || ! hasBytes(caseOnly, fileBytes))
             return reject(L"case-only Rename did not prove the exact spelling and bytes", caseHr);
-        const HRESULT folderHr = RunRemoteInlineRenameForSelfTest(fs, kPluginIdSftp, folder, L"folder-after");
+        const HRESULT folderHr = RunRemoteInlineRenameForSelfTest(fs, pluginId, folder, L"folder-after");
         if (folderHr != S_OK || ! notFound(folder) || ! hasBytes(renamedFolder / L"inside.txt", fileBytes) || ! hasBytes(occupant, occupiedBytes))
             return reject(L"folder Rename did not keep its child and the occupied sibling", folderHr);
+        FileSystemRouteContract::QueryResult routeFacts = FileSystemRouteContract::Query(route.get(), caseOnly.native(), FILESYSTEM_RENAME, pluginId);
+        if (routeFacts.state != FileSystemRouteContract::QueryState::Available || ! routeFacts.snapshot.pathIdentity)
+            return reject(L"the scheduled Rename route has no path contract");
+        const auto batchRow = [&](const std::filesystem::path& from, const std::filesystem::path& to, BatchRenameExecutionOp& row) noexcept
+        {
+            row.originalSource = from;
+            row.finalLeaf      = to.filename().native();
+            RETURN_IF_FAILED(PopulateBatchRenameExactResultProviderFacts(fs.get(), row, routeFacts.snapshot.pathIdentity.value(), pluginId));
+            if (ToPluginPathText(row.providerFinalPath) != ToPluginPathText(to))
+                return reject(L"the provider join lost the selected item's parent");
+            return S_OK;
+        };
+
+        BatchRenameExecutionOp collisionRow{};
+        RETURN_IF_FAILED(batchRow(caseOnly, occupant, collisionRow));
+        RETURN_IF_FAILED(runScheduled(FileOperations::RenameOrigin::BatchRename, {std::move(collisionRow)}, HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)));
+        if (! hasBytes(caseOnly, fileBytes) || ! hasBytes(occupant, occupiedBytes))
+            return reject(L"the scheduled collision did not preserve both payloads");
+
+        FileSystemBoundObjectKind kind = FILESYSTEM_BOUND_OTHER;
+        wil::com_ptr<IFileSystemProbedRenameSource> stale;
+        RETURN_IF_FAILED(scheduled->CaptureScheduledProbedRenameSource(ToPluginPathText(caseOnly).c_str(), nullptr, &kind, stale.put()));
+        if (! stale || kind != FILESYSTEM_BOUND_REGULAR_FILE)
+            return reject(L"the scheduled token did not observe a regular file");
+        FileOpsRecursiveProgressRecorder recorder;
+        recorder.cancelRequested = true;
+        FileOpsRecorderOperationControl control(recorder);
+        FileSystemOptions canceledOptions{};
+        canceledOptions.sizeBytes        = sizeof(canceledOptions);
+        canceledOptions.operationControl = &control;
+        FileSystemCorroboratedRenameResult canceled{};
+        if (stale->RenameToFreeSibling(L"batch-result.txt", &canceledOptions, &canceled) != HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+            canceled.mutationAttempted != FALSE || ! notFound(batchFile))
+            return reject(L"the scheduled token did not honor cancellation before mutation");
+
+        BatchRenameExecutionOp fileRow{};
+        BatchRenameExecutionOp siblingRow{};
+        RETURN_IF_FAILED(batchRow(caseOnly, batchFile, fileRow));
+        RETURN_IF_FAILED(batchRow(occupant, batchOccupant, siblingRow));
+        const HRESULT batchHr = runScheduled(FileOperations::RenameOrigin::BatchRename, {std::move(fileRow), std::move(siblingRow)}, S_OK);
+        if (batchHr != S_OK || ! hasBytes(batchFile, fileBytes) || ! hasBytes(batchOccupant, occupiedBytes) || ! notFound(caseOnly) || ! notFound(occupant))
+            return reject(L"the multi-row Batch Rename did not publish both exact payloads", batchHr);
+        FileSystemCorroboratedRenameResult changed{};
+        if (stale->RenameToFreeSibling(L"Renamed-stale.txt", nullptr, &changed) != HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) ||
+            changed.mutationAttempted != FALSE || ! notFound(parent / L"Renamed-stale.txt"))
+            return reject(L"the scheduled source token accepted a vanished original");
+
+        if (! WriteFileTextFsIo(io, caseOnly, occupiedBytes))
+            return reject(L"could not create a differently sized replacement for the captured source", E_FAIL);
+        FileSystemCorroboratedRenameResult replaced{};
+        if (stale->RenameToFreeSibling(L"Renamed-stale.txt", nullptr, &replaced) != HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) ||
+            replaced.mutationAttempted != FALSE || ! hasBytes(caseOnly, occupiedBytes) || ! notFound(parent / L"Renamed-stale.txt"))
+            return reject(L"the scheduled token accepted a changed source at the same name");
+
+        std::vector<BatchRenameExecutionOp> caseRows;
+        const ChangeCase::Options uppercase{.style = ChangeCase::CaseStyle::Upper, .includeSubdirs = true};
+        const HRESULT casePlanHr = ChangeCase::BuildRenameOperations(*fs.get(), pluginId, {batchFile, renamedFolder}, uppercase, caseRows);
+        if (casePlanHr != S_OK || caseRows.size() != 3u)
+            return reject(L"recursive Change Case did not plan the file, folder and its child", casePlanHr);
+        const HRESULT scheduledCaseHr = runScheduled(FileOperations::RenameOrigin::ChangeCase, std::move(caseRows), S_OK);
+        if (scheduledCaseHr != S_OK || ! notFound(batchFile) || ! notFound(renamedFolder) || ! hasBytes(upperFile, fileBytes) ||
+            ! hasBytes(upperFolder / L"INSIDE.TXT", fileBytes) || ! hasBytes(batchOccupant, occupiedBytes))
+            return reject(L"recursive Change Case did not publish the expected file, folder and child", scheduledCaseHr);
+
+        AppendLog(std::format(L"Live {} Batch Rename and recursive Change Case passed with typed outcomes and verified payloads.", protocolLabel));
         return S_OK;
     }();
 
@@ -15655,22 +15754,25 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
             return reject(L"cleanup could not verify the exact fixture bytes", HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         return remove(path);
     };
-    for (const auto& path : {original, renamed, caseOnly})
+    for (const auto& path : {original, renamed, batchFile, upperFile, parent / L"Renamed-stale.txt"})
         RETURN_IF_FAILED(removeFile(path, fileBytes));
+    const auto caseOnlyBytes = hasBytes(caseOnly, occupiedBytes) ? std::string_view(occupiedBytes) : std::string_view(fileBytes);
+    RETURN_IF_FAILED(removeFile(caseOnly, caseOnlyBytes));
     RETURN_IF_FAILED(removeFile(occupant, occupiedBytes));
-    for (const auto& path : {folder, renamedFolder})
+    RETURN_IF_FAILED(removeFile(batchOccupant, occupiedBytes));
+    for (const auto& path : {folder, renamedFolder, upperFolder})
     {
         if (notFound(path))
             continue;
         if (! isPlainDirectory(ToPluginPathText(path)))
             return reject(L"fixture subfolder is unavailable or redirects", HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         RETURN_IF_FAILED(removeFile(path / L"inside.txt", fileBytes));
+        RETURN_IF_FAILED(removeFile(path / L"INSIDE.TXT", fileBytes));
         RETURN_IF_FAILED(remove(path));
     }
     RETURN_IF_FAILED(remove(parent));
 
-    Debug::Perf::Emit(
-        L"FileOps.SelfTest.SftpInlineRenameUs", L"owned live file, case-only, folder and collision", Debug::Perf::ElapsedUs(started), 3u, 1u, result);
+    Debug::Perf::Emit(L"FileOps.SelfTest.CurlRenameUs", protocolLabel, Debug::Perf::ElapsedUs(started), 8u, 1u, result);
     return result;
 }
 
@@ -18076,6 +18178,15 @@ private:
 
 #pragma warning(pop)
 } // namespace
+
+HRESULT FileOperationsSelfTest::RunLiveCurlRename(IFileSystem& fileSystem,
+                                                  const Common::Settings::ConnectionProfile& profile,
+                                                  std::wstring_view pluginId,
+                                                  std::wstring_view protocolLabel) noexcept
+{
+    const wil::com_ptr<IFileSystem> instance = &fileSystem;
+    return RunLiveCurlRenameFixture(instance, profile, pluginId, protocolLabel);
+}
 
 #pragma warning(push)
 #pragma warning(disable : 4061) // Tick dispatches all non-setup steps through the phase helpers above.

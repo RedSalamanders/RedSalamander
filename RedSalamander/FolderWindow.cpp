@@ -2604,10 +2604,9 @@ bool FolderWindow::CanScheduleRename(Pane pane) const noexcept
     if (! state.fileSystem)
         return false;
 
-    wil::com_ptr<IFileSystemRouteCapabilities> route;
-    wil::com_ptr<IFileSystemObjectBinding> binding;
-    return SUCCEEDED(state.fileSystem->QueryInterface(__uuidof(IFileSystemRouteCapabilities), route.put_void())) && route &&
-           SUCCEEDED(state.fileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), binding.put_void())) && binding;
+    return state.fileSystem.try_query<IFileSystemRouteCapabilities>() &&
+           (state.fileSystem.try_query<IFileSystemObjectBinding>() ||
+            (state.fileSystem.try_query<IFileSystemScheduledProbedRename>() && state.fileSystem.try_query<IFileSystemIO>()));
 }
 
 bool FolderWindow::RefuseUnsupportedScheduledRename(Pane pane, UINT commandLabelId)

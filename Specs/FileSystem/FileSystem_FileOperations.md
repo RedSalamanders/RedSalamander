@@ -434,7 +434,9 @@ deletion time and a `parallel` or `serial` detail), and the listing its time, en
 - `RenameOrigin::Unspecified` is invalid. `RenameOrigin::InlineRename`,
   `RenameOrigin::BatchRename`, and `RenameOrigin::ChangeCase` are explicit and distinct even for
   one step, so an omitted origin never inherits another command's Queue/presentation contract.
-- An ingress identity snapshot is comparison evidence only. Execution binds again before mutation.
+- An ingress identity snapshot is comparison evidence only. Exact-route execution binds again
+  before mutation. An opted-in probed route rechecks the source and destination through its
+  provider token at dispatch.
 - Permanent Delete requires a matching consent receipt. Archive cleanup receipts cover only the
   qualified selected items captured by the successful archive command.
 - Ordinary transfer has no explicit mapping. Compare supplies exactly one unique, in-range,
@@ -476,10 +478,9 @@ evidence, not a permanent exemption.
 | Change Case | Discovery emits immutable mappings into `RenamePlan(ChangeCase)`; the Change Case dialog is the initial confirmation |
 | Command/plugin extension | The same plan factory; direct provider mutation is forbidden unless named here |
 
-One physical source object may occur in at most one scheduled `RenamePlan` step. Repeated path
-text is a blocking preview error; admission also rejects different path aliases or hard links whose
-no-follow ingress snapshots identify the same object. The engine does not serialize multiple final
-names for one physical object.
+Repeated source paths block a scheduled `RenamePlan`. Exact-binding admission also rejects aliases
+or hard links whose no-follow ingress snapshots identify the same object. A probed plan can reject
+duplicate typed paths and provider collision keys. Its listing facts cannot identify object aliases.
 
 ## Admission and confirmation
 
@@ -497,21 +498,28 @@ Batch Rename is the narrow preview exception because its explicit preview alread
 bounded, selection-proportional mapping rather than a recursive tree. Its UI boundary publishes an ordinary
 gated File Operations task after copying only immutable pane/provider identity, mappings, execution
 choice, and completion/progress endpoints. The worker owns path capabilities, provider-parent and
-destination derivation, no-follow ingress binding, duplicate-object rejection, one identity-domain
-proof, dependency/cycle construction, validation, and atomic immutable-plan publication. Failure or
+destination derivation, route-specific source qualification, duplicate checks, one identity-domain
+proof, dependency construction, validation, and atomic immutable-plan publication. Failure or
 cancellation during this phase completes the task with no plan and no mutation; live pane navigation
 cannot retarget the captured request. Two paths bound to one physical object reject the complete
 plan with `E_INVALIDARG` (`invalid-rename`) before the schedule can run.
 
-After plan publication and before the first rename mutation, the worker rebinds every changed source
-and checks every unrelated final namespace slot once. A missing/replaced source, an occupied unrelated
-target, or an indeterminate binding fails before any row mutates. A target occupied by another planned
-source is a declared dependency/cycle edge and is not rejected by this check. This pass is comparison-
-only. Preflight releases each source's rename handle before binding the next source and never
-retains destination replacement authority. At mutation, bind that row afresh and require the
-captured profile, object and revision and the preflight kind. Retain the source and approved
-destination authority for the current conditional mutation, then release both before the next row
-or dependency layer. The task's existing ancestry interlocks stay in force.
+After plan publication and before the first rename mutation, the worker rechecks changed rows'
+provider names and every unrelated final namespace slot once. An occupied or indeterminate
+unrelated target fails before any row mutates. A target occupied by another planned source is
+a dependency edge. Preflight acquires no destination replacement authority.
+
+An exact-binding plan also rebinds every changed source at preflight and fails before any mutation
+if a source is missing, replaced or indeterminate. It releases each rename handle before binding
+the next source. At dispatch it binds the row again and requires the captured profile, object,
+revision and preflight kind. It retains the source and any approved destination authority for that
+conditional mutation, then releases both before the next row or dependency layer.
+
+An opted-in probed plan retains a source token and observed kind per row from preparation. It
+probes unrelated targets during preflight. At dispatch the provider rechecks the source facts and
+the exact sibling name for the current row. A later change can fail that row after earlier rows
+have committed. Exact ancestry interlocks apply to bound plans. Probed plans use conservative
+provider path scopes.
 
 Routine accepted-default Copy/Move, including F5/F6, destination-picker transfers, clipboard paste,
 and internal drag/drop, does not invoke a generic confirmation. The stable
@@ -719,8 +727,8 @@ typed parent path key with the provider collision key for duplicate, existing-ta
 and acyclic-schedule decisions, lists each parent through `ReadDirectoryInfo`, and
 revalidates each step immediately before mutation. An existing child the provider
 cannot key is skipped by that listing, by Create Directory's worker suggestion, and by Change
-Case discovery; it cannot collide with a provider-valid target, and execution still
-binds every destination, so the command stays available and fail-closed. Change Case
+Case discovery. Execution still checks every destination through the admitted route's binding
+or exact-name probe. Change Case
 validates every changed leaf before its artifact guard or first rename and revalidates
 each depth batch. Create Directory uses provider collision keys for initial and
 suffixed names. Generic Win32 name, separator, length, normalization, or case rules
@@ -2668,8 +2676,8 @@ admitted corroborated or probed source token. A provider-name refusal during Pre
 `Failed`/`NotAttempted`/`Retained` with the provider's status, as for other pre-Ready failures.
 An executor pre-bind or other early failure reports `Failed`/`NotPublished`/`Retained`; an
 early Skip retains its own skipped result. None becomes `Unknown` merely because no mutation
-receipt was produced. Batch Rename retains its task-wide mutation gate because its executor may
-touch multiple roots.
+receipt was produced. Exact-binding Batch Rename marks possible mutation at the task-wide dispatch
+boundary. Probed Batch Rename marks it at the individual provider call.
 
 For Inline Rename on Local or SMB, an explicitly unsupported exact parent chain may enter
 the provider's corroborated no-replace route if the provider also proves the selected source
@@ -2686,11 +2694,11 @@ The worker validates the requested sibling and captures the provider's pre-dispa
 proved publication receipt. A file or folder must belong to the selected drive. Keep both uses a new
 sibling name. An indeterminate dispatch ends mutation authority. [Microsoft Drive provider contract](FileSystem_MicrosoftDrive.md)
 
-A Connection Manager SFTP profile can use the single-item probed Inline Rename route. The provider
+Connection Manager FTP, SFTP and SCP profiles can use probed Inline Rename. The provider
 rechecks its selected route, parent and source facts in the conservative parent scope and probes
-the exact sibling name immediately before the server Rename. A known occupied name can offer Keep both.
-The SFTP server can replace a name created after the probe, and an uncertain dispatch ends the token.
-[FTP, SFTP and SCP provider contract](FileSystem_FtpSftpScp.md#scheduled-sftp-rename)
+the exact sibling name immediately before server Rename. A known occupied name can offer Keep both.
+The server can replace a name created after the probe. An uncertain dispatch retires the token.
+[FTP, SFTP and SCP provider contract](FileSystem_FtpSftpScp.md#scheduled-rename)
 
 If the host rejects the request before publishing a task, FolderView shows a localized pane-scoped
 operation error because no task card exists. After successful task publication, failure presentation
@@ -2740,16 +2748,13 @@ Batch Rename, including one-step plans and F2 that opens Batch Rename, uses ordi
 and card behavior. Preview defines final mappings; File Operations owns execution, conflicts,
 dependency scheduling, cancellation, and result axes.
 
-Change Case keeps only iterative, provider-owned discovery outside the mutation engine. The discovery
-worker binds each selected root no-follow to distinguish files from directories, completes the full
-recursive traversal before any mutation, and returns the exact provider HRESULT when a selected or
-discovered directory cannot be enumerated. It never treats a failed selected-directory read as a
-file/directory discriminator and never omits a subtree as success. Planning validates provider joins
-and collision keys and emits immutable `BatchRenameExecutionOp` mappings; production then submits
-those mappings as `RenamePlan(ChangeCase)` through the same scheduled-rename admission, identity
-binding, acyclic schedule, artifact guard, conflict policy, conditional mutation, and typed terminal
-result owner used by Batch Rename. `FileSystemRenameBatch` is not a production Change Case mutation
-authority.
+Change Case keeps iterative, provider-owned discovery outside the mutation engine. The discovery
+worker uses no-follow binding or, on the opted-in probed route, metadata for the exact selected name.
+It distinguishes files from plain directories, completes the recursive traversal before mutation
+and propagates the provider's error when a selected or discovered directory cannot be enumerated.
+Planning validates provider joins and collision keys and emits immutable `BatchRenameExecutionOp`
+mappings. `RenamePlan(ChangeCase)` uses the scheduled admission, acyclic schedule, artifact guard,
+mutation authority and terminal results used by Batch Rename.
 
 The Change Case discovery card is informational only while the command-specific traversal is active.
 Once mappings are published, the central File Operations task owns Queue/Parallel behavior, popup
@@ -2758,16 +2763,15 @@ focus only when the pane still shows the captured folder; every terminal central
 origin pane. Change Case introduces no recovery journal, Resume/Roll back surface, command-local
 name policy, implicit Keep Both choice, or alternate success definition.
 
-The Files menu enables Batch Rename and Change Case when the active provider exposes route capabilities
-and object binding. The same route check refuses direct invocation before opening either dialog.
-Interface discovery performs no provider path I/O. The worker still qualifies the specific endpoint,
-parent and source authority. A single-item inline Rename uses its own route eligibility.
+The Files menu and direct command ingress require typed route capabilities with either object binding
+or the scheduled probed Rename and I/O interfaces. Interface discovery performs no provider path I/O.
+The worker qualifies the selected endpoint, parent and source. A single-item inline Rename has its own
+eligibility check.
 
-Every Batch Rename row is path-qualified by the worker after ordinary task publication and before any
-mutation, and all rows in one plan must share one endpoint/root/profile. Worker admission stores
-comparison-only ingress identity for each changed source and atomically publishes an immutable
-acyclic dependency schedule. Execution cross-checks that identity when it acquires the exact
-no-follow source authority. A cycle is rejected with `ERROR_CIRCULAR_DEPENDENCY` before the first
+The worker path-qualifies every scheduled row after task publication and before any mutation.
+A plan shares one qualified endpoint contract and atomically publishes an immutable acyclic
+dependency schedule. For an exact-binding plan, admission stores comparison-only ingress identity
+for each changed source. Execution cross-checks it when it acquires exact no-follow source authority. A cycle is rejected with `ERROR_CIRCULAR_DEPENDENCY` before the first
 provider mutation; the host does not invent a temporary hop.
 The dependency scheduler is pure: it orders engine-owned conditional rename calls but cannot invoke
 provider `RenameItems`/`RenameItem` directly. Window close/cancel signals the published task and wakes
@@ -2775,11 +2779,17 @@ qualification as well as execution waits, while a
 late generation-scoped completion may update the ordinary task card but cannot resurrect a closed or
 superseded Batch Rename window.
 
-Every scheduler callback is an exact mutation boundary. Before each final rename, the task revalidates
-the retained source object and its retained parent scope. A
-successful provider call must return the bound authority for the renamed object; the task cross-checks
-that immutable object id before allowing a later dependency step. A successful namespace mutation
-without valid returned authority is `Indeterminate` and is never retried. A user Skip is
+On exact-binding plans each scheduler callback revalidates the source object and retained parent scope.
+The successful provider call returns the bound object at its new name. The task cross-checks that
+immutable object ID before allowing a later dependency step. Invalid returned authority makes the
+row `Indeterminate` and ends replay.
+
+On a scheduled probed plan, preparation captures one provider token and observed kind per row.
+The task waits in conservative mutation scopes. Execution checks final names that are outside the
+plan's source set before the first mutation. Each row revalidates its source and checks its exact
+sibling destination with the provider immediately before dispatch. The task records pre-dispatch
+failure, demonstrated commit or uncertain outcome from the token receipt. A known collision prevents
+mutation of that row. The probed plan grants no Replace and an uncertain row is never retried. A user Skip is
 `NotPublished / Retained / Skipped / S_FALSE`, not a successful rename; the engine's own Batch Rename
 report keeps its skipped-row wording. An Inline Rename Skip records the same typed `S_FALSE` item.
 

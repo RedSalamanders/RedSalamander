@@ -248,6 +248,9 @@ bound remain enforced. Partial logs and failed native results remain available. 
 RED baseline ends with a failed diagnostic job and NOT_EVALUATED coverage; it never becomes
 a passing native, Full or release receipt. No diagnostic choice publishes production artifacts.
 
+The validation Git fixture uses repository-local LF handling so hosted global Git settings leave
+fixture contents and diagnostics deterministic.
+
 Source-scanner reparse fixtures retire their exact owned links in finally blocks and
 verify target bytes before completed-run archival. The archive refuses retained absolute
 links; passing scanner assertions do not waive that final archive gate.

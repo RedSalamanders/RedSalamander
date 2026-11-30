@@ -105,7 +105,7 @@ All such cases remain declared members of the suite and must still emit an expli
 - `remote_onedrive_personal_directory_size_callback_contract`
 - `remote_onedrive_business_directory_size_callback_contract`
 - `remote_sharepoint_directory_size_callback_contract`
-- `remote_ftp_native_rename` and `remote_scp_native_rename` (authenticated provider Rename to a free sibling and an occupied sibling).
+- `remote_ftp_native_rename` and `remote_scp_native_rename` cover authenticated provider Rename and File Operations Rename, including multi-row Batch Rename, recursive Change Case, occupied names, cancellation, and a vanished or changed source. `Phase16_RemoteSftpInlineRename` exercises the same File Operations routes on the SFTP fixture. Each case verifies payloads and retires its owned fixture.
 - `remote_ftp_continue_on_error_partial` (FTP batch copy/move/rename must return `ERROR_PARTIAL_COPY` when one item succeeds and one item is missing)
 - `remote_s3_metadata_smoke` (S3 object metadata + reader path smoke via `GetFileBasicInformation` and `CreateFileReader`)
 - `remote_s3_delete_missing` (S3 delete contract: repeated delete returns `ERROR_FILE_NOT_FOUND`; mixed batch delete returns `ERROR_PARTIAL_COPY`)

@@ -460,31 +460,44 @@ real FTP/SSH session-limit qualification.
   not a live-endpoint throughput result; no apples-to-apples historical metric
   exists, and the transactional-writer archive is not used as a comparison.
 
-### Scheduled SFTP Rename
+<a id="scheduled-sftp-rename"></a>
 
-Connection Manager SFTP profiles expose the optional `IFileSystemProbedRename` interface for ordinary
-files and directories within their current parent. The token retains the selected profile and
-endpoint, parent and source listing facts. It acquires credentials through the host for each
-operation and stores no connection secrets. The worker rechecks the route, source and parent
-before obtaining a fresh, complete destination listing. A changed selection or parent is refused
-before mutation. Equal listing facts cannot distinguish every replacement on an identity-less server.
+### Scheduled Rename
 
-An observed occupant returns a known non-commit with the original present. Keep both can then probe
-a different valid sibling. Lookup failures do not grant mutation authority. A free exact-case name
-uses the existing SFTP server-side Rename with the current host-key, deadline and cancellation rules.
-A name created after the lookup can still be replaced by the server. The token grants no Replace
-authority. A committed Rename or uncertain dispatch closes the token. The `fileops.curl.probed_rename_capture_us`
-and `fileops.curl.probed_rename_us` metrics record capture and worker durations.
-FTP and SCP have separate live qualification requirements for the scheduled interface.
-The authenticated native Rename witnesses exercise the existing provider API
-on each configured protocol, including the SFTP control path used by SCP.
-Scheduled command admission retains its separate qualification. See the
-[remote self-test contract](../Testing/Testing_SelfTestRemoteCredentials.md#comparedirectories-remote-smoke-optional).
+Connection Manager FTP, SFTP and SCP profiles support Inline Rename, Batch Rename and Change Case
+for ordinary files and directories within their current parent. SCP uses the existing SFTP control
+path for these namespace operations. The provider advertises the optional
+`IFileSystemProbedRename` and `IFileSystemScheduledProbedRename` interfaces. IMAP and profile
+roots remain outside this route. Linked sources and linked immediate parents are refused.
 
-For Connection Manager SFTP profiles, the Files menu disables Batch Rename and Change Case
-because these commands require exact item binding. Invoking either shortcut shows a non-blocking
-pane warning before any dialog, task admission or endpoint mutation. Inline F2 uses the
-single-item token described above.
+FTP, SFTP and SCP normalize either slash or backslash as a path separator and use slash in
+canonical paths. The typed path contract accepts both separators so a path captured from a
+Windows pane keeps the same parent in the plan, the sibling preflight and the server operation.
+A new name is a single leaf and cannot contain either separator.
+
+Preparation captures one token per changed source. It retains the profile identifier, endpoint,
+exact source name and listing facts for the source and parent. It reacquires credentials for each
+operation and keeps secrets out of the token. Before dispatch it checks the current connection,
+parent and source against that capture and consumes a fresh complete listing of the destination
+name. File corroboration includes known size and available times. Scheduled directory corroboration
+uses kind, name, attributes and available creation time. Sibling and descendant renames can change a
+directory's write and change times during the schedule. Equal listing facts can also describe a
+replacement.
+
+An observed destination occupant, changed facts or a failed lookup prevents that row from dispatching.
+Inline Rename can offer Keep both on a known collision. A scheduled row reports its result to the
+existing dependency scheduler. A free exact-case name uses the existing server Rename with the
+configured trust, deadline and cancellation rules. A server can replace an externally created name
+between the final probe and dispatch. The route grants no Replace action. Commit and uncertain
+dispatch close that row's token. `fileops.curl.probed_rename_capture_us` and
+`fileops.curl.probed_rename_us` record provider capture and dispatch durations.
+
+For the native bulk `RenameItems` ABI, the caller resolves named-profile connections before
+submitting the prepared rows to the scheduler. Workers own metadata probes, remote Rename and
+per-item completion after submission. Workers must never request host connection data while the
+caller waits for the job. `fileops.curl.bulk_rename_prepare_us` records the preflight. The
+[remote test contract](../Testing/Testing_SelfTestRemoteCredentials.md#comparedirectories-remote-smoke-optional)
+covers the authenticated native and host routes, partial results and fixture cleanup.
 
 ### Conditional publication and identity-safe recovery
 
@@ -498,9 +511,9 @@ single-item token described above.
   `operations.rename` as `false`. Since R0f-Curl (2026-09-03) they advertise all three as `true`
   (IMAP stays `false`), with `caseOnlyRename = notApplicable`; the containment, staged publication,
   conditional replacement (R3-1), and Delete rules of the R0f-Curl section govern them. Version-1
-  capability booleans are sufficient; no COM or JSON schema extension is used. The host MUST honor
-  the typed route facts, including the general File Operations Rename gate and Batch Rename, before
-  task creation or endpoint work.
+  capability booleans and the existing JSON schema remain sufficient. The host MUST honor the
+  typed route facts and query the optional scheduled Rename COM interface before the worker
+  captures a source or grants mutation authority.
 - Direct singular/bulk Copy, Move, and Rename validate the options header before
   endpoint work; malformed `FileSystemOptions::sizeBytes` returns `E_INVALIDARG`.
   Since R0f-Curl, ordinary no-overwrite calls are supported through the destination

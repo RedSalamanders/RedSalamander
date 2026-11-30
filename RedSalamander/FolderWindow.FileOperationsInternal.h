@@ -531,7 +531,8 @@ struct TransferPlan
 
 struct RenamePlan
 {
-    RenameOrigin origin = RenameOrigin::Unspecified;
+    RenameOrigin origin  = RenameOrigin::Unspecified;
+    bool scheduledProbed = false;
     QualifiedEndpoint endpoint;
     std::vector<RenameStep> finalMappings;
     BatchRenameExecutionSchedule schedule;
@@ -2239,6 +2240,7 @@ struct FolderWindow::FileOperationState
         HRESULT RevalidateArtifactTouchGuard(const SelectedAdmissionView& admission) noexcept;
         HRESULT ExecuteInlineRename() noexcept;
         HRESULT ExecuteBatchRename() noexcept;
+        HRESULT ExecuteScheduledProbedRenameMutation(size_t operationIndex, const FileOperations::RenameStep& step) noexcept;
         HRESULT ExecuteBatchRenameMutation(size_t operationIndex,
                                            const std::filesystem::path& sourcePath,
                                            const std::filesystem::path& destinationPath,
@@ -2365,6 +2367,13 @@ struct FolderWindow::FileOperationState
         std::atomic<TaskLifecyclePhase> _lifecyclePhase{TaskLifecyclePhase::Preparing};
         std::atomic<ULONGLONG> _preparationStartTick{GetTickCount64()};
         std::optional<BatchRenameAdmissionInput> _pendingBatchRenameAdmission;
+        // Worker-owned source observations in the same order as the scheduled plan's mappings.
+        struct ScheduledProbedRenameSource
+        {
+            FileSystemBoundObjectKind kind = FILESYSTEM_BOUND_OTHER;
+            wil::com_ptr<IFileSystemProbedRenameSource> token;
+        };
+        std::vector<ScheduledProbedRenameSource> _scheduledProbedRenameSources;
         std::optional<CreateDirectoryRequest> _createDirectoryRequest;
         std::shared_ptr<FileOperations::ArchiveTaskState> _archiveTask;
         std::shared_ptr<const wil::unique_hfile> _archiveOutputLease;

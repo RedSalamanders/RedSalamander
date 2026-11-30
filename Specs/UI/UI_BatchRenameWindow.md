@@ -141,30 +141,28 @@
   source-to-leaf mappings, preview-generation provider joined paths/collision keys, Queue/Parallel choice, and completion/progress endpoints. Preview facts are comparison inputs only, never mutation authority. It publishes the
   ordinary File Operations task/card and releases its gated worker without issuing row-proportional
   capability, provider-parent, or object-binding calls. The worker then resolves path capabilities,
-  re-queries every source and target child-name contract, rejects preview/worker drift, derives provider parents/destinations, binds every source no-follow, rejects duplicate physical
-  objects, proves one identity domain, builds the immutable acyclic dependency schedule, validates the
-  complete plan, and
-  atomically publishes that immutable plan. Any qualification failure or cancellation completes the
+  re-queries the source and target child-name contracts, rejects preview drift, and resolves
+  provider parents and destinations. Exact-binding plans reject duplicate physical objects.
+  Probed plans capture one current source token and kind per changed row. The worker validates
+  one acyclic dependency schedule and publishes the complete immutable plan. Any qualification failure or cancellation completes the
   already-published task through the registered completion path with no plan and no mutation.
-- After worker plan publication but before the first mutation, the worker performs one bounded
-  selection-sized recheck of every changed source and every unrelated final target. Missing/replaced
-  sources and occupied/indeterminate unrelated targets fail the attempt with no renamed row; a target
-  occupied by another planned source remains a dependency edge. This is not a window-owned or
-  recursive pathname preflight and grants no replacement authority. Later destination races are
-  handled per hop by the central typed conflict surface with a freshly bound exact-destination receipt.
+- Before the first mutation, the worker rechecks unrelated final targets. An occupied or
+  indeterminate target fails the attempt before any row is renamed. A target occupied by another
+  planned source remains a dependency edge. Exact-binding plans also recheck all changed sources
+  at preflight and resolve later collisions through the central typed conflict surface using fresh
+  exact destination authority. Probed plans recheck source facts and the sibling name on each hop.
+  A collision fails the affected row and blocks dependent rows.
 - Execution repeats the composite provider child-name query immediately before each conditional rename attempt and Retry. A changed joined path or collision key, provider Invalid, Unsupported, or malformed output stops that row before mutation; no Windows validation or host path joining is a fallback.
 - Local file-system execution revalidation MUST allow case-only leaf changes that point to the same existing source path under the local provider's `ordinalIgnoreCase` identity profile, so provider-level temp-rename handling can preserve the requested casing.
-- Rename submits the latest generation-complete changed-row envelope to the existing File Operations task surface. The worker materializes one typed `RenamePlan` with `RenameOrigin::BatchRename`; the plan captures qualified provider/context endpoints, ingress identity snapshots, destination intent, one immutable acyclic dependency schedule, and the immutable options snapshot. A cycle rejects the complete plan with `ERROR_CIRCULAR_DEPENDENCY` before any provider mutation. Exact destination authority is bound fresh by the File Operations engine only when a collision must be replaced. The engine owns no-follow revalidation, conflict grants, provider dispatch, cancellation, progress, and typed results. Batch Rename MUST NOT retain a direct `RenameItems`/`RenameItem` executor bypass.
+- Rename submits the latest generation-complete changed-row envelope to the existing File Operations task surface. The worker materializes one typed `RenamePlan` with `RenameOrigin::BatchRename`; the plan captures the qualified provider/context endpoint, destination intent, one immutable acyclic dependency schedule and the options snapshot. Exact-binding plans also capture ingress identity snapshots. A cycle rejects the complete plan with `ERROR_CIRCULAR_DEPENDENCY` before any provider mutation. Exact destination authority is bound fresh by the File Operations engine only when a collision must be replaced. The engine owns no-follow revalidation, conflict grants, provider dispatch, cancellation, progress, and typed results. Batch Rename MUST NOT retain a direct `RenameItems`/`RenameItem` executor bypass.
 - Every changed row is qualified at its concrete source path. All rows must resolve to the same
   `(pluginId, instanceId, pathProfileId, rootId)` and stable path identity profile; otherwise the
-  complete plan is rejected by the published task before mutation. The plan stores comparison-only ingress identity,
-  and the worker acquires and cross-checks exact no-follow rename authority when each dependency step
-  is reached.
-- The dependency scheduler never calls provider `RenameItems` or `RenameItem`. The current engine
-  executes every final rename through one retained-authority `RenameIfUnchanged` call and
-  publishes one typed result per submitted row. A future provider batch primitive is admissible only
-  if it accepts and returns the same exact per-row authority; method availability alone is not enough.
-  Cancellation is checked at every dependency layer and conditional-mutation boundary.
+  complete plan is rejected by the published task before mutation. Exact-binding plans store
+  comparison-only ingress identity and cross-check it at each dependency step.
+- The dependency scheduler calls the centralized row executor. Exact-binding routes use
+  `RenameIfUnchanged`. Opted-in probed routes use `RenameToFreeSibling` and grant no Replace
+  decision. Both routes publish one typed result per submitted row and check cancellation at each
+  layer and mutation boundary.
 - Execution consumes the worker-published immutable plan; it does not rebuild rules, probe the preview synchronously, or reread the live pane after UI capture. Navigating or replacing pane state after publication cannot retarget the captured request. The window receives generation-scoped task/result updates from File Operations, applies cache/pane refresh on the UI thread, disables `Rename` while its task is live, and routes `Cancel`/close to that engine task.
 - Parent/child selections MUST be ordered so child paths are not invalidated by an earlier parent directory rename (deepest-first depth groups).
 - Within each depth group, execution MUST be dependency-aware so acyclic chain renames succeed: an op whose target identifies another pending op's source path under the active provider path identity profile runs only after that source is vacated. A self rename whose target identifies only its own source is not a dependency. Independent ops share one logical layer, but the current identity-owned executor applies their conditional mutations individually. Unless cancellation is requested, it attempts every row already admitted to the current runnable layer even when an earlier sibling fails or is skipped. A non-completed row does not vacate its source and never unlocks a dependent layer. Successive dependency layers remain sequential. A row in a layer the run never reached is reported as not attempted with its source retained (`ERROR_OPERATION_ABORTED`, or canceled after a cancel), never with the stopping row's outcome (`Specs/FileSystem/FileSystem_FileOperations.md`).
@@ -175,7 +173,11 @@
   every already-committed row truthfully and leaves unstarted rows retained. Provider callbacks may
   refine progress, but cannot replace the engine's source-index/result authority.
 - When the host refuses to start an execution because an accepted application exit is pending (`onStartRename` returns `BatchRenamePaneContext::kStartRefusedForPendingExit`), no row was attempted: the retained report is canceled with zero failed rows and the localized refusal text, and the originating pane shows the refusal alert.
-- One physical source object may appear in at most one Batch Rename row. Preview marks repeated provider paths with the blocking `source_duplicate` issue on every affected row. Central admission compares the no-follow ingress object snapshots and rejects distinct path aliases or hard links that bind to the same object. It never invents an execution order in which one object is renamed to multiple final names.
+- Preview marks repeated provider paths with the blocking `source_duplicate` issue on every
+  affected row. On an exact-binding route, central admission also rejects distinct path aliases or
+  hard links that bind to the same object. The probed route detects duplicate typed paths and
+  provider collision keys. Its listing facts do not prove that distinct paths identify distinct
+  physical objects.
 - Successful rows MUST notify `DirectoryInfoCache::NotifyPathMoved`; affected panes then refresh through the same watcher-aware rules used by other file operations. The window refreshes its target list to the renamed paths for every successful row, including rows that succeeded before a later failure or cancellation. Target refresh MUST build a source-to-target-index bucket once and verify every bucket hit with the active provider path identity profile before mutating the target row. Duplicate source rows cannot reach this stage. When a selected parent directory and child are renamed together, child preview paths and the window's internal target refresh MUST use the child path rewritten under the renamed parent directory. The **success callback**, by contrast, reports each row's path **as of its own rename** (parent moves NOT folded in); consumers replay the parallel source/target pairs sequentially to compute final paths (see the `onSuccessfulRename` contract in `BatchRenameWindow.h` and `FolderWindow::RefreshPanesAfterBatchRename`).
 - The pane launch context exposes a successful-rename callback that receives the successful source paths and the corresponding target paths in execution order (parallel lists). Those target paths are each row's as-of-execution target paths, not parent-folded final descendant paths; consumers replay the source/target pairs sequentially when they need fully rewritten descendants. The callback is also invoked on the failure and canceled paths when at least one row renamed, so panes still refresh for the rows that did rename before the batch stopped. Because the window is modeless, `FolderWindow` captures the originating pane's plugin identity (`pluginId` + `instanceContext`) at launch time and matches panes against that captured identity, not against the originating pane's live state. Panes with matching identity whose visible folder matches an affected source or target path/parent under the provider path identity profile are refreshed. A plain local file-system pane whose visible folder lies under a renamed directory is navigated to the corresponding folder under the rename target using the local provider's `ordinalIgnoreCase` profile; if the rewritten path does not exist, the pane navigates to the nearest existing ancestor so it never stays on a dead path.
 - Each execution attempt MUST retain a window-level execution report with total planned rows, completed changed rows, skipped no-op rows, failed rows, canceled state, first failure HRESULT, and first failure text when applicable. The status strip shows a localized execution summary after execution and returns to preview counts when the user changes the target set or rename rules. When an execution report exists, the preview context menu MUST expose `Copy Execution Report`, exporting a tab-separated report with total rows, completed rows, skipped rows, failed rows, canceled state, first failure HRESULT, and first failure text.
