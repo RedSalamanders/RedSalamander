@@ -191,9 +191,12 @@ The project adapter selects approved stock-surface preparation only for its host
 ReleaseTest and interactive Qualification entries. Inside the existing interactive mutex, it may
 request one ordinary close each for the exact stock Microsoft account, Search and WSL update
 startup foreground surfaces after identity and session revalidation. WSL also requires its
-held process creation to match query-only CIM and exact parsed update arguments. The fixture retains
-create-only audit records beneath
-the marked test root. It observes the delayed Search transition for five seconds after account
+held process creation to match query-only CIM and exact parsed update arguments. After the
+contained action exits zero and its process-desktop scope retires, the same entry may request
+one close for a different verified WSL updater in the foreground while the boundary is live.
+The original foreground and focus still have to pass retirement. The fixture retains create-only
+intent and result records beneath the marked test root, with a separate pair for retirement.
+It observes the delayed Search transition for five seconds after account
 retirement. The exact same-session GitHub compute-agent console may be observed without a close
 request; it remains subject to the owned boundary's foreground, focus and restoration checks.
 Unknown surfaces fail closed; local, x64, self-hosted, other-repository and paired
@@ -204,8 +207,8 @@ failure-only canonical process facts on that exact captured tuple and borrowed l
 creation matching and a final relation recheck; it never reopens the captured PID.
 Unavailable facts, parent compatibility and any-job membership grant no ownership or close
 authority. Foreground snapshots cannot prove background absence or creator identity.
-No new raw image-path, title or command-line diagnostics are added; existing private stock
-records retain their original fields. Observation errors cannot replace the primary refusal.
+Console diagnostics omit raw image paths, titles and command lines. Private stock audit records
+keep their existing fields. Observation errors cannot replace the primary refusal.
 
 When direct foreground acquisition is refused, the selected hosted native x64 role or the opted-in native ARM64 role may use one
 registered Alt+F24 handoff to the owned neutral fixture window within 500 ms. The inline
