@@ -156,3 +156,16 @@ is under `20261130T191304Z-3736-70b3f395fbda4d53827eea56a471ca5d`.
 The hosted hidden-WSL source assertion passed. The added skip relative to the preceding
 x64 report was the Fairstream storage-kind probe on an unknown virtual medium. ARM64
 remains separate from this x64 result.
+
+The test-only correction `88982aa4731709f0b0a9e736fcb2126e05d201c9` built
+test-enabled x64 Release with zero warnings and errors. Both focused replays
+used receipt `a62fba3d30e8c12ec8069c1ac27e79388fa4763d8dc33f287855f11ba1baadd9`.
+
+| Selection | Run | Passed / failed / skipped |
+|---|---|---|
+| Commands typed source guard | `20261130T210718Z-118904-cb3ed822bf9a4922af890d3dc37aded6` | 1 / 0 / 0 |
+| Provider capability matrix | `20261130T210820Z-118904-f14908b579df4d5daddeb808ebf43939` | 3 / 0 / 0, including setup and cleanup |
+
+Both runners returned their focused-scope exit code 2. The protected
+[PR #465](https://github.com/RedSalamanders/RedSalamander/pull/465) merge is
+`b13ca3287`. Its hosted result is still separate from the older x64 witness.
