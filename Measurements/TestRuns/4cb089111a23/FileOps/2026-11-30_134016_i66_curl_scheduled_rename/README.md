@@ -75,3 +75,22 @@ classification in the exact list and retains the existing diagnostic and refusal
 assertions. The report contains no local interactive desktop coverage.
 The corrected group passed six checks with no failures or skips in focused Pester
 run `20261130T135501Z-90272-76082844965845ad80953888a198efd6`.
+
+The preceding hosted x64 CI on `852fbfa8e` also failed that sole stale assertion.
+Its complete report has 3,063 passes, one failure and 73 skips in
+`20261130T131040Z-4948-4b6074ca31a3441785f83ac9d932077b`. The corrected
+assertion and the Curl route landed together in [PR #460](https://github.com/RedSalamanders/RedSalamander/pull/460).
+[Preceding x64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46419419739/job/141850783244)
+
+All protected PR checks passed. The published merge `907088a0e` has the exact
+candidate tree. [Integrated qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307)
+
+The corrected local run `20261130T135620Z-67756-8b0696ba7e704e32ad444998fe58531e`
+executed 14 non-activating entries on `1ad7fcb67` with 1,836 passes, zero test
+failures and 32 skips. General tooling passed all 1,536 checks. The final
+aggregate was FAILED with no promoted entries. The archived initial workspace
+snapshot used comparison base `6ad517446` and included 37 changed paths.
+A fetch in the other worktree advanced the shared `origin/main` ref.
+The final workspace snapshot still named the same tested HEAD and engine but used
+merge base `1ad7fcb67` and had an empty change set. The exact merged replay
+uses the immutable comparison SHA to hold the scope through finalization.
