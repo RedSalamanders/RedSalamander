@@ -1,1 +1,0 @@
-- Fix hosted ARM64 desktop retirement when a verified Windows Subsystem for Linux updater is foreground after the native test process exits.

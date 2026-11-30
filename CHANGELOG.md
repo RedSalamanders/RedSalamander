@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Fix hosted ARM64 desktop retirement when a verified Windows Subsystem for Linux updater is foreground after the native test process exits.
 - Route Shift+Tab, Ctrl+Tab and the modeless key guard through each overlay's owned keyboard state during nonactivating tests.
 - Require stable Preferences Keyboard Assign setup and fresh UI Automation after the dialog reopens. Describe the published FolderView paint checkpoints in the performance validation spec.
 - Document the separate instrumented ASan Debug triplets in the vcpkg installer help, with the supported restore options.
