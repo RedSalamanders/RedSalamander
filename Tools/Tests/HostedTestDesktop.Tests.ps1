@@ -1740,6 +1740,49 @@ Describe 'Hosted WSL startup audit' {
         Mock Get-RSHostedWslProcess { $global:rsWslQuery } -ModuleName HostedTestDesktop
     }
     AfterEach {Remove-Variable rsWslSurfaceQueue,rsWslCloseCount,rsWslQuery -Scope Global -ErrorAction SilentlyContinue}
+    Context 'Hidden console transitions' {
+        BeforeEach {
+            $hidden = [pscustomobject]@{
+                Kind='HiddenWsl'; Window=123; Thread=1; Process=42; Session=3; Title='fixture'; Class='ConsoleWindowClass'
+                Image='C:\Windows\System32\wsl.exe'; ApplicationId=''; ForegroundDesktop=''; ForegroundDesktopError=5
+            }
+            $hidden | Add-Member ScriptMethod RequestClose { $global:rsWslCloseCount++ }
+            $hidden | Add-Member ScriptMethod Dispose {}
+            $global:rsWslSurfaceQueue.Enqueue($hidden)
+        }
+        It 'waits for a fresh safe observation without attempting to close the hidden console' {
+            $dir = New-RSTestSandboxScratchDirectory -RepoRoot $repoRoot -Harness 'tools-pester' -Case ('wsl-hidden-settles-' + [guid]::NewGuid().ToString('N'))
+            $shell = [pscustomobject]@{
+                Kind='Shell'; Window=190; Thread=2; Process=52; Session=3; Title=''; Class='Progman'
+                Image='C:\Windows\explorer.exe'; ApplicationId=''; ForegroundDesktop='Default'; ForegroundDesktopError=0
+            }
+            $shell | Add-Member ScriptMethod Dispose {}
+            for ($poll = 0; $poll -lt 25; $poll++) { $global:rsWslSurfaceQueue.Enqueue($shell) }
+            $attempt = Invoke-RSTestBlock {
+                & (Get-Module HostedTestDesktop) { param($d) Invoke-RSHostedStockPreparationCore -Directory $d -SourceHead ('a'*40) -ObservationMilliseconds 2000 } $dir
+            }
+            $attempt.Succeeded | Should Be $true
+            $audit = Get-Content -LiteralPath (Join-Path $dir 'completion.json') -Raw | ConvertFrom-Json
+            $audit.first_observation.kind | Should Be 'HiddenWsl'
+            $audit.last_observation.kind | Should Be 'Shell'
+            $audit.completed | Should Be $true
+            $global:rsWslCloseCount | Should Be 0
+            Assert-MockCalled Get-RSHostedWslProcess -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+        }
+        It 'fails startup at the deadline when the hidden console is still foreground' {
+            $dir = New-RSTestSandboxScratchDirectory -RepoRoot $repoRoot -Harness 'tools-pester' -Case ('wsl-hidden-persists-' + [guid]::NewGuid().ToString('N'))
+            $attempt = Invoke-RSTestBlock {
+                & (Get-Module HostedTestDesktop) { param($d) Invoke-RSHostedStockPreparationCore -Directory $d -SourceHead ('a'*40) -ObservationMilliseconds 0 } $dir
+            }
+            $attempt.Succeeded | Should Be $false
+            $attempt.Error.Exception.Message | Should Match 'hidden WSL console still owns foreground'
+            $audit = Get-Content -LiteralPath (Join-Path $dir 'completion.json') -Raw | ConvertFrom-Json
+            $audit.last_observation.kind | Should Be 'HiddenWsl'
+            $audit.completed | Should Be $false
+            $global:rsWslCloseCount | Should Be 0
+            Assert-MockCalled Get-RSHostedWslProcess -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+        }
+    }
     It 'records authorization before the one approved close and then observes shell' {
         $dir=New-RSTestSandboxScratchDirectory -RepoRoot $repoRoot -Harness 'tools-pester' -Case ('wsl-audit-'+[guid]::NewGuid().ToString('N'))
         foreach($kind in @('WslStartup','Shell')) {
@@ -1850,9 +1893,9 @@ Describe 'Hosted WSL retirement audit' {
         $result.creation_match | Should Be $true
         $result.arguments_match | Should Be $true
     }
-    It 'does not query or close account, Search or a replacement foreground identity' {
+    It 'does not query or close account, Search, a hidden WSL console or a replacement foreground identity' {
         $fixture = $global:rsWslRetirement
-        foreach ($kind in @('Account','Search','WslStartup')) {
+        foreach ($kind in @('Account','Search','HiddenWsl','WslStartup')) {
             $fixture.Surface.Kind=$kind
             if ($kind -ceq 'WslStartup') { $fixture.Identity.Process=43 }
             & (Get-Module HostedTestDesktop) {
