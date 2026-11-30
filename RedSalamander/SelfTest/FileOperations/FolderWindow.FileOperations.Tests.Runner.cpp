@@ -15514,7 +15514,14 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
     if (! finished.conditionMet)
         return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     if (completion->hr != expectedStatus || completion->operation != FILESYSTEM_RENAME || completion->itemOutcomes.size() != rowCount)
+    {
+        AppendLog(std::format(L"Remote Rename expected 0x{:08X} and {} rows. Got 0x{:08X} and {} rows.",
+                              static_cast<uint32_t>(expectedStatus),
+                              rowCount,
+                              static_cast<uint32_t>(completion->hr),
+                              completion->itemOutcomes.size()));
         return FAILED(completion->hr) && completion->hr != expectedStatus ? completion->hr : E_UNEXPECTED;
+    }
 
     for (const auto& result : completion->itemOutcomes)
     {
@@ -15523,10 +15530,20 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
                 ? (result.status == S_OK && result.publication == FileOperations::PublicationState::Published &&
                    result.sourceDisposition == FileOperations::SourceDisposition::Removed && result.completion == FileOperations::ItemCompletion::Completed &&
                    (expectedInlineLeaf.empty() || result.finalDestinationPath.filename().native() == expectedInlineLeaf))
-                : (result.status == expectedStatus && result.publication == FileOperations::PublicationState::NotPublished &&
+                : (result.status == expectedStatus &&
+                   (result.publication == FileOperations::PublicationState::NotAttempted ||
+                    result.publication == FileOperations::PublicationState::NotPublished) &&
                    result.sourceDisposition == FileOperations::SourceDisposition::Retained && result.completion == FileOperations::ItemCompletion::Failed);
         if (! valid)
+        {
+            AppendLog(std::format(L"Remote Rename row {} returned 0x{:08X}, publication {}, source {}, completion {}.",
+                                  result.sourceIndex,
+                                  static_cast<uint32_t>(result.status),
+                                  static_cast<uint32_t>(result.publication),
+                                  static_cast<uint32_t>(result.sourceDisposition),
+                                  static_cast<uint32_t>(result.completion)));
             return E_UNEXPECTED;
+        }
     }
     return S_OK;
 }

@@ -16599,6 +16599,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRename() noexcept
         {
             unsigned long attributes = 0u;
             const HRESULT probed     = probeIo->GetAttributes(operation.providerFinalPath.c_str(), &attributes);
+            Debug::Perf::EmitValue(L"batchrename.probed_destination_preflight", index, probed);
             if (probed == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
                 continue;
             status = probed == S_OK ? HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) : (FAILED(probed) ? probed : E_UNEXPECTED);
