@@ -1,0 +1,1 @@
+- Apply the verified hosted ARM64 desktop retirement check after a test failure and preserve the native exit status.

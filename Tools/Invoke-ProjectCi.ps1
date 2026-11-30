@@ -35,8 +35,9 @@ Filtered diagnostics require an exact passing case and remain NOT_EVALUATED for 
 DesktopProbe records hosted desktop identities and access errors without building, input or display changes.
 Hosted interactive native entries use a verified boundary on Default inside the existing entry lease and restore it after child drain.
 Eligible hosted native ARM64 entries may request the three approved startup stock-window closes.
-After a zero-exit entry drains, the wrapper may close one different verified WSL updater and retains
-separate create-only marked-root evidence before checking original foreground and focus.
+After an entry drains with exit code 0 or 1, the wrapper may close one different verified WSL
+updater. It retains separate create-only marked-root evidence before checking original foreground
+and focus and preserves the native exit status.
 Eligible hosted ARM64 test roles select Windows Console Host as the runner user's default terminal, with a create-only audit.
 Their neutral fixture may use one bounded registered nontext-key handoff after direct foreground refusal; native suite warnings and input assertions remain required.
 Paired comparisons retain the original desktop for both sources.

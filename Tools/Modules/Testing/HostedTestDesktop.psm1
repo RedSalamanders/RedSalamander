@@ -1575,7 +1575,7 @@ function Invoke-RSHostedArm64StockPreparation {
 # A retained stock capture supplies the exact target and all close authorization.
 function Invoke-RSHostedStockClose {
     param([Parameter(Mandatory)]$Surface, [Parameter(Mandatory)][string]$Directory,
-          [Parameter(Mandatory)][string]$SourceHead, $RetirementDesktop, $StartupWsl)
+          [Parameter(Mandatory)][string]$SourceHead, $RetirementDesktop, $StartupWsl, [int]$NativeExitCode)
 
     $isWsl = $Surface.Kind -ceq 'WslStartup'
     $stem = $Surface.Kind.ToLowerInvariant()
@@ -1592,6 +1592,7 @@ function Invoke-RSHostedStockClose {
         foreground_desktop=$Surface.ForegroundDesktop; foreground_desktop_error=$Surface.ForegroundDesktopError
         source_head=$SourceHead; requested_utc=[DateTimeOffset]::UtcNow.ToString('o')
     }
+    if ($null -ne $RetirementDesktop) { $intent['entry_exit_code'] = $NativeExitCode }
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($intent | ConvertTo-Json -Depth 4))
     $stream = [IO.File]::Open($intentPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
     try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
@@ -1651,7 +1652,8 @@ function Invoke-RSHostedStockClose {
 }
 
 function Invoke-RSHostedArm64StockRetirement {
-    param([Parameter(Mandatory)]$Desktop, [Parameter(Mandatory)]$Preparation)
+    param([Parameter(Mandatory)]$Desktop, [Parameter(Mandatory)]$Preparation,
+          [Parameter(Mandatory)][ValidateSet(0,1)][int]$NativeExitCode)
 
     $foreground = $Desktop.ReadForeignRetirementForeground()
     if ($null -eq $foreground) { return }
@@ -1660,7 +1662,7 @@ function Invoke-RSHostedArm64StockRetirement {
         if ($surface.Kind -cne 'WslStartup' -or -not $foreground.Matches($surface.Window,$surface.Process,$surface.Thread)) { return }
         $directory = Assert-RSTestSandboxContainedPath -TestRoot $Preparation.TestRoot -Path $Preparation.Directory -RequireDescendant
         Invoke-RSHostedStockClose -Surface $surface -Directory $directory -SourceHead $Preparation.SourceHead `
-            -RetirementDesktop $Desktop -StartupWsl $Preparation.StartupWsl
+            -RetirementDesktop $Desktop -StartupWsl $Preparation.StartupWsl -NativeExitCode $NativeExitCode
     } finally { $surface.Dispose() }
 }
 
@@ -1991,7 +1993,7 @@ function Invoke-RSWithHostedDefaultDesktop {
         and reported as a fixture failure. Local use is refused before native calls.
     .PARAMETER Action
         Synchronous entry operation that closes its containment job before returning.
-        Only a single native exit code of zero enables an opted-in retirement close.
+        A single native exit code of 0 or 1 enables opted-in retirement after successful scope cleanup.
     .OUTPUTS
         Action output and boundary/readiness/restoration diagnostics, including the
         action-start/return and before-retirement/retired/failure console phases.
@@ -2002,9 +2004,10 @@ function Invoke-RSWithHostedDefaultDesktop {
     .NOTES
         Owns only a neutral foreground window on the ephemeral hosted runner's Default desktop.
         With the project adapter's approved ARM64 opt-in, prepares only the three identified
-        stock foreground surfaces before creating the boundary. After a successful action
+        stock foreground surfaces before creating the boundary. After a normal native exit
         and process-scope retirement, it can also request one close of a different, fully
         verified WSL updater instance before the normal original foreground and focus checks.
+        A native test failure remains a failure when desktop retirement succeeds.
         Foreign-foreground refusal reports current, saved/original and boundary window
         identities with capture times. Diagnostic failure never grants restoration authority.
         Stock preparation records first/last minimal captured process identities. Unknown
@@ -2060,8 +2063,10 @@ function Invoke-RSWithHostedDefaultDesktop {
                     try { if ($null -ne $processScope) { $processScope.Dispose() } } catch { $scopeRestoreError = $_ }
                     if ($null -ne $stockPreparation -and $null -ne $desktop -and $null -ne $processScope -and
                         $null -eq $actionError -and $null -eq $scopeRestoreError -and $null -eq $beforeRetirementDiagnosticError -and
-                        $result -is [int] -and $result -eq 0) {
-                        try { Invoke-RSHostedArm64StockRetirement -Desktop $desktop -Preparation $stockPreparation } catch { $stockRetirementError = $_ }
+                        $result -is [int] -and $result -in @(0,1)) {
+                        try {
+                            Invoke-RSHostedArm64StockRetirement -Desktop $desktop -Preparation $stockPreparation -NativeExitCode $result
+                        } catch { $stockRetirementError = $_ }
                     }
                 } finally { if ($null -ne $desktop) { $desktop.Dispose() } }
             }

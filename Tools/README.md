@@ -192,8 +192,9 @@ ReleaseTest and interactive Qualification entries. Inside the existing interacti
 request one ordinary close each for the exact stock Microsoft account, Search and WSL update
 startup foreground surfaces after identity and session revalidation. WSL also requires its
 held process creation to match query-only CIM and exact parsed update arguments. After the
-contained action exits zero and its process-desktop scope retires, the same entry may request
+contained action returns 0 or 1 and its process-desktop scope retires, the same entry may request
 one close for a different verified WSL updater in the foreground while the boundary is live.
+The original native exit status is preserved.
 The original foreground and focus still have to pass retirement. The fixture retains create-only
 intent and result records beneath the marked test root, with a separate pair for retirement.
 It observes the delayed Search transition for five seconds after account

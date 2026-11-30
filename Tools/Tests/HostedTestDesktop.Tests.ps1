@@ -636,7 +636,7 @@ Describe 'Hosted Default desktop entry lifetime' {
                 if ($Preparation.SourceHead -cne ('a'*40) -or $Desktop -ne $global:rsDefaultDesktopTest.Lease) {
                     throw 'Wrong stock preparation or lease.'
                 }
-                $global:rsDefaultDesktopTest.Events.Add('stock-retirement')
+                $global:rsDefaultDesktopTest.Events.Add("stock-retirement-$NativeExitCode")
             } -ModuleName HostedTestDesktop
         }
         It 'attempts WSL retirement only between process-scope retirement and original restoration' {
@@ -644,9 +644,16 @@ Describe 'Hosted Default desktop entry lifetime' {
             $result.Succeeded | Should Be $true
             $result.Output[0] | Should Be 0
             ($global:rsDefaultDesktopTest.Events -join ',') |
-                Should Be 'stock-preparation,create,process-scope,entry-drained,retire-process-scope,stock-retirement,restore'
+                Should Be 'stock-preparation,create,process-scope,entry-drained,retire-process-scope,stock-retirement-0,restore'
         }
-        It 'skips stock retirement for a nonzero native exit' {
+        It 'attempts stock retirement after native test failure and returns the failing exit code' {
+            $result = Invoke-RSTestBlock { Invoke-RSWithHostedDefaultDesktop { 1 } }
+            $result.Succeeded | Should Be $true
+            $result.Output[0] | Should Be 1
+            ($global:rsDefaultDesktopTest.Events -join ',') |
+                Should Be 'stock-preparation,create,process-scope,retire-process-scope,stock-retirement-1,restore'
+        }
+        It 'skips stock retirement for an abnormal native exit' {
             $result = Invoke-RSTestBlock { Invoke-RSWithHostedDefaultDesktop { 7 } }
             $result.Succeeded | Should Be $true
             $result.Output[0] | Should Be 7
@@ -1826,7 +1833,7 @@ Describe 'Hosted WSL retirement audit' {
         $fixture.Preparation.StartupWsl = [pscustomobject]@{Process=42; CreationUtcTicks=$fixture.Query.CreationDate.Ticks-100}
         $attempt = Invoke-RSTestBlock {
             & (Get-Module HostedTestDesktop) {
-                Invoke-RSHostedArm64StockRetirement -Desktop $global:rsWslRetirement.Lease -Preparation $global:rsWslRetirement.Preparation
+                Invoke-RSHostedArm64StockRetirement -Desktop $global:rsWslRetirement.Lease -Preparation $global:rsWslRetirement.Preparation -NativeExitCode 1
             }
         }
         $attempt.Succeeded | Should Be $true
@@ -1837,6 +1844,7 @@ Describe 'Hosted WSL retirement audit' {
         $intent = Get-Content -LiteralPath $intentPath -Raw | ConvertFrom-Json
         $result = Get-Content -LiteralPath (Join-Path $fixture.Preparation.Directory 'retirement-wslstartup-result.json') -Raw | ConvertFrom-Json
         $intent.source_head | Should Be $fixture.Preparation.SourceHead
+        $intent.entry_exit_code | Should Be 1
         $result.intent_sha256 | Should Be (Get-FileHash -LiteralPath $intentPath -Algorithm SHA256).Hash
         $result.retired | Should Be $true
         $result.creation_match | Should Be $true
@@ -1848,7 +1856,7 @@ Describe 'Hosted WSL retirement audit' {
             $fixture.Surface.Kind=$kind
             if ($kind -ceq 'WslStartup') { $fixture.Identity.Process=43 }
             & (Get-Module HostedTestDesktop) {
-                Invoke-RSHostedArm64StockRetirement -Desktop $global:rsWslRetirement.Lease -Preparation $global:rsWslRetirement.Preparation
+                Invoke-RSHostedArm64StockRetirement -Desktop $global:rsWslRetirement.Lease -Preparation $global:rsWslRetirement.Preparation -NativeExitCode 0
             }
         }
         $fixture.Surface.CloseRequested | Should Be $false
@@ -1867,7 +1875,7 @@ Describe 'Hosted WSL retirement audit' {
             $fixture.Changed=$scenario -ceq 'changed-foreground'
             $attempt = Invoke-RSTestBlock {
                 & (Get-Module HostedTestDesktop) {
-                    Invoke-RSHostedArm64StockRetirement -Desktop $global:rsWslRetirement.Lease -Preparation $global:rsWslRetirement.Preparation
+                    Invoke-RSHostedArm64StockRetirement -Desktop $global:rsWslRetirement.Lease -Preparation $global:rsWslRetirement.Preparation -NativeExitCode 0
                 }
             }
             $attempt.Succeeded | Should Be $false
