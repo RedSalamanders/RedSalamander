@@ -1326,7 +1326,7 @@ namespace RedSalamander.Testing {
                 uint currentPid;uint currentTid=GetWindowThreadProcessId(h,out currentPid);
                 if(GetProcessId(p)!=pid || GetForegroundWindow()!=h || currentPid!=pid || currentTid!=tid)throw new InvalidOperationException("Foreground changed while captured.");
                 string kind=Classify(h,title,cls,image,app,appStatus);
-                if(kind=="WslStartup" && !IsWindowVisible(h))throw new InvalidOperationException("WSL startup console is not visible.");
+                if(kind=="WslStartup" && !IsWindowVisible(h))kind="HiddenWsl";
                 var result=new HostedStockSurface(h,tid,pid,session,p,title,cls,image,app,kind);result.ApplicationIdStatus=appStatus;
                 result.CapturedUtc=capturedUtc;
                 result.CreationKnown=creationKnown;
@@ -1541,7 +1541,9 @@ function Invoke-RSHostedArm64StockPreparation {
         HWND/thread/process identity are checked with retained process handles. The exact same-session
         GitHub compute-agent console is observed without a close request. Unknown surfaces
         fail closed. A bounded five-second observation after account close catches the delayed
-        Search transition; no input, process termination, generic window dismissal or policy
+        Search transition. A hidden WSL console stays observation-only within the current
+        startup deadline. A persistent hidden foreground fails setup. No input,
+        process termination, generic window dismissal or policy
         change is performed. Each close has a create-only intent and result under the marked root.
     .PARAMETER RepoRoot
         Project checkout for the current runner entry and sandbox ownership check.
@@ -1688,7 +1690,7 @@ function Invoke-RSHostedStockPreparationCore {
                 $firstObservation=[ordered]@{kind=$surface.Kind;window=$surface.Window;thread=$surface.Thread;process=$surface.Process;session=$surface.Session;
                     captured_utc=$surface.CapturedUtc;creation_known=$surface.CreationKnown;creation_file_time_100ns=$surface.CreationFileTime100ns;creation_error=$surface.CreationError}
             }
-            if($surface.Kind -cnotin @('Empty','Shell','RunnerConsole','Account','Search','WslStartup')){
+            if($surface.Kind -cnotin @('Empty','Shell','RunnerConsole','Account','Search','WslStartup','HiddenWsl')){
                 # The direct managed delegate preserves fatal CLR propagation. It borrows
                 # the captured lease; no current-foreground/PID lookup selects a new target.
                 Initialize-RSHostedDesktopNative
@@ -1713,7 +1715,10 @@ function Invoke-RSHostedStockPreparationCore {
                 continue
             }
         } finally {if($null -ne $surface){$surface.Dispose()}}
-        if($timer.ElapsedMilliseconds -ge $ObservationMilliseconds){break}
+        if($timer.ElapsedMilliseconds -ge $ObservationMilliseconds){
+            if($lastObservation.kind -ceq 'HiddenWsl'){throw 'The hidden WSL console still owns foreground at the startup observation deadline.'}
+            break
+        }
         Start-Sleep -Milliseconds 100
     };$completed=$true } catch {$failure=$_;$preparationError=$_.Exception.Message}
     try {

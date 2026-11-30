@@ -21404,11 +21404,12 @@ struct FolderViewDummyPluginHandles
         return false;
     }
 
+    const auto isViewerPointerWindow = [&probe](HWND window) noexcept { return window == probe.hwnd || IsChild(probe.hwnd, window) != FALSE; };
     // Real leave tracking needs the system cursor even when delivery is synchronous.
-    const auto positionCursor = [&](const HoverTarget& target) noexcept
+    const auto positionCursor = [&](POINT screen) noexcept
     {
-        POINT screen = target.client;
-        return ClientToScreen(probe.hwnd, &screen) != FALSE && SetCursorPos(screen.x, screen.y) != FALSE;
+        return ClientToScreen(probe.hwnd, &screen) != FALSE && GetForegroundWindow() == probe.hwnd && isViewerPointerWindow(WindowFromPoint(screen)) &&
+               SetCursorPos(screen.x, screen.y) != FALSE;
     };
     // Settle real cursor messages and verify viewer-owned interior points after
     // activation and warning placement, before measuring input. Keep the warning
@@ -21428,12 +21429,11 @@ struct FolderViewDummyPluginHandles
                     const POINT candidate{
                         MulDiv(static_cast<int>(item.current.left + (item.current.right - item.current.left) * xFraction), static_cast<int>(dpi), 96),
                         MulDiv(static_cast<int>(item.current.top + (item.current.bottom - item.current.top) * yFraction), static_cast<int>(dpi), 96)};
-                    POINT screen = candidate;
-                    if (! ClientToScreen(probe.hwnd, &screen) || ! SetCursorPos(screen.x, screen.y))
+                    if (! positionCursor(candidate))
                         continue;
                     PumpPendingMessages();
-                    const HWND pointerWindow = WindowFromPoint(screen);
-                    const bool owned         = pointerWindow == probe.hwnd || IsChild(probe.hwnd, pointerWindow) != FALSE;
+                    POINT cursor{};
+                    const bool owned = GetForegroundWindow() == probe.hwnd && GetCursorPos(&cursor) != FALSE && isViewerPointerWindow(WindowFromPoint(cursor));
                     SelfTest::AppendSuiteTrace(
                         SelfTest::SelfTestSuite::Commands,
                         std::format(
@@ -21453,7 +21453,7 @@ struct FolderViewDummyPluginHandles
     }
     if (! state.failure.empty())
         return false;
-    state.Require(positionCursor(hoverTargets[0u]), L"Hover seed cursor could not reach its owned tile.");
+    state.Require(positionCursor(hoverTargets[0u].client), L"Hover seed cursor could not reach its owned tile.");
     if (! state.failure.empty())
     {
         return false;
@@ -21509,7 +21509,7 @@ struct FolderViewDummyPluginHandles
         const auto before                  = afterHover.inputPresentationCount;
         const HoverTarget& target          = hoverTargets[(sample + 1u) % hoverTargets.size()];
         const uint32_t previousHoverNodeId = hoverSnapshot.hoverNodeId;
-        state.Require(positionCursor(target), L"Hover sample cursor could not reach its owned tile.");
+        state.Require(positionCursor(target.client), L"Hover sample cursor could not reach its owned tile.");
         if (! state.failure.empty())
         {
             break;
@@ -21568,23 +21568,31 @@ struct FolderViewDummyPluginHandles
         POINT actualPointer{};
         const bool haveActualPointer   = GetCursorPos(&actualPointer) != FALSE;
         const HWND actualPointerWindow = haveActualPointer ? WindowFromPoint(actualPointer) : nullptr;
+        const bool pointerHitsViewer   = isViewerPointerWindow(actualPointerWindow);
+        const bool viewerHasForeground = GetForegroundWindow() == probe.hwnd;
+        POINT actualClient             = actualPointer;
+        const bool pointerAtTarget =
+            haveActualPointer && ScreenToClient(probe.hwnd, &actualClient) != FALSE && actualClient.x == target.client.x && actualClient.y == target.client.y;
         std::array<wchar_t, 128u> actualPointerClass{};
         if (actualPointerWindow)
             static_cast<void>(GetClassNameW(actualPointerWindow, actualPointerClass.data(), static_cast<int>(actualPointerClass.size())));
-        state.Require(tooltipPainted,
-                      std::format(L"Stable hover paints its tooltip before containment. sample={}, expected={}, hover={}, tooltip={}, paints={}, painted={}, "
-                                  L"cursor=({},{}) valid={}, pointerClass={}, actualPointerOwnerIsViewer={}",
-                                  sample,
-                                  target.nodeId,
-                                  nextHover.hoverNodeId,
-                                  nextHover.tooltipNodeId,
-                                  nextHover.tooltipPaintCount,
-                                  nextHover.hasPaintedTooltipBounds,
-                                  actualPointer.x,
-                                  actualPointer.y,
-                                  haveActualPointer,
-                                  actualPointerClass.data(),
-                                  actualPointerWindow == probe.hwnd || IsChild(probe.hwnd, actualPointerWindow) != FALSE));
+        state.Require(
+            tooltipPainted && viewerHasForeground && pointerHitsViewer && pointerAtTarget,
+            std::format(L"Stable owned hover paints its tooltip before containment. sample={}, expected={}, hover={}, tooltip={}, paints={}, painted={}, "
+                        L"cursor=({},{}) valid={}, pointerClass={}, actualPointerOwnerIsViewer={}, pointerAtTarget={}, viewerHasForeground={}",
+                        sample,
+                        target.nodeId,
+                        nextHover.hoverNodeId,
+                        nextHover.tooltipNodeId,
+                        nextHover.tooltipPaintCount,
+                        nextHover.hasPaintedTooltipBounds,
+                        actualPointer.x,
+                        actualPointer.y,
+                        haveActualPointer,
+                        actualPointerClass.data(),
+                        pointerHitsViewer,
+                        pointerAtTarget,
+                        viewerHasForeground));
         const auto& paintedTooltip = nextHover.tooltipPaintedBoundsPx;
         const auto& mapClip        = nextHover.treemapBoundsPx;
         state.Require(nextHover.hasPaintedTooltipBounds && paintedTooltip.left >= mapClip.left && paintedTooltip.top >= mapClip.top &&
@@ -21785,6 +21793,7 @@ struct FolderViewDummyPluginHandles
 
     POINT hoverScreen = hoverClient;
     state.Require(DirectedSelfTestInputWarning::TryActivateOwnedWindow(mainWindow) && ClientToScreen(probe.hwnd, &hoverScreen) != FALSE &&
+                      GetForegroundWindow() == mainWindow && isViewerPointerWindow(WindowFromPoint(hoverScreen)) &&
                       SetCursorPos(hoverScreen.x, hoverScreen.y) != FALSE,
                   L"Governed input warning activates the owned parent and positions the real cursor over the embedded file tile.");
     if (! state.failure.empty())
@@ -21808,11 +21817,9 @@ struct FolderViewDummyPluginHandles
         {
             return false;
         }
-        const HWND underPointer      = WindowFromPoint(currentCursor);
-        const bool pointerHitsViewer = underPointer == probe.hwnd || IsChild(probe.hwnd, underPointer) != FALSE;
-        return pointerHitsViewer && snapshot.hasLastMouseMoveClientPoint && snapshot.lastMouseMoveClientX == hoverClient.x &&
-               snapshot.lastMouseMoveClientY == hoverClient.y && snapshot.hoverNodeId == hoverNodeId && snapshot.tooltipNodeId == hoverNodeId &&
-               snapshot.tooltipPaintCount > beforeEmbeddedHover.tooltipPaintCount && snapshot.hasPaintedTooltipBounds;
+        return GetForegroundWindow() == mainWindow && isViewerPointerWindow(WindowFromPoint(currentCursor)) && snapshot.hasLastMouseMoveClientPoint &&
+               snapshot.lastMouseMoveClientX == hoverClient.x && snapshot.lastMouseMoveClientY == hoverClient.y && snapshot.hoverNodeId == hoverNodeId &&
+               snapshot.tooltipNodeId == hoverNodeId && snapshot.tooltipPaintCount > beforeEmbeddedHover.tooltipPaintCount && snapshot.hasPaintedTooltipBounds;
     },
                                                                           SelfTest::Scale(2000ms));
     const RECT paintedEmbeddedTooltip = embeddedHover.tooltipPaintedBoundsPx;
@@ -21895,8 +21902,15 @@ struct FolderViewDummyPluginHandles
     {
         POINT navigationPoint{navigationRect.left + (navigationRect.right - navigationRect.left) / 2,
                               navigationRect.top + (navigationRect.bottom - navigationRect.top) / 2};
-        state.Require(SetCursorPos(navigationPoint.x, navigationPoint.y) != FALSE,
+        const auto isNavigationPointerWindow = [&navigationHost](HWND window) noexcept
+        { return window == navigationHost.hwnd || IsChild(navigationHost.hwnd, window) != FALSE; };
+        state.Require(GetForegroundWindow() == mainWindow && isNavigationPointerWindow(WindowFromPoint(navigationPoint)) &&
+                          SetCursorPos(navigationPoint.x, navigationPoint.y) != FALSE,
                       L"Governed input moves the real cursor from the map into the native navigation child.");
+        if (! state.failure.empty())
+        {
+            return false;
+        }
         WndMsg::ViewerSpaceTooltipDebugSnapshot leftViewer{};
         const bool nativeChildLeaveClearedPoint = WaitForViewerSpacePointerSnapshot(probe.hwnd,
                                                                                     leftViewer,
@@ -21907,8 +21921,7 @@ struct FolderViewDummyPluginHandles
             {
                 return false;
             }
-            const HWND underPointer = WindowFromPoint(actualCursor);
-            return (underPointer == navigationHost.hwnd || IsChild(navigationHost.hwnd, underPointer) != FALSE) && ! snapshot.hasLastMouseMoveClientPoint &&
+            return GetForegroundWindow() == mainWindow && isNavigationPointerWindow(WindowFromPoint(actualCursor)) && ! snapshot.hasLastMouseMoveClientPoint &&
                    snapshot.tooltipNodeId == 0u;
         },
                                                                                     SelfTest::Scale(1500ms));
@@ -35468,7 +35481,7 @@ void RunViewCommandsCommandsSelfTestCases(HWND mainWindow, const SelfTest::SelfT
     SelfTest::RunCase(options, suite, L"cmd_viewer_space_renderer_recovers_from_forced_device_loss", [=](CaseState& state) noexcept {
         return TestViewerSpaceRendererRecoversFromForcedDeviceLoss(mainWindow, state);
     });
-    SelfTest::RunCase(options, suite, L"cmd_viewer_space_hover_does_not_rebuild_static_cache", [=](CaseState& state) noexcept {
+    SelfTest::RunCase(options, suite, kViewerSpaceHoverCacheCase, [=](CaseState& state) noexcept {
         return TestViewerSpaceHoverDoesNotRebuildStaticCache(mainWindow, state);
     });
     SelfTest::RunCase(options, suite, L"cmd_viewer_space_dense_files_exposes_more_than_legacy_topk", [=](CaseState& state) noexcept {
