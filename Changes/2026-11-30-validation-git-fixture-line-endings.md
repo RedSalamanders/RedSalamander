@@ -1,1 +1,0 @@
-- Keep validation Git fixtures on LF when a hosted runner enables automatic CRLF conversion. The fixture sets its own line-ending policy and leaves the runner's Git configuration intact.
