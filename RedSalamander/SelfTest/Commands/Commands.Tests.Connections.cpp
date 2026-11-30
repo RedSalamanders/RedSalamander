@@ -650,12 +650,23 @@ void ReplaceRuntimeConnectionsForSelfTest(const Common::Settings::ConnectionProf
     hr = GetHostServices()->QueryInterface(IID_PPV_ARGS(hostViewers.put()));
     state.Require(SUCCEEDED(hr) && hostViewers,
                   std::format(L"Host-services worker proof could not acquire IHostViewers (hr=0x{:08X}).", static_cast<unsigned long>(hr)));
-    const FolderWindow::Pane viewerPane                   = g_folderWindow.GetActivePane();
-    wil::com_ptr<IFileSystem> viewerFileSystem            = g_folderWindow.GetFileSystem(viewerPane);
-    const std::optional<std::filesystem::path> viewerPath = g_folderWindow.GetCurrentPath(viewerPane);
-    state.Require(hostViewers && viewerFileSystem && viewerPath.has_value(),
-                  L"Host-services worker proof could not acquire the active pane filesystem and path for a fail-closed OpenViewer dispatch.");
-    if (! hostViewers || ! viewerFileSystem || ! viewerPath.has_value())
+    if (! hostViewers)
+    {
+        return false;
+    }
+
+    const SelfTest::TestSandbox viewerSandbox =
+        SelfTest::AcquireTestSandbox(SelfTest::SelfTestSuite::Commands, L"host_services_worker_marshaling_and_connection_manager_abi");
+    if (! state.Require(viewerSandbox.IsValid(), L"Host-services worker proof requires an owned path for the missing-viewer request."))
+    {
+        return false;
+    }
+
+    CreatedFileSystemInstance viewerFileSystem;
+    const HRESULT fileSystemHr = TryCreateFileSystemInstance(kBuiltinLocalFileSystemId, viewerFileSystem);
+    if (! state.Require(SUCCEEDED(fileSystemHr) && viewerFileSystem.fileSystem,
+                        std::format(L"Host-services worker proof could not create its Local filesystem (hr=0x{:08X}).",
+                                    static_cast<unsigned long>(fileSystemHr))))
     {
         return false;
     }
@@ -672,13 +683,12 @@ void ReplaceRuntimeConnectionsForSelfTest(const Common::Settings::ConnectionProf
         HRESULT hr = E_PENDING;
     } openViewerRun;
     constexpr wchar_t kMissingViewerPluginId[] = L"selftest/no-such-viewer-plugin";
-    const std::wstring viewerPathText          = viewerPath.value().native();
     HostViewerOpenRequest viewerRequest{};
     viewerRequest.sizeBytes   = sizeof(viewerRequest);
     viewerRequest.pluginId    = kMissingViewerPluginId;
     viewerRequest.ownerWindow = mainWindow;
-    viewerRequest.fileSystem  = viewerFileSystem.get();
-    viewerRequest.focusedPath = viewerPathText.c_str();
+    viewerRequest.fileSystem  = viewerFileSystem.fileSystem.get();
+    viewerRequest.focusedPath = viewerSandbox.root.c_str();
     std::jthread openViewerWorker([&](std::stop_token) noexcept
     {
         openViewerRun.hr = hostViewers->OpenViewer(&viewerRequest);
