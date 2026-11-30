@@ -136,3 +136,23 @@ one case with zero failures or skips and normal child exit. Its build receipt is
 Formatting changed only whitespace and `eb59247c1` rebuilt with zero warnings
 and errors. The protected merge is `3d4f6ad05`.
 The integrated hosted run continues to test the previously admitted source.
+
+## Integrated hosted x64
+
+The [x64 job on exact merge `907088a0e`](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307/job/142075476446)
+completed native CI with 3,061 passes, two failures and 74 skips. Commands and
+File Operations each reproduced their original case failure in one isolated retry.
+The [canonical archived report](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307/artifacts/15422267726)
+is under `20261130T191304Z-3736-70b3f395fbda4d53827eea56a471ca5d`.
+
+- `file_operations_phase0_typed_contract_source_guard` matched an exact single-space
+  declaration of the default `RenamePlan::origin`. The added aligned field changed the
+  spacing. The check now reads the actual typed default and the existing matrix retains
+  its real unspecified-origin rejection test.
+- `FileOps_ProviderCapabilityMatrix` expected FTP to advertise slash alone. The shared
+  FTP, SFTP and SCP assertion now expects slash and backslash, with slash preferred,
+  as documented and exercised in the live pane path witness.
+
+The hosted hidden-WSL source assertion passed. The added skip relative to the preceding
+x64 report was the Fairstream storage-kind probe on an unknown virtual medium. ARM64
+remains separate from this x64 result.
