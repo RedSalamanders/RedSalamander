@@ -990,7 +990,8 @@ Environment variables may select alternate test inputs such as profile names, bu
   the close; one request may retire only a destroyed or hidden non-foreground original HWND
   within five seconds. No WSL command is executed and no process is terminated.
   The same opted-in entry may apply the WSL check once at retirement, after the contained
-  action returns native exit code zero and its process-desktop scope retires under the mutex.
+  action returns native exit code 0 (pass) or 1 (test failure) and its process-desktop scope
+  retires under the mutex. Successful cleanup preserves the original native exit code.
   The candidate must be a separate foreign foreground window while the owned boundary and
   saved original/focus identities are live on Default. The captured HWND, thread and process
   must match the boundary observation before authorization and before the close. A WSL process
@@ -998,6 +999,7 @@ Environment variables may select alternate test inputs such as profile names, bu
   eligible at retirement. The boundary still verifies original foreground and focus and reports
   any independent failure. The create-only `retirement-wslstartup-intent.json` and
   `retirement-wslstartup-result.json` use the startup audit directory and source identity.
+  The intent also records the native exit code.
   Search retirement accepts a destroyed HWND, or the same non-foreground HWND when hidden or when
   DWM successfully reports exactly shell-cloaked mask 2; all other states fail within five seconds.
   The account-to-Search transition is observed for five seconds after account retirement. A
