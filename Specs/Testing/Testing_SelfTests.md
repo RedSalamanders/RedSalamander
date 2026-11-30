@@ -1103,11 +1103,12 @@ Environment variables may select alternate test inputs such as profile names, bu
   the viewer or its expected native child while its owning top-level window has foreground.
   Each standalone tooltip sample must still hit its measured tile with the real cursor.
 - The repository's hosted native ARM64 Default desktop with stock preparation runs this
-  live ViewerSpace case first in an unfiltered, single-pass, unshuffled Commands entry.
-  This puts the stationary pointer witness at the freshly admitted desktop boundary, where the
-  runner's late WSL updater has not yet interrupted the pointer. Keep the ordinary per-case warning,
-  isolation and failure classification. Only this case moves. Case discovery, the remaining relative
-  order, local runs and filtered, repeated or shuffled orders keep their normal behavior.
+  live ViewerSpace case first in each unfiltered, single-pass Commands entry, including
+  seeded failure triage. A foreground console has covered the live pointer in both ordinary
+  and seeded orders. Build the ordinary or seeded execution order before moving the live case
+  to the front. Keep the relative order of every other case, the ordinary per-case warning and
+  isolation, and the original failure classification. Case discovery and local, filtered and
+  repeated runs keep their normal order.
 - A Preferences Commands fixture that backs up canonical settings drains prior saves before capture
   and restores the original file identity together with its saved coordinator lineage. A retained
   runtime snapshot from before an internal asynchronous commit must still persist after rollback.
