@@ -162,6 +162,7 @@ static Common::Settings::Settings& g_settings = GetApplicationSettingsForSelfTes
 
 namespace
 {
+constexpr std::wstring_view kViewerSpaceHoverCacheCase = L"cmd_viewer_space_hover_does_not_rebuild_static_cache";
 constexpr std::array<std::wstring_view, 14> kCommandsSelfTestFamilies{{
     L"settings",
     L"theme-overlay",
@@ -644,7 +645,24 @@ bool CommandsSelfTest::Run(HWND mainWindow, const SelfTest::SelfTestOptions& opt
     }
     else if (! options.listCasesOnly)
     {
-        const std::vector<std::wstring> declaredCases                     = ListCases(options);
+        std::vector<std::wstring> declaredCases = ListCases(options);
+#if defined(_M_ARM64) && ! defined(_M_ARM64EC)
+        using RedSalamander::TestSupport::GetEnvironmentString;
+        if (options.caseFilter.empty() && options.commandsFamily.empty() && options.repeatCount == 1u && ! options.shuffleSeed.has_value() &&
+            GetEnvironmentString(L"REDSALAMANDER_HOSTED_TEST_DESKTOP") == L"default" && GetEnvironmentString(L"RS_HOSTED_ARM64_STOCK_PREPARATION") == L"1" &&
+            GetEnvironmentString(L"GITHUB_ACTIONS") == L"true" && GetEnvironmentString(L"RUNNER_ENVIRONMENT") == L"github-hosted" &&
+            GetEnvironmentString(L"GITHUB_REPOSITORY") == L"RedSalamanders/RedSalamander")
+        {
+            // Start the stationary pointer witness as soon as the prepared Default desktop is available.
+            // The hosted WSL updater has covered this fixture late in the ordinary Commands order.
+            const auto hover = std::find(declaredCases.begin(), declaredCases.end(), kViewerSpaceHoverCacheCase);
+            if (hover != declaredCases.end())
+            {
+                std::rotate(declaredCases.begin(), hover, std::next(hover));
+                SelfTest::AppendSuiteTrace(SelfTest::SelfTestSuite::Commands, L"Hosted ARM64 Commands starts with the live ViewerSpace hover case.");
+            }
+        }
+#endif
         const std::vector<SelfTest::SelfTestCaseExecution> executionOrder = SelfTest::BuildSelfTestCaseExecutionOrder(options, declaredCases);
         Trace(std::format(L"CommandsSelfTest: isolated execution order count={} repeat={} shuffleSeed={}",
                           executionOrder.size(),

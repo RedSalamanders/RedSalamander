@@ -1097,7 +1097,15 @@ Environment variables may select alternate test inputs such as profile names, bu
   paint and timer messages until it observes a settled scan and a recorded idle cache frame.
   A prior hover or pointer over the client must not prevent this baseline. A foreground or pointer
   ownership loss during warmup fails the case. Keep the real tile-hover, cache hit, generation,
-  record-count and tooltip presentation assertions after the baseline.
+  record-count and tooltip presentation assertions after the baseline. Cursor moves must target
+  the viewer or its expected native child while its owning top-level window has foreground.
+  Each standalone tooltip sample must still hit its measured tile with the real cursor.
+- The repository's hosted native ARM64 Default desktop with stock preparation runs this
+  live ViewerSpace case first in an unfiltered, single-pass, unshuffled Commands entry.
+  This puts the stationary pointer witness at the freshly admitted desktop boundary, where the
+  runner's late WSL updater has not yet interrupted the pointer. Keep the ordinary per-case warning,
+  isolation and failure classification. Only this case moves. Case discovery, the remaining relative
+  order, local runs and filtered, repeated or shuffled orders keep their normal behavior.
 - A Preferences Commands fixture that backs up canonical settings drains prior saves before capture
   and restores the original file identity together with its saved coordinator lineage. A retained
   runtime snapshot from before an internal asynchronous commit must still persist after rollback.

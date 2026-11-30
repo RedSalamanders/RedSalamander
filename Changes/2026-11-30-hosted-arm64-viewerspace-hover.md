@@ -1,0 +1,1 @@
+- Run the live ViewerSpace hover regression at the start of the prepared hosted ARM64 Commands entry and verify real pointer ownership for each tooltip sample.
