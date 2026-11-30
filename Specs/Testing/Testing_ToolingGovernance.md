@@ -513,6 +513,8 @@ cleanup. Default stdout and stderr decoding remain unchanged. `Invoke-RSTestFixt
 is its explicit Git stdout UTF-8 specialization. These named functions are not global
 command shims and do not authorize product execution or arbitrary writes; callers retain
 their marked-fixture and locking obligations. No selected caller supplies pipeline stdin.
+The validation Git fixture initializes its local line-ending policy before staging its LF inputs.
+This makes its bytes and diagnostic behavior independent of the runner's global Git defaults.
 
 The archive transport's large-stderr/UTF-8/ordered-hash fixture qualifies transport
 semantics, not Git long-path support. Acquire its unique housing through the existing

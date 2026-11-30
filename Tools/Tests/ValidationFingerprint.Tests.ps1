@@ -630,7 +630,16 @@ Describe 'Operation Startrail atomic records and fixtures' {
     }
 
     It 'creates the reusable dirty staged untracked delete rename and space fixture' {
-        $fixture = New-RSValidationGitFixture -Root (Join-Path $TestDrive 'git fixture')
+        $fixtureGlobalConfig = Join-Path $TestDrive 'autocrlf.gitconfig'
+        [IO.File]::WriteAllText($fixtureGlobalConfig, "[core]`n  autocrlf = true`n")
+        $previousGlobalConfig = [Environment]::GetEnvironmentVariable('GIT_CONFIG_GLOBAL', 'Process')
+        try {
+            $env:GIT_CONFIG_GLOBAL = $fixtureGlobalConfig
+            $fixture = New-RSValidationGitFixture -Root (Join-Path $TestDrive 'git fixture')
+            (Invoke-RSTestFixtureGit -Arguments @('-C'; $fixture.Root; 'config'; '--local'; '--get'; 'core.autocrlf')).Trim() | Should Be 'false'
+        } finally {
+            [Environment]::SetEnvironmentVariable('GIT_CONFIG_GLOBAL', $previousGlobalConfig, 'Process')
+        }
         $status = @(Invoke-RSTestFixtureGit -Arguments @('-C'; $fixture.Root; 'status'; '--porcelain=v1'; '--untracked-files=all'))
         ($status -join "`n") | Should Match 'dirty\.txt'
         ($status -join "`n") | Should Match 'staged\.txt'

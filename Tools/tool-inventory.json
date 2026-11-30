@@ -4924,7 +4924,7 @@
       "kind": "module",
       "visibility": "internal",
       "lifecycle": "active",
-      "purpose": "Provide shared assertions and explicit owned fixture execution: Invoke-RSTestFixtureNative preserves native arguments, CWD, inherited decoding and exits through prepared capture; Invoke-RSTestFixtureGit is its UTF-8 specialization. New-RSTestFormatterFixture creates only an owned bounded native CUI formatter probe and audit records; it can report marked files to a --dry-run check and never rewrites them.",
+      "purpose": "Provide shared assertions and explicit owned fixture execution: Invoke-RSTestFixtureNative preserves native arguments, CWD, inherited decoding and exits through prepared capture; Invoke-RSTestFixtureGit is its UTF-8 specialization. New-RSValidationGitFixture sets local LF handling. New-RSTestFormatterFixture creates only an owned bounded native CUI formatter probe and audit records; it can report marked files to a --dry-run check and never rewrites them.",
       "usage": "Import the explicit native/Git fixture helpers and formatter factory rather than replacing global commands or duplicating process/fixture machinery. Callers retain marked-root and ownership obligations.",
       "usedBy": [
         "Tools/Tests/*.Tests.ps1",
