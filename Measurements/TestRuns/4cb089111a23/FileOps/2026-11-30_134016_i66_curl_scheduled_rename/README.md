@@ -1,0 +1,57 @@
+# I66 live FTP, SFTP and SCP Rename
+
+The test-enabled local x64 Release build at
+`be75bda8669ad4b8e610fb786d749b2c104adac7` passed with zero warnings and errors.
+Every live launch verified receipt
+`8cd0281e551ad00cc54568286851240db95f20a09d0321381a39065a38ee8711`.
+The runner used fresh non-activating selections in the registered test sandbox.
+
+| Selection | Owned run | Passed / failed / skipped |
+| --- | --- | --- |
+| SFTP `Phase16_RemoteSftpInlineRename` | `20261130T123710Z-128664-2ac37b8f554a4197a4f59ddca26067f4` | 3 / 0 / 0, including setup and cleanup |
+| FTP `remote_ftp_native_rename` | `20261130T123812Z-128664-b730938c53f148908d19df003e60e804` | 1 / 0 / 0 |
+| SCP `remote_scp_native_rename` | `20261130T123917Z-128664-c01a24d41a964741a709df5413dce197` | 1 / 0 / 0 |
+| FTP `remote_ftp_continue_on_error_partial` | `20261130T124016Z-128664-bf27b5538a33461e8ec1970efcc716e1` | 1 / 0 / 0 |
+| SMB `FileOps_SmbMixedMove` | `20261130T124132Z-74860-8790271d6d244491817c7982c25a918d` | 3 / 0 / 0, including setup and cleanup |
+
+FTP and SCP each passed their native Rename assertions and the shared File Operations
+scenario. The File Operations checks covered inline file, case-only and folder Rename,
+two-row Batch Rename, and recursive Change Case of a file, folder and child. They also
+verified occupied-name refusal with both payloads intact, cancellation before dispatch,
+and refusal of a vanished or changed source. The fixture checked the returned typed
+results, exact spellings and payloads, and removed its known files and directories.
+The last FTP replay returned the expected partial result for Copy, Move and Rename.
+A separate read of the approved backing share found no generated FTP partial or Curl
+Rename fixture directories. Each run verified the installed settings digest and retired
+its isolated definition before archival. The focused runner returned its partial-scope
+exit code 2. The case reports above establish the local live results.
+
+## Observed timing and failure recovery
+
+The SFTP trace records 131,282 microseconds for two successful Batch Rename rows and
+191,216 microseconds for three successful Change Case rows through the central plan.
+The known occupied target returned success from the exact-name attribute probe and
+failed preflight before the scheduler. The SFTP fixture's exercise and cleanup took
+2,060,388 microseconds. These are diagnostic measurements on one live fixture.
+
+Before the caller-side resolution change, two owned snapshots placed the window thread
+in the bulk scheduler wait and the authenticated partial case timed out.
+[Original hang and retired fixtures](../2026-11-30_093439_i66_bulk_ftp_hang/README.md)
+The first live scheduled attempts preserved all fixtures on occupied-name refusal but
+failed a test assertion about the no-mutation result. The next SFTP run
+`20261130T122250Z-113912-d0d4916bc2e94543b41eef82e8441161` passed two Batch Rename rows
+then reached an invalid path during recursive Change Case. Its trace showed the host had
+probed the enclosing directory because the typed Curl route omitted the backslash that
+Windows appended. The corrected route normalizes both separators and keeps the selected
+parent through preparation and execution.
+
+## Hosted fixture follow-up
+
+[Hosted run 46390117438](https://github.com/RedSalamanders/RedSalamander/actions/runs/46390117438)
+passed x64. The ARM64 job stopped after Git emitted LF-to-CRLF warnings for the validation
+fixtures. The test repositories now choose LF through their own Git configuration.
+The local suite at `a82cc84e89983e67cdbe7eaebf1f4463ac1c8b17` passed all 31
+validation fingerprint checks with zero line-ending diagnostics under an isolated
+global Git config enabling automatic CRLF conversion and CRLF checkout. Raw Pester
+evidence is in `20261130T122426Z-128732-ab9571658dc548bbb20cd9a756e5b01e`.
+Integrated hosted native acceptance remains open.

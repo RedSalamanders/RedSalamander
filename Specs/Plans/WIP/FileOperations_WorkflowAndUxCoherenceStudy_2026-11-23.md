@@ -8,26 +8,25 @@
 
 ### Current qualification
 
-**SFTP, FTP and SCP follow-up (2026-11-30).**
+**Remote Rename and closeout (2026-11-30).**
 
-- [x] Recheck live SFTP Batch Rename and Change Case refusals in x64 Release. Both commands returned the expected warning before mutation. The same fixture passed three F2 renames, occupied-name refusal, payload verification and cleanup. [Provider evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_072835_i66_curl_rename/README.md)
-- [x] Set the remaining scope. Implement a scheduled Rename route using the safeguards FTP, SCP and SFTP can provide. Defer Google Drive, OneDrive Business and SharePoint to their provider implementations.
-- [x] Implement the probed same-parent Batch Rename and Change Case route for eligible Curl connections. The worker keeps one token per row and uses the existing schedule, interlock, name checks and typed outcomes.
-- [ ] Verify both command origins, occupied destinations, changed source facts, cancellation and fixture cleanup on the exact x64 Release build.
-- [ ] Run authenticated FTP and SCP scheduled host Rename and live SFTP Batch Rename and Change Case.
-- [ ] Reconcile the normative provider, plugin and UI specifications with the user guide. Close the plan after the in-scope verification and integrated qualification.
-- [x] Verify the registered FTP and SCP sign-in prerequisites and the FTP Rename loopback control. The live FTP Rename selection and both live smoke selections skipped at Windows Hello. The FTP loopback test passed all 49 provider assertions. [Provider evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_072835_i66_curl_rename/README.md)
-- [x] Verify the user-saved Windows Hello change and authenticate to both registered FTP and SCP fixture roots. The isolated test profiles retired with the installed settings digest verified. [Authenticated provider evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_081255_i66_authenticated_ftp_scp_rename/README.md)
-- [x] Qualify authenticated native FTP and SCP Rename in x64 Release. Each provider passed occupied-name refusal, free-name Rename, byte verification and nonrecursive fixture cleanup. The SCP run also passed the host-services startup guard. [Authenticated provider evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_081255_i66_authenticated_ftp_scp_rename/README.md)
-- [x] Localize the FTP partial-run timeout. Two matching x64 Release stacks place the host window thread in the shared scheduler wait inside bulk `RenameItems`, after Copy and Move completed. The provider's named-profile workers synchronously request connection data from that waiting window thread. [FTP timeout investigation](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_093439_i66_bulk_ftp_hang/README.md)
-- [x] Move connection resolution for bulk FTP Rename to the caller before scheduler submission.
-- [x] Replay the authenticated bulk FTP partial-result case. Run `20261130T120309Z-142824-4c7b9ab0cec94578be25873149fd71ff` passed Copy, Move and Rename with the expected partial results. No generated FTP partial-run directories remained on the approved backing share.
-- [x] Correct the occupied-name witness and verify two-row SFTP Batch Rename. Run `20261130T122250Z-113912-d0d4916bc2e94543b41eef82e8441161` reached recursive Change Case after two successful scheduled rows and stale-source checks.
-- [x] Reconcile Curl's typed separators with pane paths. Curl already normalizes backslash, but the old path contract treated the Windows join as part of the leaf. This misdirected preflight to the enclosing folder and prevented recursive Change Case. The witness now checks the full provider join.
-- [ ] Run all three configured scheduled Rename witnesses on the corrected path contract and verify cleanup.
-- [ ] Qualify the ARM64 Git fixture correction. The x64 regression passed on [run 46390117438](https://github.com/RedSalamanders/RedSalamander/actions/runs/46390117438). The ARM64 runner aborted during test setup after Git emitted line-ending warnings for the validation fixture. [FTP timeout investigation](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_093439_i66_bulk_ftp_hang/README.md)
-- [x] Retire both FTP timeout fixtures through the registered provider. The exact x64 Release recovery verified the payloads, removed four files and four directories per fixture nonrecursively, and verified both roots are absent. [FTP timeout investigation](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_093439_i66_bulk_ftp_hang/README.md)
-- [ ] Complete integrated hosted x64 and ARM64 qualification. At 09:49 CET, both architecture regressions in [run 46370368767](https://github.com/RedSalamanders/RedSalamander/actions/runs/46370368767) were running on the merged WSL retirement repair. [Current source run 46374451704](https://github.com/RedSalamanders/RedSalamander/actions/runs/46374451704) was pending.
+- [x] Repair the saved-profile bulk FTP Rename hang. Resolve connection data on the caller before scheduler submission. The authenticated Copy, Move and Rename partial-result replay passed on the corrected x64 Release build and the backing fixture share showed no generated leftovers. [Live evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
+- [x] Enable scheduled Batch Rename and Change Case on configured FTP, SFTP and SCP with per-row source probes and no Replace action. The exact release passed all three live scenarios, including recursive Change Case, occupied-name refusal, cancellation, stale-source refusal, payload checks and fixture retirement. [Live evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
+- [x] Keep the selected parent across Windows pane paths and Curl's canonical joins. The build verified the full provider target, fixed preflight and completed the recursive case that the earlier live attempt exposed.
+- [x] Reconcile the normative provider, plugin, File Operations and UI contracts with the user guides. Record the server race and qualification scope in the owning specifications.
+- [x] Correct the Git line-ending setup observed on hosted ARM64. The isolated validation fingerprint suite passed 31 checks with zero line-ending diagnostics. [Tooling evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-fixture-follow-up)
+- [x] Recheck the registered SMB mixed Native and Managed Move scenario on the corrected x64 Release build. Its setup, test and cleanup passed. [Live evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
+- [ ] Finish the single-profile Release PrePush check and merge the candidate.
+- [ ] Verify integrated hosted x64 and ARM64 on the candidate. The latest prior baseline is [run 46419419739](https://github.com/RedSalamanders/RedSalamander/actions/runs/46419419739) on the hidden WSL desktop follow-up. The new Curl route and Git fixture correction need their own integrated result.
+- [ ] Reconcile the closeout inventory and move the plan to Done when the remaining native gates have evidence.
+
+Google Drive, OneDrive Business and SharePoint live qualification is deferred at the user's
+direction pending their provider work. OneDrive Personal retains its earlier qualified
+scope. [Earlier SFTP refusal evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_072835_i66_curl_rename/README.md)
+[Authenticated native witness](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_081255_i66_authenticated_ftp_scp_rename/README.md)
+[Original FTP timeout investigation](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_093439_i66_bulk_ftp_hang/README.md)
+
+#### Earlier delivery and qualification checkpoints
 
 - [x] Merge the walkthrough tests, specification and evidence in [PR #432](https://github.com/RedSalamanders/RedSalamander/pull/432). All five checks passed and the exact merge is `8e5d0cb7e`.
 - [x] Fold the walkthrough fragment through [PR #433](https://github.com/RedSalamanders/RedSalamander/pull/433). The exact merge `027b3b31b` contains only the generated changelog entry and the removed fragment.
