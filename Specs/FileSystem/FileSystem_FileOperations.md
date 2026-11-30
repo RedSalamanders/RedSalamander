@@ -434,7 +434,9 @@ deletion time and a `parallel` or `serial` detail), and the listing its time, en
 - `RenameOrigin::Unspecified` is invalid. `RenameOrigin::InlineRename`,
   `RenameOrigin::BatchRename`, and `RenameOrigin::ChangeCase` are explicit and distinct even for
   one step, so an omitted origin never inherits another command's Queue/presentation contract.
-- An ingress identity snapshot is comparison evidence only. Execution binds again before mutation.
+- An ingress identity snapshot is comparison evidence only. Exact-route execution binds again
+  before mutation. An opted-in probed route rechecks the source and destination through its
+  provider token at dispatch.
 - Permanent Delete requires a matching consent receipt. Archive cleanup receipts cover only the
   qualified selected items captured by the successful archive command.
 - Ordinary transfer has no explicit mapping. Compare supplies exactly one unique, in-range,
@@ -476,10 +478,9 @@ evidence, not a permanent exemption.
 | Change Case | Discovery emits immutable mappings into `RenamePlan(ChangeCase)`; the Change Case dialog is the initial confirmation |
 | Command/plugin extension | The same plan factory; direct provider mutation is forbidden unless named here |
 
-One physical source object may occur in at most one scheduled `RenamePlan` step. Repeated path
-text is a blocking preview error; admission also rejects different path aliases or hard links whose
-no-follow ingress snapshots identify the same object. The engine does not serialize multiple final
-names for one physical object.
+Repeated source paths block a scheduled `RenamePlan`. Exact-binding admission also rejects aliases
+or hard links whose no-follow ingress snapshots identify the same object. A probed plan can reject
+duplicate typed paths and provider collision keys. Its listing facts cannot identify object aliases.
 
 ## Admission and confirmation
 
@@ -497,21 +498,28 @@ Batch Rename is the narrow preview exception because its explicit preview alread
 bounded, selection-proportional mapping rather than a recursive tree. Its UI boundary publishes an ordinary
 gated File Operations task after copying only immutable pane/provider identity, mappings, execution
 choice, and completion/progress endpoints. The worker owns path capabilities, provider-parent and
-destination derivation, no-follow ingress binding, duplicate-object rejection, one identity-domain
-proof, dependency/cycle construction, validation, and atomic immutable-plan publication. Failure or
+destination derivation, route-specific source qualification, duplicate checks, one identity-domain
+proof, dependency construction, validation, and atomic immutable-plan publication. Failure or
 cancellation during this phase completes the task with no plan and no mutation; live pane navigation
 cannot retarget the captured request. Two paths bound to one physical object reject the complete
 plan with `E_INVALIDARG` (`invalid-rename`) before the schedule can run.
 
-After plan publication and before the first rename mutation, the worker rebinds every changed source
-and checks every unrelated final namespace slot once. A missing/replaced source, an occupied unrelated
-target, or an indeterminate binding fails before any row mutates. A target occupied by another planned
-source is a declared dependency/cycle edge and is not rejected by this check. This pass is comparison-
-only. Preflight releases each source's rename handle before binding the next source and never
-retains destination replacement authority. At mutation, bind that row afresh and require the
-captured profile, object and revision and the preflight kind. Retain the source and approved
-destination authority for the current conditional mutation, then release both before the next row
-or dependency layer. The task's existing ancestry interlocks stay in force.
+After plan publication and before the first rename mutation, the worker rechecks changed rows'
+provider names and every unrelated final namespace slot once. An occupied or indeterminate
+unrelated target fails before any row mutates. A target occupied by another planned source is
+a dependency edge. Preflight acquires no destination replacement authority.
+
+An exact-binding plan also rebinds every changed source at preflight and fails before any mutation
+if a source is missing, replaced or indeterminate. It releases each rename handle before binding
+the next source. At dispatch it binds the row again and requires the captured profile, object,
+revision and preflight kind. It retains the source and any approved destination authority for that
+conditional mutation, then releases both before the next row or dependency layer.
+
+An opted-in probed plan retains a source token and observed kind per row from preparation. It
+probes unrelated targets during preflight. At dispatch the provider rechecks the source facts and
+the exact sibling name for the current row. A later change can fail that row after earlier rows
+have committed. Exact ancestry interlocks apply to bound plans. Probed plans use conservative
+provider path scopes.
 
 Routine accepted-default Copy/Move, including F5/F6, destination-picker transfers, clipboard paste,
 and internal drag/drop, does not invoke a generic confirmation. The stable
@@ -719,8 +727,8 @@ typed parent path key with the provider collision key for duplicate, existing-ta
 and acyclic-schedule decisions, lists each parent through `ReadDirectoryInfo`, and
 revalidates each step immediately before mutation. An existing child the provider
 cannot key is skipped by that listing, by Create Directory's worker suggestion, and by Change
-Case discovery; it cannot collide with a provider-valid target, and execution still
-binds every destination, so the command stays available and fail-closed. Change Case
+Case discovery. Execution still checks every destination through the admitted route's binding
+or exact-name probe. Change Case
 validates every changed leaf before its artifact guard or first rename and revalidates
 each depth batch. Create Directory uses provider collision keys for initial and
 suffixed names. Generic Win32 name, separator, length, normalization, or case rules
@@ -2668,8 +2676,8 @@ admitted corroborated or probed source token. A provider-name refusal during Pre
 `Failed`/`NotAttempted`/`Retained` with the provider's status, as for other pre-Ready failures.
 An executor pre-bind or other early failure reports `Failed`/`NotPublished`/`Retained`; an
 early Skip retains its own skipped result. None becomes `Unknown` merely because no mutation
-receipt was produced. Batch Rename retains its task-wide mutation gate because its executor may
-touch multiple roots.
+receipt was produced. Exact-binding Batch Rename marks possible mutation at the task-wide dispatch
+boundary. Probed Batch Rename marks it at the individual provider call.
 
 For Inline Rename on Local or SMB, an explicitly unsupported exact parent chain may enter
 the provider's corroborated no-replace route if the provider also proves the selected source

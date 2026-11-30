@@ -18,10 +18,11 @@ This page covers the user-facing window first, then the developer-facing engine,
 The window is modeless, so you can keep working in the panes while it is open.
 
 On a configured FTP, SFTP or SCP connection, **Batch Rename** and **Change Case** can rename files
-and folders within their current folders. RedSalamander checks each source and proposed name before
-asking the server to rename it. An occupied name can stop the affected row. A name created by
-another client after that check can still be replaced by the server. Review the File Operations
-results if a batch completes only some rows.
+and folders within their current folders. RedSalamander checks unrelated target names before the
+batch starts. It checks each source and target again before asking the server to rename that row.
+A target that has become occupied stops the row. A name created by another client after the final
+check can still be replaced by the server. Review the File Operations results if a batch completes
+only some rows.
 
 ## Scope
 

@@ -511,9 +511,9 @@ covers the authenticated native and host routes, partial results and fixture cle
   `operations.rename` as `false`. Since R0f-Curl (2026-09-03) they advertise all three as `true`
   (IMAP stays `false`), with `caseOnlyRename = notApplicable`; the containment, staged publication,
   conditional replacement (R3-1), and Delete rules of the R0f-Curl section govern them. Version-1
-  capability booleans are sufficient; no COM or JSON schema extension is used. The host MUST honor
-  the typed route facts and the scheduled Rename opt-in before the worker captures a source or
-  grants mutation authority.
+  capability booleans and the existing JSON schema remain sufficient. The host MUST honor the
+  typed route facts and query the optional scheduled Rename COM interface before the worker
+  captures a source or grants mutation authority.
 - Direct singular/bulk Copy, Move, and Rename validate the options header before
   endpoint work; malformed `FileSystemOptions::sizeBytes` returns `E_INVALIDARG`.
   Since R0f-Curl, ordinary no-overwrite calls are supported through the destination
