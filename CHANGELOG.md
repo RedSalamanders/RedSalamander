@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Apply the verified hosted ARM64 desktop retirement check after a test failure and preserve the native exit status.
 - Add authenticated FTP and SCP provider Rename checks for an occupied sibling, a free name, exact payload readback and verified cleanup.
 - Fix hosted ARM64 desktop retirement when a verified Windows Subsystem for Linux updater is foreground after the native test process exits.
 - Route Shift+Tab, Ctrl+Tab and the modeless key guard through each overlay's owned keyboard state during nonactivating tests.
