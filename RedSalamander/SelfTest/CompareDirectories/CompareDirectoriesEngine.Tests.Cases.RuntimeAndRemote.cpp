@@ -2390,6 +2390,169 @@ const auto runRemoteS3Pagination = [&](std::wstring_view caseName) noexcept
     });
 };
 
+const auto runRemoteCurlNativeRename = [&](std::wstring_view caseName,
+                                           std::wstring_view protocolLabel,
+                                           std::wstring_view envVarName,
+                                           std::wstring_view defaultProfileName,
+                                           std::wstring_view pluginId) noexcept
+{
+    if (! SelfTest::CaseFilterMatches(options.caseFilter, caseName))
+    {
+        return;
+    }
+
+    if (options.failFast && suite.failed != 0)
+    {
+        AppendCaseResult(suite, caseName, SelfTest::SelfTestCaseResult::Status::skipped, L"not executed (fail-fast)");
+        return;
+    }
+
+    const PhaseCheckResult secret = CheckRemoteConnectionSecret(protocolLabel, envVarName, defaultProfileName, pluginId);
+    if (secret.status != SelfTest::SelfTestCaseResult::Status::passed)
+    {
+        AppendCaseResult(suite, caseName, secret.status, secret.reason);
+        return;
+    }
+
+    const PhaseCheckResult sandbox = CheckRemoteConnectionSandbox(protocolLabel, envVarName, defaultProfileName, pluginId);
+    if (sandbox.status != SelfTest::SelfTestCaseResult::Status::passed)
+    {
+        AppendCaseResult(suite, caseName, sandbox.status, sandbox.reason);
+        return;
+    }
+
+    SelfTest::RunCase(options,
+                      suite,
+                      caseName,
+                      [&](SelfTest::CaseState& state) noexcept
+    {
+        const ResolvedRemoteProfile resolved = ResolveRemoteConnectionProfile(envVarName, defaultProfileName, pluginId);
+        if (! resolved.profile || guid.empty())
+        {
+            state.Require(false, L"Native Rename requires a registered profile and a unique fixture name.");
+            return false;
+        }
+
+        CreatedFileSystemInstance remote{};
+        const HRESULT createHr = TryCreateFileSystemInstance(pluginId, {}, remote);
+        if (FAILED(createHr) || ! remote.fileSystem)
+        {
+            state.Require(false, std::format(L"Native Rename could not create the provider. hr=0x{:08X}.", static_cast<unsigned long>(createHr)));
+            return false;
+        }
+
+        const auto fs               = remote.fileSystem;
+        const auto io               = fs.try_query<IFileSystemIO>();
+        const auto directories      = fs.try_query<IFileSystemDirectoryOperations>();
+        const std::wstring rootText = MakeConnectionPathForSelfTest(resolved.profileName, NormalizePluginPathForSelfTest(resolved.profile->initialPath));
+        if (! io || ! directories || rootText.empty())
+        {
+            state.Require(false, L"Native Rename requires provider I/O, directory operations and the configured fixture root.");
+            return false;
+        }
+
+        const auto attributes = [&](const std::filesystem::path& path, unsigned long& value) noexcept
+        { return io->GetAttributes(ToPluginPathText(path).c_str(), &value); };
+        const auto isPlainDirectory = [&](const std::filesystem::path& path) noexcept
+        {
+            unsigned long value = 0;
+            return attributes(path, value) == S_OK && (value & FILE_ATTRIBUTE_DIRECTORY) != 0 && (value & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+        };
+        const auto isAbsent = [&](const std::filesystem::path& path) noexcept
+        {
+            unsigned long value = 0;
+            const HRESULT hr    = attributes(path, value);
+            return hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+        };
+        const auto hasBytes = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+        {
+            unsigned long value = 0;
+            if (attributes(path, value) != S_OK || (value & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+            {
+                return false;
+            }
+
+            wil::com_ptr<IFileReader> reader;
+            std::vector<std::byte> bytes;
+            return io->CreateFileReader(ToPluginPathText(path).c_str(), reader.put()) == S_OK && reader &&
+                   SearchTextHelpers::ReadReaderBytes(reader.get(), expected.size(), nullptr, nullptr, 0, bytes) == S_OK &&
+                   std::ranges::equal(bytes, std::as_bytes(std::span(expected.data(), expected.size())));
+        };
+
+        const std::filesystem::path root(rootText);
+        const auto fixture = root / std::format(L"compare-selftest-native-rename-{}-{}", protocolLabel, guid);
+        if (! isPlainDirectory(root) || ! isAbsent(fixture))
+        {
+            state.Require(false, L"Native Rename could not prove the registered root and fresh fixture path.");
+            return false;
+        }
+
+        const auto started      = std::chrono::steady_clock::now();
+        const HRESULT fixtureHr = directories->CreateDirectory(ToPluginPathText(fixture).c_str());
+        if (fixtureHr != S_OK || ! isPlainDirectory(fixture))
+        {
+            state.Require(false, std::format(L"Native Rename could not create its fixture. hr=0x{:08X}.", static_cast<unsigned long>(fixtureHr)));
+            return false;
+        }
+
+        const auto source             = fixture / L"before.txt";
+        const auto occupant           = fixture / L"occupied.txt";
+        const auto destination        = fixture / L"after.txt";
+        const auto tag                = Common::Strings::Utf8FromUtf16StrictOrEmpty(guid);
+        const auto sourceBytes        = std::format("native rename source {}", tag);
+        const auto occupantBytes      = std::format("native rename occupant {}", tag);
+        const std::wstring sourceText = ToPluginPathText(source);
+
+        const auto exercise = [&]() noexcept
+        {
+            if (! WriteFileTextFsIo(io, source, sourceBytes) || ! WriteFileTextFsIo(io, occupant, occupantBytes))
+            {
+                state.Require(false, L"Native Rename could not seed its owned files.");
+                return;
+            }
+
+            const HRESULT collisionHr = fs->RenameItem(sourceText.c_str(), ToPluginPathText(occupant).c_str(), FILESYSTEM_FLAG_NONE, nullptr, nullptr, nullptr);
+            if (collisionHr != HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) || ! hasBytes(source, sourceBytes) || ! hasBytes(occupant, occupantBytes))
+            {
+                state.Require(
+                    false,
+                    std::format(L"Native Rename did not preserve the source and occupied sibling. hr=0x{:08X}.", static_cast<unsigned long>(collisionHr)));
+                return;
+            }
+
+            const HRESULT renameHr = fs->RenameItem(sourceText.c_str(), ToPluginPathText(destination).c_str(), FILESYSTEM_FLAG_NONE, nullptr, nullptr, nullptr);
+            state.Require(
+                renameHr == S_OK && isAbsent(source) && hasBytes(destination, sourceBytes) && hasBytes(occupant, occupantBytes),
+                std::format(L"Native Rename did not publish to the free sibling and retire the original. hr=0x{:08X}.", static_cast<unsigned long>(renameHr)));
+        };
+        exercise();
+
+        const auto remove = [&](const std::filesystem::path& path) noexcept
+        { return fs->DeleteItem(ToPluginPathText(path).c_str(), FILESYSTEM_FLAG_NONE, nullptr, nullptr, nullptr) == S_OK && isAbsent(path); };
+        const auto removeOwnedFile = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+        { return isAbsent(path) || (hasBytes(path, expected) && remove(path)); };
+
+        // By-name cleanup is limited to known payloads inside the fresh child.
+        // Nonrecursive removal retains any unexpected entries for inspection.
+        bool retired = false;
+        if (isPlainDirectory(root) && isPlainDirectory(fixture))
+        {
+            const bool removedSource      = removeOwnedFile(source, sourceBytes);
+            const bool removedDestination = removeOwnedFile(destination, sourceBytes);
+            const bool removedOccupant    = removeOwnedFile(occupant, occupantBytes);
+            retired                       = removedSource && removedDestination && removedOccupant && remove(fixture);
+        }
+        state.Require(retired, std::format(L"Native Rename could not retire its owned fixture {}.", fixture.filename().wstring()));
+        Debug::Perf::Emit(L"compare.selftest.curl_native_rename",
+                          protocolLabel,
+                          Debug::Perf::ElapsedUs(started),
+                          retired ? 1u : 0u,
+                          0u,
+                          state.failure.empty() ? S_OK : E_FAIL);
+        return state.failure.empty();
+    });
+};
+
 const auto runRemoteFtpPartialContinue = [&](std::wstring_view caseName) noexcept
 {
     if (! SelfTest::CaseFilterMatches(options.caseFilter, caseName))
@@ -3042,6 +3205,8 @@ runRemoteFileCompare(L"remote_file_imap", L"IMAP", kSelfTestEnvConnImap, kSelfTe
 runSmbFileCompare(L"remote_file_smb");
 runRemoteDirectorySizeCallbackContract(
     L"remote_ftp_directory_size_callback_contract", L"FTP", kSelfTestEnvConnFtp, kSelfTestDefaultConnFtp, kBuiltinFtpFileSystemId);
+runRemoteCurlNativeRename(L"remote_ftp_native_rename", L"FTP", kSelfTestEnvConnFtp, kSelfTestDefaultConnFtp, kBuiltinFtpFileSystemId);
+runRemoteCurlNativeRename(L"remote_scp_native_rename", L"SCP", kSelfTestEnvConnScp, kSelfTestDefaultConnScp, kBuiltinScpFileSystemId);
 runRemoteFtpPartialContinue(L"remote_ftp_continue_on_error_partial");
 runRemoteS3MetadataSmoke(L"remote_s3_metadata_smoke");
 runRemoteS3DeleteMissing(L"remote_s3_delete_missing");

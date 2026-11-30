@@ -105,6 +105,7 @@ All such cases remain declared members of the suite and must still emit an expli
 - `remote_onedrive_personal_directory_size_callback_contract`
 - `remote_onedrive_business_directory_size_callback_contract`
 - `remote_sharepoint_directory_size_callback_contract`
+- `remote_ftp_native_rename` and `remote_scp_native_rename` (authenticated provider Rename to a free sibling and an occupied sibling).
 - `remote_ftp_continue_on_error_partial` (FTP batch copy/move/rename must return `ERROR_PARTIAL_COPY` when one item succeeds and one item is missing)
 - `remote_s3_metadata_smoke` (S3 object metadata + reader path smoke via `GetFileBasicInformation` and `CreateFileReader`)
 - `remote_s3_delete_missing` (S3 delete contract: repeated delete returns `ERROR_FILE_NOT_FOUND`; mixed batch delete returns `ERROR_PARTIAL_COPY`)
@@ -114,7 +115,7 @@ These cases are **conditional** and use the same profile naming/env var rules as
 - If the connection profile + secret are present *and* `initialPath` passes the sandbox rules, the case **runs**.
 - Otherwise the case is **skipped**.
 
-The compare-only smoke cases are read-only (`remote_file_*`, `remote_s3_pagination`). The FTP/S3 contract cases perform writes and deletes, but only inside a unique per-run child of the configured sandbox root. All remote cases target the remote root as:
+The compare-only smoke cases are read-only (`remote_file_*`, `remote_s3_pagination`). The FTP, SCP and S3 contract cases perform writes and deletes only inside a unique per-run child of the configured sandbox root. All remote cases target the remote root as:
 
 - `/@conn:<profileName><initialPath>`
 
@@ -125,6 +126,13 @@ payload transfer, mutation, retry, cancellation, or quota behavior. Record live
 smoke results separately from saved-secret/sandbox configuration checks and from
 deterministic fake-server fault tests. A declared available resource that skips is
 a missing witness to investigate, not successful live coverage.
+
+The two native Rename cases require `ERROR_FILE_EXISTS` on an observed occupied
+name and verify both payloads. A free name must publish the original bytes,
+retire the source and preserve the occupant. Cleanup verifies the files by
+payload and removes the fresh directory nonrecursively. Missing credentials or
+fixture configuration skips the case. A provider failure or an unverified cleanup
+fails it. The cases use the provider API with no desktop activation.
 
 `remote_file_smb` uses the local filesystem provider directly against
 `REDSALAMANDER_SELFTEST_SMB_ROOT`. It is read-only on the SMB side and runs only when

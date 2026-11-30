@@ -1,0 +1,1 @@
+- Add authenticated FTP and SCP provider Rename checks for an occupied sibling, a free name, exact payload readback and verified cleanup.

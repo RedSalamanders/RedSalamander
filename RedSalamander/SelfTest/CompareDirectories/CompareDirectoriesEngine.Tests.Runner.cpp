@@ -331,6 +331,8 @@ constexpr std::wstring_view kCompareCaseNames[] = {
     L"remote_file_imap",
     L"remote_file_smb",
     L"remote_ftp_directory_size_callback_contract",
+    L"remote_ftp_native_rename",
+    L"remote_scp_native_rename",
     L"remote_ftp_continue_on_error_partial",
     L"mtp_factory_single_mode_id_contract",
     L"mtp_live_device_smoke",
