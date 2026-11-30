@@ -1,1 +1,0 @@
-- Give the host-services worker test its own Local filesystem and path so it exercises missing-viewer dispatch even when a shuffled predecessor leaves the active pane unready.
