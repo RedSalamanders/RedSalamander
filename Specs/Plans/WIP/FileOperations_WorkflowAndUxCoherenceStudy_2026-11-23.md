@@ -8,6 +8,13 @@
 
 ### Current qualification
 
+**SFTP, FTP and SCP follow-up (2026-11-30).**
+
+- [x] Recheck live SFTP Batch Rename and Change Case refusals in x64 Release. Both commands returned the expected warning before mutation. The same fixture passed three F2 renames, occupied-name refusal, payload verification and cleanup. [Provider evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_072835_i66_curl_rename/README.md)
+- [ ] Qualify positive SFTP Batch Rename and Change Case when the provider supplies exact item binding. The current provider exposes only the probed single-item route.
+- [x] Verify the registered FTP and SCP sign-in prerequisites and the FTP Rename loopback control. The live FTP Rename selection and both live smoke selections skipped at Windows Hello. The FTP loopback test passed all 49 provider assertions. [Provider evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_072835_i66_curl_rename/README.md)
+- [ ] Qualify authenticated live FTP and SCP Rename. The configured Windows Hello prerequisite prevented both connections from reaching the servers. The earlier automatic approval review rejected disabling Hello on the isolated FTP and SCP copies.
+
 - [x] Merge the walkthrough tests, specification and evidence in [PR #432](https://github.com/RedSalamanders/RedSalamander/pull/432). All five checks passed and the exact merge is `8e5d0cb7e`.
 - [x] Fold the walkthrough fragment through [PR #433](https://github.com/RedSalamanders/RedSalamander/pull/433). The exact merge `027b3b31b` contains only the generated changelog entry and the removed fragment.
 - [x] Archive the terminal x64 and ARM64 results for [run 46171615800](https://github.com/RedSalamanders/RedSalamander/actions/runs/46171615800) on `880ca46ee`. Both test-enabled Release builds passed. x64 reported 3,051 passes, one original ViewerSpace failure and 71 skips. The isolated hover replay and all three shuffled hover checks passed. Other shuffled Commands failures kept the order/isolation gate blocked. ARM64 native also failed and the shared test gate and production jobs were skipped.
