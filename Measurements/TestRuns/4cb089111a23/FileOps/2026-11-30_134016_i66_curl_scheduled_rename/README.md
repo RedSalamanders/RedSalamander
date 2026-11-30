@@ -169,3 +169,22 @@ used receipt `a62fba3d30e8c12ec8069c1ac27e79388fa4763d8dc33f287855f11ba1baadd9`.
 Both runners returned their focused-scope exit code 2. The protected
 [PR #465](https://github.com/RedSalamanders/RedSalamander/pull/465) merge is
 `b13ca3287`. Its hosted result is still separate from the older x64 witness.
+
+## Integrated hosted ARM64
+
+The [ARM64 job on `907088a0e`](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307/job/142075476457)
+finished with 2,321 passes, three failures and 63 skips. The original Commands entry
+recorded 219 passes before its coverage check failed. The retained entry retry
+finished 963/2/5 and reported a foreign console at ViewerSpace hover sample 37
+and the stale typed-default assertion since corrected by #465. File Operations
+reproduced the slash-only matrix expectation also corrected by #465.
+
+The ViewerSpace child inside interactive Viewer PE exited with its expected zero
+status and the owned job was empty. The outer desktop guard observed a different
+foreground process and changed input, refused restoration, and stopped the suite.
+The [archived ARM64 evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307/artifacts/15426501704)
+uses run `20261130T190434Z-924-5f18934468834882aa428b93caaf3a96`.
+
+The [corrected run 46515012061](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061)
+admitted exact `b13ca328721f017b2c158e50ce452362d6e58ed8` and started x64
+and ARM64 regression jobs. Their test outcomes remain open at shutdown.

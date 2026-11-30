@@ -25,9 +25,23 @@
 - [x] Replay the host-services test with an owned Local filesystem and sandbox path. Exact `4f1ea29f2` built x64 Release with zero diagnostics and the single Commands case passed 1/0/0. The formatted fixture rebuilt cleanly and [PR #464](https://github.com/RedSalamanders/RedSalamander/pull/464) merged at `3d4f6ad05` after protected checks passed.
 - [x] Preserve the integrated x64 report on `907088a0e`. Both failures repeated and exposed stale checks for the typed Rename default and the Curl separators. The hidden-WSL source assertion passed. [Exact x64 findings](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#integrated-hosted-x64)
 - [x] Replay and merge the two native check updates. Exact `88982aa47` built x64 Release with zero warnings and errors. The Commands guard passed 1/0/0 and the provider matrix passed 3/0/0 including setup and cleanup. [PR #465](https://github.com/RedSalamanders/RedSalamander/pull/465) merged at `b13ca3287` after all protected checks passed.
-- [ ] Verify integrated hosted x64 and ARM64. The corrected [run 46515012061](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061) is queued for `b13ca3287`. The older ARM64 job still runs on `907088a0e` in [run 46438009307](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307). The intermediate [run 46489779956](https://github.com/RedSalamanders/RedSalamander/actions/runs/46489779956) was dispatched before the x64 check correction.
+- [x] Preserve the integrated ARM64 failure on `907088a0e`. Commands had incomplete coverage, its retry found foreign-console hover interference and the older typed-default assertion, and interactive Viewer PE stopped on desktop restoration. The stale FTP matrix check also reproduced. [Exact ARM64 findings](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#integrated-hosted-arm64)
+- [ ] Verify integrated hosted x64 and ARM64. The corrected [run 46515012061](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061) admitted exact `b13ca3287` and started both architecture jobs. The [preceding run](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307) has its own failed source-bound reports.
 - [x] Merge the exact generated changelog fold through [PR #462](https://github.com/RedSalamanders/RedSalamander/pull/462) at `2ab3cce38` after exact native admission. All protected checks on the fold passed.
+- [ ] Merge the follow-up generated fold in [PR #466](https://github.com/RedSalamanders/RedSalamander/pull/466) once protected checks pass. The first tooling attempt failed while downloading the pinned workflow checker with HTTP 618 `jwt:expired`. The same head is running a retry.
 - [ ] Reconcile the closeout inventory and move the plan to Done when the remaining native gates have evidence.
+
+**Shutdown checkpoint (2026-11-30, 22:45 CET).** Local build and desktop processes owned by
+this task have exited. Continue from the corrected hosted run and the follow-up changelog
+check above. The hosted jobs are independent of this machine. The exact Done-history
+allowlist and focused sibling-rejection test are prepared in the closeout worktree. The
+focused specification group passed 76 checks in
+`20261130T135951Z-124960-f0c5c1e05c364c42b61fcafcdc537ed7`. Keep the plan in WIP
+until the remaining gate has evidence. [Closeout draft #461](https://github.com/RedSalamanders/RedSalamander/pull/461)
+
+The separate [seeded ViewerSpace follow-up #463](https://github.com/RedSalamanders/RedSalamander/pull/463)
+needs a current merge review. Its branch also contains overlapping Rename guard changes
+now delivered by #465.
 
 Google Drive, OneDrive Business and SharePoint live qualification is deferred at the user's
 direction pending their provider work. [I0](FileSystem_GoogleDrivePluginPlan_2026-03-08.md)
