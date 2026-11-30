@@ -19,17 +19,22 @@
 - [x] Record the integrated x64 Release build with zero warnings and errors. Preserve the non-activating PrePush report with 1,835 passes, one stale hidden-WSL source-contract assertion and 32 skips.
 - [x] Update the assertion for the observation-only hidden WSL state. The corrected case and the five neighboring source-contract checks passed.
 - [ ] Finish the corrected non-activating x64 Release PrePush. Run `20261130T135620Z-67756-8b0696ba7e704e32ad444998fe58531e` is executing on `1ad7fcb67`.
-- [ ] Merge the candidate after its protected checks pass.
-- [ ] Verify integrated hosted x64 and ARM64 on the candidate. The latest prior baseline is [run 46419419739](https://github.com/RedSalamanders/RedSalamander/actions/runs/46419419739) on the hidden WSL desktop follow-up. The new Curl route and Git fixture correction need their own integrated result.
+- [x] Merge the live Curl repair and documentation through [PR #460](https://github.com/RedSalamanders/RedSalamander/pull/460) at `907088a0e`. The protected checks passed and the merge tree matches `57e52ec1c` exactly.
+- [ ] Verify integrated hosted x64 and ARM64 on `907088a0e`. The [main coordinator](https://github.com/RedSalamanders/RedSalamander/actions/runs/46436931657) dispatched [qualification run 46438009307](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307). It is queued behind the [preceding hidden WSL baseline](https://github.com/RedSalamanders/RedSalamander/actions/runs/46419419739), which has a separate source identity.
 - [ ] Reconcile the closeout inventory and move the plan to Done when the remaining native gates have evidence.
 
 Google Drive, OneDrive Business and SharePoint live qualification is deferred at the user's
-direction pending their provider work. OneDrive Personal retains its earlier qualified
-scope. [Earlier SFTP refusal evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_072835_i66_curl_rename/README.md)
+direction pending their provider work. [I0](FileSystem_GoogleDrivePluginPlan_2026-03-08.md)
+owns the Google Drive follow-up. The [H3 provider hold](Operation_FileOperations_LaterFeatures_2026-09-05.md#remaining-audit-work-and-execution-owners)
+records the OneDrive Business and SharePoint gate. OneDrive Personal retains its earlier
+qualified scope. [Earlier SFTP refusal evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_072835_i66_curl_rename/README.md)
 [Authenticated native witness](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_081255_i66_authenticated_ftp_scp_rename/README.md)
 [Original FTP timeout investigation](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_093439_i66_bulk_ftp_hang/README.md)
 
 #### Earlier delivery and qualification checkpoints
+
+These dated checkpoints preserve the state of the earlier attempts. The current qualification
+checklist and the delivery stage gates reflect later evidence.
 
 - [x] Merge the walkthrough tests, specification and evidence in [PR #432](https://github.com/RedSalamanders/RedSalamander/pull/432). All five checks passed and the exact merge is `8e5d0cb7e`.
 - [x] Fold the walkthrough fragment through [PR #433](https://github.com/RedSalamanders/RedSalamander/pull/433). The exact merge `027b3b31b` contains only the generated changelog entry and the removed fragment.
@@ -385,7 +390,7 @@ its build to correct the witness. The corrected live Windows SMB case passed on 
     The independent identity probe selected the by-name and exact-identity prompts respectively. Both live runs
     kept the original bytes through Skip and independently confirmed removal of their own fixtures after cleanup.
   - [x] Complete the mixed-selection Recycle walkthrough on both approved live SMB endpoints. The focused Local mixed-group check passed exact permanent and Recycle routing after approval and preserved both items after Cancel. The two live checks passed with one SMB-specific decision and one independent Local Recycle on the corrected build.
-- [ ] **S1.** Qualify Rename by route.
+- [x] **S1.** Qualify the available Rename routes within the agreed I66 scope.
   - [x] Release each exact Batch Rename handle after preflight and validate captured identity on every mutation
     rebind. The local exact-result test passed with a no-DELETE-sharing witness at the preflight boundary.
   - [x] Qualify live legacy fallback and sampled process handle peaks on the exact Windows SMB route.
@@ -416,8 +421,11 @@ its build to correct the witness. The corrected live Windows SMB case passed on 
   - [x] Verify FTP and SCP with isolated test credentials. Both registered profiles authenticated and passed the provider-native Rename and fixture cleanup checks. [Authenticated provider evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_081255_i66_authenticated_ftp_scp_rename/README.md)
   - [x] Implement and qualify corroborated same-parent Local/SMB Rename for natural Samba and controlled missing IDs on Windows SMB.
     The retained-parent publication, ancestor decoys and replacement-parent refusal passed on both live shares in [PR #359](https://github.com/RedSalamanders/RedSalamander/pull/359).
-  - [ ] Qualify new-name Rename on Curl, Drive, and Graph and its result receipts before enabling each protocol or
-    profile. Verify F2, Batch Rename, Change Case and unsupported-route cases.
+  - [x] Qualify configured FTP, SFTP and SCP F2, Batch Rename and Change Case on x64 Release.
+    Verify the occupied-name, cancel, stale-source, result and cleanup cases.
+    [Live and standalone evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
+  - Google Drive, OneDrive Business and SharePoint live checks are deferred pending provider work.
+    See the [provider follow-up](Operation_FileOperations_LaterFeatures_2026-09-05.md#remaining-audit-work-and-execution-owners).
 - [x] **S2.** Complete progress projection and paired measurements.
   - [x] Preserve sampling through decision, live-output, pause and queue transitions. Freeze history while stopping
     and keep a running peer's ETA. The model and paced idle-cadence selections passed.
