@@ -476,6 +476,10 @@ A name created after the lookup can still be replaced by the server. The token g
 authority. A committed Rename or uncertain dispatch closes the token. The `fileops.curl.probed_rename_capture_us`
 and `fileops.curl.probed_rename_us` metrics record capture and worker durations.
 FTP and SCP have separate live qualification requirements for the scheduled interface.
+The authenticated native Rename witnesses exercise the existing provider API
+on each configured protocol, including the SFTP control path used by SCP.
+Scheduled command admission retains its separate qualification. See the
+[remote self-test contract](../Testing/Testing_SelfTestRemoteCredentials.md#comparedirectories-remote-smoke-optional).
 
 For Connection Manager SFTP profiles, the Files menu disables Batch Rename and Change Case
 because these commands require exact item binding. Invoking either shortcut shows a non-blocking
