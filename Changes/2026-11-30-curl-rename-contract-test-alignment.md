@@ -1,0 +1,1 @@
+- Check the actual typed Rename-plan default and align the FTP, SFTP and SCP capability matrix with the documented path separators.
