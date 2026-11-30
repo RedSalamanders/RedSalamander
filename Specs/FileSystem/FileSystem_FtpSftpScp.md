@@ -489,7 +489,7 @@ single-item token described above.
 ### Conditional publication and identity-safe recovery
 
 - FTP `RNFR`/`RNTO` does not expose an atomic publish-if-absent operation or an
-  immutable object/revision token through this plugin. With curl `8.21.0`, the
+  immutable object/revision token through this plugin. With curl `8.23.0`, the
   SFTP quote `rename` path supplies libssh2 `OVERWRITE | ATOMIC | NATIVE` and
   does not expose no-replace control to the plugin; SCP uses the same current
   non-FTP command surface. None of the three surfaces exposes conditional
