@@ -126,11 +126,13 @@ admitted exact `907088a0e`. The generated changelog fold in
 [PR #462](https://github.com/RedSalamanders/RedSalamander/pull/462) merged at
 `2ab3cce38` after that admission.
 
-[PR #464](https://github.com/RedSalamanders/RedSalamander/pull/464) prepares a
-test-only repair for the older host-services case. The test owns its Local
+[PR #464](https://github.com/RedSalamanders/RedSalamander/pull/464) repaired the
+older host-services case. The test owns its Local
 filesystem and sandbox path for the missing-viewer request on `4f1ea29f2`.
 The test-enabled x64 Release build had zero warnings and errors. The exact
 focused run `20261130T183614Z-61056-450e2dda077041808920dafd548c355e` passed
 one case with zero failures or skips and normal child exit. Its build receipt is
 `7041db7ac558fde21337166af0d2df53da29ca8027ed072deaadab23fe7d36cb`.
+Formatting changed only whitespace and `eb59247c1` rebuilt with zero warnings
+and errors. The protected merge is `3d4f6ad05`.
 The integrated hosted run continues to test the previously admitted source.
