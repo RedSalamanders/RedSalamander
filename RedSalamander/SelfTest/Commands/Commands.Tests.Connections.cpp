@@ -664,9 +664,9 @@ void ReplaceRuntimeConnectionsForSelfTest(const Common::Settings::ConnectionProf
 
     CreatedFileSystemInstance viewerFileSystem;
     const HRESULT fileSystemHr = TryCreateFileSystemInstance(kBuiltinLocalFileSystemId, viewerFileSystem);
-    if (! state.Require(SUCCEEDED(fileSystemHr) && viewerFileSystem.fileSystem,
-                        std::format(L"Host-services worker proof could not create its Local filesystem (hr=0x{:08X}).",
-                                    static_cast<unsigned long>(fileSystemHr))))
+    if (! state.Require(
+            SUCCEEDED(fileSystemHr) && viewerFileSystem.fileSystem,
+            std::format(L"Host-services worker proof could not create its Local filesystem (hr=0x{:08X}).", static_cast<unsigned long>(fileSystemHr))))
     {
         return false;
     }
