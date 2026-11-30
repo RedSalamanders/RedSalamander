@@ -1,1 +1,0 @@
-- Fix a bulk FTP Rename hang on saved connections and enable File Operations Batch Rename and Change Case for configured FTP, SFTP and SCP folders. The server route rechecks each source and proposed sibling and reports per-row outcomes through the existing File Operations task.

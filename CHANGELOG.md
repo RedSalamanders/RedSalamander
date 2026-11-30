@@ -4,6 +4,9 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Keep validation Git fixtures on LF when a hosted runner enables automatic CRLF conversion. The fixture sets its own line-ending policy and leaves the runner's Git configuration intact.
+- Align the hosted desktop source-contract check with the observation-only hidden WSL state while preserving the exact foreground refusal and process-diagnostics checks.
+- Fix a bulk FTP Rename hang on saved connections and enable File Operations Batch Rename and Change Case for configured FTP, SFTP and SCP folders. The server route rechecks each source and proposed sibling and reports per-row outcomes through the existing File Operations task.
 - Run the live ViewerSpace hover regression at the start of the prepared hosted ARM64 Commands entry and verify real pointer ownership for each tooltip sample.
 - Let a hidden WSL console settle within the existing hosted ARM64 startup observation window.
 - Apply the verified hosted ARM64 desktop retirement check after a test failure and preserve the native exit status.

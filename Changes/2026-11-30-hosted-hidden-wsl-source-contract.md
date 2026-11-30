@@ -1,1 +1,0 @@
-- Align the hosted desktop source-contract check with the observation-only hidden WSL state while preserving the exact foreground refusal and process-diagnostics checks.
