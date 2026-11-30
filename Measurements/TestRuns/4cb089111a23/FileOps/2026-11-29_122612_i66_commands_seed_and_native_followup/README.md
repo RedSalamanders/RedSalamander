@@ -786,3 +786,32 @@ merged at `ca94569735a223f899c6a2c2e325450b8f9c1eb0` after admission.
 Its reviewed head passed all five protected checks. The projected tree
 and published tree matched, with only the generated changelog and four
 fragment deletions.
+### Terminal qualification of the combined source
+
+[Run 46322076068](https://github.com/RedSalamanders/RedSalamander/actions/runs/46322076068)
+finished with x64 success and ARM64 failure on exact
+`a813d8ef98e477ca907edc02e2b277c4b3d5a0dc`, version `7.0.1207`.
+The x64 build passed at 01:28:49 CET and the ARM64 build at 01:29:54 CET.
+The exact [x64 receipt](https://github.com/RedSalamanders/RedSalamander/actions/runs/46322076068/artifacts/15341230843)
+reported 3,052 executed, zero failures and unexpected skips, 71
+expected skips and a passing Release assertion probe.
+
+Both native Commands traces recorded 965 passes, zero failures and
+five skips. Pack archive reopen, Keyboard Assign, warm quiescence and
+filter repair passed in the original case order on both architectures.
+The owned ARM64 Commands process exited 0 at 02:47:59 CET. The
+outer desktop guard refused foreground replacement over PID 1580 at
+retirement. The image digest matches the Windows WSL executable path
+recorded in the earlier audit. The process was created at 02:47:06 CET.
+Its command line, creator and exact test-job relation were unavailable.
+The ARM64 File Operations and later viewer entries remained unexecuted
+and the Release assertion probe did not qualify. The combined test
+gate and production jobs were skipped.
+
+| Archived output | Archive identifier | SHA-256 |
+| --- | --- | --- |
+| [x64 receipt](https://github.com/RedSalamanders/RedSalamander/actions/runs/46322076068/artifacts/15341230843) | `20261130T015540Z-72652-ce14944f15034cc9a9d0e1c774bcd732` | `E97D10B630180550DAA55B82A0CE4E1D00152B73412DC23DB8DA3AA3AC69E16E` |
+| [x64 test artifact](https://github.com/RedSalamanders/RedSalamander/actions/runs/46322076068/artifacts/15340602085) | `20261130T015700Z-85644-7a9b4309decd4ce9a5efa8ec4d3c94e8` | `BB9C63C4F10961C2243D723958ECF025E917069886628FB5A6C834E117C601A1` |
+| [x64 job log](https://github.com/RedSalamanders/RedSalamander/actions/runs/46322076068/job/141544222085) | `20261130T015701Z-77116-2dfd646f0bbb46f39d43b248735f8548` | `4D6E5D250033EDD20A98FEE8ABC597D7B05E416E98859D0417F72D9CBEADB24E` |
+| [ARM64 test artifact](https://github.com/RedSalamanders/RedSalamander/actions/runs/46322076068/artifacts/15340936429) | `20261130T015700Z-68888-f28dcf3d10c64095b820e85c1e287963` | `D176E3B63983BA1C13D9E0C0B89F2E2F003B60463D8CFDDA53B0034D1BCD017B` |
+| [ARM64 job log](https://github.com/RedSalamanders/RedSalamander/actions/runs/46322076068/job/141544221972) | `20261130T015701Z-5848-cba954d9ed5d4efe9390094537dd8b47` | `3F8668F698BC87B120AF1F1BFF2B83637B3B91642816C933ADB4671C5EE6D1B7` |
