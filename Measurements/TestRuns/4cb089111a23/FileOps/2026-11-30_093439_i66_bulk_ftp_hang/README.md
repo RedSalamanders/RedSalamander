@@ -49,10 +49,10 @@ dialog admission or mutation. The qualified SFTP F2 path and authenticated
 FTP and SCP provider-native single-item Rename paths remain usable within
 their documented scopes.
 
-The pinned libcurl SFTP quote path requests overwrite, atomic and native
+The pinned libcurl 8.23.0 SFTP quote path requests overwrite, atomic and native
 flags. FTP specifies the old and new pathnames for `RNFR` and `RNTO`.
 Neither path supplies the host's required exact item binding in this provider.
-[libcurl SFTP quote implementation](https://github.com/curl/curl/blob/curl-8_21_0/lib/vssh/libssh2.c) · [FTP rename command specification](https://datatracker.ietf.org/doc/html/rfc959#section-4.1.3) · [Provider contract](../../../../../Specs/FileSystem/FileSystem_FtpSftpScp.md#scheduled-sftp-rename)
+[libcurl SFTP quote implementation](https://github.com/curl/curl/blob/curl-8_23_0/lib/vssh/libssh2.c#L1883-L1893) · [FTP rename command specification](https://datatracker.ietf.org/doc/html/rfc959#section-4.1.3) · [Provider contract](../../../../../Specs/FileSystem/FileSystem_FtpSftpScp.md#scheduled-sftp-rename)
 
 ## Fixture retirement
 
