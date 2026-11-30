@@ -16,7 +16,10 @@
 - [x] Reconcile the normative provider, plugin, File Operations and UI contracts with the user guides. Record the server race and qualification scope in the owning specifications.
 - [x] Pin LF in the validation Git fixtures after observing line-ending diagnostics on hosted ARM64. The isolated validation fingerprint suite passed 31 checks with zero line-ending diagnostics. The recovered ARM64 Commands failure is tracked with the hosted desktop work. [Tooling evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-fixture-follow-up)
 - [x] Recheck the registered SMB mixed Native and Managed Move scenario on the corrected x64 Release build. Its setup, test and cleanup passed. [Live evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
-- [ ] Finish the single-profile Release PrePush check and merge the candidate.
+- [x] Record the integrated x64 Release build with zero warnings and errors. Preserve the non-activating PrePush report with 1,835 passes, one stale hidden-WSL source-contract assertion and 32 skips.
+- [x] Update the assertion for the observation-only hidden WSL state. The corrected case and the five neighboring source-contract checks passed.
+- [ ] Finish the corrected single-profile Release PrePush check.
+- [ ] Merge the candidate after its protected checks pass.
 - [ ] Verify integrated hosted x64 and ARM64 on the candidate. The latest prior baseline is [run 46419419739](https://github.com/RedSalamanders/RedSalamander/actions/runs/46419419739) on the hidden WSL desktop follow-up. The new Curl route and Git fixture correction need their own integrated result.
 - [ ] Reconcile the closeout inventory and move the plan to Done when the remaining native gates have evidence.
 

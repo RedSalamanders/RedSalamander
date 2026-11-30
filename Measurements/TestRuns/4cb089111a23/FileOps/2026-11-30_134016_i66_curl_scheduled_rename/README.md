@@ -60,3 +60,18 @@ validation fingerprint checks with zero line-ending diagnostics under an isolate
 global Git config enabling automatic CRLF conversion and CRLF checkout. Raw Pester
 evidence is in `20261130T122426Z-128732-ab9571658dc548bbb20cd9a756e5b01e`.
 Integrated hosted native acceptance remains open.
+
+## Integrated local PrePush
+
+The x64 Release non-activating PrePush on `7ad38efe0df23afef88a7c91437d507c61540259`
+recorded 1,835 passes, one failure and 32 skips across 14 entries. The terminal run is
+`20261130T125417Z-137180-b42de59744d044eeadd49cc509a6d272` with the post-toolchain build
+receipt `d7e10e12e7d32e6adc13eb997a160a2c01c30f1095981215f731ff7a88606332`.
+The sole failing Pester case was
+“keeps stock baseline snapshots minimal and enriches only the captured Unknown refusal
+with unchanged authority.” The source assertion predates PR #458's observation-only
+`HiddenWsl` classification and rejected the expanded list. The correction names that
+classification in the exact list and retains the existing diagnostic and refusal
+assertions. The report contains no local interactive desktop coverage.
+The corrected group passed six checks with no failures or skips in focused Pester
+run `20261130T135501Z-90272-76082844965845ad80953888a198efd6`.

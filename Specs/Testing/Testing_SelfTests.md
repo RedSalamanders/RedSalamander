@@ -992,7 +992,9 @@ Environment variables may select alternate test inputs such as profile names, bu
   During startup, a hidden console with the exact WSL image, title, class and AUMID stays
   observation-only within the existing startup deadline. Observe fresh foreground snapshots
   until a safe foreground appears or the visible updater can undergo full authorization.
-  Persistent hidden foreground fails setup at the deadline.
+   Persistent hidden foreground fails setup at the deadline. The source contract includes
+   the hidden-console observation state in the exact list that bypasses Unknown-refusal
+   process enrichment. The allowlist is for observation and supplies no close authority.
   The same opted-in entry may apply the WSL check once at retirement, after the contained
   action returns native exit code 0 (pass) or 1 (test failure) and its process-desktop scope
   retires under the mutex. Successful cleanup preserves the original native exit code.
