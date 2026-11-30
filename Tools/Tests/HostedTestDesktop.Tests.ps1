@@ -554,10 +554,11 @@ namespace RedSalamander.Testing {
 Describe 'Hosted Default desktop entry lifetime' {
     BeforeEach {
         $script:priorDefaultDesktopEnvironment = @{}
-        foreach ($name in @('GITHUB_ACTIONS','RUNNER_ENVIRONMENT','GITHUB_REPOSITORY')) {
+        foreach ($name in @('GITHUB_ACTIONS','RUNNER_ENVIRONMENT','GITHUB_REPOSITORY','RS_HOSTED_ARM64_STOCK_PREPARATION')) {
             $script:priorDefaultDesktopEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         }
         $env:GITHUB_ACTIONS='true'; $env:RUNNER_ENVIRONMENT='github-hosted'; $env:GITHUB_REPOSITORY='RedSalamanders/RedSalamander'
+        $env:RS_HOSTED_ARM64_STOCK_PREPARATION = $null
         $global:rsDefaultDesktopTest = [pscustomobject]@{ Events=[Collections.Generic.List[string]]::new(); FailCreate=$false; FailScope=$false; FailScopeRetire=$false; FailRestore=$false; NestedRestoreFailure=$false; ReportRestored=$true; DiagnosticText=[Collections.Generic.List[string]]::new() }
         $lease = [pscustomobject]@{ Name='Default'; Restored=$false; ForegroundBoundaryReady=$true }
         $lease | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
@@ -623,6 +624,55 @@ Describe 'Hosted Default desktop entry lifetime' {
         $r.Output[0] | Should Be 7
         ($global:rsDefaultDesktopTest.Events -join ',') | Should Be 'create,process-scope,entry-drained,retire-process-scope,restore'
         Assert-MockCalled Set-RSHostedDisplayMode -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+    }
+    Context 'Opted-in stock retirement' {
+        BeforeEach {
+            $env:RS_HOSTED_ARM64_STOCK_PREPARATION = '1'
+            Mock Invoke-RSHostedArm64StockPreparation {
+                $global:rsDefaultDesktopTest.Events.Add('stock-preparation')
+                [pscustomobject]@{ SourceHead=('a'*40) }
+            } -ModuleName HostedTestDesktop
+            Mock Invoke-RSHostedArm64StockRetirement {
+                if ($Preparation.SourceHead -cne ('a'*40) -or $Desktop -ne $global:rsDefaultDesktopTest.Lease) {
+                    throw 'Wrong stock preparation or lease.'
+                }
+                $global:rsDefaultDesktopTest.Events.Add('stock-retirement')
+            } -ModuleName HostedTestDesktop
+        }
+        It 'attempts WSL retirement only between process-scope retirement and original restoration' {
+            $result = Invoke-RSTestBlock { Invoke-RSWithHostedDefaultDesktop { $global:rsDefaultDesktopTest.Events.Add('entry-drained'); 0 } }
+            $result.Succeeded | Should Be $true
+            $result.Output[0] | Should Be 0
+            ($global:rsDefaultDesktopTest.Events -join ',') |
+                Should Be 'stock-preparation,create,process-scope,entry-drained,retire-process-scope,stock-retirement,restore'
+        }
+        It 'skips stock retirement for a nonzero native exit' {
+            $result = Invoke-RSTestBlock { Invoke-RSWithHostedDefaultDesktop { 7 } }
+            $result.Succeeded | Should Be $true
+            $result.Output[0] | Should Be 7
+            Assert-MockCalled Invoke-RSHostedArm64StockRetirement -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+            ($global:rsDefaultDesktopTest.Events -join ',') |
+                Should Be 'stock-preparation,create,process-scope,retire-process-scope,restore'
+        }
+        It 'skips stock retirement when the process scope fails to retire' {
+            $global:rsDefaultDesktopTest.FailScopeRetire = $true
+            $result = Invoke-RSTestBlock { Invoke-RSWithHostedDefaultDesktop { 0 } }
+            $result.Succeeded | Should Be $false
+            Assert-MockCalled Invoke-RSHostedArm64StockRetirement -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+            ($global:rsDefaultDesktopTest.Events -join ',') |
+                Should Be 'stock-preparation,create,process-scope,retire-process-scope,restore'
+        }
+        It 'preserves the WSL refusal together with original restoration failure' {
+            Mock Invoke-RSHostedArm64StockRetirement { throw 'seeded WSL authorization failure' } -ModuleName HostedTestDesktop
+            $global:rsDefaultDesktopTest.FailRestore = $true
+            $result = Invoke-RSTestBlock { Invoke-RSWithHostedDefaultDesktop { 0 } }
+            $result.Succeeded | Should Be $false
+            $exception = $result.Error.Exception
+            ($exception -is [AggregateException]) | Should Be $true
+            $exception.Flatten().InnerExceptions.Count | Should Be 2
+            $exception.ToString() | Should Match 'seeded WSL authorization failure'
+            $exception.ToString() | Should Match 'seeded restore failure'
+        }
     }
     It 'records retirement after action return and retains a distinct refusal phase' {
         Mock Write-Host { $global:rsDefaultDesktopTest.DiagnosticText.Add(($Object -join ' ')) } -ModuleName HostedTestDesktop
@@ -1729,6 +1779,109 @@ Describe 'Hosted WSL startup audit' {
         $result.arguments_match | Should Be $false
         $result.close_requested | Should Be $false
         (Get-Content (Join-Path $dir 'completion.json') -Raw|ConvertFrom-Json).wsl_startup_close_requested | Should Be $false
+    }
+}
+
+Describe 'Hosted WSL retirement audit' {
+    BeforeEach {
+        Import-Module (Join-Path $repoRoot 'Tools/Modules/Testing/TestSandbox.psm1')
+        $directory = New-RSTestSandboxScratchDirectory -RepoRoot $repoRoot -Harness 'tools-pester' -Case ('wsl-retirement-' + [guid]::NewGuid().ToString('N'))
+        $surface = [pscustomobject]@{
+            Kind='WslStartup'; Window=123; Thread=1; Process=42; Session=3; Title='fixture'; Class='fixture'
+            Image='C:\Windows\System32\wsl.exe'; ApplicationId=''; ApplicationIdStatus=15703; ForegroundDesktop=''; ForegroundDesktopError=5
+            CloseRequested=$false; WslArgumentCount=0; WslArgumentMatch=$false; WslCreationUtcTicks=0; WslCreationMatch=$false
+        }
+        $surface | Add-Member ScriptMethod AuthorizeWsl {
+            param($command,$ticks)
+            $this.WslCreationUtcTicks=$ticks
+            $this.WslCreationMatch=$true
+            $this.WslArgumentCount=4
+            if ($command -cne 'updater fixture') { throw 'WSL startup argument sequence is unavailable or mismatched.' }
+            $this.WslArgumentMatch=$true
+        }
+        $surface | Add-Member ScriptMethod RequestClose { $this.CloseRequested=$true }
+        $surface | Add-Member ScriptMethod Dispose { $global:rsWslRetirement.Disposed=$true }
+        $identity = [pscustomobject]@{ Window=123; Process=42; Thread=1 }
+        $identity | Add-Member ScriptMethod Matches {
+            param($window,$process,$thread)
+            $this.Window -eq $window -and $this.Process -eq $process -and $this.Thread -eq $thread
+        }
+        $lease = [pscustomobject]@{}
+        $lease | Add-Member ScriptMethod ReadForeignRetirementForeground {
+            $global:rsWslRetirement.Reads++
+            if ($global:rsWslRetirement.Reads -eq 1 -or -not $global:rsWslRetirement.Changed) { $global:rsWslRetirement.Identity }
+        }
+        $global:rsWslRetirement = [pscustomobject]@{
+            Preparation=[pscustomobject]@{ TestRoot=(Get-RSTestSandboxRoot -RepoRoot $repoRoot); Directory=$directory; SourceHead=('a'*40); StartupWsl=$null }
+            Query=[pscustomobject]@{ ProcessId=42; CreationDate=[DateTime]::UtcNow; ExecutablePath=$surface.Image; CommandLine='updater fixture' }
+            Lease=$lease; Surface=$surface; Identity=$identity; Reads=0; Changed=$false; Disposed=$false
+        }
+        Mock Get-RSHostedStockSurface { $global:rsWslRetirement.Surface } -ModuleName HostedTestDesktop
+        Mock Get-RSHostedWslProcess { $global:rsWslRetirement.Query } -ModuleName HostedTestDesktop
+    }
+    AfterEach { Remove-Variable rsWslRetirement -Scope Global -ErrorAction SilentlyContinue }
+
+    It 'records one authorized retirement for a distinct updater instance even with a reused PID' {
+        $fixture = $global:rsWslRetirement
+        $fixture.Preparation.StartupWsl = [pscustomobject]@{Process=42; CreationUtcTicks=$fixture.Query.CreationDate.Ticks-100}
+        $attempt = Invoke-RSTestBlock {
+            & (Get-Module HostedTestDesktop) {
+                Invoke-RSHostedArm64StockRetirement -Desktop $global:rsWslRetirement.Lease -Preparation $global:rsWslRetirement.Preparation
+            }
+        }
+        $attempt.Succeeded | Should Be $true
+        $fixture.Surface.CloseRequested | Should Be $true
+        $fixture.Disposed | Should Be $true
+        $fixture.Reads | Should Be 2
+        $intentPath = Join-Path $fixture.Preparation.Directory 'retirement-wslstartup-intent.json'
+        $intent = Get-Content -LiteralPath $intentPath -Raw | ConvertFrom-Json
+        $result = Get-Content -LiteralPath (Join-Path $fixture.Preparation.Directory 'retirement-wslstartup-result.json') -Raw | ConvertFrom-Json
+        $intent.source_head | Should Be $fixture.Preparation.SourceHead
+        $result.intent_sha256 | Should Be (Get-FileHash -LiteralPath $intentPath -Algorithm SHA256).Hash
+        $result.retired | Should Be $true
+        $result.creation_match | Should Be $true
+        $result.arguments_match | Should Be $true
+    }
+    It 'does not query or close account, Search or a replacement foreground identity' {
+        $fixture = $global:rsWslRetirement
+        foreach ($kind in @('Account','Search','WslStartup')) {
+            $fixture.Surface.Kind=$kind
+            if ($kind -ceq 'WslStartup') { $fixture.Identity.Process=43 }
+            & (Get-Module HostedTestDesktop) {
+                Invoke-RSHostedArm64StockRetirement -Desktop $global:rsWslRetirement.Lease -Preparation $global:rsWslRetirement.Preparation
+            }
+        }
+        $fixture.Surface.CloseRequested | Should Be $false
+        $fixture.Disposed | Should Be $true
+        Assert-MockCalled Get-RSHostedWslProcess -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+    }
+    It 'records argument, repeated-instance and changed-foreground refusals before any close' {
+        $fixture = $global:rsWslRetirement
+        foreach ($scenario in @('arguments','same-instance','changed-foreground')) {
+            $fixture.Preparation.Directory = New-RSTestSandboxScratchDirectory -RepoRoot $repoRoot -Harness 'tools-pester' -Case ('wsl-retirement-' + [guid]::NewGuid().ToString('N'))
+            $fixture.Reads=0
+            $fixture.Query.CommandLine=if ($scenario -ceq 'arguments') { 'other WSL invocation' } else { 'updater fixture' }
+            $fixture.Preparation.StartupWsl=if ($scenario -ceq 'same-instance') {
+                [pscustomobject]@{Process=42; CreationUtcTicks=$fixture.Query.CreationDate.Ticks}
+            } else { $null }
+            $fixture.Changed=$scenario -ceq 'changed-foreground'
+            $attempt = Invoke-RSTestBlock {
+                & (Get-Module HostedTestDesktop) {
+                    Invoke-RSHostedArm64StockRetirement -Desktop $global:rsWslRetirement.Lease -Preparation $global:rsWslRetirement.Preparation
+                }
+            }
+            $attempt.Succeeded | Should Be $false
+            $fixture.Surface.CloseRequested | Should Be $false
+            $result = Get-Content -LiteralPath (Join-Path $fixture.Preparation.Directory 'retirement-wslstartup-result.json') -Raw | ConvertFrom-Json
+            $result.retired | Should Be $false
+            $result.close_requested | Should Be $false
+            $expected = switch ($scenario) {
+                'arguments' { 'argument sequence is unavailable or mismatched' }
+                'same-instance' { 'already received its one permitted startup close' }
+                'changed-foreground' { 'foreground or boundary changed' }
+            }
+            $result.error | Should Match $expected
+        }
     }
 }
 

@@ -125,6 +125,7 @@ namespace RedSalamander.Testing {
         private readonly Thread thread;
         private readonly TimeSpan joinThreshold;
         private volatile bool canceled;
+        private volatile bool retiring;
         private volatile Exception failure;
         private bool threadStarted;
         private bool disposed;
@@ -136,6 +137,9 @@ namespace RedSalamander.Testing {
         private uint activationOriginalThread, activationOriginalProcess;
         private bool hotkeyArmed, hotkeyHandled, hotkeyAcquired;
         private Exception hotkeyCallbackFailure;
+        private OriginalForegroundFocus savedForeground;
+        private IntPtr ownedWindow;
+        private uint ownedThread;
         internal bool Restored { get; private set; }
         internal HostedForegroundBoundary(SafeDesktopHandle desktop) {
             this.desktop = desktop;
@@ -666,6 +670,25 @@ namespace RedSalamander.Testing {
                 context.ThreadDesktop == "Default" && context.ThreadDesktopError == 0 &&
                 context.InputDesktop == "Default" && context.InputDesktopError == 0;
         }
+        internal HostedRetirementForeground ReadForeignRetirementForeground() {
+            IntPtr current = GetForegroundWindow();
+            if (canceled || retiring || savedForeground == null || current == IntPtr.Zero ||
+                current == savedForeground.Original || current == ownedWindow)
+                return null;
+            uint process, ownedProcess;
+            uint currentThread = GetWindowThreadProcessId(current, out process);
+            uint runnerProcess = GetCurrentProcessId();
+            if (currentThread == 0 || process == 0 || process == savedForeground.OriginalProcess || process == runnerProcess ||
+                GetWindowThreadProcessId(ownedWindow, out ownedProcess) != ownedThread || ownedProcess != runnerProcess ||
+                !IsVerifiedInheritedDesktop(HostedDesktopNative.ReadDesktopContext(0)) ||
+                !IsSavedOriginalFocusLive(savedForeground, ReadFocusWindowIdentity))
+                return null;
+            uint processNow;
+            if (GetWindowThreadProcessId(current, out processNow) != currentThread || processNow != process ||
+                GetForegroundWindow() != current || canceled || retiring)
+                return null;
+            return new HostedRetirementForeground(current.ToInt64(), process, currentThread);
+        }
         private void Run() {
             try {
                 // The fresh worker inherits its process desktop. Verify the actual
@@ -706,6 +729,10 @@ namespace RedSalamander.Testing {
                             throw new InvalidOperationException("The hosted boundary did not acquire real native focus.");
                         EnableBoundaryReturn(handle);
                         if (canceled) throw new InvalidOperationException("Hosted boundary startup was canceled before readiness.");
+                        // Publish immutable retirement identity before signalling readiness.
+                        savedForeground = originalFocus;
+                        ownedWindow = handle;
+                        ownedThread = GetCurrentThreadId();
                         ready.Set();
                         var waits = new[] { stop.SafeWaitHandle.DangerousGetHandle() };
                         for (;;) {
@@ -722,6 +749,7 @@ namespace RedSalamander.Testing {
                     // failure, then propagate it together with any restoration failure.
                     } catch (Exception error) { actionFailure = error; }
                     finally {
+                        retiring = true;
                         try { RestoreForeground(handle, original, originalThread, originalProcess, originalFocus, originalAtCapture); }
                         catch (Exception error) { restoreFailure = error; }
                     }
@@ -772,6 +800,11 @@ namespace RedSalamander.Testing {
             boundary.Start();
             ForegroundBoundaryReady = true;
         }
+        public HostedRetirementForeground ReadForeignRetirementForeground() {
+            lock (disposalLock) {
+                return !disposed && ForegroundBoundaryReady ? boundary.ReadForeignRetirementForeground() : null;
+            }
+        }
         public void Dispose() {
             lock (disposalLock) {
                 if (disposed) return;
@@ -801,6 +834,16 @@ namespace RedSalamander.Testing {
                 Restored = boundary != null && boundary.Restored && HostedDesktopNative.InputDesktopName() == Name;
                 if (!Restored) throw new InvalidOperationException("The hosted desktop and foreground restoration were not verified.");
             }
+        }
+    }
+    public sealed class HostedRetirementForeground {
+        private readonly long window;
+        private readonly uint process, thread;
+        internal HostedRetirementForeground(long window, uint process, uint thread) {
+            this.window = window; this.process = process; this.thread = thread;
+        }
+        public bool Matches(long window, uint process, uint thread) {
+            return this.window == window && this.process == process && this.thread == thread;
         }
     }
     public sealed class DesktopContext {
@@ -1503,7 +1546,7 @@ function Invoke-RSHostedArm64StockPreparation {
     .PARAMETER RepoRoot
         Project checkout for the current runner entry and sandbox ownership check.
     .OUTPUTS
-        Hosted preparation audit directory path. Does not establish a test or qualification pass.
+        The source-bound audit location and any WSL process instance closed during startup.
     .EXAMPLE
         Invoke-RSHostedArm64StockPreparation -RepoRoot $PWD
     #>
@@ -1524,9 +1567,101 @@ function Invoke-RSHostedArm64StockPreparation {
     $headCapture = Invoke-RSCapturedProcess -StandardOutputEncoding ([Text.UTF8Encoding]::new($false)) -FilePath 'git' -Arguments @('-C', $RepoRoot, 'rev-parse', 'HEAD') -WorkingDirectory $RepoRoot
     $sourceHead = ($headCapture.StdOut | Out-String).Trim()
     if ($headCapture.ExitCode -ne 0 -or $sourceHead -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot bind stock preparation to the exact checkout head.' }
-    Invoke-RSHostedStockPreparationCore -Directory $directory -SourceHead $sourceHead
+    $startupWsl = Invoke-RSHostedStockPreparationCore -Directory $directory -SourceHead $sourceHead
     Write-Host ("Hosted ARM64 stock preparation audit: $directory")
-    return $directory
+    return [pscustomobject]@{ TestRoot=$root; Directory=$directory; SourceHead=$sourceHead; StartupWsl=$startupWsl }
+}
+
+# A retained stock capture supplies the exact target and all close authorization.
+function Invoke-RSHostedStockClose {
+    param([Parameter(Mandatory)]$Surface, [Parameter(Mandatory)][string]$Directory,
+          [Parameter(Mandatory)][string]$SourceHead, $RetirementDesktop, $StartupWsl)
+
+    $isWsl = $Surface.Kind -ceq 'WslStartup'
+    $stem = $Surface.Kind.ToLowerInvariant()
+    if ($null -ne $RetirementDesktop) {
+        if (-not $isWsl) { throw 'Only the verified WSL updater can be closed during hosted retirement.' }
+        $stem = 'retirement-' + $stem
+    }
+    $intentPath = Join-Path $Directory ($stem + '-intent.json')
+    $resultPath = Join-Path $Directory ($stem + '-result.json')
+    $intent = [ordered]@{
+        schema='red-salamander.hosted-stock-intent.v1'; kind=$Surface.Kind; window=$Surface.Window
+        thread=$Surface.Thread; process=$Surface.Process; session=$Surface.Session; title=$Surface.Title
+        class=$Surface.Class; image=$Surface.Image; application_id=$Surface.ApplicationId
+        foreground_desktop=$Surface.ForegroundDesktop; foreground_desktop_error=$Surface.ForegroundDesktopError
+        source_head=$SourceHead; requested_utc=[DateTimeOffset]::UtcNow.ToString('o')
+    }
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($intent | ConvertTo-Json -Depth 4))
+    $stream = [IO.File]::Open($intentPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+
+    $closeFailure = $null
+    $resultFailure = $null
+    $wslCimCreationTicks = $null
+    try {
+        if ($isWsl) {
+            $wsl = Get-RSHostedWslProcess -ProcessId $Surface.Process
+            if ($null -eq $wsl -or [uint32]$wsl.ProcessId -ne $Surface.Process -or $null -eq $wsl.CreationDate -or
+                -not [string]::Equals([string]$wsl.ExecutablePath,$Surface.Image,[StringComparison]::OrdinalIgnoreCase)) {
+                throw 'WSL CIM process identity is unavailable or mismatched.'
+            }
+            $wslCimCreationTicks = $wsl.CreationDate.ToUniversalTime().Ticks
+            $Surface.AuthorizeWsl([string]$wsl.CommandLine,$wslCimCreationTicks)
+        }
+        if ($null -ne $RetirementDesktop) {
+            if ($null -ne $StartupWsl -and $Surface.Process -eq $StartupWsl.Process -and
+                $Surface.WslCreationUtcTicks -eq $StartupWsl.CreationUtcTicks) {
+                throw 'The WSL process instance already received its one permitted startup close.'
+            }
+            $foreground = $RetirementDesktop.ReadForeignRetirementForeground()
+            if ($null -eq $foreground -or -not $foreground.Matches($Surface.Window,$Surface.Process,$Surface.Thread)) {
+                throw 'The hosted retirement foreground or boundary changed before the WSL close.'
+            }
+        }
+        $Surface.RequestClose()
+    } catch { $closeFailure = $_ }
+
+    try {
+        $result = [ordered]@{
+            schema='red-salamander.hosted-stock-result.v1'
+            intent_sha256=(Get-FileHash -LiteralPath $intentPath -Algorithm SHA256).Hash
+            retired=$null -eq $closeFailure
+            error=if ($closeFailure) { $closeFailure.Exception.Message } else { $null }
+            observed_utc=[DateTimeOffset]::UtcNow.ToString('o')
+        }
+        if ($isWsl) {
+            $result['close_requested'] = $Surface.CloseRequested
+            $result['creation_utc_ticks'] = $Surface.WslCreationUtcTicks
+            $result['cim_creation_utc_ticks'] = $wslCimCreationTicks
+            $result['creation_match'] = $Surface.WslCreationMatch
+            $result['application_id_status'] = $Surface.ApplicationIdStatus
+            $result['argument_count'] = $Surface.WslArgumentCount
+            $result['arguments_match'] = $Surface.WslArgumentMatch
+        }
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($result | ConvertTo-Json -Depth 4))
+        $stream = [IO.File]::Open($resultPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+        try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    } catch { $resultFailure = $_ }
+    if ($closeFailure -and $resultFailure) {
+        throw [AggregateException]::new('Stock close and audit result both failed.', [Exception[]]@($closeFailure.Exception,$resultFailure.Exception))
+    }
+    if ($closeFailure) { throw $closeFailure }
+    if ($resultFailure) { throw $resultFailure }
+}
+
+function Invoke-RSHostedArm64StockRetirement {
+    param([Parameter(Mandatory)]$Desktop, [Parameter(Mandatory)]$Preparation)
+
+    $foreground = $Desktop.ReadForeignRetirementForeground()
+    if ($null -eq $foreground) { return }
+    $surface = Get-RSHostedStockSurface
+    try {
+        if ($surface.Kind -cne 'WslStartup' -or -not $foreground.Matches($surface.Window,$surface.Process,$surface.Thread)) { return }
+        $directory = Assert-RSTestSandboxContainedPath -TestRoot $Preparation.TestRoot -Path $Preparation.Directory -RequireDescendant
+        Invoke-RSHostedStockClose -Surface $surface -Directory $directory -SourceHead $Preparation.SourceHead `
+            -RetirementDesktop $Desktop -StartupWsl $Preparation.StartupWsl
+    } finally { $surface.Dispose() }
 }
 
 # Internal state machine is separated so fixtures can mock observations and closes;
@@ -1534,6 +1669,7 @@ function Invoke-RSHostedArm64StockPreparation {
 function Invoke-RSHostedStockPreparationCore {
     param([Parameter(Mandatory)][string]$Directory,[Parameter(Mandatory)][string]$SourceHead,[int]$ObservationMilliseconds=5000)
     $seen=@{};$timer=[Diagnostics.Stopwatch]::StartNew();$preparationError=$null;$completed=$false;$lastObservation=$null;$firstObservation=$null;$observationCount=0;$extendedCount=0;$failure=$null;$wslCloseRequested=$false
+    $startupWsl = $null
     $start=[ordered]@{schema='red-salamander.hosted-stock-preparation.v1';source_head=$SourceHead;started_utc=[DateTimeOffset]::UtcNow.ToString('o')}
     $startBytes=[Text.UTF8Encoding]::new($false).GetBytes(($start|ConvertTo-Json));$startStream=[IO.File]::Open((Join-Path $directory 'start.json'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
     try{$startStream.Write($startBytes,0,$startBytes.Length);$startStream.Flush($true)}finally{$startStream.Dispose()}
@@ -1563,38 +1699,14 @@ function Invoke-RSHostedStockPreparationCore {
             if($surface.Kind -cin @('Account','Search','WslStartup')){
                 if($seen.ContainsKey($surface.Kind)){throw 'An approved stock surface reappeared after its one permitted close.'}
                 $seen[$surface.Kind]=$true
-                $intentPath=Join-Path $directory ($surface.Kind.ToLowerInvariant()+'-intent.json')
-                $resultPath=Join-Path $directory ($surface.Kind.ToLowerInvariant()+'-result.json')
-                $intent=[ordered]@{schema='red-salamander.hosted-stock-intent.v1';kind=$surface.Kind;window=$surface.Window;thread=$surface.Thread;process=$surface.Process;session=$surface.Session;
-                    title=$surface.Title;class=$surface.Class;image=$surface.Image;application_id=$surface.ApplicationId;
-                    foreground_desktop=$surface.ForegroundDesktop;foreground_desktop_error=$surface.ForegroundDesktopError;source_head=$SourceHead;requested_utc=[DateTimeOffset]::UtcNow.ToString('o')}
-                $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($intent|ConvertTo-Json -Depth 4))
-                $stream=[IO.File]::Open($intentPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
-                try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
-                $errorText=$null;$success=$false;$closeFailure=$null;$resultFailure=$null;$wslCimCreationTicks=$null
-                try{
-                    if($surface.Kind -ceq 'WslStartup'){
-                        $wsl=Get-RSHostedWslProcess -ProcessId $surface.Process
-                        if($null -eq $wsl -or [uint32]$wsl.ProcessId -ne $surface.Process -or $null -eq $wsl.CreationDate -or
-                           -not [string]::Equals([string]$wsl.ExecutablePath,$surface.Image,[StringComparison]::OrdinalIgnoreCase)){
-                            throw 'WSL CIM process identity is unavailable or mismatched.'
-                        }
-                        $wslCimCreationTicks=$wsl.CreationDate.ToUniversalTime().Ticks
-                        $surface.AuthorizeWsl([string]$wsl.CommandLine,$wslCimCreationTicks)
-                    }
-                    $surface.RequestClose();$success=$true
-                }catch{$closeFailure=$_;$errorText=$_.Exception.Message}
-                if($surface.Kind -ceq 'WslStartup'){$wslCloseRequested=$surface.CloseRequested}
                 try {
-                    $result=[ordered]@{schema='red-salamander.hosted-stock-result.v1';intent_sha256=(Get-FileHash -LiteralPath $intentPath -Algorithm SHA256).Hash;retired=$success;error=$errorText;observed_utc=[DateTimeOffset]::UtcNow.ToString('o')}
-                    if($surface.Kind -ceq 'WslStartup'){$result['close_requested']=$wslCloseRequested;$result['creation_utc_ticks']=$surface.WslCreationUtcTicks;$result['cim_creation_utc_ticks']=$wslCimCreationTicks;$result['creation_match']=$surface.WslCreationMatch;$result['application_id_status']=$surface.ApplicationIdStatus;$result['argument_count']=$surface.WslArgumentCount;$result['arguments_match']=$surface.WslArgumentMatch}
-                    $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($result|ConvertTo-Json -Depth 4))
-                    $stream=[IO.File]::Open($resultPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
-                    try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
-                } catch { $resultFailure=$_ }
-                if($closeFailure -and $resultFailure){throw [AggregateException]::new('Stock close and audit result both failed.', [Exception[]]@($closeFailure.Exception,$resultFailure.Exception))}
-                if($closeFailure){throw $closeFailure}
-                if($resultFailure){throw $resultFailure}
+                    Invoke-RSHostedStockClose -Surface $surface -Directory $directory -SourceHead $SourceHead
+                    if ($surface.Kind -ceq 'WslStartup') {
+                        $startupWsl = [pscustomobject]@{ Process=$surface.Process; CreationUtcTicks=$surface.WslCreationUtcTicks }
+                    }
+                } finally {
+                    if ($surface.Kind -ceq 'WslStartup') { $wslCloseRequested = $surface.CloseRequested }
+                }
                 if($surface.Kind -cin @('Account','WslStartup')){$timer.Restart()}
                 continue
             }
@@ -1614,6 +1726,7 @@ function Invoke-RSHostedStockPreparationCore {
         throw
     }
     if($failure){throw $failure}
+    return $startupWsl
 }
 
 # Windows Console Host CLSID. Both per-user default-terminal values name it to
@@ -1878,6 +1991,7 @@ function Invoke-RSWithHostedDefaultDesktop {
         and reported as a fixture failure. Local use is refused before native calls.
     .PARAMETER Action
         Synchronous entry operation that closes its containment job before returning.
+        Only a single native exit code of zero enables an opted-in retirement close.
     .OUTPUTS
         Action output and boundary/readiness/restoration diagnostics, including the
         action-start/return and before-retirement/retired/failure console phases.
@@ -1888,8 +2002,9 @@ function Invoke-RSWithHostedDefaultDesktop {
     .NOTES
         Owns only a neutral foreground window on the ephemeral hosted runner's Default desktop.
         With the project adapter's approved ARM64 opt-in, prepares only the three identified
-        stock foreground surfaces before creating the boundary. Other windows, processes,
-        hooks and foreground-lock settings are unchanged.
+        stock foreground surfaces before creating the boundary. After a successful action
+        and process-scope retirement, it can also request one close of a different, fully
+        verified WSL updater instance before the normal original foreground and focus checks.
         Foreign-foreground refusal reports current, saved/original and boundary window
         identities with capture times. Diagnostic failure never grants restoration authority.
         Stock preparation records first/last minimal captured process identities. Unknown
@@ -1907,11 +2022,12 @@ function Invoke-RSWithHostedDefaultDesktop {
         throw 'Hosted foreground boundaries are restricted to the project GitHub-hosted runner.'
     }
     $desktop = $null; $processScope = $null; $actionError = $null; $restoreError = $null
-    $setupPrimaryError = $null; $scopeRestoreError = $null
+    $setupPrimaryError = $null; $scopeRestoreError = $null; $stockRetirementError = $null
     $actionDiagnosticError = $null; $beforeRetirementDiagnosticError = $null; $retirementDiagnosticError = $null
+    $stockPreparation = $null
     try {
         if ($env:RS_HOSTED_ARM64_STOCK_PREPARATION -ceq '1') {
-            [void](Invoke-RSHostedArm64StockPreparation -RepoRoot ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))))
+            $stockPreparation = Invoke-RSHostedArm64StockPreparation -RepoRoot ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..')))
         }
         try {
             $desktop = New-RSHostedDefaultDesktop
@@ -1940,8 +2056,14 @@ function Invoke-RSWithHostedDefaultDesktop {
                 try { Write-RSHostedLifecycleDiagnostic -Stage 'before-retirement' } catch { $beforeRetirementDiagnosticError = $_ }
             }
             finally {
-                try { if ($null -ne $processScope) { $processScope.Dispose() } } catch { $scopeRestoreError = $_ }
-                finally { if ($null -ne $desktop) { $desktop.Dispose() } }
+                try {
+                    try { if ($null -ne $processScope) { $processScope.Dispose() } } catch { $scopeRestoreError = $_ }
+                    if ($null -ne $stockPreparation -and $null -ne $desktop -and $null -ne $processScope -and
+                        $null -eq $actionError -and $null -eq $scopeRestoreError -and $null -eq $beforeRetirementDiagnosticError -and
+                        $result -is [int] -and $result -eq 0) {
+                        try { Invoke-RSHostedArm64StockRetirement -Desktop $desktop -Preparation $stockPreparation } catch { $stockRetirementError = $_ }
+                    }
+                } finally { if ($null -ne $desktop) { $desktop.Dispose() } }
             }
             if ($null -ne $scopeRestoreError) { throw $scopeRestoreError }
             if ($null -ne $desktop) {
@@ -1955,12 +2077,13 @@ function Invoke-RSWithHostedDefaultDesktop {
             try { Write-RSHostedLifecycleDiagnostic -Stage 'retirement-failed' -ErrorRecord $_ } catch { $retirementDiagnosticError = $_ }
         }
     }
-    if ($null -ne $scopeRestoreError -or $null -ne $actionDiagnosticError -or $null -ne $beforeRetirementDiagnosticError -or $null -ne $retirementDiagnosticError) {
+    if ($null -ne $scopeRestoreError -or $null -ne $stockRetirementError -or $null -ne $actionDiagnosticError -or
+        $null -ne $beforeRetirementDiagnosticError -or $null -ne $retirementDiagnosticError) {
         # Keep the earlier primary alongside a fatal diagnostic after all owned
         # retirement. A sink can rethrow the same exception instance at each row.
         $records = @()
         $causes = @()
-        foreach ($record in @($actionError, $scopeRestoreError, $restoreError, $actionDiagnosticError, $beforeRetirementDiagnosticError, $retirementDiagnosticError)) {
+        foreach ($record in @($actionError, $scopeRestoreError, $stockRetirementError, $restoreError, $actionDiagnosticError, $beforeRetirementDiagnosticError, $retirementDiagnosticError)) {
             if ($null -eq $record) { continue }
             $cause = $record.Exception
             while ($cause -isnot [AggregateException] -and $cause -isnot [OutOfMemoryException] -and $cause -isnot [StackOverflowException] -and $cause -isnot [AccessViolationException] -and $null -ne $cause.InnerException) { $cause = $cause.InnerException }

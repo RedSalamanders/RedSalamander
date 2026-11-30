@@ -966,8 +966,8 @@ Environment variables may select alternate test inputs such as profile names, bu
   must drain before the process-desktop scope retires, the original foreground and native focus
   are restored, the desktop handle closes and the interactive mutex releases. A foreign desktop or
   foreground change is preserved and fails the fixture; failed setup, restoration or handle retirement also
-  fails. Preserve both the native and restoration error when both occur. Never change foreign
-  windows/processes except the three explicitly approved hosted ARM64 stock-surface requests below,
+  fails. Preserve both the native and restoration error when both occur. Foreign window actions
+  are limited to the explicitly approved hosted ARM64 stock-surface requests below. Never change
   foreground-lock policy or input queues. A setup witness alone does not establish
   native handoff, screenshot or input coverage; those cases still require actual execution on
   each architecture. R0ePaired retains the original desktop for both historical and
@@ -979,7 +979,7 @@ Environment variables may select alternate test inputs such as profile names, bu
   current Ghostty product Commands, select the same fixture and restore the caller's request.
 - The project adapter may opt native ARM64 GitHub-hosted `ReleaseTest` and interactive
   `Qualification` entries into stock-surface preparation immediately before their Default
-  boundary, while the same interactive mutex is held. The user's exception permits only one
+  boundary, while the same interactive mutex is held. The startup exception permits only one
   ordinary `WM_CLOSE` each for the foreground stock `Microsoft account` WWAHost surface,
   `Search` SearchHost surface and exact WSL update startup console, after exact path, title, class, AUMID, session, WinSta0 and
   caller/input Default checks and captured HWND/thread/process revalidation with a held process
@@ -989,6 +989,15 @@ Environment variables may select alternate test inputs such as profile names, bu
   arguments `--update --confirm --prompt-before-exit`. Missing or mismatched evidence refuses
   the close; one request may retire only a destroyed or hidden non-foreground original HWND
   within five seconds. No WSL command is executed and no process is terminated.
+  The same opted-in entry may apply the WSL check once at retirement, after the contained
+  action returns native exit code zero and its process-desktop scope retires under the mutex.
+  The candidate must be a separate foreign foreground window while the owned boundary and
+  saved original/focus identities are live on Default. The captured HWND, thread and process
+  must match the boundary observation before authorization and before the close. A WSL process
+  instance already closed at startup cannot receive another request. Only the exact updater is
+  eligible at retirement. The boundary still verifies original foreground and focus and reports
+  any independent failure. The create-only `retirement-wslstartup-intent.json` and
+  `retirement-wslstartup-result.json` use the startup audit directory and source identity.
   Search retirement accepts a destroyed HWND, or the same non-foreground HWND when hidden or when
   DWM successfully reports exactly shell-cloaked mask 2; all other states fail within five seconds.
   The account-to-Search transition is observed for five seconds after account retirement. A
