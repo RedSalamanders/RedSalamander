@@ -1958,6 +1958,9 @@ the same synchronous reporter and counter path as the pointer overload.
   returns. When a fixture changes the active pane, teardown must also restore and
   verify the original active-pane FolderView focus; scope-exit may remain only as
   the failure-path fallback, not the successful handoff boundary.
+- The host-services worker test uses its own Local filesystem and sandbox path
+  for the missing-viewer request. Its worker callback and payload-retirement
+  assertions remain independent of pane navigation and shuffle order.
 - Commands GUI self-tests that continue after activating a focused file must
   account for any transient top-level viewer, prompt, or tool window opened by
   that activation. The test must wait for or close that transient UI and
