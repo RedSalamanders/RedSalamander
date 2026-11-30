@@ -239,6 +239,8 @@ function New-RSValidationGitFixture {
     # The fixture's on-disk and committed inputs use LF on every runner.
     Invoke-RSTestFixtureGit -Arguments @('-C'; $fixtureRoot; 'config'; 'core.autocrlf'; 'false')
     if ($LASTEXITCODE -ne 0) { throw 'Unable to configure validation Git fixture line endings.' }
+    Invoke-RSTestFixtureGit -Arguments @('-C'; $fixtureRoot; 'config'; 'core.eol'; 'lf')
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to select LF for explicitly normalized validation fixture files.' }
     Invoke-RSTestFixtureGit -Arguments @('-C'; $fixtureRoot; 'config'; 'user.email'; 'startrail-fixture@invalid.example')
     Invoke-RSTestFixtureGit -Arguments @('-C'; $fixtureRoot; 'config'; 'user.name'; 'Startrail Fixture')
     Invoke-RSTestFixtureGit -Arguments @('-C'; $fixtureRoot; 'add'; '--'; '.')

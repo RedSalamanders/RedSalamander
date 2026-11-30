@@ -399,6 +399,7 @@ Describe 'Operation Startrail workspace snapshots' {
             [IO.File]::WriteAllText($fullPath, "$path`n", [Text.UTF8Encoding]::new($false))
         }
         Invoke-RSTestFixtureGit -Arguments @('-C'; $root; 'init'; '--quiet')
+        Invoke-RSTestFixtureGit -Arguments @('-C'; $root; 'config'; 'core.autocrlf'; 'false')
         Invoke-RSTestFixtureGit -Arguments @('-C'; $root; 'config'; 'user.email'; 'startrail-boundary@invalid.example')
         Invoke-RSTestFixtureGit -Arguments @('-C'; $root; 'config'; 'user.name'; 'Startrail Boundary Fixture')
         Invoke-RSTestFixtureGit -Arguments @('-C'; $root; 'add'; '-f'; '--'; '.')
@@ -637,6 +638,7 @@ Describe 'Operation Startrail atomic records and fixtures' {
             $env:GIT_CONFIG_GLOBAL = $fixtureGlobalConfig
             $fixture = New-RSValidationGitFixture -Root (Join-Path $TestDrive 'git fixture')
             (Invoke-RSTestFixtureGit -Arguments @('-C'; $fixture.Root; 'config'; '--local'; '--get'; 'core.autocrlf')).Trim() | Should Be 'false'
+            (Invoke-RSTestFixtureGit -Arguments @('-C'; $fixture.Root; 'config'; '--local'; '--get'; 'core.eol')).Trim() | Should Be 'lf'
         } finally {
             [Environment]::SetEnvironmentVariable('GIT_CONFIG_GLOBAL', $previousGlobalConfig, 'Process')
         }
