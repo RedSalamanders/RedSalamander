@@ -13,6 +13,7 @@ The runner used fresh non-activating selections in the registered test sandbox.
 | SCP `remote_scp_native_rename` | `20261130T123917Z-128664-c01a24d41a964741a709df5413dce197` | 1 / 0 / 0 |
 | FTP `remote_ftp_continue_on_error_partial` | `20261130T124016Z-128664-bf27b5538a33461e8ec1970efcc716e1` | 1 / 0 / 0 |
 | SMB `FileOps_SmbMixedMove` | `20261130T124132Z-74860-8790271d6d244491817c7982c25a918d` | 3 / 0 / 0, including setup and cleanup |
+| Standalone FileSystemCurl | `20261130T124231Z-74860-42b277047d8049f38632d9678f257dc2` | 1 runner entry passed, exit 0 |
 
 FTP and SCP each passed their native Rename assertions and the shared File Operations
 scenario. The File Operations checks covered inline file, case-only and folder Rename,
