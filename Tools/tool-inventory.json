@@ -2936,6 +2936,7 @@
         "Immutable saved original/focus identities, explicit queryThread=0 versus expectedOriginalThread failure context and conservative prewrite Default-desktop admission; pure controls do not establish console or native runtime qualification",
         "Bounded setup traversal/emitted text with visited nonaggregate messages and omitted aggregate summaries; nonfatal sink failures preserve primary errors and fatal diagnostics still propagate",
         "Create-only marked-root stock preparation start/completion and source-bound stock-surface intent/result records for startup and WSL retirement",
+        "Stock startup records a hidden console with the exact WSL identity as observation-only, requiring a safe later foreground by the existing deadline",
         "Create-only marked-root hosted console-host delegation record with prior and verified values"
       ],
       "ownerSpec": "Specs/Testing/Testing_SelfTests.md",

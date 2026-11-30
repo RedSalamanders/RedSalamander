@@ -537,6 +537,42 @@ Describe 'Commands boundary observation and clipboard source contracts' {
     }
 }
 
+Describe 'Hosted ViewerSpace live hover source contracts' {
+    It 'schedules the registered hover case at hosted native ARM64 Commands entry' {
+        $runner = Get-RSText -Path 'RedSalamander\SelfTest\Commands\Commands.Tests.Runner.cpp'
+        $cases = Get-RSText -Path 'RedSalamander\SelfTest\Commands\Commands.Tests.ViewCommands.cpp'
+        $runner | Should Match 'kViewerSpaceHoverCacheCase\s*=\s*L"cmd_viewer_space_hover_does_not_rebuild_static_cache"'
+        $cases | Should Match 'RunCase\(options, suite, kViewerSpaceHoverCacheCase'
+        $order = [regex]::Match($runner, '(?s)declaredCases\s*=\s*ListCases\(options\);\s*#if ([^\r\n]*)\r?\n(.*?)#endif\s*const.*?BuildSelfTestCaseExecutionOrder\(options, declaredCases\)')
+        $order.Success | Should Be $true
+        $order.Groups[1].Value | Should Match 'defined\(_M_ARM64\)\s*&&\s*!\s*defined\(_M_ARM64EC\)'
+        $gate = $order.Groups[2].Value
+        foreach ($condition in @(
+            'options\.caseFilter\.empty\(\)',
+            'options\.commandsFamily\.empty\(\)',
+            'options\.repeatCount == 1u',
+            '!\s*options\.shuffleSeed\.has_value\(\)',
+            '"REDSALAMANDER_HOSTED_TEST_DESKTOP"\) == L"default"',
+            '"RS_HOSTED_ARM64_STOCK_PREPARATION"\) == L"1"',
+            '"RUNNER_ENVIRONMENT"\) == L"github-hosted"'
+        )) {
+            $gate | Should Match $condition
+        }
+        $gate | Should Match 'rotate\(declaredCases\.begin\(\), hover, std::next\(hover\)\)'
+    }
+
+    It 'requires actual ownership before moving the pointer and accepting a tooltip sample' {
+        $cases = Get-RSText -Path 'RedSalamander\SelfTest\Commands\Commands.Tests.ViewCommands.cpp'
+        $fixture = [regex]::Match($cases, '(?s)bool TestViewerSpaceHoverDoesNotRebuildStaticCache\(.*?(?=\r?\n\[\[nodiscard\]\])')
+        $fixture.Success | Should Be $true
+        $fixture.Value | Should Match 'GetForegroundWindow\(\) == probe\.hwnd\s*&&\s*isViewerPointerWindow\(WindowFromPoint\(screen\)\)\s*&&\s*SetCursorPos'
+        $fixture.Value | Should Match 'isViewerPointerWindow\(actualPointerWindow\)'
+        $fixture.Value | Should Match 'actualClient\.x == target\.client\.x\s*&&\s*actualClient\.y == target\.client\.y'
+        $fixture.Value | Should Match 'state\.Require\(\s*tooltipPainted\s*&&\s*viewerHasForeground\s*&&\s*pointerHitsViewer\s*&&\s*pointerAtTarget'
+        $fixture.Value | Should Match 'inputSamples\.size\(\) == 200u'
+    }
+}
+
 Describe 'ViewerSpace nonactivating desktop observations' {
     It 'keeps UIA observations and synthetic desktop interference free of physical input writes' {
         $sources = @(
