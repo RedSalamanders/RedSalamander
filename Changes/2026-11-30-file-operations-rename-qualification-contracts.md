@@ -1,1 +1,0 @@
-- Check the typed default Rename origin and the documented FTP, SFTP, and SCP path separators in native File Operations qualification.

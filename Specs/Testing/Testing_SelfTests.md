@@ -1630,6 +1630,11 @@ the same synchronous reporter and counter path as the pointer overload.
   The Fairstream alias case must prove the task is admitted without a filesystem preflight and is
   then stopped by the just-in-time no-follow guard before any aliased child is published. Path text,
   timestamps, size, and other basic metadata are never accepted as identity evidence in those cases.
+- The Commands typed contract check reads the default `RenamePlan::origin` value. The
+  capability matrix exercises admission of an otherwise shaped plan with the unspecified
+  origin and requires its rejection. The same matrix checks that FTP, SFTP and SCP
+  advertise both slash and backslash with slash preferred. IMAP keeps its slash-only
+  path contract.
 - File Operations interlock coverage must prove the complete `ReadSource`/`WriteSource`/
   `PublishDestination` conflict matrix, classify Copy and Copy-only sources as reads and their
   destination as publication, permit only read/read overlap, and retain the existing exact

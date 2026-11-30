@@ -5427,7 +5427,7 @@ private:
             internalHeader.find("RevalidateTransferMutationGuard(") != std::string::npos,
         L"File Operations must expose typed no-follow binding, containment, and exact mutation-boundary revalidation results.");
     state.Require(FileOperations::RenamePlan{}.origin == FileOperations::RenameOrigin::Unspecified,
-                  L"A default Rename plan must carry the invalid Unspecified origin.");
+                  L"Rename plans must default to Unspecified and require an explicit origin at admission.");
     state.Require(internalHeader.find("_discoveryAheadActive") != std::string::npos && internalHeader.find("_discoveryClosed") != std::string::npos &&
                       internalHeader.find("FileSystemReportDiscoveryProgress") != std::string::npos &&
                       internalHeader.find("RunPreCalculation") == std::string::npos && internalHeader.find("_preCalc") == std::string::npos,
