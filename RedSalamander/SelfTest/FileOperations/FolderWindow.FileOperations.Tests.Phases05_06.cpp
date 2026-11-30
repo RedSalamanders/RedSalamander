@@ -4422,9 +4422,10 @@ case SelfTestState::Step::FileOps_ProviderCapabilityMatrix:
             // R0f-Curl: FTP/SFTP/SCP are full file-manager destinations (providerWatchdog route, same-provider
             // Copy/Move/Rename/Delete, Copy export and import). Move export/import stay denied until the
             // source can be deleted conditionally; Recycle never exists on these protocols.
+            // Curl accepts both path separators and uses slash for canonical paths.
             if (! caps.copyOperation || ! caps.moveOperation || ! caps.nativeMoveOperation || ! caps.renameOperation || ! caps.deleteOperation ||
                 caps.recycleOperation || ! caps.read || ! caps.write || ! caps.exportCopyWildcard || caps.exportMoveWildcard || ! caps.importCopyWildcard ||
-                caps.importMoveWildcard || ! requirePathIdentity(caps, providerName, true, L"ordinalCaseSensitive", L'/', L"/", L"notApplicable"))
+                caps.importMoveWildcard || ! requirePathIdentity(caps, providerName, true, L"ordinalCaseSensitive", L'/', L"/\\", L"notApplicable"))
             {
                 Fail(std::format(
                     L"{} must advertise same-provider Copy/Move/Rename/Delete plus Copy export and import, and deny Move export/import and Recycle (R0f-Curl).",
