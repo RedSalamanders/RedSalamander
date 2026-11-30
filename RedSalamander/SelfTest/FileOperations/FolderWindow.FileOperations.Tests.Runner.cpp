@@ -15674,7 +15674,10 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
         {
             row.originalSource = from;
             row.finalLeaf      = to.filename().native();
-            return PopulateBatchRenameExactResultProviderFacts(fs.get(), row, routeFacts.snapshot.pathIdentity.value(), pluginId);
+            RETURN_IF_FAILED(PopulateBatchRenameExactResultProviderFacts(fs.get(), row, routeFacts.snapshot.pathIdentity.value(), pluginId));
+            if (ToPluginPathText(row.providerFinalPath) != ToPluginPathText(to))
+                return reject(L"the provider join lost the selected item's parent");
+            return S_OK;
         };
 
         BatchRenameExecutionOp collisionRow{};

@@ -5242,7 +5242,7 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::GetPathCapabilities(const wchar_t* pat
     "comparison": "ordinalCaseSensitive",
     "normalization": "none",
     "preferredSeparator": "/",
-    "acceptedSeparators": ["/"],
+    "acceptedSeparators": ["/", "\\"],
     "casePreserving": true,
     "caseOnlyRename": "notApplicable",
     "maxComponentUtf16": 255
@@ -5298,6 +5298,12 @@ HRESULT FileSystemCurl::BuildFileSystemRouteDescriptor(const wchar_t* path, File
     // R0f-Curl: cross-provider Copy into FTP/SFTP/SCP is a full file-manager destination. Move
     // export/import stay denied until the source can be deleted conditionally (no bound delete).
     descriptor.importCopyAll = ! imap;
+    if (! imap)
+    {
+        // Pane selections may append a Windows separator before reaching the provider.
+        // Keep path qualification and the transport's normalization in agreement.
+        descriptor.acceptedSeparators = L"/\\";
+    }
     return S_OK;
 }
 

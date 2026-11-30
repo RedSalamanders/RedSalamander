@@ -470,6 +470,11 @@ path for these namespace operations. The provider advertises the optional
 `IFileSystemProbedRename` and `IFileSystemScheduledProbedRename` interfaces. IMAP and profile
 roots remain outside this route. Linked sources and linked immediate parents are refused.
 
+FTP, SFTP and SCP normalize either slash or backslash as a path separator and use slash in
+canonical paths. The typed path contract accepts both separators so a path captured from a
+Windows pane keeps the same parent in the plan, the sibling preflight and the server operation.
+A new name is a single leaf and cannot contain either separator.
+
 Preparation captures one token per changed source. It retains the profile identifier, endpoint,
 exact source name and listing facts for the source and parent. It reacquires credentials for each
 operation and keeps secrets out of the token. Before dispatch it checks the current connection,
