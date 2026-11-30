@@ -94,3 +94,13 @@ A fetch in the other worktree advanced the shared `origin/main` ref.
 The final workspace snapshot still named the same tested HEAD and engine but used
 merge base `1ad7fcb67` and had an empty change set. The exact merged replay
 uses the immutable comparison SHA to hold the scope through finalization.
+
+The exact merged replay on `907088a0ec34ea299481f1524da4f593bc8a0790` used
+`6ad517446e91fabf3848b084dc4a5863dfe0f2dc` as the immutable comparison base.
+Run `20261130T150734Z-94512-7554460d1068410eadac3ddb64258644` recorded
+1,836 passes, zero failures and 32 skips. All 14 selected entries promoted and the
+change verdict was PASSED. The initial and final workspace snapshots have the same
+identity. The final build receipt is
+`008b79091c16eb7afbe93fc0efd1ff7c2823652287b3bc474157c76e95ab5455`.
+The four desktop entries are outside this local selection. The repository verdict is
+NOT_EVALUATED and exit code 2 is the expected restricted-scope result.
