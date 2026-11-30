@@ -49,8 +49,12 @@ parent through preparation and execution.
 ## Hosted fixture follow-up
 
 [Hosted run 46390117438](https://github.com/RedSalamanders/RedSalamander/actions/runs/46390117438)
-passed x64. The ARM64 job stopped after Git emitted LF-to-CRLF warnings for the validation
-fixtures. The test repositories now choose LF through their own Git configuration.
+passed x64. The recovered ARM64 Commands report contains 964 passes, one failure and five skips.
+`cmd_viewer_space_hover_does_not_rebuild_static_cache` found a console window under the pointer.
+The hidden-console follow-up merged in [PR #458](https://github.com/RedSalamanders/RedSalamander/pull/458)
+and its baseline is [run 46419419739](https://github.com/RedSalamanders/RedSalamander/actions/runs/46419419739).
+The same earlier log contains Git line-ending warnings from fixture setup. The validation test
+repositories now choose LF through their own Git configuration.
 The local suite at `a82cc84e89983e67cdbe7eaebf1f4463ac1c8b17` passed all 31
 validation fingerprint checks with zero line-ending diagnostics under an isolated
 global Git config enabling automatic CRLF conversion and CRLF checkout. Raw Pester
