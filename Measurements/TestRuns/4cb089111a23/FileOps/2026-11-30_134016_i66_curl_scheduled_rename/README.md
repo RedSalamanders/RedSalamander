@@ -339,4 +339,8 @@ session's module paths before and after the call. Exact `0f5967347` passed
 143 tests together from Release Workflow Policy, R0e, TestSandbox containment,
 Tool Inventory and Validation Fingerprint, including all five failures.
 The replay archive is `20261201T093316Z-32520-9494a53ef50340538719a5d358eb1bdc`.
-The canonical complete Tools Pester selection is running before merge.
+The canonical Tools Pester selection passed all 1,543 cases with zero failures or
+skips in `20261201T093530Z-27136-ae59d9d84fc24e51b4e208786c8d8247` on the same head.
+The selected verdict passed and repository coverage remained `NOT_EVALUATED`.
+[PR #472](https://github.com/RedSalamanders/RedSalamander/pull/472) merged at
+`105c8af49f52dcb6065fe3c696baafb19954575d` after that pass and the protected checks.
