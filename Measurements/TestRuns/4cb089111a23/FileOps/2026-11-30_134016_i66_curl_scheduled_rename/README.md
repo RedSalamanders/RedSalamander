@@ -312,3 +312,9 @@ actual verifier and its startup module imports together with the reviewed native
 The original report-free assertions and Static call remain in use. The Release Workflow
 Policy and R0e selections passed all 63 tests on `479055fc54a55356e08b47d89723794f266ccccb`.
 The focused archived run is `20261201T082145Z-39884-401c07b33b784daf80bd5306c8c6b47b`.
+The compiler-free check asked for the three new derived fixture consumers to be
+registered in the Tools inventory. The corrected head `9850bfc7e9bad6cb6f838b4d72b2fc7791c4225a`
+passed inventory validation and all 63 selected cases in
+`20261201T082619Z-64884-a5a7aab283c24d0ca5f490c8e5bb9db8`.
+The checked merge is `7e5f8e4a60b72ea769836eaa4c3a155d34e2ad82`, which is
+the next hosted qualification source.
