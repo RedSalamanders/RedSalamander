@@ -8,7 +8,7 @@
 
 ### Current qualification
 
-**Remote Rename and closeout (2026-11-30).**
+**Remote Rename and closeout (2026-11-30 to 2026-12-01).**
 
 - [x] Repair the saved-profile bulk FTP Rename hang. Resolve connection data on the caller before scheduler submission. The authenticated Copy, Move and Rename partial-result replay passed on the corrected x64 Release build and the backing fixture share showed no generated leftovers. [Live evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
 - [x] Enable scheduled Batch Rename and Change Case on configured FTP, SFTP and SCP with per-row source probes and no Replace action. The exact release passed all three live scenarios, including recursive Change Case, occupied-name refusal, cancellation, stale-source refusal, payload checks and fixture retirement. [Live evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
@@ -35,7 +35,9 @@
 - [ ] Qualify the WSL prerequisite on native ARM64. Require the readiness report, live hover, Settings Save, Filter bar and interactive Viewer PE on the same hosted source.
 - [ ] Verify ARM64 ViewerSpace live hover and interactive Viewer PE on the hosted desktop. Hover failed its foreground check and the retry saw a console under the pointer. The two Viewer PE failures match exact WSL updater processes in the retirement audit. [Runner image issue](https://github.com/actions/runner-images/issues/14264)
 - [x] Preserve the isolated candidate failure. [Run 46595253018](https://github.com/RedSalamanders/RedSalamander/actions/runs/46595253018) froze exact `95cfe5b2c` from trusted `7d09f11a1`. Both Windows jobs stopped in the pinned engine before compilation because `Assert-CiCandidateNativeStart` could not resolve `Resolve-CiCommit`. The shadow run provided no native verdict.
-- [ ] Qualify integrated x64 and ARM64 Release through the normal main workflow. [Run 46596771906](https://github.com/RedSalamanders/RedSalamander/actions/runs/46596771906) admitted `7d9d893e4` and began both builds before the WSL prerequisite merge. The exact follow-up on `b694d33fa` is awaiting admission.
+- [ ] Qualify integrated x64 and ARM64 Release through the normal main workflow. [Run 46596771906](https://github.com/RedSalamanders/RedSalamander/actions/runs/46596771906) admitted `7d9d893e4` and began both builds before the WSL prerequisite merge. [Run 46598134432](https://github.com/RedSalamanders/RedSalamander/actions/runs/46598134432) is pending for exact `b694d33fa`.
+- [ ] Complete local non-activating x64 Release PrePush on exact `b694d33fa` against immutable base `7d09f11a1`. The build has started.
+- [ ] Merge the generated three-fragment [changelog fold #469](https://github.com/RedSalamanders/RedSalamander/pull/469). Protected checks passed. The fold awaits native admission of `b694d33fa`.
 - [x] Merge the exact generated changelog fold through [PR #462](https://github.com/RedSalamanders/RedSalamander/pull/462) at `2ab3cce38` after exact native admission. All protected checks on the fold passed.
 - [x] Merge the exact generated fold in [PR #466](https://github.com/RedSalamanders/RedSalamander/pull/466) at `7d09f11a1`. The first two workflow-check attempts hit an expired actionlint download. [Attempt three](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515537857/attempts/3) passed on the same head and all protected checks were green before merge.
 - [ ] Reconcile the closeout inventory and move the plan to Done when the remaining native gates have evidence.
