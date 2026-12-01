@@ -128,14 +128,35 @@ Describe 'Project CI engine path resolution' {
             Copy-Item -LiteralPath (Join-Path $repoRoot $inputPath) -Destination $destination
         }
 
-        $context=@{};$Base='fixture';$Phase='Static'
-        $calls=[Collections.Generic.List[object]]::new()
-        function Test-CiProjectConfiguration {param($Context)}
-        function Resolve-CiCommit {param($Root,$Base) return $Base}
-        function Run {param($Path,$Arguments) $calls.Add([pscustomobject]@{Path=$Path;Arguments=@($Arguments)})}
-        $before=$env:CI_NATIVE_BUILDS_DISABLED
-        try { & ([scriptblock]::Create($staticBranch[0].Extent.Text)) }
-        finally { $env:CI_NATIVE_BUILDS_DISABLED=$before }
+        $moduleNames = @($staticInputs | Where-Object { $_ -like '*.psm1' } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+        $loadedBefore = @(Get-Module -All -Name $moduleNames | ForEach-Object Path | Sort-Object)
+        $isolatedPowerShell = [PowerShell]::Create()
+        try {
+            [void]$isolatedPowerShell.AddScript(@'
+param($Root, $EngineRoot, [string]$StaticBranch)
+$ErrorActionPreference = 'Stop'
+$context = @{}
+$Base = 'fixture'
+$Phase = 'Static'
+$calls = [Collections.Generic.List[object]]::new()
+function Test-CiProjectConfiguration { param($Context) }
+function Resolve-CiCommit { param($Root, $Base) return $Base }
+function Run { param($Path, $Arguments) $calls.Add([pscustomobject]@{ Path = $Path; Arguments = @($Arguments) }) }
+$previous = $env:CI_NATIVE_BUILDS_DISABLED
+try { & ([scriptblock]::Create($StaticBranch)) }
+finally { $env:CI_NATIVE_BUILDS_DISABLED = $previous }
+$calls.ToArray()
+'@)
+            [void]$isolatedPowerShell.AddParameter('Root', $root)
+            [void]$isolatedPowerShell.AddParameter('EngineRoot', $EngineRoot)
+            [void]$isolatedPowerShell.AddParameter('StaticBranch', $staticBranch[0].Extent.Text)
+            $calls = @($isolatedPowerShell.Invoke())
+            if ($isolatedPowerShell.HadErrors) { throw ($isolatedPowerShell.Streams.Error | Out-String) }
+        } finally {
+            $isolatedPowerShell.Dispose()
+        }
+        $loadedAfter = @(Get-Module -All -Name $moduleNames | ForEach-Object Path | Sort-Object)
+        ($loadedAfter -join "`n") | Should Be ($loadedBefore -join "`n")
         $specEntryPoints = @('validate-specs.ps1', 'validate.ps1')
         @($calls | Where-Object { $_.Path -cin $specEntryPoints }).Count | Should Be 1
 
