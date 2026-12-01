@@ -210,15 +210,31 @@ its injected archive error. The measured prefix and timing predicate matched the
 previous reviewed source byte for byte. The change is in the untimed suffix.
 
 The ARM64 ViewerSpace hover produced the expected tooltip and still owned the pointer
-at sample 155, but the viewer had lost foreground. Its isolated replay also failed.
-The filter-bar case reported that the mask left `a.txt` visible. The settings-save case
-reported exit `0xffffffff` from its teardown child. The retained child trace shows its
-case passed and the application message loop exited with zero. Both isolated cases
-passed their replays.
+at sample 155, but the viewer had lost foreground. Its isolated replay also failed
+at sample 128 when a `ConsoleWindowClass` window owned the pointer. The original
+hover failure did not identify the foreground process.
+
+The Filter bar reported that the mask left `a.txt` visible. Its wait could return
+as soon as it saw `b.log`, which was already visible before the refresh. The
+settings-save case reported exit `0xffffffff`. The original parent trace identifies
+the failed child as mode `ordering` with PID 5324 and a signaled wait. The retained
+four-child retry completed with zero exit and its own trace. Both isolated cases
+passed. The original settings-save exit cause remains open.
 
 The ARM64 interactive Viewer PE entry stopped after the Viewer Text combo child had
 exited successfully and its job was empty. The outer guard observed foreign foreground
 with unchanged input and declined restoration. The retry stopped on foreign
-foreground and changed input after the ViewerSpace Escape case. The separate
-Viewer Text Find and Go To entries passed. The original viewer failure and retry
-remain recorded in the archive.
+foreground and changed input after the ViewerSpace Escape case. The retirement
+audit identifies the exact foreground HWND, thread and process from both failures
+as the System32 WSL updater with verified process creation time and update arguments.
+It recorded successful retirement of both windows after the native tests had returned
+failure. The separate Viewer Text Find and Go To entries passed.
+[Runner image issue](https://github.com/actions/runner-images/issues/14264)
+[Proposed image fix](https://github.com/actions/runner-images/pull/15362)
+
+The reviewed R0e source admission passed all 20 owning Pester checks on
+`af82c357fa037bc6d81e3ca48c9bbfb0f81d1bc1`, including the two original failures
+and altered-separator rejection. The approved local archive is
+`20261201T065034Z-27156-2753c20d6fd24e0885d17811c41f31f0`.
+[Focused tooling PR](https://github.com/RedSalamanders/RedSalamander/pull/467)
+[Grouped native candidate](https://github.com/RedSalamanders/RedSalamander/pull/463)

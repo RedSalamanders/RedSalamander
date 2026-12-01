@@ -27,8 +27,10 @@
 - [x] Replay and merge the two native check updates. Exact `88982aa47` built x64 Release with zero warnings and errors. The Commands guard passed 1/0/0 and the provider matrix passed 3/0/0 including setup and cleanup. [PR #465](https://github.com/RedSalamanders/RedSalamander/pull/465) merged at `b13ca3287` after all protected checks passed.
 - [x] Preserve the integrated ARM64 failure on `907088a0e`. Commands had incomplete coverage, its retry found foreign-console hover interference and the older typed-default assertion, and interactive Viewer PE stopped on desktop restoration. The stale FTP matrix check also reproduced. [Exact ARM64 findings](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#integrated-hosted-arm64)
 - [x] Preserve the corrected hosted [run 46515012061](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061) on exact `b13ca3287`. Both Release builds and both File Operations entries passed. The x64 lane had two tooling failures from the R0e source verifier. ARM64 also had three Commands failures and a Viewer PE desktop-restoration failure. [Both exact reports](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-rerun-on-the-curl-capability-correction)
-- [ ] Admit the reviewed Curl assertion in the R0e source verifier. The separator assertion is after the timed predicate. The measured prefix, predicate and ceiling are unchanged.
-- [ ] Resolve the ARM64 Commands and interactive Viewer PE failures. Isolated filter-bar and settings-save replays passed. The live hover and Viewer PE entry failed again.
+- [x] Review the R0e Curl assertion and reproduce both tooling fixes in focused Pester. All 20 checks passed on `af82c357f`. The measured prefix, predicate and ceiling are unchanged. [Focused R0e PR #467](https://github.com/RedSalamanders/RedSalamander/pull/467)
+- [ ] Deliver the R0e and Filter bar test repairs with the ARM64 hover controls. [Grouped PR #463](https://github.com/RedSalamanders/RedSalamander/pull/463) passed compiler-free CI on exact `fbe68ad96`. The Filter bar check waits for the matching row and both excluded rows together. The grouped candidate includes the R0e repair, so the narrow tooling PR remains available while the grouped candidate runs.
+- [ ] Verify the ARM64 Settings Save case within integrated Commands. The failed ordering child returned `0xffffffff` and the isolated four-child retry passed. The original child exit cause remains open.
+- [ ] Verify ARM64 ViewerSpace live hover and interactive Viewer PE on the hosted desktop. Hover failed its foreground check and the retry saw a console under the pointer. The two Viewer PE failures match exact WSL updater processes in the retirement audit. [Runner image issue](https://github.com/actions/runner-images/issues/14264)
 - [ ] Qualify the integrated x64 and ARM64 Release lanes after the remaining fixes.
 - [x] Merge the exact generated changelog fold through [PR #462](https://github.com/RedSalamanders/RedSalamander/pull/462) at `2ab3cce38` after exact native admission. All protected checks on the fold passed.
 - [x] Merge the exact generated fold in [PR #466](https://github.com/RedSalamanders/RedSalamander/pull/466) at `7d09f11a1`. The first two workflow-check attempts hit an expired actionlint download. [Attempt three](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515537857/attempts/3) passed on the same head and all protected checks were green before merge.
@@ -42,10 +44,10 @@ focused specification group passed 76 checks in
 `20261130T135951Z-124960-f0c5c1e05c364c42b61fcafcdc537ed7`. Keep the plan in WIP
 until the remaining gate has evidence. [Closeout draft #461](https://github.com/RedSalamanders/RedSalamander/pull/461)
 
-The separate [seeded ViewerSpace follow-up #463](https://github.com/RedSalamanders/RedSalamander/pull/463)
-keeps the existing assertions and runs the live hover case first in seeded hosted ARM64
-Commands. Its current head drops the overlapping changes delivered by #465. Candidate
-qualification needs a fresh descriptor for the current main base.
+The [grouped native follow-up #463](https://github.com/RedSalamanders/RedSalamander/pull/463)
+keeps the live hover assertions, runs the case first in ordinary and seeded hosted ARM64
+Commands, and records the observed foreground and pointer windows on failure. The candidate
+also includes the two reviewed test fixes. Its admitted base is the exact #466 merge.
 
 Google Drive, OneDrive Business and SharePoint live qualification is deferred at the user's
 direction pending their provider work. [I0](FileSystem_GoogleDrivePluginPlan_2026-03-08.md)
