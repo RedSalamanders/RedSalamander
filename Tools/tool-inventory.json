@@ -64,7 +64,8 @@
         "Tools/Tests/GhosttyCandidateReview.Tests.ps1",
         "Tools/Tests/TestHarnessSourceContracts.Tests.ps1",
         "Tools/Tests/TestRunArchive.Tests.ps1",
-        "Tools/Tests/ValidationFingerprint.Tests.ps1"
+        "Tools/Tests/ValidationFingerprint.Tests.ps1",
+        "Tools/Tests/ReleaseWorkflowPolicy.Tests.ps1"
       ],
       "consumerClosure": "derived-references",
       "prerequisites": [
@@ -137,7 +138,7 @@
       "purpose": "Verify the reviewed R0e case fixtures and measured projections, closed raw archives, exact sample invariants and matched five-process diagnostic comparison.",
       "usage": "The Static CI adapter and R0e driver use its case verifier. The small-file Copy benchmark selects its exact metric through the closed FileOps archive reader.",
       "consumerClosure": "derived-references",
-      "usedBy": ["Tools/Invoke-ProjectCi.ps1", "Tools/Invoke-R0ePairedValidation.ps1", "Tools/Tests/R0ePairedValidation.Tests.ps1", "performance-paired.ps1"],
+      "usedBy": ["Tools/Invoke-ProjectCi.ps1", "Tools/Invoke-R0ePairedValidation.ps1", "Tools/Tests/R0ePairedValidation.Tests.ps1", "performance-paired.ps1", "Tools/Tests/ReleaseWorkflowPolicy.Tests.ps1"],
       "prerequisites": ["PowerShell 7", "marked TestSandbox for archived evidence"],
       "sideEffects": ["Reads source text and exact archived native, runner and metric evidence"],
       "outputs": ["Validated sample facts and NOT_EVALUATED paired diagnostic assessment"],
@@ -746,7 +747,8 @@
         "Tools/Tests/DxUiDependency.Tests.ps1",
         "Tools/Invoke-ProjectCi.ps1",
         "Tools/Tests/TestHarnessSourceContracts.Tests.ps1",
-        "Tools/Tests/VcpkgToolCheckout.Tests.ps1"
+        "Tools/Tests/VcpkgToolCheckout.Tests.ps1",
+        "Tools/Tests/ReleaseWorkflowPolicy.Tests.ps1"
       ],
       "consumerClosure": "derived-references",
       "prerequisites": [
