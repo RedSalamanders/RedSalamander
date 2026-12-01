@@ -418,3 +418,23 @@ checks and merged at `99e863c60f04e741bf6b8f46d909411f17a5f437`. Its tree is
 `bc5a01404100ba24d61ff01107e5e8751fdc725d`, identical to the focused head.
 [Hosted run 46662284392](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392)
 is pending behind the earlier WSL-prepared run.
+
+The corrected no-activation seed finished in 48 minutes and recorded 305 passes,
+one failure and 24 skips. Terminal Facts, the whole Conflict Message Text case,
+secondary-owner completion, stable hosted-tree focus, the independent-volume
+control and ancestry marker proof all passed. Its sole failed case was
+`Beeline_SameVolumeTreeMoveIsRename`. The instrumented successful submission
+spent 12,058.829 ms in `fileops.plan.construct_us`, followed by 0.291 ms in
+admission and no queue wait. The end-to-end assertion measured 12,125 ms for
+Move and 1,984 ms for Copy. The worker's selected-root readiness took 46.457 ms
+and the trace recorded one mutation with zero transfer bytes. The exact blocking
+operation within construction was not captured.
+
+The same source and verified binaries passed all three focused repetitions
+in `20261201T144651Z-13980-8899e8984c9f4f8eb37f7a00d7cc3b77`. In run order, the
+2,000-file controls recorded Copy/Move of 1,437/31, 1,484/16 and 1,453/31 ms.
+Setup, case and cleanup passed on each repetition. This result preserves the
+original seeded failure and limits the focused claim to those repetitions.
+The last desktop runner cleared at 15:47:52 CET. The three local sandbox audits
+had identical sets of 120 historical findings, with path/category digest
+`9618385A164148C4E2100680AF6FF2729BA47BE83CB913088C2EF84DA19DF6A0`.
