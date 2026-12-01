@@ -428,7 +428,10 @@ spent 12,058.829 ms in `fileops.plan.construct_us`, followed by 0.291 ms in
 admission and no queue wait. The end-to-end assertion measured 12,125 ms for
 Move and 1,984 ms for Copy. The worker's selected-root readiness took 46.457 ms
 and the trace recorded one mutation with zero transfer bytes. The exact blocking
-operation within construction was not captured.
+operation within construction was not captured. The same seed recorded a second
+12,056.430 ms plan construction during the bridge Copy portion of the discovery
+closure case. That case passed. The focused run's nine accepted plans peaked at
+2.661 ms in construction.
 
 The same source and verified binaries passed all three focused repetitions
 in `20261201T144651Z-13980-8899e8984c9f4f8eb37f7a00d7cc3b77`. In run order, the
@@ -438,3 +441,20 @@ original seeded failure and limits the focused claim to those repetitions.
 The last desktop runner cleared at 15:47:52 CET. The three local sandbox audits
 had identical sets of 120 historical findings, with path/category digest
 `9618385A164148C4E2100680AF6FF2729BA47BE83CB913088C2EF84DA19DF6A0`.
+
+## Hosted WSL-prepared baseline
+
+[Run 46624194797](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797)
+admitted exact `105c8af49f52dcb6065fe3c696baafb19954575d`. Its x64 ReleaseTest
+receipt binds native digest
+`dc3b4f1e334ce1cb4a3a6578cf0694bd186f48493cf9260a3fa638b787286c06`,
+attempt 1, 3,144 registered cases and a passing Release assertion probe.
+It executed 3,070 cases with zero failures and 74 expected skips.
+There were zero unexpected skips. Tools Pester passed all 1,543 cases.
+Commands, File Operations, interactive Viewer PE, Viewer SQLite and both
+Viewer Text dialog entries passed. The File Operations result included
+Beeline Move timing, Terminal Facts, Conflict Message Text, secondary-owner
+teardown and stable hosted-tree focus. This earlier source precedes PR #474.
+The ARM64 lane continues on the same baseline.
+[Canonical x64 cases](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797/artifacts/15503068338)
+[ReleaseTest receipt](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797/artifacts/15503317947)
