@@ -4,7 +4,7 @@ The test-enabled x64 Release build at `7613c36e9fedb5f015c74a9b38187e82622611e1`
 completed with zero warnings and errors. The runner verified receipt
 `cdc59ad9767deee413c806374f526c6ec2c32edf910d22181c84c5af92ea2f82`. All 192 source-contract
 checks passed. The tables record focused Fresh selections on that build. Hosted qualification
-and the remaining live routes have their own gates in the [I66 checklist](../../../../../Specs/Plans/WIP/FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md).
+and the remaining live routes have their own gates in the [I66 checklist](../../../../../Specs/Plans/Done/FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md).
 
 ## Acceptance scenarios
 

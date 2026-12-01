@@ -105,5 +105,5 @@ observations and the later desktop retirement error.
 
 [Post-walkthrough run 46189181860](https://github.com/RedSalamanders/RedSalamander/actions/runs/46189181860)
 on `027b3b31b` skipped native execution. The admitted [replacement 46197308735](https://github.com/RedSalamanders/RedSalamander/actions/runs/46197308735)
-on `cc1ac2755` started both architecture jobs. The [I66 plan](../../../../../Specs/Plans/WIP/FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md)
+on `cc1ac2755` started both architecture jobs. The [I66 plan](../../../../../Specs/Plans/Done/FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md)
 retains the native and live-provider gates.

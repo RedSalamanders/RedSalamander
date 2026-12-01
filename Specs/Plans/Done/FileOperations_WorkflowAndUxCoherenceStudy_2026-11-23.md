@@ -1,14 +1,14 @@
 # I66 File Operations Workflow and Plugin Contract
 
-**Status: ACTIVE.** Final target specification and delivery plan.
+**Status: DONE.** Closed 2026-12-01. This record preserves the delivery plan and its evidence.
 **Priority: P1.** Restore ordinary Rename first. Land the small ingress fixes and the progress correction independently.
 **Planned at:** `ac619f860` (2026-11-23). Run the [drift check](#drift-check) before each delivery.
 
 ## Implementation checklist
 
-### Current qualification
+### Closeout qualification
 
-**Remote Rename and closeout (2026-11-30).**
+**Remote Rename and closeout (2026-11-30 to 2026-12-01).**
 
 - [x] Repair the saved-profile bulk FTP Rename hang. Resolve connection data on the caller before scheduler submission. The authenticated Copy, Move and Rename partial-result replay passed on the corrected x64 Release build and the backing fixture share showed no generated leftovers. [Live evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
 - [x] Enable scheduled Batch Rename and Change Case on configured FTP, SFTP and SCP with per-row source probes and no Replace action. The exact release passed all three live scenarios, including recursive Change Case, occupied-name refusal, cancellation, stale-source refusal, payload checks and fixture retirement. [Live evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
@@ -18,18 +18,77 @@
 - [x] Recheck the registered SMB mixed Native and Managed Move scenario on the corrected x64 Release build. Its setup, test and cleanup passed. [Live evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
 - [x] Record the integrated x64 Release build with zero warnings and errors. Preserve the non-activating PrePush report with 1,835 passes, one stale hidden-WSL source-contract assertion and 32 skips.
 - [x] Update the assertion for the observation-only hidden WSL state. The corrected case and the five neighboring source-contract checks passed.
-- [ ] Finish the corrected non-activating x64 Release PrePush. Run `20261130T135620Z-67756-8b0696ba7e704e32ad444998fe58531e` is executing on `1ad7fcb67`.
-- [ ] Merge the candidate after its protected checks pass.
-- [ ] Verify integrated hosted x64 and ARM64 on the candidate. The latest prior baseline is [run 46419419739](https://github.com/RedSalamanders/RedSalamander/actions/runs/46419419739) on the hidden WSL desktop follow-up. The new Curl route and Git fixture correction need their own integrated result.
-- [ ] Reconcile the closeout inventory and move the plan to Done when the remaining native gates have evidence.
+- [x] Preserve the next local PrePush result. All 14 selected entries passed, with 1,836 passes and 32 skips. The aggregate refused evidence because a fetch moved the shared `origin/main` comparison ref. The tested checkout stayed at `1ad7fcb67`. [Selected results and source evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#integrated-local-prepush)
+- [x] Finish non-activating x64 Release PrePush on the exact merge. Run `20261130T150734Z-94512-7554460d1068410eadac3ddb64258644` promoted all 14 selected entries with 1,836 passes, zero failures and 32 skips. The workspace snapshot, merge SHA and pinned comparison base matched at finalization. The full repository verdict remains `NOT_EVALUATED` for this non-activating selection. [Exact merged evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#integrated-local-prepush)
+- [x] Merge the live Curl repair and documentation through [PR #460](https://github.com/RedSalamanders/RedSalamander/pull/460) at `907088a0e`. The protected checks passed and the merge tree matches `57e52ec1c` exactly.
+- [x] Preserve the preceding hosted failure reports. The x64 run had the one stale source assertion corrected above. The ARM64 runner reached its five-hour outer deadline with File Operations still running and three recorded Commands failures. This [preceding baseline](https://github.com/RedSalamanders/RedSalamander/actions/runs/46419419739) has a separate source identity. [Cases and coverage boundary](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#preceding-hosted-arm64-timeout)
+- [x] Replay the host-services test with an owned Local filesystem and sandbox path. Exact `4f1ea29f2` built x64 Release with zero diagnostics and the single Commands case passed 1/0/0. The formatted fixture rebuilt cleanly and [PR #464](https://github.com/RedSalamanders/RedSalamander/pull/464) merged at `3d4f6ad05` after protected checks passed.
+- [x] Preserve the integrated x64 report on `907088a0e`. Both failures repeated and exposed stale checks for the typed Rename default and the Curl separators. The hidden-WSL source assertion passed. [Exact x64 findings](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#integrated-hosted-x64)
+- [x] Replay and merge the two native check updates. Exact `88982aa47` built x64 Release with zero warnings and errors. The Commands guard passed 1/0/0 and the provider matrix passed 3/0/0 including setup and cleanup. [PR #465](https://github.com/RedSalamanders/RedSalamander/pull/465) merged at `b13ca3287` after all protected checks passed.
+- [x] Preserve the integrated ARM64 failure on `907088a0e`. Commands had incomplete coverage, its retry found foreign-console hover interference and the older typed-default assertion, and interactive Viewer PE stopped on desktop restoration. The stale FTP matrix check also reproduced. [Exact ARM64 findings](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#integrated-hosted-arm64)
+- [x] Preserve the corrected hosted [run 46515012061](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061) on exact `b13ca3287`. Both Release builds and both File Operations entries passed. The x64 lane had two tooling failures from the R0e source verifier. ARM64 also had three Commands failures and a Viewer PE desktop-restoration failure. [Both exact reports](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-rerun-on-the-curl-capability-correction)
+- [x] Review the R0e Curl assertion and reproduce both tooling fixes in focused Pester. All 20 checks passed on `af82c357f`. The measured prefix, predicate and ceiling are unchanged. [Focused R0e PR #467](https://github.com/RedSalamanders/RedSalamander/pull/467)
+- [x] Deliver the R0e and Filter bar test repairs with the ARM64 hover controls. [PR #463](https://github.com/RedSalamanders/RedSalamander/pull/463) passed all protected checks and merged at `7d9d893e4`. Its tree matches the frozen candidate exactly. The narrow [PR #467](https://github.com/RedSalamanders/RedSalamander/pull/467) closed after its R0e correction landed in the grouped merge.
+- [x] Build and run the local x64 Release filter and Settings Save selections. Exact alternate filter repair `4eef280d7` built with zero warnings and errors. The isolated filter and four-child Settings Save cases each passed with zero failures or skips. [Local selection evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#local-filter-and-settings-replays)
+- [x] Verify ARM64 Settings Save inside integrated Commands. The original test passed on `7d9d893e4` alongside Filter bar and ViewerSpace hover. The earlier ordering child exit remains unexplained. [Grouped ARM64 evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#grouped-main-run-before-wsl-preparation)
+- [x] Merge the pinned ARM64 hosted WSL prerequisite in [PR #468](https://github.com/RedSalamanders/RedSalamander/pull/468) at `b694d33fa`. Verified the actual Microsoft MSI signature, SHA-256 and executable version. All 136 hosted-desktop tooling checks and the protected PR checks passed.
+- [x] Qualify the WSL prerequisite on native ARM64. The readiness report verified WSL 3.0.5.0 and installer exit zero. ViewerSpace hover, Settings Save, Filter bar and interactive Viewer PE passed on the same `105c8af49` hosted source. [Hosted ARM64 evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-wsl-prepared-baseline)
+- [x] Recheck ARM64 ViewerSpace live hover and interactive Viewer PE on the prepared hosted desktop. Both passed without retries on `105c8af49`. The earlier console-interference reports retain their original verdict. [Hosted ARM64 evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-wsl-prepared-baseline)
+- [x] Preserve the isolated candidate failure. [Run 46595253018](https://github.com/RedSalamanders/RedSalamander/actions/runs/46595253018) froze exact `95cfe5b2c` from trusted `7d09f11a1`. Both Windows jobs stopped in the pinned engine before compilation because `Assert-CiCandidateNativeStart` could not resolve `Resolve-CiCommit`. The shadow run provided no native verdict.
+- [x] Preserve the completed pre-WSL [run 46596771906](https://github.com/RedSalamanders/RedSalamander/actions/runs/46596771906). Both Release builds passed. ARM64 Commands recorded 964 passes and six skips. File Operations, interactive Viewer PE and the older Static fixture failed. The [superseded WSL-prerequisite run 46598134432](https://github.com/RedSalamanders/RedSalamander/actions/runs/46598134432) ran admission only. [Run 46608329520](https://github.com/RedSalamanders/RedSalamander/actions/runs/46608329520) was canceled before any hosted jobs started following the recorded local module-isolation failures.
+- [x] Merge the File Operations Terminal Facts, localized completion and Issues diagnostic producer fixture isolation in [PR #474](https://github.com/RedSalamanders/RedSalamander/pull/474) at `99e863c60`. The tested head `c64abb7a6` has the same tree. Its x64 Release build was clean and the focused diagnostic selection passed setup, case and cleanup. [Seeded evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#local-seeded-file-operations-replay)
+- [x] Replay x64 Release seed `1162952397` with the approved C and Z roots enabled. Run `20261201T135703Z-25608-736b15dfa33e47debdec10abcbc70edc` recorded 305 passes, one failure and 24 skips. Terminal Facts, Conflict Message Text, secondary-owner teardown, stable hosted-tree focus, both independent volumes and ancestry marker cost passed. The one failure was the same-volume tree Move timing comparison.
+- [x] Preserve the Move timing failure and replay it three times on the same x64 Release artifacts. Initial plan construction took 12,058.829 ms of the 12,125 ms Move result. The focused run passed all three repetitions with 16–31 ms Move times and 1,437–1,484 ms Copy times. [Timing evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#local-seeded-file-operations-replay)
+- [x] Recheck the secondary owner and stable hosted tree focus witnesses on the prepared ARM64 desktop. Both passed in the full File Operations entry on `105c8af49`, along with the same-volume Move timing case. [Hosted ARM64 evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-wsl-prepared-baseline)
+- [x] Preserve local non-activating x64 Release PrePush on exact `b694d33fa` against immutable base `7d09f11a1`. The clean build and 13 entries passed. The one tooling failure exposed missing R0e inputs in the synthetic Static-phase fixture. [Exact failed run](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#local-prepush-on-the-wsl-prerequisite-merge)
+- [x] Merge the Static-phase fixture repair in [PR #470](https://github.com/RedSalamanders/RedSalamander/pull/470) at `7e5f8e4a6`. The updated Tools inventory, 63 focused Release Workflow Policy and R0e cases and all protected checks passed on `9850bfc7e`.
+- [x] Preserve local non-activating x64 Release PrePush on exact `7e5f8e4a6`. The repaired Static-phase case passed. The fixture's imported copies interfered with five later tooling checks in the shared Pester session. [Exact failed run](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#static-fixture-isolation)
+- [x] Isolate the actual Static fixture in its own PowerShell runspace. [PR #472](https://github.com/RedSalamanders/RedSalamander/pull/472) passed 143 cases in one session, including all five failures and the Static check.
+- [x] Complete the canonical Tools Pester selection on `0f5967347`. All 1,543 selected cases passed with zero failures or skips. [PR #472](https://github.com/RedSalamanders/RedSalamander/pull/472) merged at `105c8af49` after that pass and the protected checks.
+- [x] Preserve the earlier hosted x64 result on `7d9d893e4`. Commands, File Operations and interactive Viewer PE passed. The one tooling failure from the missing Static fixture input also reproduced in its retry. [Exact x64 evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#grouped-main-run-before-wsl-preparation)
+- [x] Qualify x64 Release on the WSL-prepared baseline `105c8af49`. [Run 46624194797](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797) passed 3,070 required cases and the Release assertion probe, with 74 expected skips and zero failures or unexpected skips. [Hosted x64 evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-wsl-prepared-baseline)
+- [x] Preserve the ARM64 Release baseline result for `105c8af49`. [Run 46624194797](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797) recorded 3,070 passes, one failure and 73 skips. Tools and all File Operations and viewer entries passed. The original Commands case received `E_POINTER` on initial ZIP enumeration in Reread Associations. [Hosted ARM64 evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-wsl-prepared-baseline)
+- [x] Replay the ARM64 Commands areas in focused x64 Release on `c64abb7a6`. The ZIP refresh, Pane Menu Escape, Connection Manager marshaling and Copy links bodies passed 3, 2, 2 and 1 executions respectively. The first attempt for each selection timed out at the foreground handoff while the PowerToys helper held the desktop. [Focused evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#local-replay-of-the-hosted-commands-cases)
+- [x] Archive the ARM64 archive and Commands shuffle findings. The original ZIP enumeration returned `E_POINTER` before Reread Associations reached the refresh. An isolated ARM64 retry, one seeded run and three local x64 case bodies passed. Two other ARM64 seeds failed different focus and UI command witnesses. [Hosted ARM64 evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-wsl-prepared-baseline)
+- [x] Qualify x64 Release on the exact fixture-isolation merge `99e863c60`. [Run 46662284392](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392) passed 3,071 required cases and the Release assertion probe, with 73 expected skips and zero failures or unexpected skips. [Exact x64 evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-fixture-isolation-merge)
+- [x] Record the final ARM64 checkpoint. The [ARM64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392/job/142823255237) passed its test-enabled build on `99e863c60`. Regression and the Release assertion probe were in progress when the owner narrowed the I66 closeout scope.
+- [x] Merge the exact generated [changelog fold #475](https://github.com/RedSalamanders/RedSalamander/pull/475) at `0bc8a9098` after protected checks and native admission. The fold consumes the fixture-isolation fragment.
+- [x] Merge the generated five-fragment [changelog fold #473](https://github.com/RedSalamanders/RedSalamander/pull/473) at `a7170eccb` after native admission of `105c8af49`. All protected checks passed on `4ea2a596a`. The merge changed only the generated changelog and its consumed fragments.
+- [x] Merge the exact generated changelog fold through [PR #462](https://github.com/RedSalamanders/RedSalamander/pull/462) at `2ab3cce38` after exact native admission. All protected checks on the fold passed.
+- [x] Merge the exact generated fold in [PR #466](https://github.com/RedSalamanders/RedSalamander/pull/466) at `7d09f11a1`. The first two workflow-check attempts hit an expired actionlint download. [Attempt three](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515537857/attempts/3) passed on the same head and all protected checks were green before merge.
+- [x] Move the completed plan to Done, reconcile both indexes and admit the exact history path. The admission test covers this record and rejects an unreviewed sibling. [Closeout PR #461](https://github.com/RedSalamanders/RedSalamander/pull/461)
+
+**Closeout scope (2026-12-01).** The owner accepted the exact hosted x64 Release pass for the
+I66 native gate. The ARM64-only archive enumeration and Commands shuffle findings are retained
+in the linked reports. The [repository qualification workflow](../../Build/Build_UnifiedCI.md)
+continues to own the ARM64 regression and production release gates.
+
+**Historical shutdown checkpoint (2026-11-30, 22:45 CET).** Local build and desktop processes owned by
+this task have exited. Continue from the corrected hosted run and the follow-up changelog
+check above. The hosted jobs are independent of this machine. The exact Done-history
+allowlist and focused sibling-rejection test are prepared in the closeout worktree. The
+focused specification group passed 76 checks in
+`20261130T135951Z-124960-f0c5c1e05c364c42b61fcafcdc537ed7`. At shutdown, the plan was still in WIP awaiting the native gate.
+
+The [grouped native follow-up #463](https://github.com/RedSalamanders/RedSalamander/pull/463)
+keeps the live hover assertions, runs the case first in ordinary and seeded hosted ARM64
+Commands, and records the observed foreground and pointer windows on failure. The candidate
+also includes the two reviewed test fixes. Its admitted base is the exact #466 merge.
 
 Google Drive, OneDrive Business and SharePoint live qualification is deferred at the user's
-direction pending their provider work. OneDrive Personal retains its earlier qualified
-scope. [Earlier SFTP refusal evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_072835_i66_curl_rename/README.md)
+direction pending their provider work. [I0](../WIP/FileSystem_GoogleDrivePluginPlan_2026-03-08.md)
+owns the Google Drive follow-up. The [H3 provider hold](../WIP/Operation_FileOperations_LaterFeatures_2026-09-05.md#remaining-audit-work-and-execution-owners)
+records the OneDrive Business and SharePoint gate. OneDrive Personal retains its earlier
+qualified scope. [Earlier SFTP refusal evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_072835_i66_curl_rename/README.md)
 [Authenticated native witness](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_081255_i66_authenticated_ftp_scp_rename/README.md)
 [Original FTP timeout investigation](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_093439_i66_bulk_ftp_hang/README.md)
 
 #### Earlier delivery and qualification checkpoints
+
+Historical checkboxes preserve the state reported at each checkpoint. The closeout checklist above records the final disposition.
+
+These dated checkpoints preserve the state of the earlier attempts. The current qualification
+checklist and the delivery stage gates reflect later evidence.
 
 - [x] Merge the walkthrough tests, specification and evidence in [PR #432](https://github.com/RedSalamanders/RedSalamander/pull/432). All five checks passed and the exact merge is `8e5d0cb7e`.
 - [x] Fold the walkthrough fragment through [PR #433](https://github.com/RedSalamanders/RedSalamander/pull/433). The exact merge `027b3b31b` contains only the generated changelog entry and the removed fragment.
@@ -385,7 +444,7 @@ its build to correct the witness. The corrected live Windows SMB case passed on 
     The independent identity probe selected the by-name and exact-identity prompts respectively. Both live runs
     kept the original bytes through Skip and independently confirmed removal of their own fixtures after cleanup.
   - [x] Complete the mixed-selection Recycle walkthrough on both approved live SMB endpoints. The focused Local mixed-group check passed exact permanent and Recycle routing after approval and preserved both items after Cancel. The two live checks passed with one SMB-specific decision and one independent Local Recycle on the corrected build.
-- [ ] **S1.** Qualify Rename by route.
+- [x] **S1.** Qualify the available Rename routes within the agreed I66 scope.
   - [x] Release each exact Batch Rename handle after preflight and validate captured identity on every mutation
     rebind. The local exact-result test passed with a no-DELETE-sharing witness at the preflight boundary.
   - [x] Qualify live legacy fallback and sampled process handle peaks on the exact Windows SMB route.
@@ -416,8 +475,11 @@ its build to correct the witness. The corrected live Windows SMB case passed on 
   - [x] Verify FTP and SCP with isolated test credentials. Both registered profiles authenticated and passed the provider-native Rename and fixture cleanup checks. [Authenticated provider evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_081255_i66_authenticated_ftp_scp_rename/README.md)
   - [x] Implement and qualify corroborated same-parent Local/SMB Rename for natural Samba and controlled missing IDs on Windows SMB.
     The retained-parent publication, ancestor decoys and replacement-parent refusal passed on both live shares in [PR #359](https://github.com/RedSalamanders/RedSalamander/pull/359).
-  - [ ] Qualify new-name Rename on Curl, Drive, and Graph and its result receipts before enabling each protocol or
-    profile. Verify F2, Batch Rename, Change Case and unsupported-route cases.
+  - [x] Qualify configured FTP, SFTP and SCP F2, Batch Rename and Change Case on x64 Release.
+    Verify the occupied-name, cancel, stale-source, result and cleanup cases.
+    [Live and standalone evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md)
+  - Google Drive, OneDrive Business and SharePoint live checks are deferred pending provider work.
+    See the [provider follow-up](../WIP/Operation_FileOperations_LaterFeatures_2026-09-05.md#remaining-audit-work-and-execution-owners).
 - [x] **S2.** Complete progress projection and paired measurements.
   - [x] Preserve sampling through decision, live-output, pause and queue transitions. Freeze history while stopping
     and keep a running peer's ETA. The model and paced idle-cadence selections passed.
@@ -447,15 +509,15 @@ its build to correct the witness. The corrected live Windows SMB case passed on 
     submission. Start now kept the neighbor queued and left the active mutation interlock in place. Pause all paused
     and resumed the transfer in the [exact x64 Release replay](../../TestRuns/4cb089111a23/FileOps/2026-11-27_080923_restart_qualification/README.md#completed-card-paint-and-queue-desktop-checks).
 - [x] **S6–S7.** Options parity, asynchronous Create Directory and archives, and useful results. The x64
-  Release walkthrough qualified the worker cancellation, exit, refresh and cleanup controls. Integrated
-  hosted native qualification remains in the top checklist. [Walkthrough results](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-28_211708_i66_workflow_walkthrough/README.md)
+  Release walkthrough qualified the worker cancellation, exit, refresh and cleanup controls. The exact
+  hosted x64 Release closeout is recorded above. [Walkthrough results](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-28_211708_i66_workflow_walkthrough/README.md)
   - [x] Land async Create Folder and the responsive name prompt in PRs #261 and #278. The focused worker and desktop checks passed.
   - [x] Land the explicit-start Custom editor and persisted Copy links Apply and Cancel behavior in PRs #259 and #271.
   - [x] Measure Create Folder with a controlled slow provider. Verify it refreshes the original pane when it stays in place and preserves the new location after navigation.
-  - [x] Verify local Pack and Unpack worker and cleanup in x64 Release. The exact ZIP and 7z directory cleanup and refusal cases passed, and the Pack and Unpack round trip passed all three repetitions on the corrected tree. Integrated hosted qualification remains open above. [Exact archive evidence](../../TestRuns/4cb089111a23/FileOps/2026-11-27_080923_restart_qualification/README.md#exact-pack-directory-cleanup)
+  - [x] Verify local Pack and Unpack worker and cleanup in x64 Release. The exact ZIP and 7z directory cleanup and refusal cases passed, and the Pack and Unpack round trip passed all three repetitions on the corrected tree. The closeout includes the integrated x64 Release result. [Exact archive evidence](../../TestRuns/4cb089111a23/FileOps/2026-11-27_080923_restart_qualification/README.md#exact-pack-directory-cleanup)
 - [x] **S8.** Synchronize the integrated workflow with the owning specifications, consistency ledger and user guide. The audit covered fixed destinations, Cut/Paste, repeat decisions, options and queue controls, Rename capability and archive cleanup. The Stopping action list now matches the retained read-only path inspection.
-- [ ] **Closeout.** Complete the walkthrough, native and live-provider gates, document checks and reviewed history
-  admission. Move to Done after all required rows have evidence or an accepting owner for the exact transferred gate.
+- [x] **Closeout.** Record the walkthrough, exact hosted x64 Release and available live-provider results. Route the
+  deferred cloud-provider checks to I0 and H3, and archive this record with its exact history admission.
 
 ### Validation checkpoints
 
@@ -858,9 +920,11 @@ belong to separate proposals. The existing `Clear completed` action and Issues e
 | Engine and UI | [FileSystem_FileOperations.md](../../FileSystem/FileSystem_FileOperations.md), [UI_FileOperationsPopup.md](../../UI/UI_FileOperationsPopup.md), [UI_FolderView.md](../../UI/UI_FolderView.md), [Core_FileSystemBridge.md](../../Core/Core_FileSystemBridge.md), and [docs/FileOperations.md](../../../docs/FileOperations.md). Record choices, result rules and user-visible workflows with the behavior change. |
 | ABI and providers | [Plugins_PluginAPI.md](../../Plugins/Plugins_PluginAPI.md), [Plugins_VirtualFileSystem.md](../../Plugins/Plugins_VirtualFileSystem.md), [FileSystem.h](../../../Common/PlugInterfaces/FileSystem.h), [FTP/SFTP/SCP](../../FileSystem/FileSystem_FtpSftpScp.md), [Google Drive](../../FileSystem/FileSystem_GoogleDrive.md), [Microsoft Drive](../../FileSystem/FileSystem_MicrosoftDrive.md), and other provider specs whenever their capability truth changes. Reconcile stale provider declarations and contradictory general/provider-specific no-replace rules. |
 | Settings and tests | [Core_Settings.md](../../Core/Core_Settings.md), [SettingsStore.schema.json](../../SettingsStore.schema.json), [UI_PreferencesDialog.md](../../UI/UI_PreferencesDialog.md), [Testing_SelfTests.md](../../Testing/Testing_SelfTests.md), and [Testing_PerformanceValidation.md](../../Testing/Testing_PerformanceValidation.md). |
-| Existing plans | [I18](UI_ConfirmationPreferencesAndOperationOutcomes_2026-09-08.md) owns confirmation preferences and metadata policy. I66 keeps its sensitive-loss protections and advances the independent pre-publication work. [I64](FileOperations_CollectedCollisionsAndResiduals_2026-11-11.md) owns collected collisions and its popup budget. [I60](PreProduction_ReadinessAndSimplification_2026-11-07.md) owns admission fairness and pause-slot yielding. [I25](FileOperations_S3PathStyleCopyAndHarnessResiduals_2026-09-15.md) and [H3](Operation_FileOperations_LaterFeatures_2026-09-05.md) keep their provider and later-feature scope. [I29](FileOperations_PostMergeQualification_2026-10-05.md) and [I3](FileOperations_RemainingStressValidation_2026-08-04.md) keep their qualification scope. |
+| Existing plans | [I18](../WIP/UI_ConfirmationPreferencesAndOperationOutcomes_2026-09-08.md) owns confirmation preferences and metadata policy. I66 keeps its sensitive-loss protections and advances the independent pre-publication work. [I64](../WIP/FileOperations_CollectedCollisionsAndResiduals_2026-11-11.md) owns collected collisions and its popup budget. [I60](../WIP/PreProduction_ReadinessAndSimplification_2026-11-07.md) owns admission fairness and pause-slot yielding. [I25](../WIP/FileOperations_S3PathStyleCopyAndHarnessResiduals_2026-09-15.md) and [H3](../WIP/Operation_FileOperations_LaterFeatures_2026-09-05.md) keep their provider and later-feature scope. [I29](../WIP/FileOperations_PostMergeQualification_2026-10-05.md) and [I3](../WIP/FileOperations_RemainingStressValidation_2026-08-04.md) keep their qualification scope. |
 
-### Evidence and closeout
+### Evidence and closeout criteria
+
+These were the original criteria. The closeout checklist records the final owner-approved scope.
 
 - Run `Test-Changes.ps1 -Explain` and the affected checks during implementation. Use focused FileOps, Commands,
   provider contract and native UI cases where required, in the approved marked sandbox. Use `Test-Changes.ps1 -Mode PrePush`
