@@ -26,9 +26,12 @@
 - [x] Preserve the integrated x64 report on `907088a0e`. Both failures repeated and exposed stale checks for the typed Rename default and the Curl separators. The hidden-WSL source assertion passed. [Exact x64 findings](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#integrated-hosted-x64)
 - [x] Replay and merge the two native check updates. Exact `88982aa47` built x64 Release with zero warnings and errors. The Commands guard passed 1/0/0 and the provider matrix passed 3/0/0 including setup and cleanup. [PR #465](https://github.com/RedSalamanders/RedSalamander/pull/465) merged at `b13ca3287` after all protected checks passed.
 - [x] Preserve the integrated ARM64 failure on `907088a0e`. Commands had incomplete coverage, its retry found foreign-console hover interference and the older typed-default assertion, and interactive Viewer PE stopped on desktop restoration. The stale FTP matrix check also reproduced. [Exact ARM64 findings](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#integrated-hosted-arm64)
-- [ ] Verify integrated hosted x64 and ARM64. The corrected [run 46515012061](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061) admitted exact `b13ca3287` and started both architecture jobs. The [preceding run](https://github.com/RedSalamanders/RedSalamander/actions/runs/46438009307) has its own failed source-bound reports.
+- [x] Preserve the corrected hosted [run 46515012061](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061) on exact `b13ca3287`. Both Release builds and both File Operations entries passed. The x64 lane had two tooling failures from the R0e source verifier. ARM64 also had three Commands failures and a Viewer PE desktop-restoration failure. [Both exact reports](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-11-30_134016_i66_curl_scheduled_rename/README.md#hosted-rerun-on-the-curl-capability-correction)
+- [ ] Admit the reviewed Curl assertion in the R0e source verifier. The separator assertion is after the timed predicate. The measured prefix, predicate and ceiling are unchanged.
+- [ ] Resolve the ARM64 Commands and interactive Viewer PE failures. Isolated filter-bar and settings-save replays passed. The live hover and Viewer PE entry failed again.
+- [ ] Qualify the integrated x64 and ARM64 Release lanes after the remaining fixes.
 - [x] Merge the exact generated changelog fold through [PR #462](https://github.com/RedSalamanders/RedSalamander/pull/462) at `2ab3cce38` after exact native admission. All protected checks on the fold passed.
-- [ ] Merge the follow-up generated fold in [PR #466](https://github.com/RedSalamanders/RedSalamander/pull/466) once protected checks pass. The first tooling attempt failed while downloading the pinned workflow checker with HTTP 618 `jwt:expired`. The same head is running a retry.
+- [x] Merge the exact generated fold in [PR #466](https://github.com/RedSalamanders/RedSalamander/pull/466) at `7d09f11a1`. The first two workflow-check attempts hit an expired actionlint download. [Attempt three](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515537857/attempts/3) passed on the same head and all protected checks were green before merge.
 - [ ] Reconcile the closeout inventory and move the plan to Done when the remaining native gates have evidence.
 
 **Shutdown checkpoint (2026-11-30, 22:45 CET).** Local build and desktop processes owned by
@@ -40,8 +43,9 @@ focused specification group passed 76 checks in
 until the remaining gate has evidence. [Closeout draft #461](https://github.com/RedSalamanders/RedSalamander/pull/461)
 
 The separate [seeded ViewerSpace follow-up #463](https://github.com/RedSalamanders/RedSalamander/pull/463)
-needs a current merge review. Its branch also contains overlapping Rename guard changes
-now delivered by #465.
+keeps the existing assertions and runs the live hover case first in seeded hosted ARM64
+Commands. Its current head drops the overlapping changes delivered by #465. Candidate
+qualification needs a fresh descriptor for the current main base.
 
 Google Drive, OneDrive Business and SharePoint live qualification is deferred at the user's
 direction pending their provider work. [I0](FileSystem_GoogleDrivePluginPlan_2026-03-08.md)

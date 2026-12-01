@@ -187,4 +187,38 @@ uses run `20261130T190434Z-924-5f18934468834882aa428b93caaf3a96`.
 
 The [corrected run 46515012061](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061)
 admitted exact `b13ca328721f017b2c158e50ce452362d6e58ed8` and started x64
-and ARM64 regression jobs. Their test outcomes remain open at shutdown.
+and ARM64 regression jobs. Their terminal results follow.
+
+## Hosted rerun on the Curl capability correction
+
+[Run 46515012061](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061)
+tested exact `b13ca328721f017b2c158e50ce452362d6e58ed8`.
+Both native Release builds passed. Both regression jobs failed, so the shared test gate
+and production jobs were skipped. Counts are from the canonical archived reports.
+
+| Profile | CI passed / failed / skipped | File Operations passed / failed / skipped | Commands passed / failed / skipped |
+|---|---:|---:|---:|
+| [x64 Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061/artifacts/15439450314) | 3,061 / 2 / 74 | 293 / 0 / 37 | 965 / 0 / 5 |
+| [ARM64 Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/46515012061/artifacts/15439745907) | 3,058 / 6 / 73 | 294 / 0 / 36 | 962 / 3 / 5 |
+
+The canonical x64 and ARM64 run IDs are
+`20261130T222938Z-5132-46c40737cce942ae8efdf0945287e313` and
+`20261130T222000Z-8196-65559963df48466eadce6c74efe82bdc`.
+Both Pester failures reproduced. The R0e exact-case test refused the new Curl
+separator assertion. The archive-failure test hit the same refusal before it reached
+its injected archive error. The measured prefix and timing predicate matched the
+previous reviewed source byte for byte. The change is in the untimed suffix.
+
+The ARM64 ViewerSpace hover produced the expected tooltip and still owned the pointer
+at sample 155, but the viewer had lost foreground. Its isolated replay also failed.
+The filter-bar case reported that the mask left `a.txt` visible. The settings-save case
+reported exit `0xffffffff` from its teardown child. The retained child trace shows its
+case passed and the application message loop exited with zero. Both isolated cases
+passed their replays.
+
+The ARM64 interactive Viewer PE entry stopped after the Viewer Text combo child had
+exited successfully and its job was empty. The outer guard observed foreign foreground
+with unchanged input and declined restoration. The retry stopped on foreign
+foreground and changed input after the ViewerSpace Escape case. The separate
+Viewer Text Find and Go To entries passed. The original viewer failure and retry
+remain recorded in the archive.
