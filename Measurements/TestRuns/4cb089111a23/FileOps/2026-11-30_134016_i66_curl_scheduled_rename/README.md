@@ -481,3 +481,28 @@ original archive enumeration error. The combined test gate and production jobs
 were skipped. The exact [fixture-isolation run 46662284392](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392)
 then admitted `99e863c60`, after which the generated [fold #475](https://github.com/RedSalamanders/RedSalamander/pull/475)
 merged at `0bc8a9098`.
+
+## Local replay of the hosted Commands cases
+
+The original ARM64 metric `DirectoryInfoCache.ReadDirectoryInfo` recorded
+`E_POINTER` in 1 microsecond on the archive root. The preceding navigation's
+first icon extraction took 586.559 ms. The archive lacks the provider identity
+at the failed cache lookup and leaves the cause open. No larger wait would
+change the recorded failure payload.
+
+The following focused test-enabled x64 Release selections used exact
+`c64abb7a6`, build receipt
+`9c6422ac0973c4c634f324cdb0447341196e0a97a571f46463e29d5d72e5ec59`.
+
+| Case | Executed and passed | Blocked before case | Archive |
+| --- | ---: | ---: | --- |
+| Reread Associations | 3 | 1 | `20261201T170853Z-66656-efc77680ce1d418f8d12ddc886be1e03` |
+| Pane Menu Escape | 2 | 1 | `20261201T170948Z-29332-20175240f9a146ba965532701995a788` |
+| Host services and Connection Manager | 2 | 1 | `20261201T171039Z-76956-50b170d49c7f47f88f38ed626a1b0083` |
+| Copy links Apply and Cancel | 1 | 1 | `20261201T171133Z-79396-edc0e017ede14931a41f038cfd4bdef9` |
+
+All four original local verdicts are retained. The notified foreground handoff
+timed out before the first case in each process while the same PowerToys Mouse
+Without Borders helper held foreground. The later case bodies ran independently
+and passed. This local result leaves the hosted ARM64 cause and final native
+gate open. The desktop window cleared at 18:12:23 CET.
