@@ -289,4 +289,20 @@ All 136 owning tooling checks passed on `1b7558f70` in
 The compiler-free adapter, changelog validator and all protected PR checks passed.
 The protected merge is `b694d33faf30ee98a4307e6c3b5219331157d043`.
 The earlier [main run 46596771906](https://github.com/RedSalamanders/RedSalamander/actions/runs/46596771906)
-builds exact `7d9d893e4` on both architectures. That run precedes the WSL prerequisite.
+passed both Release builds at exact `7d9d893e4` and entered both regression jobs.
+That run precedes the WSL prerequisite.
+
+## Local PrePush on the WSL prerequisite merge
+
+The exact `b694d33faf30ee98a4307e6c3b5219331157d043` non-activating x64 Release
+PrePush used immutable comparison base `7d09f11a1860cfd4f40f3243a1b8db7b8b8e5824`.
+It built with zero warnings and errors and produced receipt
+`38281ee0e7d9612c9575b5592da99a41694764bfa9159aeda95a58ac49a81bf7`.
+The preserved run `20261201T072022Z-35980-62a06550af524d47b17a60171ecdd5a8`
+reported 1,842 passes, one failure and 32 skips. Thirteen selected entries passed.
+Four desktop entries were pending by design.
+
+The one failed Pester case was `requests report-free specification validation in the actual Static phase`.
+Its synthetic checkout had no `R0ePairedValidation.psm1`, which the grouped change added to
+the executed Static branch. The fixture stopped before verifying report-free specification
+validation. The previously failing two R0e tests passed in this run.
