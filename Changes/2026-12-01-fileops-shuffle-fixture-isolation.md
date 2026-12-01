@@ -1,1 +1,0 @@
-- Give the File Operations Terminal Facts, localized completion, and Issues producer tests private projection state for seeded runs. Preserve the focus assertions and record window and process identities when they fail.
