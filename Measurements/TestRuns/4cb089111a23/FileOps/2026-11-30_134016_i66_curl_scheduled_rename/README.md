@@ -386,3 +386,20 @@ admitted exact `105c8af49` with WSL package readiness and both Static fixture
 repairs and started its x64 and ARM64 Release lanes. The generated [fold #473](https://github.com/RedSalamanders/RedSalamander/pull/473)
 merged at `a7170eccb` after admission and all protected checks. Its tree changes
 only the generated changelog and its five consumed fragments.
+
+## Local seeded File Operations replay
+
+Exact PR #474 head `ee463a675` built test-enabled x64 Release with zero warnings
+or errors and receipt `cc5ba41739e5a9a8f6705c537eeb89e59a1261ed539503ae806785d824de1081`.
+Seed `1162952397`, timeout scale 2 and no activation recorded 299 passes, two
+failures and 29 skips in `20261201T130645Z-65832-c7efd75b88394d3f914d539b21110108`.
+Terminal Facts, secondary-owner completion and stable hosted-tree focus all
+passed. Within the Conflict Message Text case, the raw Completed popup checks
+passed all 15 results in each language. The following diagnostic producer witness
+failed its shared-history precondition because a fixture ID already belonged to
+a retained completion. Exact `c64abb7a6` isolates that diagnostic ring, history
+and Issues pane for the replay. The other failure was the independent-volume
+control because this invocation omitted the sanctioned alternate-volume switch.
+The marked `C:\RedSalamander.Perf` and `Z:\RedSalamander.Perf` roots were
+rechecked as distinct local volumes for the next run. The desktop lease drained
+at 14:43:46 CET.
