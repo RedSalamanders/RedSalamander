@@ -4,6 +4,11 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Isolate the Static-phase fixture in its own PowerShell runspace. The real R0e check still runs and later tooling tests preserve their original module identities.
+- Stage the reviewed R0e source and its module imports in the Static-phase fixture so it can check report-free specification validation.
+- Prepare a verified WSL package on eligible GitHub-hosted native ARM64 test runners before Commands and viewer desktop coverage. Keep the existing desktop ownership assertions and record package readiness in the lane evidence.
+- Verify reviewed R0e source in compiler-free CI, wait for the full filter-bar refresh, and retain foreground and pointer owners on a live hover failure.
+- Run the live ViewerSpace hover case first during broad hosted native ARM64 Commands shuffle triage while preserving the seeded order of the other cases.
 - Give the host-services worker test its own Local filesystem and path so it exercises missing-viewer dispatch even when a shuffled predecessor leaves the active pane unready.
 - Check the actual typed Rename-plan default and align the FTP, SFTP and SCP capability matrix with the documented path separators.
 - Keep validation Git fixtures on LF when a hosted runner enables automatic CRLF conversion. The fixture sets its own line-ending policy and leaves the runner's Git configuration intact.
