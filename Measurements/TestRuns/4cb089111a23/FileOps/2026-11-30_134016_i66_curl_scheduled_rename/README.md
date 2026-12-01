@@ -506,3 +506,21 @@ timed out before the first case in each process while the same PowerToys Mouse
 Without Borders helper held foreground. The later case bodies ran independently
 and passed. This local result leaves the hosted ARM64 cause and final native
 gate open. The desktop window cleared at 18:12:23 CET.
+
+## Hosted fixture-isolation merge
+
+[Run 46662284392](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392)
+admitted exact `99e863c60f04e741bf6b8f46d909411f17a5f437`. Both test-enabled
+Release builds passed. The x64 receipt verifies native digest
+`3319282303889f3c7763b6f1f83aedb0e95067ce13ad17f5714304e6848c821a`,
+attempt 1, 3,144 registered cases, 3,071 executed, 73 expected skips, no
+unexpected skips or failures, and a passing Release assertion probe.
+
+The x64 report records Commands 965/0/5, File Operations 294/0/36 and Tools
+Pester 1,543/0/0. Reread Associations, Pane Menu Escape, Connection Manager,
+Copy links, Terminal Facts, localized diagnostics, secondary-owner completion,
+stable hosted-tree focus and Beeline Move all passed. The two interactive viewers
+and both Viewer Text dialogs passed. ARM64 regression continues on this exact
+source.
+[Canonical x64 cases](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392/artifacts/15526388225)
+[ReleaseTest receipt](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392/artifacts/15526023353)
