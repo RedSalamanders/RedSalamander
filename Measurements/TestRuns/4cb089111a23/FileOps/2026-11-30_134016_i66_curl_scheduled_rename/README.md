@@ -271,3 +271,18 @@ the ordinary protected path at `7d9d893e498f53fec703bdd82e1d246ba705c349`. It in
 the R0e preflight, settled filter observation and hosted ARM64 hover diagnostics
 and ordering. The merge tree is the frozen tree
 `902ccbbc5cbe80347b1f028c10573426bbd5aaf7`. Main native qualification remains open.
+
+## Hosted ARM64 WSL prerequisite
+
+[PR #468](https://github.com/RedSalamanders/RedSalamander/pull/468) prepares the signed
+Microsoft WSL 3.0.5.0 ARM64 package in the ephemeral hosted lane when the image needs it.
+The test gate requires the installed version and an unchanged desktop ownership policy.
+Both the package readiness verdict and actual Commands and Viewer PE results are required.
+
+Read-only local checks verified the Microsoft Authenticode signature and the official
+SHA-256 `0596d4e3f4df1d7c78eed39ac83576863a9fd663c90fac35f76ba7d2c8d79157`.
+The MSI file table lists `wsl.exe` version `3.0.5.0`.
+Archive IDs are `20261201T070441Z-57424-25254680184b43d08f3802e847445ea8` and
+`20261201T071146Z-61548-d89a16c6b70a4b5ca7bfb2860fa268cd`.
+All 136 owning tooling checks passed on `1b7558f70` in
+`20261201T071330Z-55096-c8e3ac85a37742ae806e952e5e66f1c9`.
