@@ -286,3 +286,7 @@ Archive IDs are `20261201T070441Z-57424-25254680184b43d08f3802e847445ea8` and
 `20261201T071146Z-61548-d89a16c6b70a4b5ca7bfb2860fa268cd`.
 All 136 owning tooling checks passed on `1b7558f70` in
 `20261201T071330Z-55096-c8e3ac85a37742ae806e952e5e66f1c9`.
+The compiler-free adapter, changelog validator and all protected PR checks passed.
+The protected merge is `b694d33faf30ee98a4307e6c3b5219331157d043`.
+The earlier [main run 46596771906](https://github.com/RedSalamanders/RedSalamander/actions/runs/46596771906)
+builds exact `7d9d893e4` on both architectures. That run precedes the WSL prerequisite.
