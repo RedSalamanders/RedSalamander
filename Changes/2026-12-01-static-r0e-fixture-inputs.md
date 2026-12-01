@@ -1,0 +1,1 @@
+- Stage the reviewed R0e source and its module imports in the Static-phase fixture so it can check report-free specification validation.
