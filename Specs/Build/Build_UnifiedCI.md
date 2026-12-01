@@ -194,7 +194,16 @@ current implementations use the same fixture. The adapter clears unselected inhe
 value afterward. See the self-test ownership contract.
 
 The adapter uses RSBuildEnableTests=true for Release test builds and Suite CI through the hosted desktop wrapper.
-On GitHub-hosted native ARM64, the existing stock-preparation role selection also selects Windows Console Host
+On GitHub-hosted native ARM64, the stock-preparation role first checks the installed WSL package
+version. The approved ARM64 test roles require a Microsoft package at version 3.0.5.0 or newer.
+When the image lacks it, the adapter verifies the pinned official ARM64 MSI SHA-256 and Microsoft
+signature, installs it silently with restarts suppressed, then checks the installed file version.
+Windows feature configuration and Linux distributions are outside this setup. A package failure
+stops the lane before native tests. The marked sandbox retains the source-bound readiness verdict.
+The [runner-image issue](https://github.com/actions/runner-images/issues/14264) and
+[proposed image fix](https://github.com/actions/runner-images/pull/15362) track upstream provisioning.
+
+The same stock-preparation role selects Windows Console Host
 for new consoles before the interactive test run. The adapter verifies both user-level delegation settings and
 retains a source-bound `console-host-*/delegation.json` under the lane's marked-sandbox evidence. The desktop
 boundary still refuses restoration over a foreign foreground window. [Default terminal policy](https://learn.microsoft.com/en-us/windows/terminal/group-policy)

@@ -1,0 +1,1 @@
+- Prepare a verified WSL package on eligible GitHub-hosted native ARM64 test runners before Commands and viewer desktop coverage. Keep the existing desktop ownership assertions and record package readiness in the lane evidence.
