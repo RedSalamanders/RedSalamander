@@ -21569,17 +21569,25 @@ struct FolderViewDummyPluginHandles
         const bool haveActualPointer   = GetCursorPos(&actualPointer) != FALSE;
         const HWND actualPointerWindow = haveActualPointer ? WindowFromPoint(actualPointer) : nullptr;
         const bool pointerHitsViewer   = isViewerPointerWindow(actualPointerWindow);
-        const bool viewerHasForeground = GetForegroundWindow() == probe.hwnd;
+        const HWND actualForeground    = GetForegroundWindow();
+        const bool viewerHasForeground = actualForeground == probe.hwnd;
         POINT actualClient             = actualPointer;
         const bool pointerAtTarget =
             haveActualPointer && ScreenToClient(probe.hwnd, &actualClient) != FALSE && actualClient.x == target.client.x && actualClient.y == target.client.y;
         std::array<wchar_t, 128u> actualPointerClass{};
         if (actualPointerWindow)
             static_cast<void>(GetClassNameW(actualPointerWindow, actualPointerClass.data(), static_cast<int>(actualPointerClass.size())));
+        std::wstring ownershipDetails;
+        if (! viewerHasForeground || ! pointerHitsViewer)
+        {
+            ownershipDetails = std::format(L" foreground=[{}], pointer=[{}]",
+                                           DescribeCommandsWindowObservation(CaptureCommandsWindowObservation(actualForeground)),
+                                           DescribeCommandsWindowObservation(CaptureCommandsWindowObservation(actualPointerWindow)));
+        }
         state.Require(
             tooltipPainted && viewerHasForeground && pointerHitsViewer && pointerAtTarget,
             std::format(L"Stable owned hover paints its tooltip before containment. sample={}, expected={}, hover={}, tooltip={}, paints={}, painted={}, "
-                        L"cursor=({},{}) valid={}, pointerClass={}, actualPointerOwnerIsViewer={}, pointerAtTarget={}, viewerHasForeground={}",
+                        L"cursor=({},{}) valid={}, pointerClass={}, actualPointerOwnerIsViewer={}, pointerAtTarget={}, viewerHasForeground={}{}",
                         sample,
                         target.nodeId,
                         nextHover.hoverNodeId,
@@ -21592,7 +21600,8 @@ struct FolderViewDummyPluginHandles
                         actualPointerClass.data(),
                         pointerHitsViewer,
                         pointerAtTarget,
-                        viewerHasForeground));
+                        viewerHasForeground,
+                        ownershipDetails));
         const auto& paintedTooltip = nextHover.tooltipPaintedBoundsPx;
         const auto& mapClip        = nextHover.treemapBoundsPx;
         state.Require(nextHover.hasPaintedTooltipBounds && paintedTooltip.left >= mapClip.left && paintedTooltip.top >= mapClip.top &&

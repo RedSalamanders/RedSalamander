@@ -645,25 +645,26 @@ bool CommandsSelfTest::Run(HWND mainWindow, const SelfTest::SelfTestOptions& opt
     }
     else if (! options.listCasesOnly)
     {
-        std::vector<std::wstring> declaredCases = ListCases(options);
+        const std::vector<std::wstring> declaredCases               = ListCases(options);
+        std::vector<SelfTest::SelfTestCaseExecution> executionOrder = SelfTest::BuildSelfTestCaseExecutionOrder(options, declaredCases);
 #if defined(_M_ARM64) && ! defined(_M_ARM64EC)
         using RedSalamander::TestSupport::GetEnvironmentString;
-        if (options.caseFilter.empty() && options.commandsFamily.empty() && options.repeatCount == 1u && ! options.shuffleSeed.has_value() &&
+        if (options.caseFilter.empty() && options.commandsFamily.empty() && options.repeatCount == 1u &&
             GetEnvironmentString(L"REDSALAMANDER_HOSTED_TEST_DESKTOP") == L"default" && GetEnvironmentString(L"RS_HOSTED_ARM64_STOCK_PREPARATION") == L"1" &&
             GetEnvironmentString(L"GITHUB_ACTIONS") == L"true" && GetEnvironmentString(L"RUNNER_ENVIRONMENT") == L"github-hosted" &&
             GetEnvironmentString(L"GITHUB_REPOSITORY") == L"RedSalamanders/RedSalamander")
         {
-            // Start the stationary pointer witness as soon as the prepared Default desktop is available.
-            // The hosted WSL updater has covered this fixture late in the ordinary Commands order.
-            const auto hover = std::find(declaredCases.begin(), declaredCases.end(), kViewerSpaceHoverCacheCase);
-            if (hover != declaredCases.end())
+            // Use the freshly prepared desktop for the live pointer witness in both broad orders.
+            // Moving it after order generation preserves the chosen order of every remaining case.
+            const auto hover = std::ranges::find_if(
+                executionOrder, [](const SelfTest::SelfTestCaseExecution& execution) noexcept { return execution.name == kViewerSpaceHoverCacheCase; });
+            if (hover != executionOrder.end())
             {
-                std::rotate(declaredCases.begin(), hover, std::next(hover));
+                std::rotate(executionOrder.begin(), hover, std::next(hover));
                 SelfTest::AppendSuiteTrace(SelfTest::SelfTestSuite::Commands, L"Hosted ARM64 Commands starts with the live ViewerSpace hover case.");
             }
         }
 #endif
-        const std::vector<SelfTest::SelfTestCaseExecution> executionOrder = SelfTest::BuildSelfTestCaseExecutionOrder(options, declaredCases);
         Trace(std::format(L"CommandsSelfTest: isolated execution order count={} repeat={} shuffleSeed={}",
                           executionOrder.size(),
                           options.repeatCount,
