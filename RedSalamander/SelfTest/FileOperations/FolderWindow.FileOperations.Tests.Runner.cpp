@@ -9136,7 +9136,8 @@ using TickResult = std::optional<bool>;
     auto* primaryOperations = TryGetFileOps(primary);
     if (! primary || ! primaryOperations || primaryOperations->HasActiveOperations())
         return false;
-    const HWND foreground  = GetForegroundWindow();
+    RedSalamander::TestSupport::DesktopStateSnapshot desktopBefore{};
+    static_cast<void>(RedSalamander::TestSupport::CaptureDesktopState(nullptr, desktopBefore));
     const HWND primaryHwnd = primary->GetHwnd();
     const auto root        = state.tempRoot / L"completion-owner-destroy";
     const auto source      = root / L"src" / L"original.bin";
@@ -9242,10 +9243,22 @@ using TickResult = std::optional<bool>;
     const bool stateGone             = secondary.DebugGetFileOperationState(false) == nullptr;
     const bool primaryPreserved      = primary->GetHwnd() == primaryHwnd;
     const bool primaryStatePreserved = TryGetFileOps(primary) == primaryOperations;
-    const bool foregroundPreserved   = GetForegroundWindow() == foreground;
-    const bool sourcePreserved       = FilesEqualBytes(source, reference);
-    const bool destinationPreserved  = FilesEqualBytes(destination, reference);
-    const HRESULT completionHr       = result.load(std::memory_order_acquire);
+    RedSalamander::TestSupport::DesktopStateSnapshot desktopAfter{};
+    static_cast<void>(RedSalamander::TestSupport::CaptureDesktopState(nullptr, desktopAfter));
+    const bool foregroundPreserved = desktopAfter.foregroundWindow == desktopBefore.foregroundWindow;
+    if (! foregroundPreserved)
+    {
+        AppendLog(std::format(L"Completion owner foreground changed: beforeHwnd=0x{:X} beforePid={} beforeTid={} afterHwnd=0x{:X} afterPid={} afterTid={}",
+                              reinterpret_cast<uintptr_t>(desktopBefore.foregroundWindow),
+                              desktopBefore.foregroundProcessId,
+                              desktopBefore.foregroundThreadId,
+                              reinterpret_cast<uintptr_t>(desktopAfter.foregroundWindow),
+                              desktopAfter.foregroundProcessId,
+                              desktopAfter.foregroundThreadId));
+    }
+    const bool sourcePreserved      = FilesEqualBytes(source, reference);
+    const bool destinationPreserved = FilesEqualBytes(destination, reference);
+    const HRESULT completionHr      = result.load(std::memory_order_acquire);
     const bool passed = destroyed.conditionMet && callbacks.load(std::memory_order_acquire) == 1u && completionHr == S_OK && ownerGone && stateGone &&
                         primaryPreserved && primaryStatePreserved && foregroundPreserved && sourcePreserved && destinationPreserved;
     AppendLog(std::format(L"Completion owner teardown: passed={} completedWait={} callbacks={} result=0x{:08X} ownerGone={} stateGone={} "
@@ -11851,19 +11864,10 @@ void CALLBACK AlertOverlayLifetimePromptStep(HWND, UINT, UINT_PTR timerId, DWORD
     using Summary  = FolderWindow::FileOperationState::CompletedTaskSummary;
     using Snapshot = FileOperationsPopupInternal::TaskSnapshot;
 
-    auto* folder     = TryGetFolderWindow(state.mainWindow);
-    auto* operations = TryGetFileOps(folder);
-    if (! folder || ! operations || operations->HasActiveOperations() || operations->GetPopupHwndForSelfTest())
+    auto* folder = TryGetFolderWindow(state.mainWindow);
+    if (! folder)
     {
-        return L"Terminal-facts projection requires an idle File Operations state with no application popup.";
-    }
-
-    constexpr uint64_t taskId = 0xF26A000000000001ull;
-    std::vector<Summary> existing;
-    operations->CollectCompletedTasks(existing);
-    if (std::ranges::any_of(existing, [](const Summary& value) noexcept { return value.taskId == taskId; }))
-    {
-        return L"Terminal-facts projection task ID is already in use.";
+        return L"Terminal-facts projection requires the live folder window.";
     }
 
     RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
@@ -11872,6 +11876,14 @@ void CALLBACK AlertOverlayLifetimePromptStep(HWND, UINT, UINT_PTR timerId, DWORD
         return L"Terminal-facts projection could not acquire the no-activation window guard.";
     }
 
+    // The test owns its Completed history and popup even when an earlier case left the application popup open.
+    Common::Settings::Settings settings{};
+    settings.fileOperations.emplace();
+    auto owner = std::make_unique<FolderWindow>();
+    owner->SetSettings(&settings);
+    FolderWindow::FileOperationState operations(*owner);
+
+    constexpr uint64_t taskId = 0xF26A000000000001ull;
     Summary completed{};
     completed.taskId                           = taskId;
     completed.operation                        = FILESYSTEM_MOVE;
@@ -11906,11 +11918,10 @@ void CALLBACK AlertOverlayLifetimePromptStep(HWND, UINT, UINT_PTR timerId, DWORD
     issue.message   = completed.resultSummary;
     completed.issueDiagnostics.push_back(std::move(issue));
 
-    operations->DebugAppendCompletedTaskForSelfTest(std::move(completed));
-    const auto dismissTask = wil::scope_exit([operations]() noexcept { operations->DismissCompletedTask(taskId); });
+    operations.DebugAppendCompletedTaskForSelfTest(std::move(completed));
 
     auto lifetime = std::make_shared<int>(0);
-    wil::unique_hwnd popup(FileOperationsPopup::Create(operations, folder, state.mainWindow, lifetime));
+    wil::unique_hwnd popup(FileOperationsPopup::Create(&operations, folder, state.mainWindow, lifetime));
     auto closePopup = wil::scope_exit([&]() noexcept
     {
         // This private hidden popup is not registered as the application's popup. Expire its
