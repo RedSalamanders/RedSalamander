@@ -306,3 +306,9 @@ The one failed Pester case was `requests report-free specification validation in
 Its synthetic checkout had no `R0ePairedValidation.psm1`, which the grouped change added to
 the executed Static branch. The fixture stopped before verifying report-free specification
 validation. The previously failing two R0e tests passed in this run.
+
+[PR #470](https://github.com/RedSalamanders/RedSalamander/pull/470) stages the
+actual verifier and its startup module imports together with the reviewed native case.
+The original report-free assertions and Static call remain in use. The Release Workflow
+Policy and R0e selections passed all 63 tests on `479055fc54a55356e08b47d89723794f266ccccb`.
+The focused archived run is `20261201T082145Z-39884-401c07b33b784daf80bd5306c8c6b47b`.
