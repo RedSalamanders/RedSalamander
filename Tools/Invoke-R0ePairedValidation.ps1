@@ -3,8 +3,9 @@
 Runs a source-bound paired R0e diagnostic on one native hosted machine.
 .DESCRIPTION
 Builds an isolated baseline and measures five fresh filtered FileOps processes per side.
-The two sides require matching reviewed case projections, including the untimed Rename fixture.
-Choose a baseline with the same reviewed fixture. The preserved diagnostic-only
+The two sides require matching reviewed case projections, including the untimed Rename fixture
+and provider capability assertions. Choose a baseline with the same reviewed fixtures.
+The preserved diagnostic-only
 wording difference in the historical pair is allowed. The workload, two-second ceiling,
 safety assertions and matched p95 bound are unchanged.
 A timing-only RED baseline is retained and reports NOT_EVALUATED. No product, Full, or release

@@ -1182,8 +1182,10 @@ side on one native machine. It verifies matching reviewed case projections, unch
 closed archives, source/receipt identities and clean quarantine. The current provider matrix
 includes the no-activation guard and revised cleanup and Recycle assertions. Before the timer starts,
 it verifies that a complete Batch Rename plan rejects repeated physical sources and accepts distinct
-ones. Both sides must use matching reviewed fixture projections. The earlier pair remains valid
-with its reviewed diagnostic wording difference.
+ones. The untimed Curl capability assertions check both slash and backslash with slash preferred
+for FTP, SFTP and SCP. Both sides must use matching reviewed fixture projections, including the
+untimed assertions. The exact Curl update carries the same measured workload and timing predicate.
+The earlier pair remains valid with its reviewed diagnostic wording difference.
 It does not widen a timing gate or qualify Full coverage. A baseline that fails only the
 two-second assertion remains a failed native result and makes the hosted diagnostic fail;
 the candidate measurements and comparison remain useful diagnostic evidence. Missing evidence,

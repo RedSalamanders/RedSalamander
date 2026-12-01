@@ -1,0 +1,1 @@
+- Admit the exact Curl separator assertion in the R0e paired-validation verifier. The timed workload, containment predicate and acceptance limits are unchanged.
