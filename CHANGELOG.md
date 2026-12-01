@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Give the File Operations Terminal Facts, localized completion, and Issues producer tests private projection state for seeded runs. Preserve the focus assertions and record window and process identities when they fail.
 - Isolate the Static-phase fixture in its own PowerShell runspace. The real R0e check still runs and later tooling tests preserve their original module identities.
 - Stage the reviewed R0e source and its module imports in the Static-phase fixture so it can check report-free specification validation.
 - Prepare a verified WSL package on eligible GitHub-hosted native ARM64 test runners before Commands and viewer desktop coverage. Keep the existing desktop ownership assertions and record package readiness in the lane evidence.
