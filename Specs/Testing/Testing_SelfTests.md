@@ -1080,7 +1080,15 @@ Environment variables may select alternate test inputs such as profile names, bu
   12-second deadline, natural exit, contained timeout and dispatched-message diagnostics.
   Configure the child with the canonical child-only Unicode environment block, never temporary
   parent environment overrides. Probe exact parent environment invariance while pumping and
-  after child exit, including missing versus present-empty values.
+  after child exit, including missing versus present-empty values. A nonzero child exit
+  identifies the child mode, PID and exact exit code before artifact retention. Preserve
+  the failed attempt's fresh, bounded child results, startup and Commands traces and
+  shutdown witness in its compact archive before a retry rotates the suite directory.
+  The child log and shutdown limits are shared by capture and archival.
+- A failed `DirectoryInfoCache.ReadDirectoryInfo` performance row from a test-enabled
+  build records `value1=1` when the cache found a registered provider and `value1=0`
+  when no provider matched the cache context. The return HRESULT and case verdict
+  remain the original observations.
 - An empty Shortcuts grid copy follows DxUi's unhandled no-op contract. Retain the selected-copy
   positive control, then require the empty action to be unhandled and preserve the exact system
   clipboard text, fallback text and sequence; clearing the clipboard or reporting a handled

@@ -429,6 +429,11 @@ std::wstring GetSelfTestMachineHash() noexcept;
 const std::filesystem::path& SelfTestRoot() noexcept;
 std::filesystem::path GetSuiteRoot(SelfTestSuite suite);
 std::filesystem::path GetSuiteArtifactPath(SelfTestSuite suite, std::wstring_view filename);
+// Shared by the settings-save child launcher and the failure archive.
+inline constexpr std::wstring_view kSettingsSaveChildArtifactPrefix{L"settings-save-child-"};
+inline constexpr uintmax_t kSettingsSaveChildTraceMaxBytes    = 2u * 1024u * 1024u;
+inline constexpr uintmax_t kSettingsSaveChildResultMaxBytes   = 256u * 1024u;
+inline constexpr uintmax_t kSettingsSaveChildShutdownMaxBytes = 16u * 1024u;
 std::filesystem::path GetPerfArtifactPath(std::wstring_view filename);
 wil::com_ptr<IFileSystem> GetFileSystem(std::wstring_view pluginId) noexcept;
 

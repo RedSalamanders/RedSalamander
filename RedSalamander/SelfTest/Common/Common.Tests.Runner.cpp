@@ -1179,6 +1179,60 @@ void CopyIfExistsFresh(const std::filesystem::path& source, const std::filesyste
     CopyIfExists(source, dest);
 }
 
+void CopySettingsSaveChildDiagnostics(const std::filesystem::path& commandsRoot, const std::filesystem::path& runRoot, std::wstring& notes) noexcept
+{
+    std::error_code ec;
+    if (! Common::Testing::IsExistingTestSandboxPathReparseFree(commandsRoot, ec) || ! Common::Testing::IsExistingTestSandboxPathReparseFree(runRoot, ec))
+    {
+        AppendArchiveNote(notes, L"settings-save child diagnostics path is unavailable or unsafe");
+        return;
+    }
+
+    constexpr std::array limits{
+        std::pair{std::wstring_view{L"-trace.txt"}, kSettingsSaveChildTraceMaxBytes},
+        std::pair{std::wstring_view{L"-results.json"}, kSettingsSaveChildResultMaxBytes},
+        std::pair{std::wstring_view{L"-owned-settings-shutdown.json"}, kSettingsSaveChildShutdownMaxBytes},
+        std::pair{std::wstring_view{L"-unrelated-settings-shutdown.json"}, kSettingsSaveChildShutdownMaxBytes},
+    };
+    for (std::filesystem::directory_iterator it(commandsRoot, ec), end; ! ec && it != end; it.increment(ec))
+    {
+        const auto& source = it->path();
+        const auto name    = source.filename();
+        if (! name.native().starts_with(kSettingsSaveChildArtifactPrefix))
+        {
+            continue;
+        }
+        const auto limit = std::ranges::find_if(limits, [&](const auto& item) { return name.native().ends_with(item.first); });
+        if (limit == limits.end())
+        {
+            continue;
+        }
+
+        const DWORD attributes = GetFileAttributesW(source.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u)
+        {
+            AppendArchiveNote(notes, std::format(L"skipped unsafe settings-save child artifact: {}", name.native()));
+            continue;
+        }
+        std::error_code sizeError;
+        const auto bytes = std::filesystem::file_size(source, sizeError);
+        if (sizeError || bytes > limit->second || ! IsFreshRunArtifact(source))
+        {
+            AppendArchiveNote(notes, std::format(L"skipped unreadable, oversized or stale settings-save child artifact: {}", name.native()));
+            continue;
+        }
+        if (! CopyFileW(source.c_str(), (runRoot / name).c_str(), TRUE))
+        {
+            const DWORD error = GetLastError();
+            AppendArchiveNote(notes, std::format(L"could not archive settings-save child artifact: {} (error={})", name.native(), error));
+        }
+    }
+    if (ec && ec != std::errc::no_such_file_or_directory)
+    {
+        AppendArchiveNote(notes, std::format(L"could not enumerate settings-save child diagnostics (error={})", ec.value()));
+    }
+}
+
 void CopyFreshDirectoryFilesIfExists(const std::filesystem::path& source,
                                      const std::filesystem::path& dest,
                                      std::wstring_view label,
@@ -2793,6 +2847,10 @@ void TryArchiveLastRunToRepo(std::wstring_view area, int exitCode, uint64_t dura
     copySuite(kFileOpsDirName, L"fileops");
     copySuite(kCompareDirName, L"compare");
     copySuite(kCommandsDirName, L"commands");
+    if (exitCode != 0)
+    {
+        CopySettingsSaveChildDiagnostics(lastRunRoot / kCommandsDirName, runRoot, archiveNotes);
+    }
     CopyFreshDirectoryFilesIfExists(lastRunRoot / kPerfDirName, runRoot / kPerfDirName, L"perf", archiveNotes);
 
     // env.txt (UTF-8 key/value lines, safe to check in; no secrets)

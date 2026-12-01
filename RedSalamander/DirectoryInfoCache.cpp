@@ -1812,6 +1812,13 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
         }
     }
     perf.SetHr(hr);
+#ifdef ENABLE_TESTS
+    if (FAILED(hr))
+    {
+        // Record whether the cache called a registered provider.
+        perf.SetValue1(fileSystem ? 1u : 0u);
+    }
+#endif
 
     uint64_t entryBytes = 0;
     if (SUCCEEDED(hr) && info)

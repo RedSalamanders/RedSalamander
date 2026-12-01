@@ -1307,6 +1307,27 @@ Describe 'Test harness source contracts' {
         $settingsTests | Should Match 'childMode != SettingsSaveChildMode::None\)\s*\{\s*if \(! state\.Require\(RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread\(\)'
     }
 
+    It 'keeps failed settings-save child evidence in its own attempt archive before rotation' {
+        $common = Get-RSText -Path 'RedSalamander\SelfTest\Common\Common.Tests.Runner.cpp'
+        $launcher = Get-RSText -Path 'RedSalamander\SelfTest\Commands\Commands.Tests.Settings.cpp'
+        $copy = [regex]::Match($common, '(?ms)^void CopySettingsSaveChildDiagnostics\(.*?^\}').Value
+        $copy | Should Match 'IsExistingTestSandboxPathReparseFree\(commandsRoot, ec\)'
+        $copy | Should Match 'IsExistingTestSandboxPathReparseFree\(runRoot, ec\)'
+        $copy | Should Match 'std::filesystem::directory_iterator'
+        $copy | Should Match 'FILE_ATTRIBUTE_REPARSE_POINT'
+        $copy | Should Match 'bytes > limit->second \|\| ! IsFreshRunArtifact\(source\)'
+        $copy | Should Match 'CopyFileW\(source\.c_str\(\), \(runRoot / name\)\.c_str\(\), TRUE\)'
+        $copy | Should Not Match 'recursive_directory_iterator'
+        $common | Should Match 'if \(exitCode != 0\)\s*\{\s*CopySettingsSaveChildDiagnostics\(lastRunRoot / kCommandsDirName, runRoot, archiveNotes\)'
+        $launcher | Should Match 'Settings-save child mode=\{\} pid=\{\} exited with code 0x\{:08X\}'
+        $launcher | Should Match 'SelfTest::kSettingsSaveChildArtifactPrefix'
+    }
+
+    It 'distinguishes missing directory-cache providers from failed provider calls in test evidence' {
+        $cache = Get-RSText -Path 'RedSalamander\DirectoryInfoCache.cpp'
+        $cache | Should Match 'perf\.SetHr\(hr\);\s*#ifdef ENABLE_TESTS\s*if \(FAILED\(hr\)\)\s*\{[^\}]*perf\.SetValue1\(fileSystem \? 1u : 0u\);\s*\}\s*#endif'
+    }
+
     It 'routes FileOperations cross-volume scratch through the sanctioned alternate TestSandbox root' {
         $common = Get-RSText -Path 'RedSalamander\SelfTest\Common\Common.Tests.Runner.cpp'
         $header = Get-RSText -Path 'RedSalamander\SelfTest\Common\Common.Tests.Runner.h'
