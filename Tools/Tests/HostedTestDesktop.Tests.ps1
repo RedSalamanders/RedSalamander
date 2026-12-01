@@ -4,6 +4,103 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Import-Module (Join-Path $repoRoot 'Tools/Modules/Testing/HostedTestDesktop.psm1') -Force
 Import-Module (Join-Path $repoRoot 'Tools/Tests/TestSupport.psm1')
 
+Describe 'Hosted native ARM64 WSL package readiness' {
+    BeforeEach {
+        Import-Module (Join-Path $repoRoot 'Tools/Modules/Testing/TestSandbox.psm1')
+        $scratch = New-RSTestSandboxScratchDirectory -RepoRoot $repoRoot -Harness 'tools-pester' -Case ('hosted-wsl-package-' + [guid]::NewGuid().ToString('N'))
+        $script:wslPreparation = @{
+            Phase = 'ReleaseTest'
+            Platform = 'ARM64'
+            QualificationScope = 'Normal'
+            TestRoot = $env:REDSALAMANDER_TEST_ROOT
+            EngineRoot = $scratch
+            ScratchDirectory = $scratch
+            EvidenceDirectory = $scratch
+            SourceCommit = 'a' * 40
+        }
+        $global:rsHostedWslFixtureVersion = $null
+        $global:rsHostedWslFixtureDigest = '0596d4e3f4df1d7c78eed39ac83576863a9fd663c90fac35f76ba7d2c8d79157'
+        $global:rsHostedWslFixtureSigner = 'Microsoft Corporation'
+        Mock Get-RSHostedStockPreparationRequest { '1' } -ModuleName HostedTestDesktop
+        Mock Get-RSHostedWslPackageVersion { $global:rsHostedWslFixtureVersion } -ModuleName HostedTestDesktop
+        Mock Invoke-WebRequest { [IO.File]::WriteAllText($OutFile, 'fixture MSI') } -ModuleName HostedTestDesktop
+        Mock Get-FileHash { [pscustomobject]@{ Hash = $global:rsHostedWslFixtureDigest } } -ModuleName HostedTestDesktop
+        Mock Get-AuthenticodeSignature {
+            $certificate = [pscustomobject]@{ Name = $global:rsHostedWslFixtureSigner }
+            $certificate | Add-Member ScriptMethod GetNameInfo { $this.Name }
+            [pscustomobject]@{ Status = 'Valid'; SignerCertificate = $certificate }
+        } -ModuleName HostedTestDesktop
+        Mock Invoke-RSHostedWslMsi {
+            $global:rsHostedWslFixtureVersion = [version]'3.0.5.0'
+            [pscustomobject]@{ exitCode = 0 }
+        } -ModuleName HostedTestDesktop
+    }
+
+    AfterEach {
+        Remove-Variable rsHostedWslFixtureVersion,rsHostedWslFixtureDigest,rsHostedWslFixtureSigner -Scope Global -ErrorAction SilentlyContinue
+    }
+
+    It 'refuses a role outside the stock-preparation policy before any installer operation' {
+        Mock Get-RSHostedStockPreparationRequest { $null } -ModuleName HostedTestDesktop
+        { Initialize-RSHostedArm64WslPackage @wslPreparation } | Should Throw 'restricted to this repository'
+        Assert-MockCalled Get-RSHostedWslPackageVersion -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+        Assert-MockCalled Invoke-WebRequest -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+    }
+
+    It 'uses the image package without downloading or installing when its file version meets the policy' {
+        $global:rsHostedWslFixtureVersion = [version]'3.0.6.0'
+        Initialize-RSHostedArm64WslPackage @wslPreparation
+        $report = Get-ChildItem -LiteralPath $wslPreparation.EvidenceDirectory -Recurse -Filter 'readiness.json' | Get-Content -Raw | ConvertFrom-Json
+        $report.verified | Should Be $true
+        $report.installed_version | Should Be '3.0.6.0'
+        Assert-MockCalled Invoke-WebRequest -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+        Assert-MockCalled Invoke-RSHostedWslMsi -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+    }
+
+    It 'verifies and stages the pinned package once and checks the installed file after successful exit' {
+        Initialize-RSHostedArm64WslPackage @wslPreparation
+        $report = Get-ChildItem -LiteralPath $wslPreparation.EvidenceDirectory -Recurse -Filter 'readiness.json' | Get-Content -Raw | ConvertFrom-Json
+        $report.verified | Should Be $true
+        $report.source_commit | Should Be $wslPreparation.SourceCommit
+        $report.download_sha256 | Should Be $global:rsHostedWslFixtureDigest
+        $report.installer_exit | Should Be 0
+        $report.installed_version | Should Be '3.0.5.0'
+        Assert-MockCalled Invoke-RSHostedWslMsi -ModuleName HostedTestDesktop -Scope It -Times 1 -Exactly
+        @(Get-ChildItem -LiteralPath $wslPreparation.ScratchDirectory -Filter '*.msi' -File).Count | Should Be 0
+    }
+
+    It 'keeps the readiness failure and rejects mismatched bytes before signature or installation' {
+        $global:rsHostedWslFixtureDigest = 'b' * 64
+        { Initialize-RSHostedArm64WslPackage @wslPreparation } | Should Throw 'SHA-256 mismatch'
+        $report = Get-ChildItem -LiteralPath $wslPreparation.EvidenceDirectory -Recurse -Filter 'readiness.json' | Get-Content -Raw | ConvertFrom-Json
+        $report.verified | Should Be $false
+        $report.installer_exit | Should BeNullOrEmpty
+        Assert-MockCalled Get-AuthenticodeSignature -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+        Assert-MockCalled Invoke-RSHostedWslMsi -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+        @(Get-ChildItem -LiteralPath $wslPreparation.ScratchDirectory -Filter '*.msi' -File).Count | Should Be 0
+    }
+
+    It 'requires the expected Microsoft signer' {
+        $global:rsHostedWslFixtureSigner = 'Other Publisher'
+        { Initialize-RSHostedArm64WslPackage @wslPreparation } | Should Throw 'Microsoft signature'
+        Assert-MockCalled Invoke-RSHostedWslMsi -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+    }
+
+    It 'retains a failed installer exit that requires a restart' {
+        Mock Invoke-RSHostedWslMsi { [pscustomobject]@{ exitCode = 3010 } } -ModuleName HostedTestDesktop
+        { Initialize-RSHostedArm64WslPackage @wslPreparation } | Should Throw 'installation failed (3010)'
+        $report = Get-ChildItem -LiteralPath $wslPreparation.EvidenceDirectory -Recurse -Filter 'readiness.json' | Get-Content -Raw | ConvertFrom-Json
+        $report.verified | Should Be $false
+        $report.installer_exit | Should Be 3010
+    }
+
+    It 'does not promote a zero exit without the required installed file version' {
+        Mock Invoke-RSHostedWslMsi { [pscustomobject]@{ exitCode = 0 } } -ModuleName HostedTestDesktop
+        { Initialize-RSHostedArm64WslPackage @wslPreparation } | Should Throw 'below the required version'
+        Assert-MockCalled Invoke-RSHostedWslMsi -ModuleName HostedTestDesktop -Scope It -Times 1 -Exactly
+    }
+}
+
 Describe 'Hosted desktop fixture lifecycle' {
     BeforeEach {
         $script:priorGitHubActions = [Environment]::GetEnvironmentVariable('GITHUB_ACTIONS', 'Process')
