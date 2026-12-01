@@ -455,6 +455,29 @@ Commands, File Operations, interactive Viewer PE, Viewer SQLite and both
 Viewer Text dialog entries passed. The File Operations result included
 Beeline Move timing, Terminal Facts, Conflict Message Text, secondary-owner
 teardown and stable hosted-tree focus. This earlier source precedes PR #474.
-The ARM64 lane continues on the same baseline.
 [Canonical x64 cases](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797/artifacts/15503068338)
 [ReleaseTest receipt](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797/artifacts/15503317947)
+
+The [ARM64 native archive](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797/artifacts/15514900507)
+recorded 3,070 passes, one failure and 73 skips in
+`20261201T133257Z-5448-34cef76aea9743549c8a20f4d2dc2c0c`. Its
+`red-salamander.hosted-arm64-wsl-package.v1` readiness report on the same
+source and attempt records a missing prior package, the pinned SHA-256,
+installer exit 0, installed version 3.0.5.0 and `verified=true`.
+The earlier ViewerSpace hover, Settings Save, Filter bar and interactive Viewer PE
+cases passed. Tools passed all 1,543 Pester cases and File Operations passed
+294 with 36 skips. Secondary-owner completion, stable hosted-tree focus and
+the Move timing comparator passed during that entry. Viewer SQLite and both
+Viewer Text dialog entries passed.
+
+The original Commands case `cmd_app_rereadAssociations_reloads_actions_and_refreshes_panes`
+failed before the qualified-path refresh. Its initial ZIP directory payload
+returned `0x80004003` with zero rows. The subsequent refresh delivered one
+successful record. The isolated retry and shuffle seed `1926250948` passed.
+Seed `1163937117` failed Pane Menu Escape focus. Seed `1053351702`
+recorded fourteen failures, starting with the Connection Manager null-owner
+success check using its cancellation recovery. They did not reproduce the
+original archive enumeration error. The combined test gate and production jobs
+were skipped. The exact [fixture-isolation run 46662284392](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392)
+then admitted `99e863c60`, after which the generated [fold #475](https://github.com/RedSalamanders/RedSalamander/pull/475)
+merged at `0bc8a9098`.
