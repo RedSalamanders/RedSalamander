@@ -317,4 +317,18 @@ registered in the Tools inventory. The corrected head `9850bfc7e9bad6cb6f838b4d7
 passed inventory validation and all 63 selected cases in
 `20261201T082619Z-64884-a5a7aab283c24d0ca5f490c8e5bb9db8`.
 The checked merge is `7e5f8e4a60b72ea769836eaa4c3a155d34e2ad82`, which is
-the next hosted qualification source.
+a queued hosted qualification source.
+
+## Static fixture isolation
+
+The exact `7e5f8e4a60b72ea769836eaa4c3a155d34e2ad82` x64 Release build passed
+with zero warnings and errors. Non-activating PrePush archive
+`20261201T083007Z-52720-c62476ccec6b445d85ecb889603f197b` used build receipt
+`4ad54ea2805d30190ea98da25b7ba506db5ca063864886809c089f9eeefe396a`.
+It reported 1,838 passes, five failures and 32 skips. The Static error from the
+earlier run cleared.
+
+The shared Pester session retained the fixture's module copies. Its later
+TestSandbox and ValidationFingerprint checks reported multiple loaded modules.
+Three Git capture checks also observed empty launch-audit rows. Keep this failure
+separate from both the earlier missing-input error and hosted desktop interference.
