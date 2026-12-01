@@ -373,6 +373,14 @@ stable until the contained child exits, because a provider worker may outlive an
 individual case. The runner never changes the parent's environment. A direct native
 diagnostic must supply the same isolated local-data setup; it is not Full evidence.
 
+File Operations projection cases use private File Operations state and a private
+production popup for Terminal Facts and localized completed results. They retain
+their own completed rows when real completion publishes and prunes history.
+An existing application popup and prior cases' completed rows stay outside those
+fixtures. The secondary-owner completion and stable hosted-tree cases retain
+their foreground and native-focus assertions. A mismatch records the before and
+after foreground window, process and thread in the trace.
+
 Every runner build mode enables `RSBuildEnableTests=true`, including focused
 Release All/Compare/Commands/FileOps; Full also retains its embedded compiler
 debug-information override. Any planned in-product selftest requires both the

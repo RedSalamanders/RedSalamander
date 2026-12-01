@@ -531,13 +531,19 @@
         AppendLog(std::format(L"FileOps completed failure text: FAILED: {}", reason));
         return false;
     };
-    auto* folder     = TryGetFolderWindow(state.mainWindow);
-    auto* operations = TryGetFileOps(folder);
-    if (! folder || ! operations || operations->HasActiveOperations())
-        return reject(L"requires an idle File Operations state");
+    auto* folder = TryGetFolderWindow(state.mainWindow);
+    if (! folder)
+        return reject(L"requires the live folder window");
     RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
     if (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! blocker.Start())
         return reject(L"no-activation window guard could not be acquired");
+    // The real completion path prunes its bounded history. Give the marker and all raw rows a private history.
+    Common::Settings::Settings settings{};
+    settings.fileOperations.emplace();
+    auto owner = std::make_unique<FolderWindow>();
+    owner->SetSettings(&settings);
+    FolderWindow::FileOperationState operations(*owner);
+
     Localization::LanguagePreference previousLanguage{};
     if (g_settings.ui.has_value() && ! g_settings.ui->language.empty() && g_settings.ui->language != L"system")
         previousLanguage = {Localization::LanguagePreferenceKind::Culture, g_settings.ui->language};
@@ -568,14 +574,6 @@
     });
     constexpr uint64_t firstTaskId  = 0xF26A202610150010ull;
     constexpr uint64_t markerTaskId = firstTaskId + cases.size();
-    const auto removeFixture        = wil::scope_exit([&]() noexcept
-    {
-        for (uint64_t taskId = firstTaskId; taskId <= markerTaskId; ++taskId)
-        {
-            operations->DismissCompletedTask(taskId);
-            operations->DebugRemoveDiagnosticsForTask(taskId);
-        }
-    });
     for (size_t index = 0u; index < cases.size(); ++index)
     {
         Summary summary{};
@@ -588,10 +586,10 @@
             summary.errorCount   = 1u;
             summary.lastNoteText = {IDS_FILEOPS_RESULT_VERIFICATION_UNAVAILABLE};
         }
-        operations->DebugAppendCompletedTaskForSelfTest(std::move(summary));
+        operations.DebugAppendCompletedTaskForSelfTest(std::move(summary));
     }
     auto lifetime = std::make_shared<int>(0);
-    wil::unique_hwnd popup(FileOperationsPopup::Create(operations, folder, state.mainWindow, lifetime));
+    wil::unique_hwnd popup(FileOperationsPopup::Create(&operations, folder, state.mainWindow, lifetime));
     const auto closePopup = wil::scope_exit([&]() noexcept
     {
         // This hidden popup is private; expire its host before destroying it so it saves no app placement.
@@ -607,15 +605,14 @@
             return reject(L"the requested language could not be applied");
         if (! markerSummary.has_value())
         {
-            auto failed        = std::make_unique<Task>(*operations);
+            auto failed        = std::make_unique<Task>(operations);
             failed->_taskId    = markerTaskId;
             failed->_operation = FILESYSTEM_COPY;
             failed->_resultHr.store(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), std::memory_order_release);
-            markerSummary = operations->DebugRecordCompletedTaskForSelfTest(*failed);
+            markerSummary = operations.DebugRecordCompletedTaskForSelfTest(*failed);
             if (markerSummary.value().lastNoteText.messageId != IDS_FILEOPS_DIAG_FAILED_NO_DETAILS || markerSummary.value().issueDiagnostics.size() != 1u ||
                 markerSummary.value().issueDiagnostics.front().userText.messageId != IDS_FILEOPS_DIAG_FAILED_NO_DETAILS)
                 return reject(L"the no-details completion did not retain its typed marker on its note and synthetic row");
-            operations->DebugAppendCompletedTaskForSelfTest(markerSummary.value());
         }
         const std::wstring missingFile = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_MISSING_FILE);
         if (FolderWindow::FileOperationState::FormatCompletedLastNote(markerSummary.value()) != missingFile ||

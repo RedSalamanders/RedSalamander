@@ -1,0 +1,1 @@
+- Give the File Operations Terminal Facts and localized completion tests private popup state and Completed history for seeded runs. Preserve the focus assertions and record window and process identities when they fail.
