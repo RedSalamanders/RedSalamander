@@ -238,3 +238,36 @@ and altered-separator rejection. The approved local archive is
 `20261201T065034Z-27156-2753c20d6fd24e0885d17811c41f31f0`.
 [Focused tooling PR](https://github.com/RedSalamanders/RedSalamander/pull/467)
 [Grouped native candidate](https://github.com/RedSalamanders/RedSalamander/pull/463)
+
+## Local filter and Settings replays
+
+The local test-enabled x64 Release solution at exact
+`4eef280d73fbb329bdfd8ca3f993d66cb5c1ea52` built with zero warnings and errors.
+It uses the same filter outcome check as the grouped change through the existing
+pane-display helper. Both focused Commands runs used the verified build receipt
+`a0124f557db9a6f23f78fc9048a0311a3734f08f76546a6d9d8ba1436cd2d24e`.
+
+| Selection | Canonical run | Passed / failed / skipped |
+|---|---|---|
+| Inline Filter bar | `20261201T070356Z-34244-10236631d1014246bc475d362303178d` | 1 / 0 / 0 |
+| Settings Save queue | `20261201T070450Z-34244-e48d465028994789b714d9b073d0a3e2` | 1 / 0 / 0 |
+
+The runner used the normal desktop lease for these two selections and drained
+at 08:05:35 CET. Both canonical results preserved the focused-scope exit code
+2 and a `NOT_EVALUATED` repository verdict. Settings Save retained all four child
+reports and the session-end metric. These local runs leave the ARM64 original
+ordering-child exit cause and full native qualification open.
+
+## Grouped candidate admission and merge
+
+The [isolated run 46595253018](https://github.com/RedSalamanders/RedSalamander/actions/runs/46595253018)
+froze exact `95cfe5b2c1beedd4d12f778b40bef41dc402ab7c` on controller `7d09f11a1`
+and pinned engine `73bae6d`. Both native lanes stopped while rechecking the frozen
+candidate. The engine step could not resolve `Resolve-CiCommit`, before either
+compiler setup or regression. This is a shared shadow workflow failure.
+
+[PR #463](https://github.com/RedSalamanders/RedSalamander/pull/463) merged through
+the ordinary protected path at `7d9d893e498f53fec703bdd82e1d246ba705c349`. It includes
+the R0e preflight, settled filter observation and hosted ARM64 hover diagnostics
+and ordering. The merge tree is the frozen tree
+`902ccbbc5cbe80347b1f028c10573426bbd5aaf7`. Main native qualification remains open.
