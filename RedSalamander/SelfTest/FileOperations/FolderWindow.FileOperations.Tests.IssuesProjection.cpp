@@ -923,10 +923,16 @@
     RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
     if (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! blocker.Start())
         return reject(L"no-activation window guard could not be acquired");
-    auto* folder     = TryGetFolderWindow(state.mainWindow);
-    auto* operations = TryGetFileOps(folder);
-    if (! folder || ! operations || operations->HasActiveOperations() || operations->GetIssuesPaneHwndForSelfTest())
-        return reject(L"requires an idle File Operations state with no registered Issues pane");
+    auto* folder = TryGetFolderWindow(state.mainWindow);
+    if (! folder)
+        return reject(L"requires the live folder window");
+
+    // Each run owns the diagnostic ring and any completions produced with fixed fixture task IDs.
+    Common::Settings::Settings settings{};
+    settings.fileOperations.emplace();
+    auto owner = std::make_unique<FolderWindow>();
+    owner->SetSettings(&settings);
+    FolderWindow::FileOperationState operations(*owner);
 
     Localization::LanguagePreference previousLanguage{};
     if (g_settings.ui.has_value() && ! g_settings.ui->language.empty() && g_settings.ui->language != L"system")
@@ -942,13 +948,13 @@
     constexpr uint64_t interruptedNoticeTaskId      = 0xF26A202610100006ull;
     constexpr std::array fixtureIds{taskId, summaryTaskId, aggregateTaskId, localizedResultSummaryTaskId, interruptedNoticeTaskId};
     std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> existing;
-    operations->CollectCompletedTasks(existing);
+    operations.CollectCompletedTasks(existing);
     if (std::ranges::any_of(existing, [&](const auto& summary) noexcept { return std::ranges::find(fixtureIds, summary.taskId) != fixtureIds.end(); }))
         return reject(L"a fixture task ID already belongs to a retained completion");
     const auto cleanupFixture = [&]() noexcept
     {
         for (const uint64_t id : fixtureIds)
-            operations->DebugRemoveDiagnosticsForTask(id);
+            operations.DebugRemoveDiagnosticsForTask(id);
     };
     auto removeFixture = wil::scope_exit([&]() noexcept { cleanupFixture(); });
 
@@ -1016,8 +1022,8 @@
             LoadStringResource(nullptr, IDS_FILEOPS_RETAINED_VERIFICATION_FAILED) != culture.verificationFailed)
             return reject(std::format(L"the {} resources were not active", culture.culture));
 
-        operations->DebugRemoveDiagnosticsForTask(taskId);
-        auto taskStorage = std::make_unique<Task>(*operations);
+        operations.DebugRemoveDiagnosticsForTask(taskId);
+        auto taskStorage = std::make_unique<Task>(operations);
         Task& task       = *taskStorage;
         task._taskId     = taskId;
         task._operation  = FILESYSTEM_MOVE;
@@ -1051,7 +1057,7 @@
             if (producer.severity != Severity::Info)
             {
                 ring.clear();
-                operations->CollectDiagnostics(ring);
+                operations.CollectDiagnostics(ring);
                 const auto recorded = std::ranges::find_if(ring, [&](const Diagnostic& entry) noexcept {
                     return entry.taskId == taskId && entry.category == producer.category && entry.status == producer.status;
                 });
@@ -1089,7 +1095,7 @@
                 unsigned long warnings = 0u;
                 unsigned long errors   = 0u;
                 std::wstring lastNote;
-                operations->CollectTaskDiagnosticSnapshot(taskId, warnings, errors, lastNote);
+                operations.CollectTaskDiagnosticSnapshot(taskId, warnings, errors, lastNote);
                 if (lastNote != expected)
                     return reject(std::format(L"{} {} Last note was '{}', expected '{}'", culture.culture, producer.category, lastNote, expected));
             }
@@ -1097,24 +1103,23 @@
 
         // The live Issues pane shows (a)-(d) and every other projected producer row with its sentence.
         auto lifetime = std::make_shared<int>(1);
-        HWND pane     = FileOperationsIssuesPane::Create(operations, folder, state.mainWindow, lifetime);
+        wil::unique_hwnd pane(FileOperationsIssuesPane::Create(&operations, folder, state.mainWindow, lifetime));
         if (! pane)
             return reject(L"private Issues pane could not be created under the activation blocker");
         const auto destroyPane = wil::scope_exit([&]() noexcept
         {
             lifetime.reset();
-            if (IsWindow(pane))
-                DestroyWindow(pane);
+            pane.reset();
         });
-        if (! FileOperationsIssuesPane::SelfTestRefresh(pane, true))
+        if (! FileOperationsIssuesPane::SelfTestRefresh(pane.get(), true))
             return reject(L"the Issues pane could not be refreshed");
         for (const auto& producer : producers)
         {
             if (producer.severity == Severity::Info)
                 continue;
             FileOperationsIssuesPane::SelfTestSnapshot snapshot{};
-            if (! FileOperationsIssuesPane::SelfTestSelectDiagnostic(pane, taskId, producer.category, producer.status) ||
-                ! FileOperationsIssuesPane::TryGetSelfTestSnapshot(pane, snapshot, true) || snapshot.primarySelectedTaskId != taskId)
+            if (! FileOperationsIssuesPane::SelfTestSelectDiagnostic(pane.get(), taskId, producer.category, producer.status) ||
+                ! FileOperationsIssuesPane::TryGetSelfTestSnapshot(pane.get(), snapshot, true) || snapshot.primarySelectedTaskId != taskId)
                 return reject(std::format(L"{} {} row could not be selected", culture.culture, producer.category));
             const auto column = std::ranges::find(snapshot.columnIds, std::wstring(L"problem"));
             const auto index  = static_cast<size_t>(column - snapshot.columnIds.begin());
@@ -1125,10 +1130,10 @@
                 return reject(std::format(
                     L"{} {} Issues Problem showed '{}', expected '{}'", culture.culture, producer.category, snapshot.selectedCells[index], expected));
         }
-        if (! FileOperationsIssuesPane::SelfTestSelectDiagnostic(pane, taskId, L"delete.recycle.destroyed", COPYENGINE_E_RECYCLE_FORCE_NUKE))
+        if (! FileOperationsIssuesPane::SelfTestSelectDiagnostic(pane.get(), taskId, L"delete.recycle.destroyed", COPYENGINE_E_RECYCLE_FORCE_NUKE))
             return reject(L"the (a) row could not be selected again");
         FileOperationsIssuesPane::SelfTestSnapshot recycleSnapshot{};
-        if (! FileOperationsIssuesPane::TryGetSelfTestSnapshot(pane, recycleSnapshot, true) || recycleSnapshot.detailTexts.empty() ||
+        if (! FileOperationsIssuesPane::TryGetSelfTestSnapshot(pane.get(), recycleSnapshot, true) || recycleSnapshot.detailTexts.empty() ||
             recycleSnapshot.detailTexts[0].find(culture.recycleDestroyed) == std::wstring::npos)
             return reject(std::format(L"{} (a) detail lost the Recycle Bin data-loss sentence", culture.culture));
     }
@@ -1151,7 +1156,7 @@
     // task.summary row follow a language change without a new record.
     if (! applyCulture(L"fr-FR"))
         return reject(L"fr-FR could not be applied for the live-language check");
-    auto completedStorage        = std::make_unique<Task>(*operations);
+    auto completedStorage        = std::make_unique<Task>(operations);
     completedStorage->_taskId    = taskId;
     completedStorage->_operation = FILESYSTEM_MOVE;
     // Task::Run logs task.result after an item failure ends the task, and the queue then logs a
@@ -1164,17 +1169,17 @@
                                     E_ACCESSDENIED,
                                     L"move.breadcrumb.finalizeFailed",
                                     L"The completed Move breadcrumb could not be retired; a conservative restart notice may remain.");
-    auto summary = operations->DebugRecordCompletedTaskForSelfTest(*completedStorage);
+    auto summary = operations.DebugRecordCompletedTaskForSelfTest(*completedStorage);
     if (summary.lastDiagnosticMessage != named[0].clipboardClearFailed)
         return reject(std::format(L"fr-FR completed Last note was '{}'", summary.lastDiagnosticMessage));
-    operations->DebugAppendCompletedTaskForSelfTest(std::move(summary));
+    operations.DebugAppendCompletedTaskForSelfTest(std::move(summary));
 
-    auto failedStorage          = std::make_unique<Task>(*operations);
+    auto failedStorage          = std::make_unique<Task>(operations);
     failedStorage->_taskId      = summaryTaskId;
     failedStorage->_operation   = FILESYSTEM_COPY;
     const HRESULT missingStatus = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     failedStorage->_resultHr.store(missingStatus, std::memory_order_release);
-    const auto failedSummary = operations->DebugRecordCompletedTaskForSelfTest(*failedStorage);
+    const auto failedSummary = operations.DebugRecordCompletedTaskForSelfTest(*failedStorage);
     if (failedSummary.issueDiagnostics.size() != 1u || failedSummary.issueDiagnostics.front().category != L"task.summary" ||
         failedSummary.lastNoteText.messageId != IDS_FILEOPS_DIAG_FAILED_NO_DETAILS ||
         failedSummary.issueDiagnostics.front().userText.messageId != IDS_FILEOPS_DIAG_FAILED_NO_DETAILS)
@@ -1183,7 +1188,7 @@
     if (failedSummary.lastDiagnosticMessage != frenchFailed ||
         FolderWindow::FileOperationState::FormatIssueProblemText(failedSummary.issueDiagnostics.front()) != frenchFailed)
         return reject(L"the French completed note or synthetic summary lost its known missing-file explanation");
-    operations->DebugAppendCompletedTaskForSelfTest(failedSummary);
+    operations.DebugAppendCompletedTaskForSelfTest(failedSummary);
 
     FolderWindow::FileOperationState::CompletedTaskSummary localizedResultSummary{};
     localizedResultSummary.taskId                        = localizedResultSummaryTaskId;
@@ -1194,7 +1199,7 @@
     localizedResultSummary.resultSummaryLanguageRevision = Localization::GetLanguagePreferenceRevision();
     localizedResultSummary.resultSummary                 = FormatStringResource(nullptr, IDS_FMT_FILEOPS_RESULT_STOPPED_COPIED, 2u, 7u);
     const std::wstring frenchResultSummary               = localizedResultSummary.resultSummary;
-    operations->DebugAppendCompletedTaskForSelfTest(std::move(localizedResultSummary));
+    operations.DebugAppendCompletedTaskForSelfTest(std::move(localizedResultSummary));
 
     FolderWindow::FileOperationState::CompletedTaskSummary interruptedNotice{};
     interruptedNotice.taskId                           = interruptedNoticeTaskId;
@@ -1217,7 +1222,7 @@
                                                                               interruptedNotice.interruptedMoveSourceRootCount);
     interruptedNotice.lastDiagnosticMessage            = interruptedNotice.resultSummary;
     const std::wstring frenchInterruptedNotice         = interruptedNotice.resultSummary;
-    operations->DebugAppendCompletedTaskForSelfTest(std::move(interruptedNotice));
+    operations.DebugAppendCompletedTaskForSelfTest(std::move(interruptedNotice));
 
     if (! applyCulture(L"en-US"))
         return reject(L"en-US could not be applied for the live-language check");
@@ -1226,7 +1231,7 @@
     if (syntheticText != englishFailed || FolderWindow::FileOperationState::FormatCompletedLastNote(failedSummary) != englishFailed)
         return reject(std::format(L"the synthetic row or completed note stayed '{}' after the language change, expected '{}'", syntheticText, englishFailed));
 
-    const auto presentation     = operations->CollectCompletedTaskPresentations();
+    const auto presentation     = operations.CollectCompletedTaskPresentations();
     const auto missingCompleted = presentation
                                       ? std::ranges::find_if(*presentation, [](const auto& item) noexcept { return item.facts.taskId == summaryTaskId; })
                                       : std::vector<FolderWindow::FileOperationState::CompletedTaskPresentation>::const_iterator{};
@@ -1257,52 +1262,52 @@
         return reject(L"the interrupted-Move result and Last diagnostic strings did not follow the English language change");
 
     // A running task's Last note is formatted when read, in the language shown.
-    operations->RecordTaskDiagnostic(summaryTaskId,
-                                     FILESYSTEM_DELETE,
-                                     Severity::Error,
-                                     COPYENGINE_E_RECYCLE_FORCE_NUKE,
-                                     L"delete.recycle.destroyed",
-                                     LoadStringResource(nullptr, IDS_FILEOPS_RECYCLE_DESTROYED),
-                                     L"C:\\Fixture\\source.bin",
-                                     {},
-                                     UserText{IDS_FILEOPS_RECYCLE_DESTROYED});
+    operations.RecordTaskDiagnostic(summaryTaskId,
+                                    FILESYSTEM_DELETE,
+                                    Severity::Error,
+                                    COPYENGINE_E_RECYCLE_FORCE_NUKE,
+                                    L"delete.recycle.destroyed",
+                                    LoadStringResource(nullptr, IDS_FILEOPS_RECYCLE_DESTROYED),
+                                    L"C:\\Fixture\\source.bin",
+                                    {},
+                                    UserText{IDS_FILEOPS_RECYCLE_DESTROYED});
     if (! applyCulture(L"fr-FR"))
         return reject(L"fr-FR could not be applied again");
     unsigned long warnings = 0u;
     unsigned long errors   = 0u;
     std::wstring lastNote;
-    operations->CollectTaskDiagnosticSnapshot(summaryTaskId, warnings, errors, lastNote);
+    operations.CollectTaskDiagnosticSnapshot(summaryTaskId, warnings, errors, lastNote);
     if (lastNote != named[0].recycleDestroyed)
         return reject(std::format(L"a running card's Last note recorded in en-US stayed '{}' after switching to fr-FR", lastNote));
 
     // A task-level record becomes the Last note only over a less severe problem: task.result (Error)
     // replaces an item Warning, and a later breadcrumb Warning does not replace it.
-    operations->RecordTaskDiagnostic(aggregateTaskId,
-                                     FILESYSTEM_MOVE,
-                                     Severity::Warning,
-                                     S_FALSE,
-                                     L"item.cleanup.retained",
-                                     LoadStringResource(nullptr, IDS_FILEOPS_CLEANUP_ITEM_RETAINED),
-                                     L"C:\\Fixture\\source.bin",
-                                     {},
-                                     UserText{IDS_FILEOPS_CLEANUP_ITEM_RETAINED});
-    operations->RecordTaskDiagnostic(aggregateTaskId, FILESYSTEM_MOVE, Severity::Error, E_ACCESSDENIED, L"task.result", L"Task failed.", {}, {});
-    operations->RecordTaskDiagnostic(aggregateTaskId,
-                                     FILESYSTEM_MOVE,
-                                     Severity::Warning,
-                                     HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION),
-                                     L"move.breadcrumb.finalizeFailed",
-                                     L"Breadcrumb.",
-                                     {},
-                                     {});
+    operations.RecordTaskDiagnostic(aggregateTaskId,
+                                    FILESYSTEM_MOVE,
+                                    Severity::Warning,
+                                    S_FALSE,
+                                    L"item.cleanup.retained",
+                                    LoadStringResource(nullptr, IDS_FILEOPS_CLEANUP_ITEM_RETAINED),
+                                    L"C:\\Fixture\\source.bin",
+                                    {},
+                                    UserText{IDS_FILEOPS_CLEANUP_ITEM_RETAINED});
+    operations.RecordTaskDiagnostic(aggregateTaskId, FILESYSTEM_MOVE, Severity::Error, E_ACCESSDENIED, L"task.result", L"Task failed.", {}, {});
+    operations.RecordTaskDiagnostic(aggregateTaskId,
+                                    FILESYSTEM_MOVE,
+                                    Severity::Warning,
+                                    HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION),
+                                    L"move.breadcrumb.finalizeFailed",
+                                    L"Breadcrumb.",
+                                    {},
+                                    {});
     const std::wstring accessDenied = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_ACCESS_DENIED);
-    operations->CollectTaskDiagnosticSnapshot(aggregateTaskId, warnings, errors, lastNote);
+    operations.CollectTaskDiagnosticSnapshot(aggregateTaskId, warnings, errors, lastNote);
     if (accessDenied.empty() || lastNote != accessDenied)
         return reject(std::format(L"a task.result Error over an item Warning left the Last note '{}', expected '{}'", lastNote, accessDenied));
 
     cleanupFixture();
     existing.clear();
-    operations->CollectCompletedTasks(existing);
+    operations.CollectCompletedTasks(existing);
     if (std::ranges::any_of(existing, [&](const auto& summary) noexcept { return std::ranges::find(fixtureIds, summary.taskId) != fixtureIds.end(); }))
         return reject(L"fixture-owned completions remained after cleanup");
     removeFixture.release();
