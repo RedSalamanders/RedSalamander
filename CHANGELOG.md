@@ -4,6 +4,8 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Give the host-services worker test its own Local filesystem and path so it exercises missing-viewer dispatch even when a shuffled predecessor leaves the active pane unready.
+- Check the actual typed Rename-plan default and align the FTP, SFTP and SCP capability matrix with the documented path separators.
 - Keep validation Git fixtures on LF when a hosted runner enables automatic CRLF conversion. The fixture sets its own line-ending policy and leaves the runner's Git configuration intact.
 - Align the hosted desktop source-contract check with the observation-only hidden WSL state while preserving the exact foreground refusal and process-diagnostics checks.
 - Fix a bulk FTP Rename hang on saved connections and enable File Operations Batch Rename and Change Case for configured FTP, SFTP and SCP folders. The server route rechecks each source and proposed sibling and reports per-row outcomes through the existing File Operations task.
