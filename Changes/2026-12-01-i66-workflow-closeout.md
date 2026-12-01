@@ -1,1 +1,0 @@
-- Close the File Operations workflow plan after hosted x64 Release passed 3,071 required cases and the Release assertion probe. Preserve live FTP, SFTP and SCP Rename evidence and track the deferred Google Drive, OneDrive Business and SharePoint checks in their owning plans.
