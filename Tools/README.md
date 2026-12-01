@@ -634,7 +634,7 @@ contract and is authoritative when the table is intentionally brief.
 | `Get-TestInventory.ps1` | Public discovery command | Derives test registrations, projects, Pester cases, and run-plan coverage. |
 | `Get-ToolInventory.ps1` | Public governance command | Validates and renders `tool-inventory.json`. |
 | `Get-VisibleTypographyAudit.ps1` | Public UI source audit | Finds visible typography paths outside the intended DirectWrite model. |
-| `Invoke-ProjectCi.ps1` | Public hosted CI adapter | Runs compiler-free PR checks or admitted native roles with pinned dependencies, governed test evidence and internal ZIPs. |
+| `Invoke-ProjectCi.ps1` | Public hosted CI adapter | Runs compiler-free PR checks including the R0e source identity check, or admitted native roles with pinned dependencies, governed evidence and internal ZIPs. |
 | `Invoke-R0ePairedValidation.ps1` | Explicit hosted paired diagnostic | Retains an immutable baseline build and five fresh Release R0e processes per side with strict raw-evidence validation; never qualifies Full coverage. |
 | `Invoke-SanitizedMsbuild.ps1` | Public build diagnostic command | Runs contained MSBuild with normalized environment plus explicit profile/dependency coordination. |
 | `InvokeSolutionCloc.ps1` | Supported manual compatibility command | Preserves hand-run raw cloc arguments while forwarding solution discovery to `Measure-SourceLines.ps1 -Scope Solution`. |
@@ -701,7 +701,7 @@ and focused tests.
 | `Modules/Reporting/SourceLineMeasurement.psm1` | Shared solution source discovery for line-count commands. |
 | `Modules/Reporting/TestRunReporting.psm1` | Shared archived-run discovery, summaries, and formatting. |
 | `Modules/Testing/GitMetadataCapture.psm1` | Internal engine-free Git line/stdin capture shared by archive and fingerprint metadata; explicit UTF-8 stdout, inherited stdin and diagnostic decoding, no imports or artifact authority. |
-| `Modules/Testing/HostedTestDesktop.psm1` | Hosted desktop/access diagnostics, display restoration, pure input-fixture selection and a leased owned input desktop with verified restoration. |
+| `Modules/Testing/HostedTestDesktop.psm1` | Hosted desktop diagnostics, pinned WSL package readiness on hosted native ARM64, display restoration, pure input-fixture selection and a leased owned desktop boundary. |
 | `Modules/Testing/HostedDiagnosticEvidence.psm1` | Validates the fixed filtered hosted diagnostic selections and their source-bound evidence. |
 | `Modules/Testing/R0ePairedValidation.psm1` | Validates the reviewed R0e source projections including untimed fixtures, closed raw sample archives and fixed same-machine paired comparison. |
 | `Modules/Testing/TestInventory.psm1` | Source-derived test registration plus stable-ID/policy/resource run-plan inventory. |

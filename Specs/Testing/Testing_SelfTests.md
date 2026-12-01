@@ -1102,12 +1102,16 @@ Environment variables may select alternate test inputs such as profile names, bu
   record-count and tooltip presentation assertions after the baseline. Cursor moves must target
   the viewer or its expected native child while its owning top-level window has foreground.
   Each standalone tooltip sample must still hit its measured tile with the real cursor.
+  On ownership loss, describe the captured foreground and pointer windows with the Commands
+  window observation adapter. Use the same HWNDs as the assertion and retain their available
+  process, thread, class and timing metadata.
 - The repository's hosted native ARM64 Default desktop with stock preparation runs this
-  live ViewerSpace case first in an unfiltered, single-pass, unshuffled Commands entry.
-  This puts the stationary pointer witness at the freshly admitted desktop boundary, where the
-  runner's late WSL updater has not yet interrupted the pointer. Keep the ordinary per-case warning,
-  isolation and failure classification. Only this case moves. Case discovery, the remaining relative
-  order, local runs and filtered, repeated or shuffled orders keep their normal behavior.
+  live ViewerSpace case first in each unfiltered, single-pass Commands entry, including
+  seeded failure triage. A foreground console has covered the live pointer in both ordinary
+  and seeded orders. Build the ordinary or seeded execution order before moving the live case
+  to the front. Keep the relative order of every other case, the ordinary per-case warning and
+  isolation, and the original failure classification. Case discovery and local, filtered and
+  repeated runs keep their normal order.
 - A Preferences Commands fixture that backs up canonical settings drains prior saves before capture
   and restores the original file identity together with its saved coordinator lineage. A retained
   runtime snapshot from before an internal asynchronous commit must still persist after rollback.
@@ -1629,6 +1633,11 @@ the same synchronous reporter and counter path as the pointer overload.
   The Fairstream alias case must prove the task is admitted without a filesystem preflight and is
   then stopped by the just-in-time no-follow guard before any aliased child is published. Path text,
   timestamps, size, and other basic metadata are never accepted as identity evidence in those cases.
+- The Commands typed contract check reads the default `RenamePlan::origin` value. The
+  capability matrix exercises admission of an otherwise shaped plan with the unspecified
+  origin and requires its rejection. The same matrix checks that FTP, SFTP and SCP
+  advertise both slash and backslash with slash preferred. IMAP keeps its slash-only
+  path contract.
 - File Operations interlock coverage must prove the complete `ReadSource`/`WriteSource`/
   `PublishDestination` conflict matrix, classify Copy and Copy-only sources as reads and their
   destination as publication, permit only read/read overlap, and retain the existing exact
@@ -1958,6 +1967,9 @@ the same synchronous reporter and counter path as the pointer overload.
   returns. When a fixture changes the active pane, teardown must also restore and
   verify the original active-pane FolderView focus; scope-exit may remain only as
   the failure-path fallback, not the successful handoff boundary.
+- The host-services worker test uses its own Local filesystem and sandbox path
+  for the missing-viewer request. Its worker callback and payload-retirement
+  assertions remain independent of pane navigation and shuffle order.
 - Commands GUI self-tests that continue after activating a focused file must
   account for any transient top-level viewer, prompt, or tool window opened by
   that activation. The test must wait for or close that transient UI and

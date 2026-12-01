@@ -106,14 +106,57 @@ Describe 'Project CI engine path resolution' {
         $EngineRoot=Join-Path $root 'engine'
         [void][IO.Directory]::CreateDirectory((Join-Path $EngineRoot 'Tools'))
         [IO.File]::WriteAllText((Join-Path $EngineRoot 'Tools/Test-Workflows.ps1'),'param($Root)')
-        $context=@{};$Base='fixture';$Phase='Static'
-        $calls=[Collections.Generic.List[object]]::new()
-        function Test-CiProjectConfiguration {param($Context)}
-        function Resolve-CiCommit {param($Root,$Base) return $Base}
-        function Run {param($Path,$Arguments) $calls.Add([pscustomobject]@{Path=$Path;Arguments=@($Arguments)})}
-        $before=$env:CI_NATIVE_BUILDS_DISABLED
-        try { & ([scriptblock]::Create($staticBranch[0].Extent.Text)) }
-        finally { $env:CI_NATIVE_BUILDS_DISABLED=$before }
+
+        # The real Static branch loads the R0e verifier and reads the reviewed native case.
+        $staticInputs = @(
+            'RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Phases05_06.cpp'
+            'Tools/Modules/Testing/R0ePairedValidation.psm1'
+            'Tools/Modules/Testing/TestSandbox.psm1'
+            'Tools/Modules/Testing/TestRunPlan.Common.psm1'
+            'Tools/Modules/Testing/ValidationFingerprint.psm1'
+            'Tools/Modules/Testing/GitMetadataCapture.psm1'
+            'Tools/Modules/Build/DxUiDependency.psm1'
+            'Tools/Modules/Build/DxUiPaths.psm1'
+            'Tools/Modules/Build/ArtifactOperationLock.psm1'
+            'Tools/Modules/Build/MSBuildInvocation.psm1'
+            'Tools/Modules/Build/ProcessStreaming.psm1'
+            'Tools/Modules/Build/SanitizedEnvironment.psm1'
+        )
+        foreach ($inputPath in $staticInputs) {
+            $destination = Join-Path $root $inputPath
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+            Copy-Item -LiteralPath (Join-Path $repoRoot $inputPath) -Destination $destination
+        }
+
+        $moduleNames = @($staticInputs | Where-Object { $_ -like '*.psm1' } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+        $loadedBefore = @(Get-Module -All -Name $moduleNames | ForEach-Object Path | Sort-Object)
+        $isolatedPowerShell = [PowerShell]::Create()
+        try {
+            [void]$isolatedPowerShell.AddScript(@'
+param($Root, $EngineRoot, [string]$StaticBranch)
+$ErrorActionPreference = 'Stop'
+$context = @{}
+$Base = 'fixture'
+$Phase = 'Static'
+$calls = [Collections.Generic.List[object]]::new()
+function Test-CiProjectConfiguration { param($Context) }
+function Resolve-CiCommit { param($Root, $Base) return $Base }
+function Run { param($Path, $Arguments) $calls.Add([pscustomobject]@{ Path = $Path; Arguments = @($Arguments) }) }
+$previous = $env:CI_NATIVE_BUILDS_DISABLED
+try { & ([scriptblock]::Create($StaticBranch)) }
+finally { $env:CI_NATIVE_BUILDS_DISABLED = $previous }
+$calls.ToArray()
+'@)
+            [void]$isolatedPowerShell.AddParameter('Root', $root)
+            [void]$isolatedPowerShell.AddParameter('EngineRoot', $EngineRoot)
+            [void]$isolatedPowerShell.AddParameter('StaticBranch', $staticBranch[0].Extent.Text)
+            $calls = @($isolatedPowerShell.Invoke())
+            if ($isolatedPowerShell.HadErrors) { throw ($isolatedPowerShell.Streams.Error | Out-String) }
+        } finally {
+            $isolatedPowerShell.Dispose()
+        }
+        $loadedAfter = @(Get-Module -All -Name $moduleNames | ForEach-Object Path | Sort-Object)
+        ($loadedAfter -join "`n") | Should Be ($loadedBefore -join "`n")
         $specEntryPoints = @('validate-specs.ps1', 'validate.ps1')
         @($calls | Where-Object { $_.Path -cin $specEntryPoints }).Count | Should Be 1
 

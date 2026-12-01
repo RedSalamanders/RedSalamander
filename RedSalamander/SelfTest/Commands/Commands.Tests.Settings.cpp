@@ -13055,14 +13055,24 @@ void ClearClipboardContents(HWND ownerWindow, bool* outClearedAndQuiet = nullptr
         }
         return false;
     };
+    const auto waitForFilteredItems = []() noexcept
+    {
+        return RedSalamander::TestSupport::PumpMessagesUntil(
+                   []() noexcept
+        {
+            constexpr auto left = FolderWindow::Pane::Left;
+            return g_folderWindow.DebugHasItemDisplayName(left, L"b.log") && ! g_folderWindow.DebugHasItemDisplayName(left, L"a.txt") &&
+                   ! g_folderWindow.DebugHasItemDisplayName(left, L"c.txt");
+        },
+                   {.timeout = SelfTest::Scale(3000ms), .operationName = L"filter-bar pane refresh"})
+            .conditionMet;
+    };
     state.Require(waitForFilterState(true, L"*.log"), L"Typing in the filter bar should update the pane filter state.");
     state.Require(g_folderWindow.DebugGetPaneViewOptionsSnapshot(FolderWindow::Pane::Left, barSnapshot),
                   L"Could not capture visible filter-bar snapshot after inline edit.");
     state.Require(barSnapshot.filterBarFieldText == L"*.log", L"Filter bar field should mirror the typed filter text.");
     state.Require(barSnapshot.filterBarToggleChecked, L"Filter bar toggle should be checked after typing a non-empty filter.");
-    state.Require(WaitForPaneItems(FolderWindow::Pane::Left, {L"b.log"}, SelfTest::Scale(3000ms)),
-                  L"Filter bar typed mask should refresh the pane and keep b.log visible.");
-    state.Require(! g_folderWindow.DebugHasItemDisplayName(FolderWindow::Pane::Left, L"a.txt"), L"Filter bar typed mask should hide a.txt.");
+    state.Require(waitForFilteredItems(), L"Filter bar typed mask should keep b.log and hide a.txt and c.txt after the pane refresh.");
 
     g_folderWindow.SetNameFilterState(FolderWindow::Pane::Left, FolderView::NameFilterState{.enabled = false, .text = L"*.log"});
     state.Require(waitForFilterState(false, L"*.log"), L"Turning the filter-bar toggle off should keep the mask text but disable filtering.");
@@ -13075,8 +13085,7 @@ void ClearClipboardContents(HWND ownerWindow, bool* outClearedAndQuiet = nullptr
 
     g_folderWindow.SetNameFilterState(FolderWindow::Pane::Left, FolderView::NameFilterState{.enabled = true, .text = L"*.log"});
     state.Require(waitForFilterState(true, L"*.log"), L"Turning the filter-bar toggle on should reapply the filter text.");
-    state.Require(WaitForPaneItems(FolderWindow::Pane::Left, {L"b.log"}, SelfTest::Scale(3000ms)),
-                  L"Turning the filter-bar toggle back on should re-filter the pane.");
+    state.Require(waitForFilteredItems(), L"Turning the filter-bar toggle back on should keep b.log and hide a.txt and c.txt.");
     state.Require(g_folderWindow.DebugGetPaneViewOptionsSnapshot(FolderWindow::Pane::Left, barSnapshot),
                   L"Could not capture visible filter-bar snapshot after re-enabling filter.");
     state.Require(barSnapshot.filterBarToggleChecked, L"Filter bar toggle should mirror enabled filter state.");

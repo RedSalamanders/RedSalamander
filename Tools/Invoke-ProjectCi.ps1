@@ -38,7 +38,7 @@ Eligible hosted native ARM64 entries may request the three approved startup stoc
 After an entry drains with exit code 0 or 1, the wrapper may close one different verified WSL
 updater. It retains separate create-only marked-root evidence before checking original foreground
 and focus and preserves the native exit status.
-Eligible hosted ARM64 test roles select Windows Console Host as the runner user's default terminal, with a create-only audit.
+Eligible hosted ARM64 test roles prepare the pinned Microsoft WSL package and select Windows Console Host. Their marked sandbox records both prerequisite checks.
 Their neutral fixture may use one bounded registered nontext-key handoff after direct foreground refusal; native suite warnings and input assertions remain required.
 Paired comparisons retain the original desktop for both sources.
 See Specs/Build/Build_UnifiedCI.md for roles, input rules, evidence and manual actions.
@@ -106,6 +106,10 @@ function Test-PinnedDxUiMatrix {
 if ($Phase -eq 'Static') {
     $env:CI_NATIVE_BUILDS_DISABLED = 'true'
     Test-CiProjectConfiguration $context
+    Import-Module (Join-Path $root 'Tools/Modules/Testing/R0ePairedValidation.psm1')
+    $r0eMatrix = Join-Path $root 'RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Phases05_06.cpp'
+    $null = Get-RSR0eCaseIdentity -Candidate -SourceText ([IO.File]::ReadAllText($r0eMatrix))
+    Write-Host 'Validated the reviewed R0e capability matrix source.'
     & (Join-Path $EngineRoot 'Tools/Test-Workflows.ps1') -Root $root
     $baseCommit = Resolve-CiCommit $root $Base
     Run 'Tools/Test-Changelog.ps1' @('-Base',$baseCommit)
@@ -164,6 +168,8 @@ if ($Phase -eq 'Production') {
 }
 Import-Module (Join-Path $root 'Tools/Modules/Testing/HostedTestDesktop.psm1') -Force
 if (Get-RSHostedStockPreparationRequest -Phase $Phase -Platform $Platform -QualificationScope $QualificationScope) {
+    Initialize-RSHostedArm64WslPackage -Phase $Phase -Platform $Platform -QualificationScope $QualificationScope `
+        -TestRoot $env:REDSALAMANDER_TEST_ROOT -EngineRoot $EngineRoot -ScratchDirectory $env:TEMP -EvidenceDirectory $receiptDirectory -SourceCommit $context.batch.commit
     Set-RSHostedConsoleHostDelegation -Phase $Phase -Platform $Platform -QualificationScope $QualificationScope `
         -TestRoot $env:REDSALAMANDER_TEST_ROOT -EvidenceDirectory $receiptDirectory -SourceCommit $context.batch.commit
 }

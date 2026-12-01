@@ -1741,6 +1741,123 @@ function Invoke-RSHostedStockPreparationCore {
 $script:RSHostedConsoleHostClsid = '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}'
 $script:RSHostedConsoleHostValueNames = @('DelegationConsole','DelegationTerminal')
 
+function Get-RSHostedWslPackageVersion {
+    $packageExecutable = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WSL\wsl.exe'
+    if (-not (Test-Path -LiteralPath $packageExecutable -PathType Leaf)) { return $null }
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($packageExecutable)
+    return [version]::new($version.FileMajorPart, $version.FileMinorPart, $version.FileBuildPart, $version.FilePrivatePart)
+}
+
+function Invoke-RSHostedWslMsi {
+    param([string]$Path, [string]$WorkingDirectory, [string]$EngineRoot)
+    Import-Module (Join-Path $EngineRoot 'Tools/Modules/Ci.Policy.psm1') -Scope Local -DisableNameChecking
+    $windowsInstaller = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+    Invoke-CiProcess -FilePath $windowsInstaller -Arguments @('/i', $Path, '/qn', '/norestart') `
+        -WorkingDirectory $WorkingDirectory -TimeoutSeconds 300 -AllowFailure
+}
+
+function Initialize-RSHostedArm64WslPackage {
+    <#
+    .SYNOPSIS
+        Prepares the WSL prerequisite on an eligible ephemeral GitHub-hosted ARM64 test runner.
+    .DESCRIPTION
+        Reuses a sufficiently recent WSL package from the runner image. Otherwise, verifies
+        the pinned Microsoft ARM64 MSI and installs it silently before the native test action.
+        Linux distribution and Windows feature setup are outside this prerequisite.
+    .PARAMETER Phase
+        Canonical project CI phase selected by the native batch.
+    .PARAMETER Platform
+        Canonical native target platform. The role policy also verifies the running architecture.
+    .PARAMETER QualificationScope
+        Canonical project CI qualification scope.
+    .PARAMETER TestRoot
+        Existing marked sandbox for scratch and readiness evidence.
+    .PARAMETER EngineRoot
+        The adapter's verified pinned CI engine.
+    .PARAMETER ScratchDirectory
+        The current adapter's governed temporary directory for the partial or complete MSI.
+    .PARAMETER EvidenceDirectory
+        The current hosted lane's governed evidence directory.
+    .PARAMETER SourceCommit
+        Source commit from the admitted native batch descriptor.
+    .OUTPUTS
+        Source-bound WSL package readiness evidence in the hosted lane.
+    .NOTES
+        Requires the pinned CI process module and the project's native GitHub-hosted ARM64
+        test role. A package, installer exit, or installed-version failure stops readiness.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Phase, [Parameter(Mandatory)][string]$Platform,
+          [Parameter(Mandatory)][string]$QualificationScope, [Parameter(Mandatory)][string]$TestRoot,
+          [Parameter(Mandatory)][string]$EngineRoot, [Parameter(Mandatory)][string]$ScratchDirectory,
+          [Parameter(Mandatory)][string]$EvidenceDirectory,
+          [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceCommit)
+    $ErrorActionPreference = 'Stop'
+    if (-not (Get-RSHostedStockPreparationRequest -Phase $Phase -Platform $Platform -QualificationScope $QualificationScope)) {
+        throw 'WSL package preparation is restricted to this repository''s hosted native ARM64 test roles.'
+    }
+
+    Import-Module (Join-Path $PSScriptRoot 'TestSandbox.psm1') -Scope Local
+    $scratch = Assert-RSTestSandboxContainedPath -TestRoot $TestRoot -Path $ScratchDirectory -RequireDescendant
+    $evidence = Assert-RSTestSandboxContainedPath -TestRoot $TestRoot -Path $EvidenceDirectory -RequireDescendant
+    $nonce = [guid]::NewGuid().ToString('N')
+    $recordDirectory = Assert-RSTestSandboxContainedPath -TestRoot $TestRoot `
+        -Path (Join-Path $evidence "wsl-package-$nonce") -RequireDescendant
+    [void][IO.Directory]::CreateDirectory($recordDirectory)
+    $minimumVersion = [version]'3.0.5.0'
+    $pinnedSha256 = '0596d4e3f4df1d7c78eed39ac83576863a9fd663c90fac35f76ba7d2c8d79157'
+    $audit = [ordered]@{
+        schema = 'red-salamander.hosted-arm64-wsl-package.v1'
+        source_commit = $SourceCommit
+        run_id = $env:GITHUB_RUN_ID
+        run_attempt = $env:GITHUB_RUN_ATTEMPT
+        minimum_version = [string]$minimumVersion
+        pinned_sha256 = $pinnedSha256
+        prior_version = $null
+        installed_version = $null
+        download_sha256 = $null
+        installer_exit = $null
+        verified = $false
+        error = $null
+    }
+
+    try {
+        $version = Get-RSHostedWslPackageVersion
+        $audit.prior_version = [string]$version
+        if ($null -eq $version -or $version -lt $minimumVersion) {
+            $packageUri = "https://github.com/microsoft/WSL/releases/download/3.0.5/wsl.3.0.5.0.arm64.msi?rsArm64Wsl=$nonce"
+            $package = Assert-RSTestSandboxContainedPath -TestRoot $TestRoot `
+                -Path (Join-Path $scratch "wsl-$nonce.arm64.msi") -RequireDescendant
+            try {
+                Invoke-WebRequest -Uri $packageUri -OutFile $package -TimeoutSec 300
+                $audit.download_sha256 = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($audit.download_sha256 -cne $pinnedSha256) { throw 'Hosted ARM64 WSL package SHA-256 mismatch.' }
+                $signature = Get-AuthenticodeSignature -LiteralPath $package
+                if ($signature.Status -ne 'Valid' -or
+                    $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -cne 'Microsoft Corporation') {
+                    throw 'Hosted ARM64 WSL package Microsoft signature could not be verified.'
+                }
+                $audit.installer_exit = (Invoke-RSHostedWslMsi -Path $package -WorkingDirectory $scratch -EngineRoot $EngineRoot).exitCode
+                if ($audit.installer_exit -ne 0) { throw "Hosted ARM64 WSL package installation failed ($($audit.installer_exit))." }
+            } finally {
+                if ([IO.File]::Exists($package)) { [IO.File]::Delete($package) }
+            }
+            $version = Get-RSHostedWslPackageVersion
+        }
+        $audit.installed_version = [string]$version
+        if ($null -eq $version -or $version -lt $minimumVersion) { throw 'Hosted ARM64 WSL package version is below the required version.' }
+        $audit.verified = $true
+    } catch {
+        $audit.error = $_.Exception.Message
+        throw
+    } finally {
+        $audit.observed_utc = [DateTimeOffset]::UtcNow.ToString('o')
+        $record = $audit | ConvertTo-Json -Depth 4
+        [IO.File]::WriteAllText((Join-Path $recordDirectory 'readiness.json'), $record)
+        Write-Host ('Hosted ARM64 WSL package: ' + ($audit | ConvertTo-Json -Depth 4 -Compress))
+    }
+}
+
 function Set-RSHostedConsoleHostDelegation {
     <#
     .SYNOPSIS
@@ -2192,4 +2309,4 @@ function Invoke-RSWithHostedTestDesktop {
     if ($null -ne $restoreError) { throw $restoreError }
 }
 
-Export-ModuleMember -Function Invoke-RSWithHostedTestDesktop, Get-RSHostedDesktopDiagnostics, Invoke-RSWithHostedDefaultDesktop, Get-RSHostedInputDesktopRequest, Get-RSHostedStockPreparationRequest, Set-RSHostedConsoleHostDelegation
+Export-ModuleMember -Function Invoke-RSWithHostedTestDesktop, Get-RSHostedDesktopDiagnostics, Invoke-RSWithHostedDefaultDesktop, Get-RSHostedInputDesktopRequest, Get-RSHostedStockPreparationRequest, Initialize-RSHostedArm64WslPackage, Set-RSHostedConsoleHostDelegation

@@ -1,0 +1,1 @@
+- Isolate the Static-phase fixture in its own PowerShell runspace. The real R0e check still runs and later tooling tests preserve their original module identities.
