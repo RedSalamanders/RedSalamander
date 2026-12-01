@@ -1207,10 +1207,11 @@
         return false;
     }
 
-    const HWND focusBefore      = GetFocus();
-    const HWND foregroundBefore = GetForegroundWindow();
-    const UINT dpi              = GetDpiForWindow(popup.get());
-    const auto resizeTo         = [&](int widthDip, int heightDip) noexcept
+    const HWND focusBefore = GetFocus();
+    RedSalamander::TestSupport::DesktopStateSnapshot desktopBefore{};
+    static_cast<void>(RedSalamander::TestSupport::CaptureDesktopState(nullptr, desktopBefore));
+    const UINT dpi      = GetDpiForWindow(popup.get());
+    const auto resizeTo = [&](int widthDip, int heightDip) noexcept
     {
         RECT desired{0, 0, MulDiv(widthDip, static_cast<int>(dpi), 96), MulDiv(heightDip, static_cast<int>(dpi), 96)};
         static_cast<void>(AdjustWindowRectExForDpi(&desired,
@@ -1957,8 +1958,22 @@
         }
     }
 
-    if (GetForegroundWindow() != foregroundBefore || GetFocus() != focusBefore)
-        fail(L"the scenario changed native focus or foreground ownership");
+    RedSalamander::TestSupport::DesktopStateSnapshot desktopAfter{};
+    static_cast<void>(RedSalamander::TestSupport::CaptureDesktopState(nullptr, desktopAfter));
+    const HWND focusAfter = GetFocus();
+    if (desktopAfter.foregroundWindow != desktopBefore.foregroundWindow || focusAfter != focusBefore)
+    {
+        fail(std::format(L"native focus or foreground changed: beforeFocus=0x{:X} afterFocus=0x{:X} "
+                         L"beforeHwnd=0x{:X} beforePid={} beforeTid={} afterHwnd=0x{:X} afterPid={} afterTid={}",
+                         reinterpret_cast<uintptr_t>(focusBefore),
+                         reinterpret_cast<uintptr_t>(focusAfter),
+                         reinterpret_cast<uintptr_t>(desktopBefore.foregroundWindow),
+                         desktopBefore.foregroundProcessId,
+                         desktopBefore.foregroundThreadId,
+                         reinterpret_cast<uintptr_t>(desktopAfter.foregroundWindow),
+                         desktopAfter.foregroundProcessId,
+                         desktopAfter.foregroundThreadId));
+    }
     return passed;
 }
 
