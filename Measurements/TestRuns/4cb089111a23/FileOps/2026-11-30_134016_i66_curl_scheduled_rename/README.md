@@ -344,3 +344,18 @@ skips in `20261201T093530Z-27136-ae59d9d84fc24e51b4e208786c8d8247` on the same h
 The selected verdict passed and repository coverage remained `NOT_EVALUATED`.
 [PR #472](https://github.com/RedSalamanders/RedSalamander/pull/472) merged at
 `105c8af49f52dcb6065fe3c696baafb19954575d` after that pass and the protected checks.
+
+## Grouped main run before WSL preparation
+
+The [x64 Release archive from run 46596771906](https://github.com/RedSalamanders/RedSalamander/actions/runs/46596771906/artifacts/15473437238)
+on exact `7d9d893e4` recorded 3,062 passes, one failure and 74 skips in
+`20261201T080747Z-9448-a39bf3aaa7dd426db236e9f187625b50`. Commands passed
+965/0/5, File Operations passed 293/0/37, and interactive Viewer PE passed 1/0/0.
+The sole failure and its isolated entry retry both stopped at the missing
+`R0ePairedValidation.psm1` in the Static-phase fixture. Both original R0e cases
+passed. The ARM64 lane continues on the same earlier source.
+
+The current [run 46624194797](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797)
+is queued for exact `105c8af49`, including WSL package readiness and the two
+Static fixture repairs. The generated five-fragment [fold #473](https://github.com/RedSalamanders/RedSalamander/pull/473)
+passed its protected checks and awaits native admission of that source.
