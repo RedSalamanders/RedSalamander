@@ -520,7 +520,8 @@ The x64 report records Commands 965/0/5, File Operations 294/0/36 and Tools
 Pester 1,543/0/0. Reread Associations, Pane Menu Escape, Connection Manager,
 Copy links, Terminal Facts, localized diagnostics, secondary-owner completion,
 stable hosted-tree focus and Beeline Move all passed. The two interactive viewers
-and both Viewer Text dialogs passed. ARM64 regression continues on this exact
-source.
+and both Viewer Text dialogs passed. ARM64 regression was running on the same
+source when the owner accepted x64 Release as the I66 native closeout gate.
+The hosted workflow retains its standard ARM64 and production gates.
 [Canonical x64 cases](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392/artifacts/15526388225)
 [ReleaseTest receipt](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392/artifacts/15526023353)

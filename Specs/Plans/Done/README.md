@@ -7,6 +7,8 @@ and its outcome.
 Each completed plan file is frozen after the change that adds it and admits its exact path in
 `Test-RSProtectedDoneHistory`. See the [plan lifecycle](../../README.md#plan-lifecycle).
 
+- [I66 File Operations workflow and plugin contract](FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md) — Closed 2026-12-01 after hosted x64 Release and live Rename qualification on the available FTP, SFTP and SCP fixtures. Deferred cloud cases are tracked by I0 and H3.
+
 ## Earlier archived records
 
 The entries below link to the existing records and their evidence.
