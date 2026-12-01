@@ -403,3 +403,18 @@ control because this invocation omitted the sanctioned alternate-volume switch.
 The marked `C:\RedSalamander.Perf` and `Z:\RedSalamander.Perf` roots were
 rechecked as distinct local volumes for the next run. The desktop lease drained
 at 14:43:46 CET.
+
+Exact `c64abb7a6` built test-enabled x64 Release with zero warnings and errors.
+Its accepted receipt is `9c6422ac0973c4c634f324cdb0447341196e0a97a571f46463e29d5d72e5ec59`.
+The focused no-activation selection `20261201T135524Z-87120-a5a4f50f96c14816ba7bb54e0ff66c11`
+passed setup, the whole Conflict Message Text case and cleanup. It verified
+all producer sentences, including the real clipboard admission diagnostic,
+in each language. Restricted coverage kept the repository verdict
+`NOT_EVALUATED`. The corrected replay `20261201T135703Z-25608-736b15dfa33e47debdec10abcbc70edc`
+uses the same seed and both approved local volumes.
+
+[PR #474](https://github.com/RedSalamanders/RedSalamander/pull/474) passed protected
+checks and merged at `99e863c60f04e741bf6b8f46d909411f17a5f437`. Its tree is
+`bc5a01404100ba24d61ff01107e5e8751fdc725d`, identical to the focused head.
+[Hosted run 46662284392](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392)
+is pending behind the earlier WSL-prepared run.
