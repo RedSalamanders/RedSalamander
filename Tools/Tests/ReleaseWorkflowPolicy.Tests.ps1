@@ -106,6 +106,28 @@ Describe 'Project CI engine path resolution' {
         $EngineRoot=Join-Path $root 'engine'
         [void][IO.Directory]::CreateDirectory((Join-Path $EngineRoot 'Tools'))
         [IO.File]::WriteAllText((Join-Path $EngineRoot 'Tools/Test-Workflows.ps1'),'param($Root)')
+
+        # The real Static branch loads the R0e verifier and reads the reviewed native case.
+        $staticInputs = @(
+            'RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Phases05_06.cpp'
+            'Tools/Modules/Testing/R0ePairedValidation.psm1'
+            'Tools/Modules/Testing/TestSandbox.psm1'
+            'Tools/Modules/Testing/TestRunPlan.Common.psm1'
+            'Tools/Modules/Testing/ValidationFingerprint.psm1'
+            'Tools/Modules/Testing/GitMetadataCapture.psm1'
+            'Tools/Modules/Build/DxUiDependency.psm1'
+            'Tools/Modules/Build/DxUiPaths.psm1'
+            'Tools/Modules/Build/ArtifactOperationLock.psm1'
+            'Tools/Modules/Build/MSBuildInvocation.psm1'
+            'Tools/Modules/Build/ProcessStreaming.psm1'
+            'Tools/Modules/Build/SanitizedEnvironment.psm1'
+        )
+        foreach ($inputPath in $staticInputs) {
+            $destination = Join-Path $root $inputPath
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+            Copy-Item -LiteralPath (Join-Path $repoRoot $inputPath) -Destination $destination
+        }
+
         $context=@{};$Base='fixture';$Phase='Static'
         $calls=[Collections.Generic.List[object]]::new()
         function Test-CiProjectConfiguration {param($Context)}
