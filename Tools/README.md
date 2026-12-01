@@ -634,7 +634,7 @@ contract and is authoritative when the table is intentionally brief.
 | `Get-TestInventory.ps1` | Public discovery command | Derives test registrations, projects, Pester cases, and run-plan coverage. |
 | `Get-ToolInventory.ps1` | Public governance command | Validates and renders `tool-inventory.json`. |
 | `Get-VisibleTypographyAudit.ps1` | Public UI source audit | Finds visible typography paths outside the intended DirectWrite model. |
-| `Invoke-ProjectCi.ps1` | Public hosted CI adapter | Runs compiler-free PR checks or admitted native roles with pinned dependencies, governed test evidence and internal ZIPs. |
+| `Invoke-ProjectCi.ps1` | Public hosted CI adapter | Runs compiler-free PR checks including the R0e source identity check, or admitted native roles with pinned dependencies, governed evidence and internal ZIPs. |
 | `Invoke-R0ePairedValidation.ps1` | Explicit hosted paired diagnostic | Retains an immutable baseline build and five fresh Release R0e processes per side with strict raw-evidence validation; never qualifies Full coverage. |
 | `Invoke-SanitizedMsbuild.ps1` | Public build diagnostic command | Runs contained MSBuild with normalized environment plus explicit profile/dependency coordination. |
 | `InvokeSolutionCloc.ps1` | Supported manual compatibility command | Preserves hand-run raw cloc arguments while forwarding solution discovery to `Measure-SourceLines.ps1 -Scope Solution`. |

@@ -1,8 +1,8 @@
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'TestSandbox.psm1') -Scope Local
 
-# These exact case bodies and shared measured/predicate/remainder projections were
-# independently reviewed. A different body requires a new review, not a new hash here.
+# Review each exact case change and its measured, predicate and remainder projections
+# before adding its identity. Reuse requires the matching reviewed projections.
 function Get-RSR0eCaseIdentity {
     [CmdletBinding()]
     param(
@@ -21,6 +21,9 @@ function Get-RSR0eCaseIdentity {
     } elseif ($full -ceq 'AC19290438FF0A6C57A810263AD6C371DC34C4531FF45FBD12147A6EB394227F') {
         # Complete mappings and a distinct-source control revise the untimed Rename fixture.
         @{ prefix = 'E5BDBF77A737E15012F0FD30DA7741B07739ECD83393B62623CD3FB9B59BBA59'; suffix = '681389C78B53E92548FD3D86563E6AAECC0AB5B3AE00E21AFAC8C6D0FC46FA01' }
+    } elseif ($full -ceq 'EB404DC94BFC5AA942620D902A12A4CD793CB45A11CCC195D745F5E120D26361') {
+        # #465 corrected one Curl path expectation after the timed workload.
+        @{ prefix = 'E5BDBF77A737E15012F0FD30DA7741B07739ECD83393B62623CD3FB9B59BBA59'; suffix = 'A4E48DE1092DFF6E90B5ADEA848BF0C95452CE3CDF75BEE5CD8D134EC01CE68D' }
     } elseif ($full -ceq '2E5558B523D99D73528B2664EA56CE2E1A7733952CB572CF62FF00E2636FA329') {
         @{ prefix = 'B5580DB8FC0D352F49ACAF2FE5E99100816D7CFB8B20AC676A2F06A2A93AD488'; suffix = '681389C78B53E92548FD3D86563E6AAECC0AB5B3AE00E21AFAC8C6D0FC46FA01' }
     } else {

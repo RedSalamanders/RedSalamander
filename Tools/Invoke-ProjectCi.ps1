@@ -106,6 +106,10 @@ function Test-PinnedDxUiMatrix {
 if ($Phase -eq 'Static') {
     $env:CI_NATIVE_BUILDS_DISABLED = 'true'
     Test-CiProjectConfiguration $context
+    Import-Module (Join-Path $root 'Tools/Modules/Testing/R0ePairedValidation.psm1')
+    $r0eMatrix = Join-Path $root 'RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Phases05_06.cpp'
+    $null = Get-RSR0eCaseIdentity -Candidate -SourceText ([IO.File]::ReadAllText($r0eMatrix))
+    Write-Host 'Validated the reviewed R0e capability matrix source.'
     & (Join-Path $EngineRoot 'Tools/Test-Workflows.ps1') -Root $root
     $baseCommit = Resolve-CiCommit $root $Base
     Run 'Tools/Test-Changelog.ps1' @('-Base',$baseCommit)

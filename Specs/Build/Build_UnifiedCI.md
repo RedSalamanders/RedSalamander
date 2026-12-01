@@ -175,6 +175,8 @@ The frozen historical Gate0 workflow remains disabled through the control plane.
 
 ### Static phase
 
+The compiler-free PR phase verifies the current R0e capability matrix against the reviewed source identities. A change to the matrix updates its reviewed projections with the source change. Paired execution keeps the matching-projection checks below.
+
 Workflow controls execute the pinned manual platform selector for All, x64 and ARM64 and verify both runner labels. Git
 fixture repositories that deliberately exceed MAX_PATH enable Git long-path handling for initialization and every
 subsequent operation. Repeated test invocations use distinct owned scratch cases; a prior run's output is evidence, not

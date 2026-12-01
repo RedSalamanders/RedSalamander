@@ -1102,6 +1102,9 @@ Environment variables may select alternate test inputs such as profile names, bu
   record-count and tooltip presentation assertions after the baseline. Cursor moves must target
   the viewer or its expected native child while its owning top-level window has foreground.
   Each standalone tooltip sample must still hit its measured tile with the real cursor.
+  On ownership loss, describe the captured foreground and pointer windows with the Commands
+  window observation adapter. Use the same HWNDs as the assertion and retain their available
+  process, thread, class and timing metadata.
 - The repository's hosted native ARM64 Default desktop with stock preparation runs this
   live ViewerSpace case first in each unfiltered, single-pass Commands entry, including
   seeded failure triage. A foreground console has covered the live pointer in both ordinary

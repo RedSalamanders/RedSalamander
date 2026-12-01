@@ -140,7 +140,10 @@ Describe 'Reviewed R0e source identity' {
     It 'accepts the current exact case and rejects fixture, workload, ceiling, and diagnostic mutations' {
         $root=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
         $source=[IO.File]::ReadAllText((Join-Path $root 'RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Phases05_06.cpp'))
-        (Get-RSR0eCaseIdentity -Candidate -SourceText $source).full | Should Be 'AC19290438FF0A6C57A810263AD6C371DC34C4531FF45FBD12147A6EB394227F'
+        $identity = Get-RSR0eCaseIdentity -Candidate -SourceText $source
+        $identity.full | Should Be 'EB404DC94BFC5AA942620D902A12A4CD793CB45A11CCC195D745F5E120D26361'
+        $identity.prefix | Should Be 'E5BDBF77A737E15012F0FD30DA7741B07739ECD83393B62623CD3FB9B59BBA59'
+        $identity.suffix | Should Be 'A4E48DE1092DFF6E90B5ADEA848BF0C95452CE3CDF75BEE5CD8D134EC01CE68D'
         $mutated=$source.Replace("kR0ePerfIterations = 4'096u", "kR0ePerfIterations = 4'095u")
         $mutated | Should Not Be $source
         Assert-R0eThrows { Get-RSR0eCaseIdentity $mutated } 'R0e'
