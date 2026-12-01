@@ -332,3 +332,11 @@ The shared Pester session retained the fixture's module copies. Its later
 TestSandbox and ValidationFingerprint checks reported multiple loaded modules.
 Three Git capture checks also observed empty launch-audit rows. Keep this failure
 separate from both the earlier missing-input error and hosted desktop interference.
+
+[PR #472](https://github.com/RedSalamanders/RedSalamander/pull/472) executes the
+real Static branch in a separate PowerShell runspace and verifies the parent
+session's module paths before and after the call. Exact `0f5967347` passed
+143 tests together from Release Workflow Policy, R0e, TestSandbox containment,
+Tool Inventory and Validation Fingerprint, including all five failures.
+The replay archive is `20261201T093316Z-32520-9494a53ef50340538719a5d358eb1bdc`.
+The canonical complete Tools Pester selection is running before merge.
