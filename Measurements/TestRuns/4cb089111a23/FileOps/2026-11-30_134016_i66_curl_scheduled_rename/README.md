@@ -353,9 +353,36 @@ on exact `7d9d893e4` recorded 3,062 passes, one failure and 74 skips in
 965/0/5, File Operations passed 293/0/37, and interactive Viewer PE passed 1/0/0.
 The sole failure and its isolated entry retry both stopped at the missing
 `R0ePairedValidation.psm1` in the Static-phase fixture. Both original R0e cases
-passed. The ARM64 lane continues on the same earlier source.
+passed.
 
-The current [run 46624194797](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797)
-is queued for exact `105c8af49`, including WSL package readiness and the two
-Static fixture repairs. The generated five-fragment [fold #473](https://github.com/RedSalamanders/RedSalamander/pull/473)
-passed its protected checks and awaits native admission of that source.
+The [ARM64 Release archive from the same run](https://github.com/RedSalamanders/RedSalamander/actions/runs/46596771906/artifacts/15489297118)
+recorded 3,054 passes, three failures and 80 skips in
+`20261201T075812Z-848-078c90385f9643a997c248e2fbf78c90`. Commands recorded
+964/0/6. Settings Save, Filter bar, ViewerSpace hover and the mouse-opened menu
+passed. The Preferences churn measurement skipped when its foreground changed.
+Five opt-in ViewerSpace benchmarks accounted for the other Commands skips.
+
+File Operations recorded 287/1/42. The secondary owner was destroyed after one
+successful callback. The primary window, its state, source and destination bytes
+were preserved. The sole failed comparison was foreground identity. The trace
+did not identify the foreground process. The isolated retry passed every witness.
+Seeds `1162952397`, `377653432` and `1651165616` passed the secondary-owner
+witness and failed Terminal Facts and localized Completed text. Terminal Facts
+assumed no existing application popup. Recording the localized marker exercised
+production's bounded Completed history and could evict synthetic rows added to
+the already-populated live history. The first and third seeds also failed the
+stable hosted tree comparison of foreground or native focus.
+
+Interactive Viewer PE failed during the outer desktop restoration checks after
+the VLC Tab child and the ViewerSpace Escape retry. Both children exited zero.
+The stock-retirement audit identifies the two observed foreign windows as the
+WSL startup console, with process/window pairs `7300/0xFD037C` and
+`10464/0x1FE0374`. Console launch ownership remains unproven. Viewer SQLite
+and both Viewer Text dialogs passed. The older Static fixture failure reproduced,
+and the combined test gate and production jobs were skipped.
+
+[Run 46624194797](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797)
+admitted exact `105c8af49` with WSL package readiness and both Static fixture
+repairs and started its x64 and ARM64 Release lanes. The generated [fold #473](https://github.com/RedSalamanders/RedSalamander/pull/473)
+merged at `a7170eccb` after admission and all protected checks. Its tree changes
+only the generated changelog and its five consumed fragments.
