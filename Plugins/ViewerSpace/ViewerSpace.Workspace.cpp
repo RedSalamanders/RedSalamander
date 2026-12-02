@@ -145,7 +145,7 @@ void ViewerSpace::ExportCurrentView(bool csv) noexcept
     if (! format.has_value() || ! _hWnd || ! _workspaceLifetime)
         return;
     csv = format.value() == 2;
-    wil::com_ptr<IFileSaveDialog> dialog;
+    wil::com_ptr_nothrow<IFileSaveDialog> dialog;
     HRESULT status = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
     if (FAILED(status))
     {

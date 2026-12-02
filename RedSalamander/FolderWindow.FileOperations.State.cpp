@@ -1088,7 +1088,7 @@ void RecordPreparedTransferStrategyForSelfTest(const FolderWindow::FileOperation
         return E_UNEXPECTED;
     FileSystemContentProof proof{};
     proof.sizeBytes = sizeof(proof);
-    wil::com_ptr<IFileSystemBoundContentProof> contentProof;
+    wil::com_ptr_nothrow<IFileSystemBoundContentProof> contentProof;
     const HRESULT queryHr = ownedStage->QueryInterface(IID_PPV_ARGS(contentProof.addressof()));
     if (FAILED(queryHr) || ! contentProof)
         return FAILED(queryHr) ? queryHr : E_UNEXPECTED;
@@ -1191,7 +1191,7 @@ void MaybeInjectBridgeCreateDirectoryRaceForSelfTest(IFileSystemIO& destinationI
 
     static_cast<void>(SetEnvironmentVariableW(kRacePathEnv, nullptr));
 
-    wil::com_ptr<IFileWriter> writer;
+    wil::com_ptr_nothrow<IFileWriter> writer;
     const HRESULT hrWriter = destinationIo.CreateFileWriter(destinationPath.c_str(), FILESYSTEM_FLAG_NONE, writer.addressof());
     if (SUCCEEDED(hrWriter) && writer)
     {
@@ -1239,7 +1239,7 @@ void MaybeReplaceBridgeDestinationFromEnvironmentForSelfTest(IFileSystemIO& dest
 
     attemptCount.fetch_add(1u, std::memory_order_acq_rel);
 
-    wil::com_ptr<IFileWriter> writer;
+    wil::com_ptr_nothrow<IFileWriter> writer;
     const HRESULT hrWriter = destinationIo.CreateFileWriter(destinationPath.c_str(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, writer.addressof());
     if (FAILED(hrWriter) || ! writer)
     {
@@ -1371,7 +1371,7 @@ struct ParsedFileSystemConfiguration final
         return parsed;
     }
 
-    wil::com_ptr<IInformations> informations;
+    wil::com_ptr_nothrow<IInformations> informations;
     if (FAILED(fileSystem->QueryInterface(__uuidof(IInformations), informations.put_void())) || ! informations)
     {
         return parsed;
@@ -5040,13 +5040,13 @@ using ConflictAction = Task::ConflictAction;
         {
             return false;
         }
-        wil::com_ptr<IFileSystemObjectBinding> binding;
+        wil::com_ptr_nothrow<IFileSystemObjectBinding> binding;
         if (FAILED(fileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), binding.put_void())) || ! binding)
         {
             return false;
         }
         constexpr FileSystemBindFlags flags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
-        wil::com_ptr<IFileSystemBoundObject> bound;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> bound;
         if (FAILED(binding->BindObject(pathText.c_str(), flags, bound.put())) || ! bound)
         {
             return false;
@@ -8416,7 +8416,7 @@ struct AtomicWriterRoute final
     {
         return false;
     }
-    wil::com_ptr<IFileSystemAtomicWriter> atomicWriter;
+    wil::com_ptr_nothrow<IFileSystemAtomicWriter> atomicWriter;
     if (FAILED(destinationFs->QueryInterface(IID_PPV_ARGS(atomicWriter.addressof()))) || ! atomicWriter)
     {
         return false;
@@ -10472,7 +10472,7 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
     {
         const wil::com_ptr<IFileSystem>& destinationFileSystem =
             selectedAdmission->destination->fileSystem ? selectedAdmission->destination->fileSystem : _fileSystem;
-        wil::com_ptr<IFileSystemObjectBinding> destinationBinding;
+        wil::com_ptr_nothrow<IFileSystemObjectBinding> destinationBinding;
         exactDestinationHr =
             destinationFileSystem ? destinationFileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), destinationBinding.put_void()) : E_NOINTERFACE;
         if (SUCCEEDED(exactDestinationHr) && destinationBinding)
@@ -12304,7 +12304,7 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
                     else if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && typedPlan.origin == FileOperations::RenameOrigin::InlineRename &&
                              plans->size() == 1u && typedPlan.finalMappings.size() == 1u)
                     {
-                        wil::com_ptr<IFileSystemProbedRename> capability;
+                        wil::com_ptr_nothrow<IFileSystemProbedRename> capability;
                         const HRESULT query = _fileSystem->QueryInterface(__uuidof(IFileSystemProbedRename), capability.put_void());
                         if (query == E_NOINTERFACE)
                             return hr;
@@ -12666,7 +12666,7 @@ HRESULT FolderWindow::FileOperationState::Task::PinNativeDeleteIdentity(const Fi
                                                                         std::vector<FileOperations::MutationInterlockScope>& scopes,
                                                                         const bool requireContract) noexcept
 {
-    wil::com_ptr<IFileSystemIdentityDelete> identityDelete;
+    wil::com_ptr_nothrow<IFileSystemIdentityDelete> identityDelete;
     if (! _fileSystem || FAILED(_fileSystem->QueryInterface(__uuidof(IFileSystemIdentityDelete), identityDelete.put_void())) || ! identityDelete)
     {
         // No identity contract: a native path delete stays, and the card says so. An identity-less
@@ -13016,7 +13016,7 @@ HRESULT FolderWindow::FileOperationState::Task::RunPermanentDeleteConfirmation()
                 return heldHr;
             }
         }
-        wil::com_ptr<IFileSystemIdentityDelete> identityDelete;
+        wil::com_ptr_nothrow<IFileSystemIdentityDelete> identityDelete;
         if (! _fileSystem || FAILED(_fileSystem->QueryInterface(__uuidof(IFileSystemIdentityDelete), identityDelete.put_void())) || ! identityDelete)
         {
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -13609,7 +13609,7 @@ HRESULT FolderWindow::FileOperationState::Task::AcquireDeferredDirectoryDeleteAu
         });
         if (strict == _deferredDirectoryDeleteBindings.end())
             return finish(E_UNEXPECTED);
-        wil::com_ptr<IFileSystemBoundObjectPinHandoff> handoff;
+        wil::com_ptr_nothrow<IFileSystemBoundObjectPinHandoff> handoff;
         const HRESULT queryHr = strict->authority.boundObject->QueryInterface(IID_PPV_ARGS(handoff.addressof()));
         if (FAILED(queryHr) || ! handoff)
             return finish(FAILED(queryHr) ? queryHr : E_UNEXPECTED);
@@ -15733,7 +15733,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteInlineRename() noexcept
         bool corroboratedCollision                      = false;
         FileSystemConditionalMutationResult mutation{};
         mutation.sizeBytes = sizeof(mutation);
-        wil::com_ptr<IFileSystemBoundObject> renamedObject;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> renamedObject;
         const bool overwriteGranted = (itemFlags & FILESYSTEM_FLAG_ALLOW_OVERWRITE) != 0u;
         if (destination.state == FileOperations::ObjectBindingState::Bound && ! destinationIsSource && ! overwriteGranted)
         {
@@ -24405,7 +24405,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteCreateDirectory(const Fil
     const auto measure    = wil::scope_exit([&]() noexcept
     { Debug::Perf::Emit(L"fileops.create_directory.worker_us", L"mutation", Debug::Perf::ElapsedUs(startedAt), attempts, 0u, status); });
 
-    wil::com_ptr<IFileSystemDirectoryOperations> directoryOperations;
+    wil::com_ptr_nothrow<IFileSystemDirectoryOperations> directoryOperations;
     _fileSystem->QueryInterface(__uuidof(IFileSystemDirectoryOperations), directoryOperations.put_void());
     const unsigned int limit = request.firstSuggestedSuffix ? 1000u : 1u;
     unsigned int firstSuffix = request.firstSuggestedSuffix.value_or(0u);
@@ -25637,7 +25637,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             TreeSizeCancellation treeCancellation{};
             treeCancellation.cancelled = &_cancelled;
             treeCancellation.stopToken = &_stopToken;
-            wil::com_ptr<IFileSystemDirectoryOperations> directoryOperations;
+            wil::com_ptr_nothrow<IFileSystemDirectoryOperations> directoryOperations;
             if (SUCCEEDED(_fileSystem->QueryInterface(__uuidof(IFileSystemDirectoryOperations), directoryOperations.put_void())) && directoryOperations)
             {
                 const std::wstring treePath(sourcePath);
@@ -25893,7 +25893,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                               sourcePath);
                 return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
             }
-            wil::com_ptr<IFileSystemIdentityDelete> identityDelete;
+            wil::com_ptr_nothrow<IFileSystemIdentityDelete> identityDelete;
             if (FAILED(_fileSystem->QueryInterface(__uuidof(IFileSystemIdentityDelete), identityDelete.put_void())) || ! identityDelete)
             {
                 LogDiagnostic(DiagnosticSeverity::Error,
@@ -26131,7 +26131,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
     {
         wil::com_ptr<IFileSystemIO> fileSystemIo;
         static_cast<void>(_fileSystem->QueryInterface(IID_PPV_ARGS(fileSystemIo.addressof())));
-        wil::com_ptr<IFileSystemDirectoryOperations> fileSystemDirOps;
+        wil::com_ptr_nothrow<IFileSystemDirectoryOperations> fileSystemDirOps;
         static_cast<void>(_fileSystem->QueryInterface(IID_PPV_ARGS(fileSystemDirOps.addressof())));
 
         const bool useCrossFileSystemBridge = (selectedAdmission->destination->fileSystem != nullptr || hasManagedMovePlans || hasVerificationPlans ||
@@ -26141,7 +26141,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             selectedAdmission->destination->fileSystem ? selectedAdmission->destination->fileSystem.get() : _fileSystem.get();
 
         wil::com_ptr<IFileSystemIO> destinationFileSystemIo;
-        wil::com_ptr<IFileSystemDirectoryOperations> destinationDirOps;
+        wil::com_ptr_nothrow<IFileSystemDirectoryOperations> destinationDirOps;
         static_cast<void>(bridgeDestinationFileSystem->QueryInterface(IID_PPV_ARGS(destinationFileSystemIo.addressof())));
         static_cast<void>(bridgeDestinationFileSystem->QueryInterface(IID_PPV_ARGS(destinationDirOps.addressof())));
         if (useCrossFileSystemBridge)
@@ -27333,9 +27333,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                     FileSystemOptions options{};
                     InitializeFileSystemOptions(options, static_cast<void*>(&cookie));
                     ConnectionConcurrencyLimiter::Permit sharedPermit;
-                    wil::com_ptr<IUnknown> opaquePermit;
-                    wil::com_ptr<IFileSystemCooperativeCopy> cooperative;
-                    wil::com_ptr<IFileSystemTaskTransferBudget> participant;
+                    wil::com_ptr_nothrow<IUnknown> opaquePermit;
+                    wil::com_ptr_nothrow<IFileSystemCooperativeCopy> cooperative;
+                    wil::com_ptr_nothrow<IFileSystemTaskTransferBudget> participant;
                     if (_taskTransferBudget)
                     {
                         static_cast<void>(_fileSystem->QueryInterface(IID_PPV_ARGS(cooperative.put())));
@@ -29785,7 +29785,7 @@ bool FolderWindow::FileOperationState::DebugValidateSharedTransferBudgetForSelfT
             return false;
         }
         budget.attach(created);
-        wil::com_ptr<IFileSystemTaskTransferBudget> participant;
+        wil::com_ptr_nothrow<IFileSystemTaskTransferBudget> participant;
         const HRESULT participantHr = budget->CreateParticipant(4u, participant.put());
         if (FAILED(participantHr) || ! participant)
         {
@@ -29858,7 +29858,7 @@ bool FolderWindow::FileOperationState::DebugValidateSharedTransferBudgetForSelfT
             failure = L"Participant narrowing control could not allocate its budget.";
             return false;
         }
-        wil::com_ptr<IFileSystemTaskTransferBudget> budget;
+        wil::com_ptr_nothrow<IFileSystemTaskTransferBudget> budget;
         budget.attach(created);
         wil::com_ptr<IFileSystemTaskTransferBudget> a, b;
         if (FAILED(budget->CreateParticipant(2u, a.put())) || ! a || FAILED(budget->CreateParticipant(4u, b.put())) || ! b ||
@@ -29933,7 +29933,7 @@ bool FolderWindow::FileOperationState::DebugValidateSharedTransferBudgetForSelfT
         }
         waitingB = std::jthread([&]() noexcept
         {
-            wil::com_ptr<IUnknown> token;
+            wil::com_ptr_nothrow<IUnknown> token;
             if (SUCCEEDED(b->AcquireFile(&controlB, nullptr, token.put())) && token)
             {
                 bGranted.store(true, std::memory_order_release);

@@ -666,7 +666,7 @@ void TruncateUtf16Safely(std::wstring& value, const size_t maxChars)
         return false;
     }
 
-    wil::com_ptr<IInformations> info;
+    wil::com_ptr_nothrow<IInformations> info;
     const HRESULT infoHr = fileSystem->QueryInterface(__uuidof(IInformations), info.put_void());
     if (FAILED(infoHr) || ! info)
     {
@@ -1580,7 +1580,7 @@ SourceOpenResult OpenFromViewerContext(IFileSystem* fileSystem,
         return DatabaseSource::OpenFromPath(candidate, candidate.filename().wstring(), cancellation);
     }
 
-    wil::com_ptr<IFileSystemIO> fileIo;
+    wil::com_ptr_nothrow<IFileSystemIO> fileIo;
     const HRESULT fileIoHr = fileSystem->QueryInterface(__uuidof(IFileSystemIO), fileIo.put_void());
     if (FAILED(fileIoHr) || ! fileIo)
     {
@@ -1589,7 +1589,7 @@ SourceOpenResult OpenFromViewerContext(IFileSystem* fileSystem,
         return result;
     }
 
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     const std::wstring pathText(path);
     const HRESULT readerHr = fileIo->CreateFileReader(pathText.c_str(), reader.put());
     if (FAILED(readerHr) || ! reader)

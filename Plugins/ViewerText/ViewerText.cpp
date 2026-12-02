@@ -5277,7 +5277,7 @@ void ViewerText::StartAsyncOpen(
             }
         });
 
-        wil::com_ptr<IFileSystemIO> fileIo;
+        wil::com_ptr_nothrow<IFileSystemIO> fileIo;
         const HRESULT fileIoHr =
             injectedFault == AsyncOpenFault::FileSystemIo ? E_NOINTERFACE : fileSystem->QueryInterface(__uuidof(IFileSystemIO), fileIo.put_void());
         if (FAILED(fileIoHr) || ! fileIo)
@@ -7668,7 +7668,7 @@ bool ViewerText::EnsureDiffVariantBuilt(DiffPresentationMode presentation, DiffC
 
     const auto hydratedLogicalRange = ComputeVisibleDiffHydrationLogicalRange(_hEdit.get());
 
-    wil::com_ptr<IFileSystemIO> fileIo;
+    wil::com_ptr_nothrow<IFileSystemIO> fileIo;
     IFileSystemIO* fileIoRaw = nullptr;
     if (_fileSystem && SUCCEEDED(_fileSystem->QueryInterface(__uuidof(IFileSystemIO), fileIo.put_void())) && fileIo)
     {
@@ -8132,7 +8132,7 @@ void ViewerText::CommandExit(HWND /*hwnd*/) noexcept
 
 std::optional<std::filesystem::path> ViewerText::ShowOpenDialog(HWND hwnd) noexcept
 {
-    wil::com_ptr<IFileOpenDialog> dialog;
+    wil::com_ptr_nothrow<IFileOpenDialog> dialog;
     const HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
     if (FAILED(hr) || ! dialog)
     {
@@ -8162,7 +8162,7 @@ std::optional<std::filesystem::path> ViewerText::ShowOpenDialog(HWND hwnd) noexc
         return std::nullopt;
     }
 
-    wil::com_ptr<IShellItem> item;
+    wil::com_ptr_nothrow<IShellItem> item;
     const HRESULT itemHr = dialog->GetResult(item.put());
     if (FAILED(itemHr) || ! item)
     {
@@ -8181,7 +8181,7 @@ std::optional<std::filesystem::path> ViewerText::ShowOpenDialog(HWND hwnd) noexc
 
 std::optional<ViewerText::SaveAsResult> ViewerText::ShowSaveAsDialog(HWND hwnd) noexcept
 {
-    wil::com_ptr<IFileSaveDialog> dialog;
+    wil::com_ptr_nothrow<IFileSaveDialog> dialog;
     const HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
     if (FAILED(hr) || ! dialog)
     {
@@ -8212,7 +8212,7 @@ std::optional<ViewerText::SaveAsResult> ViewerText::ShowSaveAsDialog(HWND hwnd) 
 
     static constexpr DWORD kEncodingComboId = 6100u;
 
-    wil::com_ptr<IFileDialogCustomize> customize;
+    wil::com_ptr_nothrow<IFileDialogCustomize> customize;
     static_cast<void>(dialog->QueryInterface(IID_PPV_ARGS(customize.put())));
     if (customize)
     {
@@ -8456,7 +8456,7 @@ HRESULT ViewerText::SaveAsToPath(const std::filesystem::path& destinationPath,
         return SaveEncoding{.kind = SaveEncoding::Kind::CodePage, .codePage = CodePageForMenuSelection(selection), .writeBom = false};
     };
 
-    wil::com_ptr<IFileReader> sourceReader;
+    wil::com_ptr_nothrow<IFileReader> sourceReader;
     uint64_t expectedSourceBytes = 0u;
     SaveEncoding saveEncoding{};
     if (keepOriginal)
@@ -8783,7 +8783,7 @@ HRESULT ViewerText::SaveAsToPath(const std::filesystem::path& destinationPath,
             return;
         }
 
-        wil::com_ptr<IFileSystemIO> fileIo;
+        wil::com_ptr_nothrow<IFileSystemIO> fileIo;
         if (FAILED(_fileSystem->QueryInterface(__uuidof(IFileSystemIO), fileIo.put_void())) || ! fileIo)
         {
             return;

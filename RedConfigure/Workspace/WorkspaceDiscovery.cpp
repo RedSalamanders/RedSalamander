@@ -164,7 +164,7 @@ namespace fs = std::filesystem;
         return hr;
     }
 
-    wil::com_ptr<IXmlReader> reader;
+    wil::com_ptr_nothrow<IXmlReader> reader;
     if (const HRESULT hr = ::CreateXmlReader(__uuidof(IXmlReader), reader.put_void(), nullptr); FAILED(hr))
     {
         return hr;

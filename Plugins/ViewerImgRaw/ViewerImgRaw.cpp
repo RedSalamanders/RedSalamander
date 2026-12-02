@@ -2285,7 +2285,7 @@ void ViewerImgRaw::DrawExifOverlay(ID2D1HwndRenderTarget* target, ID2D1SolidColo
     const float maxWidthDip  = std::max(120.0f, widthDip * 0.60f);
     const float maxHeightDip = std::max(50.0f, heightDip * 0.60f);
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     const HRESULT layoutHr =
         _dwriteFactory->CreateTextLayout(_exifOverlayText.c_str(),
                                          static_cast<UINT32>(std::min<size_t>(_exifOverlayText.size(), std::numeric_limits<UINT32>::max())),

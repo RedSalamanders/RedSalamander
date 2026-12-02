@@ -409,7 +409,7 @@ private:
                                                         uint64_t& nameQueryCount,
                                                         uint64_t& arenaFallbackCount) noexcept
 {
-    wil::com_ptr<IFilesInformation> info;
+    wil::com_ptr_nothrow<IFilesInformation> info;
     HRESULT hr = fileSystem.ReadDirectoryInfo(std::wstring(parentPath).c_str(), info.addressof());
     if (FAILED(hr))
     {

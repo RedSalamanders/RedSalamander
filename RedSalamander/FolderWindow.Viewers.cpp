@@ -343,7 +343,7 @@ void FolderWindow::PersistViewerConfiguration(ViewerInstance& instance) noexcept
         return;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = instance.viewer->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (FAILED(qiHr) || ! infos)
     {
@@ -764,7 +764,7 @@ HRESULT FolderWindow::OpenViewerWithPluginInternal(std::wstring_view pluginId,
     instance->viewerPluginId = std::wstring(pluginId);
     instance->viewer         = viewer;
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT infoHr = viewer->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (SUCCEEDED(infoHr) && infos)
     {
@@ -967,7 +967,7 @@ bool FolderWindow::OpenPreviewFocusedPathWithViewer(Pane sourcePane, Pane hostPa
 #endif
 
     std::wstring fileSystemName;
-    wil::com_ptr<IInformations> fileSystemInfo;
+    wil::com_ptr_nothrow<IInformations> fileSystemInfo;
     if (SUCCEEDED(sourceState.fileSystem->QueryInterface(__uuidof(IInformations), fileSystemInfo.put_void())) && fileSystemInfo)
     {
         const PluginMetaData* meta = nullptr;
@@ -1427,7 +1427,7 @@ bool FolderWindow::TryViewFileWithViewer(Pane pane, const FolderView::ViewFileRe
     }
 
     std::wstring fileSystemName;
-    wil::com_ptr<IInformations> fileSystemInfo;
+    wil::com_ptr_nothrow<IInformations> fileSystemInfo;
     if (SUCCEEDED(state.fileSystem->QueryInterface(__uuidof(IInformations), fileSystemInfo.put_void())) && fileSystemInfo)
     {
         const PluginMetaData* meta = nullptr;
@@ -1895,7 +1895,7 @@ bool FolderWindow::TryViewSpaceWithViewer(Pane pane, const std::filesystem::path
     std::wstring fileSystemName;
     if (state.fileSystem)
     {
-        wil::com_ptr<IInformations> fileSystemInfo;
+        wil::com_ptr_nothrow<IInformations> fileSystemInfo;
         if (SUCCEEDED(state.fileSystem->QueryInterface(__uuidof(IInformations), fileSystemInfo.put_void())) && fileSystemInfo)
         {
             const PluginMetaData* meta = nullptr;

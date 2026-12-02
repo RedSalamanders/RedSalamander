@@ -405,7 +405,7 @@ void BuildSplashUi(SplashWindowState& state) noexcept
         return false;
     }
 
-    wil::com_ptr<IWICBitmap> wicBitmap;
+    wil::com_ptr_nothrow<IWICBitmap> wicBitmap;
     HRESULT hr = state.wicFactory->CreateBitmapFromHICON(splashIcon.get(), wicBitmap.put());
     if (FAILED(hr) || ! wicBitmap)
     {
@@ -413,7 +413,7 @@ void BuildSplashUi(SplashWindowState& state) noexcept
         return false;
     }
 
-    wil::com_ptr<IWICFormatConverter> converter;
+    wil::com_ptr_nothrow<IWICFormatConverter> converter;
     hr = state.wicFactory->CreateFormatConverter(converter.put());
     if (FAILED(hr) || ! converter)
     {

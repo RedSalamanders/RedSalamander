@@ -5242,7 +5242,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::CopyItem(const wchar_t* sourcePath,
         {
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
-        wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
         const HRESULT issueHr = callback->FileSystemIssue(
             FILESYSTEM_COPY, conflictSource, conflictDestination, status, &action, expectedDestination.put(), callbackOptions, cookie);
         if (SUCCEEDED(issueHr) &&
@@ -5386,7 +5386,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::MoveItem(const wchar_t* sourcePath,
         {
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
-        wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
         const HRESULT issueHr = callback->FileSystemIssue(
             FILESYSTEM_MOVE, conflictSource, conflictDestination, status, &action, expectedDestination.put(), callbackOptions, cookie);
         if (SUCCEEDED(issueHr) &&
@@ -5964,7 +5964,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::CopyItems(const wchar_t* const* sourcePa
                 {
                     return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 }
-                wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+                wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
                 const HRESULT issueHr = callback->FileSystemIssue(
                     FILESYSTEM_COPY, conflictSource, conflictDestination, status, &action, expectedDestination.put(), callbackOptions, cookie);
                 if (SUCCEEDED(issueHr) && (action == FileSystemIssueAction::Overwrite || action == FileSystemIssueAction::ReplaceReadOnly ||
@@ -6194,7 +6194,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::MoveItems(const wchar_t* const* sourcePa
                 {
                     return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 }
-                wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+                wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
                 const HRESULT issueHr = callback->FileSystemIssue(
                     FILESYSTEM_MOVE, conflictSource, conflictDestination, status, &action, expectedDestination.put(), callbackOptions, cookie);
                 if (SUCCEEDED(issueHr) && (action == FileSystemIssueAction::Overwrite || action == FileSystemIssueAction::ReplaceReadOnly ||

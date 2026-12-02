@@ -175,7 +175,7 @@ struct DecodedThumbnailPixels
         return E_INVALIDARG;
     }
 
-    wil::com_ptr<IWICBitmapDecoder> decoder;
+    wil::com_ptr_nothrow<IWICBitmapDecoder> decoder;
     HRESULT hr = factory->CreateDecoderFromFilename(fullPath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.put());
     if (FAILED(hr) || ! decoder)
     {
@@ -229,7 +229,7 @@ struct DecodedThumbnailPixels
         source = frame;
     }
 
-    wil::com_ptr<IWICFormatConverter> converter;
+    wil::com_ptr_nothrow<IWICFormatConverter> converter;
     hr = factory->CreateFormatConverter(converter.put());
     if (FAILED(hr) || ! converter)
     {

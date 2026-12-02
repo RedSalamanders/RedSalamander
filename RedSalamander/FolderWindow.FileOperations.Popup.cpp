@@ -775,7 +775,7 @@ D2D1_RECT_F RectPixelsToDips(const RECT& rc, UINT dpi) noexcept
     }
     familyName.resize(familyLength);
 
-    wil::com_ptr<IDWriteFontCollection> collection;
+    wil::com_ptr_nothrow<IDWriteFontCollection> collection;
     if (FAILED(factory->GetSystemFontCollection(collection.addressof(), FALSE)) || ! collection)
     {
         return false;
@@ -788,13 +788,13 @@ D2D1_RECT_F RectPixelsToDips(const RECT& rc, UINT dpi) noexcept
         return false;
     }
 
-    wil::com_ptr<IDWriteFontFamily> fontFamily;
+    wil::com_ptr_nothrow<IDWriteFontFamily> fontFamily;
     if (FAILED(collection->GetFontFamily(familyIndex, fontFamily.addressof())) || ! fontFamily)
     {
         return false;
     }
 
-    wil::com_ptr<IDWriteFont> font;
+    wil::com_ptr_nothrow<IDWriteFont> font;
     if (FAILED(fontFamily->GetFirstMatchingFont(format->GetFontWeight(), format->GetFontStretch(), format->GetFontStyle(), font.addressof())) || ! font)
     {
         return false;
@@ -3496,7 +3496,7 @@ float MeasureTextWidth(IDWriteFactory* factory, IDWriteTextFormat* format, std::
         return 0.0f;
     }
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     const HRESULT hr = factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, maxWidth, height, layout.addressof());
     if (FAILED(hr) || ! layout)
     {
@@ -3519,7 +3519,7 @@ float MeasureWrappedTextHeight(IDWriteFactory* factory, IDWriteTextFormat* forma
         return 0.0f;
     }
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     const float maxHeight = std::max(fallbackLineHeight, 4096.0f);
     if (FAILED(factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, maxWidth, maxHeight, layout.addressof())) || ! layout ||
         FAILED(layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)))
@@ -3550,7 +3550,7 @@ float DrawWrappedText(IDWriteFactory* factory,
         return height;
     }
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     if (FAILED(factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, maxWidth, height, layout.addressof())) || ! layout ||
         FAILED(layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)))
     {
@@ -3578,7 +3578,7 @@ std::wstring TruncateTextMiddleToWidth(IDWriteFactory* factory,
     if (! factory || ! format || text.empty() || ! std::isfinite(maxWidth) || ! std::isfinite(height) || maxWidth <= 0.0f || height <= 0.0f)
         return {};
 
-    wil::com_ptr<IDWriteTextLayout> fullLayout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> fullLayout;
     DWRITE_TEXT_METRICS fullMetrics{};
     if (FAILED(factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, maxWidth, height, fullLayout.addressof())) ||
         FAILED(fullLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) || FAILED(fullLayout->GetMetrics(&fullMetrics)))
@@ -6566,7 +6566,7 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalAc
                 continue;
             // Only the menu button reserves the drop-down chrome.
             const float padding = index == 2u && directCommand == 0u ? 52.0f : 24.0f;
-            wil::com_ptr<IDWriteTextLayout> text;
+            wil::com_ptr_nothrow<IDWriteTextLayout> text;
             RETURN_IF_FAILED(_dwriteFactory->CreateTextLayout(
                 labels[index].data(), static_cast<UINT32>(labels[index].size()), format, widthDip - padding, 4096.0f, text.put()));
             DWRITE_TEXT_METRICS metrics{};
@@ -7461,7 +7461,7 @@ float FileOperationsPopupInternal::FileOperationsPopupState::StalledRateLabelSlo
         for (const RateStallKind stall : kStalls)
         {
             const std::wstring text = FormatRateLabelText(rate, stall);
-            wil::com_ptr<IDWriteTextLayout> layout;
+            wil::com_ptr_nothrow<IDWriteTextLayout> layout;
             DWRITE_TEXT_METRICS metrics{};
             if (SUCCEEDED(
                     _dwriteFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), _smallFormat.get(), 16'384.0f, 4096.0f, layout.put())) &&
@@ -7488,7 +7488,7 @@ float FileOperationsPopupInternal::FileOperationsPopupState::InPlotGraphLabelRow
     const float trailingWidth = std::max(1.0f, plot.right - inset - (center + gap * 0.5f));
     const auto height         = [&](std::wstring_view text, float width) noexcept
     {
-        wil::com_ptr<IDWriteTextLayout> layout;
+        wil::com_ptr_nothrow<IDWriteTextLayout> layout;
         DWRITE_TEXT_METRICS metrics{};
         if (text.empty() ||
             FAILED(_dwriteFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), _smallFormat.get(), width, 4096.0f, layout.put())) ||
@@ -7509,7 +7509,7 @@ void ApplyTabularFigures(IDWriteFactory* factory, IDWriteTextLayout* layout, UIN
 {
     if (! factory || ! layout || length == 0u)
         return;
-    wil::com_ptr<IDWriteTypography> typography;
+    wil::com_ptr_nothrow<IDWriteTypography> typography;
     if (FAILED(factory->CreateTypography(typography.put())) || ! typography)
         return;
     const DWRITE_FONT_FEATURE tabular{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1u};
@@ -8300,7 +8300,7 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::MeasureConflictAc
         const float scale = static_cast<float>(_dpi) / 96.0f;
         for (size_t index = 0u; index < count; ++index)
         {
-            wil::com_ptr<IDWriteTextLayout> text;
+            wil::com_ptr_nothrow<IDWriteTextLayout> text;
             RETURN_IF_FAILED(_dwriteFactory->CreateTextLayout(
                 labels[index].data(), static_cast<UINT32>(labels[index].size()), format, widthDip - 24.0f, 4096.0f, text.put()));
             DWRITE_TEXT_METRICS metrics{};
@@ -8312,7 +8312,7 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::MeasureConflictAc
         }
         if (! scopeLabel.empty())
         {
-            wil::com_ptr<IDWriteTextLayout> scope;
+            wil::com_ptr_nothrow<IDWriteTextLayout> scope;
             RETURN_IF_FAILED(
                 _dwriteFactory->CreateTextLayout(scopeLabel.data(), static_cast<UINT32>(scopeLabel.size()), format, widthDip - 36.0f, 4096.0f, scope.put()));
             DWRITE_TEXT_METRICS metrics{};
@@ -10181,7 +10181,7 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
     {
         // Prepare legacy chrome/text before traversing the retained tree. Recording does
         // not present or mutate that tree, and all borrowed host drawing state is restored.
-        wil::com_ptr<ID2D1Image> previousTarget;
+        wil::com_ptr_nothrow<ID2D1Image> previousTarget;
         _target->GetTarget(previousTarget.put());
         float previousDpiX = 96.0f;
         float previousDpiY = 96.0f;
@@ -16229,7 +16229,7 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnLayoutSnapshotR
                 result.taskStatusChipPaintedTextAvailableWidthPx = width;
                 if (_dwriteFactory && chip.paintedFormat && ! chip.text.empty() && width > 0.0f && height > 0.0f)
                 {
-                    wil::com_ptr<IDWriteTextLayout> measured;
+                    wil::com_ptr_nothrow<IDWriteTextLayout> measured;
                     DWRITE_TEXT_METRICS metrics{};
                     const bool measuredOk =
                         SUCCEEDED(_dwriteFactory->CreateTextLayout(
@@ -16437,7 +16437,7 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnLayoutSnapshotR
         const float heightDip = _controlsHost.PixelsToDip(bounds.bottom - bounds.top) - (scope ? 6.0f : (multiline ? 16.0f : 0.0f));
         const auto text       = action.GetText();
         auto* format          = _controlsHost.GetTextFormat(DxUi::FontRole::Body, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, multiline);
-        wil::com_ptr<IDWriteTextLayout> layout;
+        wil::com_ptr_nothrow<IDWriteTextLayout> layout;
         DWRITE_TEXT_METRICS metrics{};
         return widthDip > 0 && heightDip > 0 && format && _dwriteFactory &&
                SUCCEEDED(_dwriteFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, widthDip, 4096.0f, layout.put())) &&

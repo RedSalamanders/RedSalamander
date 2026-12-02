@@ -755,7 +755,7 @@ HRESULT ReadFileAllBytes(IFileSystem* fileSystem,
         return E_FAIL;
     }
 
-    wil::com_ptr<IFileSystemIO> fileIo;
+    wil::com_ptr_nothrow<IFileSystemIO> fileIo;
     const HRESULT fileIoHr = fileSystem->QueryInterface(__uuidof(IFileSystemIO), fileIo.put_void());
     if (FAILED(fileIoHr) || ! fileIo)
     {
@@ -764,7 +764,7 @@ HRESULT ReadFileAllBytes(IFileSystem* fileSystem,
         return hr;
     }
 
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     const HRESULT openHr = fileIo->CreateFileReader(path.c_str(), reader.put());
     if (FAILED(openHr) || ! reader)
     {
@@ -870,7 +870,7 @@ HRESULT ReadFileAllBytes(IFileSystem* fileSystem,
         return 1;
     }
 
-    wil::com_ptr<IWICMetadataQueryReader> metadata;
+    wil::com_ptr_nothrow<IWICMetadataQueryReader> metadata;
     if (FAILED(frame->GetMetadataQueryReader(metadata.put())) || ! metadata)
     {
         return 1;
@@ -972,7 +972,7 @@ HRESULT DecodeImageToBgraWic(const uint8_t* data,
         return coinitHr;
     }
 
-    wil::com_ptr<IWICImagingFactory> factory;
+    wil::com_ptr_nothrow<IWICImagingFactory> factory;
     HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.addressof()));
     if (FAILED(hr))
     {
@@ -983,7 +983,7 @@ HRESULT DecodeImageToBgraWic(const uint8_t* data,
         return FAILED(hr) ? hr : E_FAIL;
     }
 
-    wil::com_ptr<IWICStream> stream;
+    wil::com_ptr_nothrow<IWICStream> stream;
     hr = factory->CreateStream(stream.addressof());
     if (FAILED(hr) || ! stream)
     {
@@ -996,14 +996,14 @@ HRESULT DecodeImageToBgraWic(const uint8_t* data,
         return hr;
     }
 
-    wil::com_ptr<IWICBitmapDecoder> decoder;
+    wil::com_ptr_nothrow<IWICBitmapDecoder> decoder;
     hr = factory->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad, decoder.addressof());
     if (FAILED(hr) || ! decoder)
     {
         return FAILED(hr) ? hr : E_FAIL;
     }
 
-    wil::com_ptr<IWICBitmapFrameDecode> frame;
+    wil::com_ptr_nothrow<IWICBitmapFrameDecode> frame;
     hr = decoder->GetFrame(0, frame.addressof());
     if (FAILED(hr) || ! frame)
     {
@@ -1044,7 +1044,7 @@ HRESULT DecodeImageToBgraWic(const uint8_t* data,
         }
     });
 
-    wil::com_ptr<IWICFormatConverter> converter;
+    wil::com_ptr_nothrow<IWICFormatConverter> converter;
     hr = factory->CreateFormatConverter(converter.addressof());
     if (FAILED(hr) || ! converter)
     {

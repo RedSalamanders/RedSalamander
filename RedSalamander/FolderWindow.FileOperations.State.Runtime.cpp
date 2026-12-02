@@ -215,14 +215,14 @@ HRESULT AppendArtifactTouchCandidate(IFileSystem* fileSystem,
     const FileOperationArtifacts::DeleteHandoff byMode = plan.mode == FileOperations::DeleteMode::Permanent
                                                              ? FileOperationArtifacts::DeleteHandoff::PermanentCard
                                                              : FileOperationArtifacts::DeleteHandoff::RecycleWarn;
-    wil::com_ptr<IFileSystemObjectBinding> binding;
+    wil::com_ptr_nothrow<IFileSystemObjectBinding> binding;
     const HRESULT bindingHr = fileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), binding.put_void());
     if (bindingHr == E_NOINTERFACE && ! binding)
     {
         return byMode;
     }
     // The by-name route of a binding provider is the Local provider's (D-7.3), as Preparing honors it.
-    wil::com_ptr<IFileSystemIdentityDelete> identityDelete;
+    wil::com_ptr_nothrow<IFileSystemIdentityDelete> identityDelete;
     if (FAILED(bindingHr) || ! binding || ! FileOperations::IsLocalFileSystemEndpoint(plan.endpoint) ||
         FAILED(fileSystem->QueryInterface(__uuidof(IFileSystemIdentityDelete), identityDelete.put_void())) || ! identityDelete)
     {

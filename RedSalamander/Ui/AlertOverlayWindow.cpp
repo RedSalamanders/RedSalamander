@@ -1381,7 +1381,7 @@ void AlertOverlayWindow::OnPaint() noexcept
         if (SUCCEEDED(hr))
         {
             // Borrow the host context only for preparation, restoring all modified state.
-            wil::com_ptr<ID2D1Image> previousTarget;
+            wil::com_ptr_nothrow<ID2D1Image> previousTarget;
             _target->GetTarget(previousTarget.put());
             D2D1_MATRIX_3X2_F previousTransform{};
             _target->GetTransform(&previousTransform);

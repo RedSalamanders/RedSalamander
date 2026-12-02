@@ -6488,7 +6488,7 @@ HRESULT STDMETHODCALLTYPE FileSystemMicrosoftDrive::CaptureProbedRenameSource(co
     RETURN_IF_FAILED(ReadGraphRenameSelection(*this, canonicalPath, context, parentPath, selected));
     RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
 
-    wil::com_ptr<IFileSystemProbedRenameSource> captured;
+    wil::com_ptr_nothrow<IFileSystemProbedRenameSource> captured;
     captured.attach(new (std::nothrow) ProbedRenameSource(this, std::move(canonicalPath), std::move(selected)));
     if (! captured)
         return E_OUTOFMEMORY;

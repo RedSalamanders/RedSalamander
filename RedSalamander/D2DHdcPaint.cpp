@@ -278,7 +278,7 @@ wchar_t Session::DrawCenteredGlyph(const RECT& rectPx, wchar_t fluentGlyph, wcha
     const wchar_t glyph = useFluent ? fluentGlyph : fallbackGlyph;
     const float width   = static_cast<float>(rectPx.right - rectPx.left);
     const float height  = static_cast<float>(rectPx.bottom - rectPx.top);
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     if (FAILED(factory->CreateTextLayout(&glyph, 1u, format.get(), width, height, layout.put())) || ! layout)
     {
         return L'\0';

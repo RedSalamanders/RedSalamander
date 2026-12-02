@@ -2077,7 +2077,7 @@ struct ChangeAttributesProgressState final
         ++progress.scannedFolders;
         progress.MaybePostTaskUpdate();
 
-        wil::com_ptr<IFilesInformation> filesInformation;
+        wil::com_ptr_nothrow<IFilesInformation> filesInformation;
         const HRESULT readHr = fileSystem->ReadDirectoryInfo(folder.c_str(), filesInformation.put());
         if (FAILED(readHr))
         {
@@ -7093,7 +7093,7 @@ struct PackTreeBindings final
                                         FileSystemBindFlags flags,
                                         FileOperations::BoundObjectAuthority& authority) noexcept
 {
-    wil::com_ptr<IFileSystemBoundDirectory> directory;
+    wil::com_ptr_nothrow<IFileSystemBoundDirectory> directory;
     RETURN_IF_FAILED(parent.boundObject->QueryInterface(IID_PPV_ARGS(directory.addressof())));
     wil::com_ptr<IFileSystemBoundObject> child;
     const HRESULT bind = directory->BindChild(path.filename().c_str(), flags, child.put());
@@ -7186,7 +7186,7 @@ struct PackTreeBindings final
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         return S_OK;
     };
-    wil::com_ptr<IFileSystemBoundDirectory> directory;
+    wil::com_ptr_nothrow<IFileSystemBoundDirectory> directory;
     RETURN_IF_FAILED(parent.boundObject->QueryInterface(IID_PPV_ARGS(directory.addressof())));
     const HRESULT listing = directory->VisitChildren(visitor, &context);
     if (listing != S_OK)
@@ -11645,7 +11645,7 @@ HRESULT FolderWindow::DebugSetTerminalConfiguration(Pane hostPane, const char* c
     {
         return E_HANDLE;
     }
-    wil::com_ptr<IInformations> information;
+    wil::com_ptr_nothrow<IInformations> information;
     const HRESULT queryHr = host.terminal->QueryInterface(__uuidof(IInformations), information.put_void());
     return SUCCEEDED(queryHr) && information ? information->SetConfiguration(configurationJsonUtf8) : queryHr;
 }

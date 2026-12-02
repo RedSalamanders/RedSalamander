@@ -4155,7 +4155,7 @@ HRESULT FolderWindow::EnsurePaneFileSystem(Pane pane, std::wstring_view pluginId
         return FAILED(createHr) ? createHr : E_FAIL;
     }
 
-    wil::com_ptr<IInformations> informationsInstance;
+    wil::com_ptr_nothrow<IInformations> informationsInstance;
     const HRESULT qiInfos = fileSystemInstance->QueryInterface(__uuidof(IInformations), informationsInstance.put_void());
     if (FAILED(qiInfos) || ! informationsInstance)
     {

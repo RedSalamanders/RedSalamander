@@ -192,7 +192,7 @@ struct CreatedFileSystemInstance
 
     if (! instanceContext.empty())
     {
-        wil::com_ptr<IFileSystemInitialize> initializer;
+        wil::com_ptr_nothrow<IFileSystemInitialize> initializer;
         const HRESULT qiInit = fileSystem->QueryInterface(__uuidof(IFileSystemInitialize), initializer.put_void());
         if (FAILED(qiInit) || ! initializer)
         {

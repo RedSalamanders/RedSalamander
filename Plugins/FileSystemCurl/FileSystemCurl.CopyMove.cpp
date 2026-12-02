@@ -3223,7 +3223,7 @@ HRESULT FileSystemCurl::CaptureRenameSource(const wchar_t* path,
 
     const bool scheduled = scheduledKind != nullptr;
     const auto kind      = (selection.source.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u ? FILESYSTEM_BOUND_DIRECTORY : FILESYSTEM_BOUND_REGULAR_FILE;
-    wil::com_ptr<IFileSystemProbedRenameSource> captured;
+    wil::com_ptr_nothrow<IFileSystemProbedRenameSource> captured;
     captured.attach(new (std::nothrow) ProbedRenameSource(this, path, std::move(selection), scheduled));
     if (! captured)
         return E_OUTOFMEMORY;

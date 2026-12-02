@@ -2383,7 +2383,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         return;
     }
 
-    wil::com_ptr<IFileSystemAtomicWriter> atomicWriter;
+    wil::com_ptr_nothrow<IFileSystemAtomicWriter> atomicWriter;
     check(owner.try_query_to(atomicWriter.put()) && atomicWriter, L"S3 should expose the explicit atomic-writer capability");
     BOOL atomicSupported = FALSE;
     check(atomicWriter && SUCCEEDED(atomicWriter->SupportsAtomicWriterCommit(L"/bucket/final.bin", FILESYSTEM_FLAG_NONE, &atomicSupported)) &&
@@ -2558,7 +2558,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         check(PlanS3WriterUpload(maximumPlannedBytes + 1u, plan) == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE),
               L"S3 expected-size planner should reject the first unrepresentable byte");
 
-        wil::com_ptr<IFileWriter> rejectedWriter;
+        wil::com_ptr_nothrow<IFileWriter> rejectedWriter;
         rejectedWriter.attach(new (std::nothrow)
                                   MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "too-large.bin", L"/bucket/too-large.bin", true));
         wil::com_ptr<IFileWriterExpectedSize> expectedSizeWriter;
@@ -2604,9 +2604,9 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         wil::com_ptr<IFileWriter> writer;
         writer.attach(new (std::nothrow) MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "proof.bin", L"/bucket/proof.bin", true));
         check(static_cast<bool>(writer), L"committed-size proof writer allocation should succeed");
-        wil::com_ptr<IFileWriterCommitSizeProof> proof;
+        wil::com_ptr_nothrow<IFileWriterCommitSizeProof> proof;
         check(writer && writer.try_query_to(proof.put()) && proof, L"S3 writer should expose the committed-size proof contract");
-        wil::com_ptr<IFileWriterExpectedSize> expectedSizeWriter;
+        wil::com_ptr_nothrow<IFileWriterExpectedSize> expectedSizeWriter;
         check(writer && writer.try_query_to(expectedSizeWriter.put()) && expectedSizeWriter,
               L"S3 writer should expose the expected-size contract for production bridge planning");
         uint64_t committedSize = 0u;

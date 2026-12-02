@@ -71,7 +71,7 @@ enum class ObjectBindingSupport : uint8_t
     {
         return ObjectBindingSupport::Failed;
     }
-    wil::com_ptr<IFileSystemObjectBinding> binding;
+    wil::com_ptr_nothrow<IFileSystemObjectBinding> binding;
     status = fileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), binding.put_void());
     if (status == E_NOINTERFACE && ! binding)
     {
@@ -93,7 +93,7 @@ enum class ObjectBindingSupport : uint8_t
         return false;
     }
 
-    wil::com_ptr<IInformations> informations;
+    wil::com_ptr_nothrow<IInformations> informations;
     HRESULT hr = fileSystem->QueryInterface(IID_PPV_ARGS(informations.addressof()));
     if (FAILED(hr) || ! informations)
     {
@@ -1255,7 +1255,7 @@ FileOperations::ObjectBindingResult FileOperations::BindObjectAuthority(IFileSys
         return finish(ObjectBindingState::ProviderContractViolation, E_INVALIDARG);
     }
 
-    wil::com_ptr<IFileSystemObjectBinding> binding;
+    wil::com_ptr_nothrow<IFileSystemObjectBinding> binding;
     const HRESULT queryHr = fileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), binding.put_void());
     if (queryHr == E_NOINTERFACE)
     {
@@ -3178,7 +3178,7 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareBatchRenameAdmission() no
 
     constexpr FileSystemBindFlags ingressBindFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_RENAME);
-    wil::com_ptr<IFileSystemRouteCapabilities> route;
+    wil::com_ptr_nothrow<IFileSystemRouteCapabilities> route;
     const HRESULT routeHr = _fileSystem->QueryInterface(__uuidof(IFileSystemRouteCapabilities), route.put_void());
     if (FAILED(routeHr) || ! route)
     {
@@ -3585,7 +3585,7 @@ namespace
         return E_POINTER;
     }
 
-    wil::com_ptr<IFilesInformation> filesInformation;
+    wil::com_ptr_nothrow<IFilesInformation> filesInformation;
     const HRESULT hr = fileSystem->ReadDirectoryInfo(folder.c_str(), filesInformation.put());
     if (FAILED(hr))
     {
@@ -3643,7 +3643,7 @@ HRESULT FileOperations::FindCreateDirectorySuggestedSuffix(const wil::com_ptr<IF
     }
     std::vector<std::wstring> existingChildNames;
     RETURN_IF_FAILED(CollectExistingChildNames(fileSystem, folder, existingChildNames));
-    wil::com_ptr<IFileSystemRouteCapabilities> route;
+    wil::com_ptr_nothrow<IFileSystemRouteCapabilities> route;
     const HRESULT routeHr = fileSystem->QueryInterface(__uuidof(IFileSystemRouteCapabilities), route.put_void());
     if (FAILED(routeHr) || ! route)
     {
@@ -4455,12 +4455,12 @@ HRESULT FolderWindow::ExecuteViewerAction(const HostViewerActionRequest& request
 {
     if (taskId)
         *taskId = 0u;
-    wil::com_ptr<IUnknown> sourceIdentity;
+    wil::com_ptr_nothrow<IUnknown> sourceIdentity;
     if (! request.fileSystem || FAILED(request.fileSystem->QueryInterface(IID_PPV_ARGS(sourceIdentity.put()))))
         return E_INVALIDARG;
     const auto matches = [&](const PaneState& pane) noexcept
     {
-        wil::com_ptr<IUnknown> identity;
+        wil::com_ptr_nothrow<IUnknown> identity;
         return pane.fileSystem && SUCCEEDED(pane.fileSystem->QueryInterface(IID_PPV_ARGS(identity.put()))) && identity.get() == sourceIdentity.get();
     };
     if (matches(_leftPane) && matches(_rightPane) && (_leftPane.pluginId != _rightPane.pluginId || _leftPane.instanceContext != _rightPane.instanceContext))

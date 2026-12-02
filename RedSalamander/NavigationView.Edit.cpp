@@ -2580,7 +2580,7 @@ void NavigationView::UpdateEditValidationPopupWindow(NavigationDxTextHost& textH
     popupWidthPx     = std::max(1, popupWidthPx);
 
     int textHeightPx = DipsToPixelsInt(16, _dpi);
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     const float textWidthDip = static_cast<float>(std::max(1, popupWidthPx - (paddingXPx * 2) - iconSizePx - iconGapPx));
     if (SUCCEEDED(_dwriteFactory->CreateTextLayout(_editValidationMessage.c_str(),
                                                    ClampTextLengthForDWrite(_editValidationMessage),
@@ -2696,16 +2696,16 @@ void NavigationView::PaintEditValidationPopup(HWND hwnd) noexcept
     props.dpiY                                         = 96.0f;
     const D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(width, height));
 
-    wil::com_ptr<ID2D1HwndRenderTarget> target;
+    wil::com_ptr_nothrow<ID2D1HwndRenderTarget> target;
     if (FAILED(_d2dFactory->CreateHwndRenderTarget(props, hwndProps, target.addressof())))
     {
         return;
     }
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
 
-    wil::com_ptr<ID2D1SolidColorBrush> backgroundBrush;
-    wil::com_ptr<ID2D1SolidColorBrush> textBrush;
-    wil::com_ptr<ID2D1SolidColorBrush> borderBrush;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> backgroundBrush;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> textBrush;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> borderBrush;
     if (FAILED(target->CreateSolidColorBrush(_appTheme.folderView.warningBackground, backgroundBrush.addressof())) ||
         FAILED(target->CreateSolidColorBrush(_appTheme.folderView.warningText, textBrush.addressof())) ||
         FAILED(target->CreateSolidColorBrush(_appTheme.folderView.warningText, borderBrush.addressof())))

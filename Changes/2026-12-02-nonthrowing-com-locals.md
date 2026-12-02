@@ -1,0 +1,1 @@
+- Use nonthrowing WIL COM owners in HRESULT and noexcept paths that call through raw interfaces.

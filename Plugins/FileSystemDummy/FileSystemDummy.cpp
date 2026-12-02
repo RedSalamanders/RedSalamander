@@ -6843,7 +6843,7 @@ HRESULT STDMETHODCALLTYPE FileSystemDummy::CaptureProbedRenameSource(const wchar
         if (selected->renameIdentity == 0u)
             selected->renameIdentity = ++_nextRenameIdentity;
 
-        wil::com_ptr<IFileSystemProbedRenameSource> captured;
+        wil::com_ptr_nothrow<IFileSystemProbedRenameSource> captured;
         captured.attach(new (std::nothrow) ProbedRenameSource(this, normalized.parent_path(), *selected));
         if (! captured)
             return E_OUTOFMEMORY;

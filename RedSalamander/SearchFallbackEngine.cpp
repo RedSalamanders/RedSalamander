@@ -552,7 +552,7 @@ HRESULT MatchFileContent(SearchRuntime& runtime, const std::wstring& fullPath, S
         return S_OK;
     }
 
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     HRESULT hr = runtime.fileSystemIo->CreateFileReader(fullPath.c_str(), reader.put());
     if (FAILED(hr))
     {
@@ -778,7 +778,7 @@ HRESULT SearchDirectoryTree(SearchRuntime& runtime) noexcept
             return hr;
         }
 
-        wil::com_ptr<IFilesInformation> information;
+        wil::com_ptr_nothrow<IFilesInformation> information;
         hr = runtime.fileSystem->ReadDirectoryInfo(frame.fullPath.c_str(), information.put());
         if (FAILED(hr))
         {
@@ -1045,7 +1045,7 @@ HRESULT Execute(IFileSystem* fileSystem, const FileSystemSearchQuery* query, IFi
                     entry.lastWriteTime  = info.lastWriteTime;
                 }
 
-                wil::com_ptr<IFileReader> reader;
+                wil::com_ptr_nothrow<IFileReader> reader;
                 if (SUCCEEDED(runtime.fileSystemIo->CreateFileReader(runtime.rootPath.c_str(), reader.put())))
                 {
                     uint64_t sizeBytes = 0u;

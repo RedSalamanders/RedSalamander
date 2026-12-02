@@ -297,7 +297,7 @@ uint32_t ClampMruWatched(uint32_t value) noexcept
         return std::nullopt;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = fileSystem->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (FAILED(qiHr) || ! infos)
     {
@@ -1800,7 +1800,7 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
     {
         [[maybe_unused]] const Common::SynchronousIoCancelWatch::Scope cancelSynchronousIo(
             stopToken.stop_possible() ? &ShouldCancelDirectoryEnumeration : nullptr, stopToken.stop_possible() ? &stopToken : nullptr);
-        wil::com_ptr<IFileSystemCancellableDirectoryEnumeration> cancellableEnumeration;
+        wil::com_ptr_nothrow<IFileSystemCancellableDirectoryEnumeration> cancellableEnumeration;
         if (stopToken.stop_possible() && fileSystem.try_query_to(cancellableEnumeration.put()) && cancellableEnumeration)
         {
             StopTokenDirectoryEnumerationCallback callback(stopToken);

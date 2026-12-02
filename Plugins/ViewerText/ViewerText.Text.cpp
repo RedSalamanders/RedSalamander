@@ -3885,7 +3885,7 @@ bool ViewerText::EnsureTextViewDirect2D(HWND hwnd) noexcept
 
     if (_textCharWidthDip <= 0.0f || _textLineHeightDip <= 0.0f)
     {
-        wil::com_ptr<IDWriteTextLayout> layout;
+        wil::com_ptr_nothrow<IDWriteTextLayout> layout;
         const HRESULT hr = _dwriteFactory->CreateTextLayout(L"0", 1, _textViewFormat.get(), 1024.0f, 1024.0f, layout.put());
         if (SUCCEEDED(hr) && layout)
         {
@@ -4755,14 +4755,14 @@ bool ViewerText::StartAsyncTextStreamLoad(HWND hwnd, uint64_t startOffset, bool 
             }
         });
 
-        wil::com_ptr<IFileSystemIO> fileIo;
+        wil::com_ptr_nothrow<IFileSystemIO> fileIo;
         const HRESULT ioHr = work->fileSystem->QueryInterface(__uuidof(IFileSystemIO), fileIo.put_void());
         if (FAILED(ioHr) || ! fileIo)
         {
             result->hr = FAILED(ioHr) ? ioHr : E_NOINTERFACE;
             return;
         }
-        wil::com_ptr<IFileReader> reader;
+        wil::com_ptr_nothrow<IFileReader> reader;
         const HRESULT openHr = fileIo->CreateFileReader(work->path.c_str(), reader.put());
         if (FAILED(openHr) || ! reader)
         {

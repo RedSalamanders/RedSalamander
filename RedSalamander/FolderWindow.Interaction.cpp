@@ -213,7 +213,7 @@ bool FolderWindow::QueryTerminalHostCommandState(HWND invocationOrigin, std::wst
         const bool pluginAction = IsTerminalPluginActionId(commandId);
         if (pluginAction)
         {
-            wil::com_ptr<ITerminalActions> actions;
+            wil::com_ptr_nothrow<ITerminalActions> actions;
             if (FAILED(context.terminal->QueryInterface(__uuidof(ITerminalActions), actions.put_void())) || ! actions)
             {
                 return true;
@@ -576,7 +576,7 @@ HRESULT FolderWindow::RouteTerminalShortcut(
         return E_HANDLE;
     }
 
-    wil::com_ptr<ITerminalActions> actions;
+    wil::com_ptr_nothrow<ITerminalActions> actions;
     HRESULT hr = pane->terminal->QueryInterface(__uuidof(ITerminalActions), actions.put_void());
     if (FAILED(hr) || ! actions)
     {

@@ -2750,7 +2750,7 @@ void InsertSideEntryPreservingNormalizedCollisions(std::map<std::wstring, SideEn
     // Compare subtree scans can touch a very large number of folders (especially on remote filesystems).
     // Avoid enumerating through DirectoryInfoCache here: it is a global cache sized for interactive browsing
     // and can legitimately grow to GiB scale during large scans.
-    wil::com_ptr<IFilesInformation> info;
+    wil::com_ptr_nothrow<IFilesInformation> info;
     Debug::Perf::Scope perf(L"CompareDirectories.ReadDirectoryInfo");
     perf.SetDetail(absoluteFolder.native());
     const HRESULT hr = baseFs->ReadDirectoryInfo(absoluteFolder.c_str(), info.put());
@@ -2917,14 +2917,14 @@ template <typename ProgressCallback>
     // Allow the UI to reflect "starting" even if the underlying reader creation does network/disk work.
     progress(0u, 0u, true);
 
-    wil::com_ptr<IFileReader> left;
+    wil::com_ptr_nothrow<IFileReader> left;
     const HRESULT hrLeft = leftIo->CreateFileReader(leftPath.c_str(), left.put());
     if (FAILED(hrLeft) || ! left)
     {
         return FileContentCompareResult::Different;
     }
 
-    wil::com_ptr<IFileReader> right;
+    wil::com_ptr_nothrow<IFileReader> right;
     const HRESULT hrRight = rightIo->CreateFileReader(rightPath.c_str(), right.put());
     if (FAILED(hrRight) || ! right)
     {

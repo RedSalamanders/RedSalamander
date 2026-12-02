@@ -4091,9 +4091,9 @@ void ViewerVLC::OnSeekPreviewPaint(HWND hwnd) noexcept
     const COLORREF cardBg = themed ? BlendColorRefTruncate(windowBg, windowFg, 18u) : GetSysColor(COLOR_WINDOW);
     const COLORREF border = themed ? BlendColorRefTruncate(cardBg, accent, 92u) : GetSysColor(COLOR_HIGHLIGHT);
 
-    wil::com_ptr<ID2D1SolidColorBrush> brushBg;
-    wil::com_ptr<ID2D1SolidColorBrush> brushBorder;
-    wil::com_ptr<ID2D1SolidColorBrush> brushText;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushBg;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushBorder;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushText;
 
     _seekPreviewRenderTarget->CreateSolidColorBrush(ColorFFromColorRef(cardBg), brushBg.put());
     _seekPreviewRenderTarget->CreateSolidColorBrush(ColorFFromColorRef(border), brushBorder.put());
@@ -4648,14 +4648,14 @@ void ViewerVLC::OnHudPaint(HWND hwnd) noexcept
     const uint8_t disabledA   = static_cast<uint8_t>(std::lround(static_cast<float>(dimA) * 0.55f));
     const COLORREF fgDisabled = BlendColorRefTruncate(bg, fg, disabledA);
 
-    wil::com_ptr<ID2D1SolidColorBrush> brushText;
-    wil::com_ptr<ID2D1SolidColorBrush> brushTextDisabled;
-    wil::com_ptr<ID2D1SolidColorBrush> brushAccent;
-    wil::com_ptr<ID2D1SolidColorBrush> brushBorder;
-    wil::com_ptr<ID2D1SolidColorBrush> brushHover;
-    wil::com_ptr<ID2D1SolidColorBrush> brushPress;
-    wil::com_ptr<ID2D1SolidColorBrush> brushButton;
-    wil::com_ptr<ID2D1SolidColorBrush> brushMutedButton;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushText;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushTextDisabled;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushAccent;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushBorder;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushHover;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushPress;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushButton;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushMutedButton;
 
     _hudRenderTarget->CreateSolidColorBrush(ColorFFromColorRef(fgDim), brushText.put());
     _hudRenderTarget->CreateSolidColorBrush(ColorFFromColorRef(fgDisabled), brushTextDisabled.put());
@@ -4914,7 +4914,7 @@ void ViewerVLC::OnOverlayPaint(HWND hwnd) noexcept
 
     if (! title.empty() && _hudDWriteFactory && _overlayTitleFormat)
     {
-        wil::com_ptr<IDWriteTextLayout> titleLayout;
+        wil::com_ptr_nothrow<IDWriteTextLayout> titleLayout;
         const float layoutW = static_cast<float>(textContentRc.right - textContentRc.left);
         const float layoutH = static_cast<float>(textContentRc.bottom - textContentRc.top);
         if (SUCCEEDED(_hudDWriteFactory->CreateTextLayout(
@@ -4932,7 +4932,7 @@ void ViewerVLC::OnOverlayPaint(HWND hwnd) noexcept
 
     RECT linkRc{};
     _overlayLinkRect = {};
-    wil::com_ptr<IDWriteTextLayout> linkLayout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> linkLayout;
 
     if (! linkLabel.empty() && _hudDWriteFactory && _overlayLinkFormat)
     {
@@ -4970,10 +4970,10 @@ void ViewerVLC::OnOverlayPaint(HWND hwnd) noexcept
         bodyRc.bottom = std::max(bodyRc.top, linkRc.top - gap);
     }
 
-    wil::com_ptr<ID2D1SolidColorBrush> brushText;
-    wil::com_ptr<ID2D1SolidColorBrush> brushBorder;
-    wil::com_ptr<ID2D1SolidColorBrush> brushAccent;
-    wil::com_ptr<ID2D1SolidColorBrush> brushLink;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushText;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushBorder;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushAccent;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushLink;
 
     _overlayRenderTarget->CreateSolidColorBrush(ColorFFromColorRef(cardFg), brushText.put());
     _overlayRenderTarget->CreateSolidColorBrush(ColorFFromColorRef(border), brushBorder.put());
@@ -4997,7 +4997,7 @@ void ViewerVLC::OnOverlayPaint(HWND hwnd) noexcept
         const float centerX                    = static_cast<float>(contentRc.right) - spinner.rightInsetPx;
         const float centerY                    = static_cast<float>(contentRc.top) + spinner.topInsetPx;
 
-        wil::com_ptr<ID2D1SolidColorBrush> brushHalo;
+        wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushHalo;
         _overlayRenderTarget->CreateSolidColorBrush(ColorFFromColorRef(BlendColorRefTruncate(cardBg, accent, 44u)), brushHalo.put());
         if (brushHalo)
         {
@@ -5013,7 +5013,7 @@ void ViewerVLC::OnOverlayPaint(HWND hwnd) noexcept
             const uint8_t alpha    = static_cast<uint8_t>(std::clamp(82.0f + (freshness * 173.0f), 82.0f, 255.0f));
             const float dotR       = spinner.dotRadiusPx + ((spinner.activeDotRadiusPx - spinner.dotRadiusPx) * freshness);
             const COLORREF dotBase = ResolveLoadingSpinnerDotColor(spinner, i);
-            wil::com_ptr<ID2D1SolidColorBrush> brushDot;
+            wil::com_ptr_nothrow<ID2D1SolidColorBrush> brushDot;
             _overlayRenderTarget->CreateSolidColorBrush(ColorFFromColorRef(BlendColorRefTruncate(cardBg, dotBase, alpha)), brushDot.put());
             if (brushDot)
             {

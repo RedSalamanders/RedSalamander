@@ -1402,7 +1402,7 @@ void RunDebugCurlWriterOwnershipContractSelfTests(unsigned int& passed, unsigned
         return;
     }
 
-    wil::com_ptr<IFileWriter> unsupportedImapWriter;
+    wil::com_ptr_nothrow<IFileWriter> unsupportedImapWriter;
     check(owner->CreateFileWriter(L"//selftest/unsupported-writer.eml", FILESYSTEM_FLAG_ALLOW_OVERWRITE, unsupportedImapWriter.put()) ==
                   HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) &&
               ! unsupportedImapWriter,

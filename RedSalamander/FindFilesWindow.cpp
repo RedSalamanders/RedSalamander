@@ -2445,7 +2445,7 @@ void SearchSessionController::Run(SearchRequest request, uint64_t epoch) noexcep
             }
         }
 
-        wil::com_ptr<IFileSystemSearch> nativeSearch;
+        wil::com_ptr_nothrow<IFileSystemSearch> nativeSearch;
         if (SUCCEEDED(request.context.fileSystem->QueryInterface(IID_PPV_ARGS(nativeSearch.put()))) && nativeSearch)
         {
             EmitPerfCount(L"find.session.backend.native_search_calls");

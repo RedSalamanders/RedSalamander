@@ -695,7 +695,7 @@ void Terminal::updateCellMetrics() noexcept
         return;
     }
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     constexpr wchar_t kCellMeasureText[] = L"M";
     if (FAILED(_dwriteFactory->CreateTextLayout(kCellMeasureText, 1u, _textFormat.get(), _liveFontSizeDip * 4.0f, _liveFontSizeDip * 4.0f, layout.put())))
     {
@@ -791,7 +791,7 @@ void Terminal::noteIconGlyphRequested() noexcept
         return;
     }
 
-    wil::com_ptr<IDWriteFontCollection> fontCollection;
+    wil::com_ptr_nothrow<IDWriteFontCollection> fontCollection;
     if (FAILED(_dwriteFactory->GetSystemFontCollection(fontCollection.put(), TRUE)))
     {
         return;
@@ -802,17 +802,17 @@ void Terminal::noteIconGlyphRequested() noexcept
     {
         return;
     }
-    wil::com_ptr<IDWriteFontFamily> fontFamily;
+    wil::com_ptr_nothrow<IDWriteFontFamily> fontFamily;
     if (FAILED(fontCollection->GetFontFamily(familyIndex, fontFamily.put())))
     {
         return;
     }
-    wil::com_ptr<IDWriteFont> font;
+    wil::com_ptr_nothrow<IDWriteFont> font;
     if (FAILED(fontFamily->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, font.put())))
     {
         return;
     }
-    wil::com_ptr<IDWriteFontFace> fontFace;
+    wil::com_ptr_nothrow<IDWriteFontFace> fontFace;
     if (FAILED(font->CreateFontFace(fontFace.put())))
     {
         return;

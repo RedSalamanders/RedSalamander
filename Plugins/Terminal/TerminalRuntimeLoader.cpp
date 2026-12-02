@@ -121,20 +121,20 @@ std::atomic<decltype(&ghostty_free)> g_ghosttyFree{nullptr};
         return false;
     }
 
-    wil::com_ptr<IWICStream> stream;
+    wil::com_ptr_nothrow<IWICStream> stream;
     if (FAILED(factory->CreateStream(stream.put())) || ! stream ||
         FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(data), static_cast<DWORD>(dataLength))))
     {
         return false;
     }
 
-    wil::com_ptr<IWICBitmapDecoder> decoder;
+    wil::com_ptr_nothrow<IWICBitmapDecoder> decoder;
     if (FAILED(factory->CreateDecoderFromStream(stream.get(), &GUID_ContainerFormatPng, WICDecodeMetadataCacheOnDemand, decoder.put())) || ! decoder)
     {
         return false;
     }
 
-    wil::com_ptr<IWICBitmapFrameDecode> frame;
+    wil::com_ptr_nothrow<IWICBitmapFrameDecode> frame;
     if (FAILED(decoder->GetFrame(0u, frame.put())) || ! frame)
     {
         return false;
@@ -152,7 +152,7 @@ std::atomic<decltype(&ghostty_free)> g_ghosttyFree{nullptr};
         return false;
     }
 
-    wil::com_ptr<IWICFormatConverter> converter;
+    wil::com_ptr_nothrow<IWICFormatConverter> converter;
     if (FAILED(factory->CreateFormatConverter(converter.put())) || ! converter ||
         FAILED(converter->Initialize(frame.get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)))
     {

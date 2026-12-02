@@ -237,7 +237,7 @@ void ConfigureCompareOptionsTextFormat(IDWriteTextFormat* format, DWRITE_WORD_WR
     }
 
     const float layoutWidthDip = std::max(1.0f, PixelExtentToDip(widthPx, formats.dpi));
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     const HRESULT hr = formats.dwriteFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, layoutWidthDip, 4096.0f, layout.put());
     if (FAILED(hr) || ! layout)
     {

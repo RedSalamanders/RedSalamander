@@ -2872,7 +2872,7 @@ bool HostIsBlockingPromptActive() noexcept
 
 HRESULT HostShowAlert(const HostAlertRequest& request, void* cookie) noexcept
 {
-    wil::com_ptr<IHostAlerts> alerts;
+    wil::com_ptr_nothrow<IHostAlerts> alerts;
     const HRESULT hrQuery = GetHostServices()->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
     if (FAILED(hrQuery) || ! alerts)
     {
@@ -2884,7 +2884,7 @@ HRESULT HostShowAlert(const HostAlertRequest& request, void* cookie) noexcept
 
 HRESULT HostClearAlert(HostAlertScope scope, void* cookie) noexcept
 {
-    wil::com_ptr<IHostAlerts> alerts;
+    wil::com_ptr_nothrow<IHostAlerts> alerts;
     const HRESULT hrQuery = GetHostServices()->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
     if (FAILED(hrQuery) || ! alerts)
     {
@@ -2996,7 +2996,7 @@ HRESULT HostShowPrompt(const HostPromptRequest& request, void* cookie, HostPromp
     }
 #endif
 
-    wil::com_ptr<IHostPrompts> prompts;
+    wil::com_ptr_nothrow<IHostPrompts> prompts;
     const HRESULT hrQuery = GetHostServices()->QueryInterface(__uuidof(IHostPrompts), prompts.put_void());
     if (FAILED(hrQuery) || ! prompts)
     {

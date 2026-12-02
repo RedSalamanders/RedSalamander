@@ -1013,7 +1013,7 @@ void FileOperationsIssuesPaneState::FillSelfTestSnapshot(FileOperationsIssuesPan
             const auto bounds = label->GetBounds();
             const auto role   = IssuesDetailFontRole(i);
             auto* format      = _dxHost.GetTextFormat(role, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-            wil::com_ptr<IDWriteTextLayout> layout;
+            wil::com_ptr_nothrow<IDWriteTextLayout> layout;
             const auto text = label->GetText();
             if (_dxHost.GetWriteFactory() && format &&
                 SUCCEEDED(_dxHost.GetWriteFactory()->CreateTextLayout(
