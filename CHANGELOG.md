@@ -4,6 +4,8 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Report unexpected task decisions during File Operations qualification and preserve fixtures when owned workers fail to drain.
+- Keep the original settings-save child diagnostics across retries and report whether a failed directory-cache read reached a registered provider.
 - Route the completed I66 File Operations plan to its Done record and link the remaining provider qualification and workflow follow-ups to their current owners.
 - Close the File Operations workflow plan after hosted x64 Release passed 3,071 required cases and the Release assertion probe. Preserve live FTP, SFTP and SCP Rename evidence and track the deferred Google Drive, OneDrive Business and SharePoint checks in their owning plans.
 - Give the File Operations Terminal Facts, localized completion, and Issues producer tests private projection state for seeded runs. Preserve the focus assertions and record window and process identities when they fail.
