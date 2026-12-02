@@ -1292,6 +1292,23 @@ Describe 'Test harness source contracts' {
         $fileOps | Should Match 'RecreateEmptyDirectory[\s\S]{0,600}SelfTest::RemoveAll\(path\)'
     }
 
+    It 'fails unattended File Operations measurements on the owned task decision and preserves undrained fixtures' {
+        $throughput = Get-RSText -Path 'RedSalamander\SelfTest\FileOperations\FolderWindow.FileOperations.Tests.Throughput.cpp'
+        $phases = Get-RSText -Path 'RedSalamander\SelfTest\FileOperations\FolderWindow.FileOperations.Tests.Phases10_13.cpp'
+        $copy = [regex]::Match($throughput, '(?ms)^\[\[nodiscard\]\] std::optional<ThroughputSample> RunThroughputCopy\(.*?^\}').Value
+        $copy | Should Match 'auto\* task = operations->FindTask\(taskId\);\s*if \(! task\)\s*return state\.completedTasks\.contains\(taskId\);'
+        $copy | Should Match 'unexpectedPrompt = TryGetConflictPromptCopy\(task\);\s*return unexpectedPrompt\.has_value\(\);'
+        $copy | Should Match '(?s)if \(unexpectedPrompt\.has_value\(\)\)\s*\{.+?unexpectedPrompt->status\)\);[\r\n\s]*return std::nullopt;'
+        $copy | Should Match 'if \(! operations->HasActiveOperations\(\)\)\s*static_cast<void>\(SelfTest::RemoveAll\(destinationParent\)\);'
+        $copy | Should Match 'kThroughputCopyTimeout'
+        $copy | Should Match 'ThroughputCopyComplete\(copiedCorpus, corpus\)'
+        $throughput | Should Match 'quiet = CancelOutstandingSelfTestOperations\(_operations\);\s*if \(! quiet\)\s*\{\s*_state\.retainTempRootOnFailure = true;'
+        $beeline = [regex]::Match($phases, '(?ms)^case SelfTestState::Step::Beeline_LoopbackShareMoveIsRename:.*?^\}').Value
+        $beeline | Should Match 'TryGetConflictPromptCopy\(state\.fileOps->FindTask\(state\.taskA\.value\(\)\)\)'
+        $beeline | Should Match 'Beeline loopback share Move task \{\} requested an unexpected decision'
+        $beeline | Should Match 'DebugGetPreparedTransferStrategyForSelfTest\(state\.taskA\.value\(\)\) != FileOperations::OperationStrategy::Native'
+    }
+
     It 'keeps nested settings-save child artifacts shallow and removes them before audit' {
         $settingsTests = Get-RSText -Path 'RedSalamander\SelfTest\Commands\Commands.Tests.Settings.cpp'
         $childLauncher = [regex]::Match(
@@ -1305,6 +1322,27 @@ Describe 'Test harness source contracts' {
         $childLauncher | Should Not Match 'AcquireTestSandbox'
         $childLauncher | Should Match '(?<!\S)--commands-selftest --selftest-no-activate'
         $settingsTests | Should Match 'childMode != SettingsSaveChildMode::None\)\s*\{\s*if \(! state\.Require\(RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread\(\)'
+    }
+
+    It 'keeps failed settings-save child evidence in its own attempt archive before rotation' {
+        $common = Get-RSText -Path 'RedSalamander\SelfTest\Common\Common.Tests.Runner.cpp'
+        $launcher = Get-RSText -Path 'RedSalamander\SelfTest\Commands\Commands.Tests.Settings.cpp'
+        $copy = [regex]::Match($common, '(?ms)^void CopySettingsSaveChildDiagnostics\(.*?^\}').Value
+        $copy | Should Match 'IsExistingTestSandboxPathReparseFree\(commandsRoot, ec\)'
+        $copy | Should Match 'IsExistingTestSandboxPathReparseFree\(runRoot, ec\)'
+        $copy | Should Match 'std::filesystem::directory_iterator'
+        $copy | Should Match 'FILE_ATTRIBUTE_REPARSE_POINT'
+        $copy | Should Match 'bytes > limit->second \|\| ! IsFreshRunArtifact\(source\)'
+        $copy | Should Match 'CopyFileW\(source\.c_str\(\), \(runRoot / name\)\.c_str\(\), TRUE\)'
+        $copy | Should Not Match 'recursive_directory_iterator'
+        $common | Should Match 'if \(exitCode != 0\)\s*\{\s*CopySettingsSaveChildDiagnostics\(lastRunRoot / kCommandsDirName, runRoot, archiveNotes\)'
+        $launcher | Should Match 'Settings-save child mode=\{\} pid=\{\} exited with code 0x\{:08X\}'
+        $launcher | Should Match 'SelfTest::kSettingsSaveChildArtifactPrefix'
+    }
+
+    It 'distinguishes missing directory-cache providers from failed provider calls in test evidence' {
+        $cache = Get-RSText -Path 'RedSalamander\DirectoryInfoCache.cpp'
+        $cache | Should Match 'perf\.SetHr\(hr\);\s*#ifdef ENABLE_TESTS\s*if \(FAILED\(hr\)\)\s*\{[^\}]*perf\.SetValue1\(fileSystem \? 1u : 0u\);\s*\}\s*#endif'
     }
 
     It 'routes FileOperations cross-volume scratch through the sanctioned alternate TestSandbox root' {

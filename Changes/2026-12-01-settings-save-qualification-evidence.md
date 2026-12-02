@@ -1,0 +1,1 @@
+- Keep the original settings-save child diagnostics across retries and report whether a failed directory-cache read reached a registered provider.

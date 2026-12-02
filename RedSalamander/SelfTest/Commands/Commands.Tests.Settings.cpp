@@ -5283,11 +5283,12 @@ enum class SettingsSaveChildMode : uint8_t
     }
 
     // Bind to the parent before changing the private child's environment.
-    const std::wstring diagnosticPrefix = std::format(L"settings-save-child-{}-{}-{}", childMode, GetCurrentProcessId(), GetTickCount64());
-    const auto traceDestination         = SelfTest::GetSuiteArtifactPath(SelfTest::SelfTestSuite::Commands, diagnosticPrefix + L"-trace.txt");
-    const auto resultDestination        = SelfTest::GetSuiteArtifactPath(SelfTest::SelfTestSuite::Commands, diagnosticPrefix + L"-results.json");
-    const auto startupDestination       = SelfTest::GetSuiteArtifactPath(SelfTest::SelfTestSuite::Commands, diagnosticPrefix + L"-startup-trace.txt");
-    const auto shutdownDestination      = SelfTest::GetSuiteArtifactPath(
+    const std::wstring diagnosticPrefix =
+        std::format(L"{}{}-{}-{}", SelfTest::kSettingsSaveChildArtifactPrefix, childMode, GetCurrentProcessId(), GetTickCount64());
+    const auto traceDestination    = SelfTest::GetSuiteArtifactPath(SelfTest::SelfTestSuite::Commands, diagnosticPrefix + L"-trace.txt");
+    const auto resultDestination   = SelfTest::GetSuiteArtifactPath(SelfTest::SelfTestSuite::Commands, diagnosticPrefix + L"-results.json");
+    const auto startupDestination  = SelfTest::GetSuiteArtifactPath(SelfTest::SelfTestSuite::Commands, diagnosticPrefix + L"-startup-trace.txt");
+    const auto shutdownDestination = SelfTest::GetSuiteArtifactPath(
         SelfTest::SelfTestSuite::Commands,
         diagnosticPrefix + (childMode == L"ownedshutdown" ? L"-owned-settings-shutdown.json" : L"-unrelated-settings-shutdown.json"));
     state.Require(! traceDestination.empty() && ! resultDestination.empty() && ! startupDestination.empty() && ! shutdownDestination.empty(),
@@ -5458,6 +5459,19 @@ enum class SettingsSaveChildMode : uint8_t
         return false;
     }
 
+    DWORD exitCode = ERROR_GEN_FAILURE;
+    if (waitResult == WAIT_OBJECT_0)
+    {
+        const BOOL readExitCode = GetExitCodeProcess(process.get(), &exitCode);
+        const DWORD error       = readExitCode == FALSE ? GetLastError() : ERROR_SUCCESS;
+        state.Require(readExitCode != FALSE, std::format(L"Could not read settings-save child mode={} exit code. error={}.", childMode, error));
+        if (readExitCode != FALSE)
+        {
+            state.Require(exitCode == 0u,
+                          std::format(L"Settings-save child mode={} pid={} exited with code 0x{:08X}.", childMode, processInfo.dwProcessId, exitCode));
+        }
+    }
+
     // Copy bounded child artifacts only after exit. The enclosing archive verifies their hashes.
     // Missing/oversized files are recorded, never truncated.
     const auto retainArtifact = [&](std::wstring_view filename, const std::filesystem::path& destination, uintmax_t cap, bool suiteArtifact = true) noexcept
@@ -5503,16 +5517,16 @@ enum class SettingsSaveChildMode : uint8_t
                                                destination.filename().native(),
                                                error.value()));
     };
-    retainArtifact(L"trace.txt", traceDestination, 2u * 1024u * 1024u);
-    retainArtifact(L"trace.txt", startupDestination, 2u * 1024u * 1024u, false);
-    retainArtifact(L"results.json", resultDestination, 256u * 1024u);
+    retainArtifact(L"trace.txt", traceDestination, SelfTest::kSettingsSaveChildTraceMaxBytes);
+    retainArtifact(L"trace.txt", startupDestination, SelfTest::kSettingsSaveChildTraceMaxBytes, false);
+    retainArtifact(L"results.json", resultDestination, SelfTest::kSettingsSaveChildResultMaxBytes);
     if (childMode == L"teardown")
     {
-        retainArtifact(L"unrelated-settings-shutdown.json", shutdownDestination, 16u * 1024u);
+        retainArtifact(L"unrelated-settings-shutdown.json", shutdownDestination, SelfTest::kSettingsSaveChildShutdownMaxBytes);
     }
     else if (childMode == L"ownedshutdown")
     {
-        retainArtifact(L"owned-settings-shutdown.json", shutdownDestination, 16u * 1024u);
+        retainArtifact(L"owned-settings-shutdown.json", shutdownDestination, SelfTest::kSettingsSaveChildShutdownMaxBytes);
     }
     if (keepChildArtifacts)
     {
@@ -5526,10 +5540,6 @@ enum class SettingsSaveChildMode : uint8_t
     if (waitResult != WAIT_OBJECT_0)
         return false;
 
-    DWORD exitCode = ERROR_GEN_FAILURE;
-    state.Require(GetExitCodeProcess(process.get(), &exitCode) != FALSE,
-                  std::format(L"Could not read the settings-save teardown child exit code. error={}", GetLastError()));
-    state.Require(exitCode == 0u, std::format(L"Settings-save teardown child process exited with code {}.", exitCode));
     if (childMode == L"sessionend" && exitCode == 0u)
     {
         const std::filesystem::path sourceMetricSummary      = childSelfTestArtifactRoot / L"last_run" / L"perf" / L"session_end_settings_real_metrics.json";

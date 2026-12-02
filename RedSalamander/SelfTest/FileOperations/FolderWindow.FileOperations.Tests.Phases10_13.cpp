@@ -4387,7 +4387,7 @@ case SelfTestState::Step::Phase10_MetadataPreservationAndSourceRetention:
     {
         static_cast<void>(SetEnvironmentVariableW(kForcePresentEnv, nullptr));
         static_cast<void>(SetEnvironmentVariableW(kFailMaskEnv, nullptr));
-        Fail(L"Phase10_MetadataPreservationAndSourceRetention timed out.");
+        Fail(std::format(L"Phase10_MetadataPreservationAndSourceRetention timed out at step {}.", state.stepState));
         return true;
     }
 
@@ -10696,6 +10696,16 @@ case SelfTestState::Step::Beeline_LoopbackShareMoveIsRename:
     const auto done = state.completedTasks.find(state.taskA.value());
     if (done == state.completedTasks.end())
     {
+        const auto prompt = TryGetConflictPromptCopy(state.fileOps->FindTask(state.taskA.value()));
+        if (prompt.has_value())
+        {
+            Fail(std::format(L"Beeline loopback share Move task {} requested an unexpected decision (bucket={}, status=0x{:08X}).",
+                             state.taskA.value(),
+                             static_cast<unsigned int>(prompt->bucket),
+                             static_cast<unsigned long>(prompt->status)));
+            state.taskA.reset();
+            return true;
+        }
         return false;
     }
     std::error_code ec;

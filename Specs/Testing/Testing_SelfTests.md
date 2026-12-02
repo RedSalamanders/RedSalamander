@@ -215,6 +215,11 @@ remain in the interactive suite.
 
 On a registered Windows SMB share with exact binding, `FileOps_SmbExactRenameProvider` also verifies the host File Operations admission for a Batch Rename to a new name and a Change Case of the same file. It requires the exact completion receipt and spelling, unchanged content and an untouched unrelated destination. `FileOps.Smb.SharedRenameTaskUs` records admission through completion for each origin. The case uses its existing owned fixture. When the provider opens the file and establishes that exact identity is unavailable, both scheduled origins must return a failed, not-attempted receipt and preserve the source spelling, bytes and unrelated sibling. The case records both refusal timings before reporting the exact-binding checks as skipped. The owned Windows SMB control exercises this path with test-only identity suppression. Live Samba runs use the provider's actual capabilities.
 
+The loopback Beeline Move fixture expects a native rename without interaction. An unexpected
+actionable decision fails immediately with the task ID, conflict bucket and HRESULT.
+The test records the cross-root Copy as having no terminal result when the transfer
+stops before completion. A Phase 10 metadata timeout identifies the current step.
+
 The same exact-binding case uses the Local provider's destination-scoped information-class failure hook for three live legacy no-replace controls. The fixture checks the hook fired and verifies an occupied name preserves both files, a free-name Rename preserves identity and bytes, and a case-only Rename publishes the exact requested spelling. An endpoint with a proved absence of exact binding qualifies only for the existing refusal result.
 
 On the exact route, the same case pauses a scheduled Batch Rename before provider mutation and requests cancellation. The task must report `ERROR_CANCELLED` with no publication, preserve the source and unrelated sibling, and leave the new name absent. `FileOps.Smb.SharedRenameCancelUs` measures the interval from the cancellation request to the completion event.
@@ -1080,7 +1085,15 @@ Environment variables may select alternate test inputs such as profile names, bu
   12-second deadline, natural exit, contained timeout and dispatched-message diagnostics.
   Configure the child with the canonical child-only Unicode environment block, never temporary
   parent environment overrides. Probe exact parent environment invariance while pumping and
-  after child exit, including missing versus present-empty values.
+  after child exit, including missing versus present-empty values. A nonzero child exit
+  identifies the child mode, PID and exact exit code before artifact retention. Preserve
+  the failed attempt's fresh, bounded child results, startup and Commands traces and
+  shutdown witness in its compact archive before a retry rotates the suite directory.
+  The child log and shutdown limits are shared by capture and archival.
+- A failed `DirectoryInfoCache.ReadDirectoryInfo` performance row from a test-enabled
+  build records `value1=1` when the cache found a registered provider and `value1=0`
+  when no provider matched the cache context. The return HRESULT and case verdict
+  remain the original observations.
 - An empty Shortcuts grid copy follows DxUi's unhandled no-op contract. Retain the selected-copy
   positive control, then require the empty action to be unhandled and preserve the exact system
   clipboard text, fallback text and sequence; clearing the clipboard or reporting a handled

@@ -343,6 +343,10 @@ public:
     ~ThroughputCaseScope()
     {
         const bool quiet = CancelOutstandingSelfTestOperations(_operations);
+        if (! quiet)
+        {
+            _state.retainTempRootOnFailure = true;
+        }
         for (const uint64_t taskId : tasks)
         {
             if (quiet)
@@ -389,7 +393,11 @@ private:
         failure = std::format(L"{}: destination '{}' unavailable", target, destinationParent.native());
         return std::nullopt;
     }
-    const auto removeCopy = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(destinationParent)); });
+    const auto removeCopy = wil::scope_exit([&]() noexcept
+    {
+        if (! operations->HasActiveOperations())
+            static_cast<void>(SelfTest::RemoveAll(destinationParent));
+    });
 
     const std::vector<std::filesystem::path> sources =
         bridgeRoute ? ThroughputCorpusFiles(corpusFolder, corpus) : std::vector<std::filesystem::path>{corpusFolder};
@@ -415,10 +423,27 @@ private:
     }
     const uint64_t taskId = admitted.value();
     scope.tasks.push_back(taskId);
-    const auto done       = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
-        return state.completedTasks.contains(taskId) && operations->FindTask(taskId) == nullptr;
-    }, {.timeout = SelfTest::Scale(std::chrono::duration_cast<std::chrono::milliseconds>(kThroughputCopyTimeout)), .operationName = L"Throughput Copy"});
+    std::optional<FolderWindow::FileOperationState::Task::ConflictPromptState> unexpectedPrompt;
+    const auto done = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        auto* task = operations->FindTask(taskId);
+        if (! task)
+            return state.completedTasks.contains(taskId);
+        unexpectedPrompt = TryGetConflictPromptCopy(task);
+        return unexpectedPrompt.has_value();
+    },
+        {.timeout = SelfTest::Scale(std::chrono::duration_cast<std::chrono::milliseconds>(kThroughputCopyTimeout)), .operationName = L"Throughput Copy"});
     const uint64_t wallUs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - startedAt).count());
+    if (unexpectedPrompt.has_value())
+    {
+        failure = std::format(L"{}: Copy task {} requested an unexpected decision (bucket={}, status=0x{:08X})",
+                              target,
+                              taskId,
+                              static_cast<unsigned int>(unexpectedPrompt->bucket),
+                              static_cast<unsigned long>(unexpectedPrompt->status));
+        return std::nullopt;
+    }
     if (! done.conditionMet)
     {
         failure = std::format(L"{}: {}", target, done.timeoutDiagnostic);
@@ -489,7 +514,11 @@ struct ThroughputCaseResult final
     const ThroughputCorpus& corpus           = SelectThroughputCorpus();
     const std::filesystem::path corpusParent = state.tempRoot / std::format(L"{}-source", caseName);
     const std::filesystem::path corpusFolder = corpusParent / L"corpus";
-    const auto removeCorpus                  = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(corpusParent)); });
+    const auto removeCorpus                  = wil::scope_exit([&]() noexcept
+    {
+        if (! state.retainTempRootOnFailure)
+            static_cast<void>(SelfTest::RemoveAll(corpusParent));
+    });
     if (! CreateThroughputCorpus(corpusFolder, corpus))
         return {.reason = std::format(L"the {} corpus could not be created under '{}'", corpus.name, corpusParent.native())};
 
@@ -1136,7 +1165,8 @@ private:
     {
         static_cast<void>(SetEnvironmentVariableW(kSlowCommitEnv.data(), nullptr));
         static_cast<void>(SetEnvironmentVariableW(kSuppressEnv.data(), nullptr));
-        static_cast<void>(SelfTest::RemoveAll(corpusParent));
+        if (! state.retainTempRootOnFailure)
+            static_cast<void>(SelfTest::RemoveAll(corpusParent));
     });
     if (! CreateThroughputCorpus(corpusParent / L"corpus", kWitnessCorpus))
         return L"the phase-boundary witness corpus could not be created";
@@ -1187,7 +1217,11 @@ private:
     const ThroughputShareTarget target = ResolveThroughputShareTarget(state, L"throughput", state.tempRoot / L"throughput-loopback");
     if (target.unavailable.has_value())
         return *target.unavailable;
-    const auto removeDestinationRoot = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(target.root)); });
+    const auto removeDestinationRoot = wil::scope_exit([&]() noexcept
+    {
+        if (! state.retainTempRootOnFailure)
+            static_cast<void>(SelfTest::RemoveAll(target.root));
+    });
     std::vector<ThroughputSample> samples;
     ThroughputCaseResult result = RunThroughputSchedule(state, L"smb-throughput", target.name, target.root, samples);
     if (! result.passed)
@@ -1203,7 +1237,11 @@ private:
 [[nodiscard]] ThroughputCaseResult RunFileOpsLocalCopyThroughputChecks(SelfTestState& state) noexcept
 {
     const std::filesystem::path destinationRoot = state.tempRoot / L"local-throughput";
-    const auto removeDestinationRoot            = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(destinationRoot)); });
+    const auto removeDestinationRoot            = wil::scope_exit([&]() noexcept
+    {
+        if (! state.retainTempRootOnFailure)
+            static_cast<void>(SelfTest::RemoveAll(destinationRoot));
+    });
     std::vector<ThroughputSample> samples;
     ThroughputCaseResult result = RunThroughputSchedule(state, L"local-throughput", L"local", destinationRoot, samples);
     if (! result.passed)
@@ -1422,7 +1460,8 @@ private:
     {
         ClearFileOpsStoragePathConcurrencyOverridesForSelfTest();
         SetFileOpsTransferTuningOverrideForSelfTest(std::nullopt);
-        static_cast<void>(SelfTest::RemoveAll(root));
+        if (! state.retainTempRootOnFailure)
+            static_cast<void>(SelfTest::RemoveAll(root));
     });
     if (! RecreateEmptyDirectory(root / L"destination") || ! CreateThroughputCorpus(sourceFolder, kBudgetCorpus))
         return {.reason = L"case root unavailable"};
