@@ -1007,7 +1007,7 @@ private:
     SelfTestBridgeIoRole _role = SelfTestBridgeIoRole::Source;
 };
 
-[[nodiscard]] HRESULT DecorateBridgeIoForSelfTest(wil::com_ptr<IFileSystemIO>& io, SelfTestBridgeIoRole role) noexcept
+[[nodiscard]] HRESULT DecorateBridgeIoForSelfTest(wil::com_ptr_nothrow<IFileSystemIO>& io, SelfTestBridgeIoRole role) noexcept
 {
     if (! io)
     {
@@ -1020,7 +1020,7 @@ private:
         return E_OUTOFMEMORY;
     }
 
-    wil::com_ptr<IFileSystemIO> decorated;
+    wil::com_ptr_nothrow<IFileSystemIO> decorated;
     decorated.attach(decoratedIo);
     io = std::move(decorated);
     return S_OK;
@@ -1286,7 +1286,7 @@ void MaybePauseBeforePublishedDestinationRetryBackoffForSelfTest() noexcept
         return E_OUTOFMEMORY;
     }
 
-    wil::com_ptr<IFileWriter> decorated;
+    wil::com_ptr_nothrow<IFileWriter> decorated;
     decorated.attach(decoratedWriter);
     writer = std::move(decorated);
     return S_OK;
@@ -4848,7 +4848,7 @@ template <typename Fn>
     return status == HRESULT_FROM_WIN32(ERROR_STACK_OVERFLOW) || status == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
 }
 
-[[nodiscard]] bool IsDirectoryReparsePoint(const wil::com_ptr<IFileSystemIO>& fileSystemIo, std::wstring_view path) noexcept
+[[nodiscard]] bool IsDirectoryReparsePoint(IFileSystemIO* fileSystemIo, std::wstring_view path) noexcept
 {
     if (path.empty())
     {
@@ -4879,7 +4879,7 @@ template <typename Fn>
 
 [[nodiscard]] Task::ConflictBucket ClassifyConflictBucket(FileSystemOperation operation,
                                                           FileSystemFlags flags,
-                                                          const wil::com_ptr<IFileSystemIO>& fileSystemIo,
+                                                          IFileSystemIO* fileSystemIo,
                                                           HRESULT status,
                                                           std::wstring_view sourcePath,
                                                           std::wstring_view destinationPath,
@@ -5011,9 +5011,9 @@ template <typename Fn>
 using ConflictBucket = Task::ConflictBucket;
 using ConflictAction = Task::ConflictAction;
 
-[[nodiscard]] wil::com_ptr<IFileSystemIO> QueryFileSystemIo(IFileSystem* fileSystem) noexcept
+[[nodiscard]] wil::com_ptr_nothrow<IFileSystemIO> QueryFileSystemIo(IFileSystem* fileSystem) noexcept
 {
-    wil::com_ptr<IFileSystemIO> result;
+    wil::com_ptr_nothrow<IFileSystemIO> result;
     if (fileSystem)
     {
         static_cast<void>(fileSystem->QueryInterface(IID_PPV_ARGS(result.addressof())));
@@ -6504,9 +6504,9 @@ struct ConflictPromptBeginResult
 
     task.RequestPresentationReveal();
 
-    const uint64_t metadataStartUs             = PerfNowUs();
-    const wil::com_ptr<IFileSystemIO> sourceIo = QueryFileSystemIo(task._fileSystem.get());
-    wil::com_ptr<IFileSystemIO> destinationIo =
+    const uint64_t metadataStartUs                     = PerfNowUs();
+    const wil::com_ptr_nothrow<IFileSystemIO> sourceIo = QueryFileSystemIo(task._fileSystem.get());
+    wil::com_ptr_nothrow<IFileSystemIO> destinationIo =
         selectedAdmission->destination->fileSystem ? QueryFileSystemIo(selectedAdmission->destination->fileSystem.get()) : sourceIo;
     const Task::ConflictPromptState::ItemMetadata sourceMetadata =
         ReadConflictItemMetadata(task._fileSystem.get(), sourceIo.get(), promptSourcePath, sourceUsesWin32Metadata);
@@ -10465,7 +10465,7 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
     const std::wstring_view sourceText      = sourcePath ? sourcePath : L"";
     const std::wstring_view destinationText = destinationPath ? destinationPath : L"";
 
-    wil::com_ptr<IFileSystemBoundObject> exactDestination;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> exactDestination;
     HRESULT exactDestinationHr = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     bool atomicReplaceEligible = false; // R3-1: no bound authority, but a conditional atomic-final replace exists
     if (! destinationText.empty())
@@ -10510,7 +10510,7 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
     }
 
     const FileSystemFlags issueFlags = perItemCookie ? perItemCookie->operationFlags.value_or(_flags) : _flags;
-    ConflictBucket bucket = ClassifyConflictBucket(operationType, issueFlags, wil::com_ptr<IFileSystemIO>{}, status, sourceText, destinationText, false);
+    ConflictBucket bucket            = ClassifyConflictBucket(operationType, issueFlags, nullptr, status, sourceText, destinationText, false);
 #ifdef ENABLE_TESTS
     if (bucket == ConflictBucket::RegularFileExists && perItemCookie != nullptr && ! perItemCookie->operationDestinationPath.empty() &&
         ! NavigationLocation::EqualsNoCase(destinationText, perItemCookie->operationDestinationPath))
@@ -11048,7 +11048,7 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
         return Task::ConflictBucket::AccessDenied;
     }
 
-    return ClassifyConflictBucket(FILESYSTEM_DELETE, FILESYSTEM_FLAG_NONE, {}, status, std::wstring_view{}, std::wstring_view{}, false);
+    return ClassifyConflictBucket(FILESYSTEM_DELETE, FILESYSTEM_FLAG_NONE, nullptr, status, std::wstring_view{}, std::wstring_view{}, false);
 }
 
 HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemShouldAbort(BOOL* abort, void* cookie) noexcept
@@ -12273,7 +12273,7 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
                     if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && typedPlan.origin == FileOperations::RenameOrigin::InlineRename &&
                         plans->size() == 1u && typedPlan.finalMappings.size() == 1u && FileOperations::IsLocalFileSystemEndpoint(typedPlan.endpoint))
                     {
-                        wil::com_ptr<IFileSystemCorroboratedRename> capability;
+                        wil::com_ptr_nothrow<IFileSystemCorroboratedRename> capability;
                         const HRESULT query = _fileSystem->QueryInterface(__uuidof(IFileSystemCorroboratedRename), capability.put_void());
                         if (query == E_NOINTERFACE)
                             return hr;
@@ -12282,7 +12282,7 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
 
                         FileSystemOptions options{};
                         InitializeFileSystemOptions(options);
-                        wil::com_ptr<IFileSystemCorroboratedRenameSource> source;
+                        wil::com_ptr_nothrow<IFileSystemCorroboratedRenameSource> source;
 #ifdef ENABLE_TESTS
                         _dbgCallbackActiveScopeCount.fetch_add(1u, std::memory_order_relaxed);
                         const auto dbgCallbackScope = wil::scope_exit([&] noexcept { _dbgCallbackActiveScopeCount.fetch_sub(1u, std::memory_order_relaxed); });
@@ -12313,7 +12313,7 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
 
                         FileSystemOptions options{};
                         InitializeFileSystemOptions(options);
-                        wil::com_ptr<IFileSystemProbedRenameSource> source;
+                        wil::com_ptr_nothrow<IFileSystemProbedRenameSource> source;
 #ifdef ENABLE_TESTS
                         _dbgCallbackActiveScopeCount.fetch_add(1u, std::memory_order_relaxed);
                         const auto dbgCallbackScope = wil::scope_exit([&] noexcept { _dbgCallbackActiveScopeCount.fetch_sub(1u, std::memory_order_relaxed); });
@@ -15675,7 +15675,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteInlineRename() noexcept
     PerItemCallbackCookie cookie{0u};
     cookie.operationDestinationPath = destinationPath;
     FileSystemFlags itemFlags       = FILESYSTEM_FLAG_NONE;
-    wil::com_ptr<IFileSystemBoundObject> grantedExpectedDestination;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> grantedExpectedDestination;
     unsigned int retryCount    = 0u;
     size_t nextKeepBothOrdinal = 2u;
     for (;;)
@@ -15874,8 +15874,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteInlineRename() noexcept
             grantedExpectedDestination.reset();
         }
 
-        const wil::com_ptr<IFileSystemIO> fileSystemIo = QueryFileSystemIo(_fileSystem.get());
-        ConflictBucket bucket = ClassifyConflictBucket(FILESYSTEM_RENAME, itemFlags, fileSystemIo, renameHr, sourcePath, destinationPath, false);
+        const wil::com_ptr_nothrow<IFileSystemIO> fileSystemIo = QueryFileSystemIo(_fileSystem.get());
+        ConflictBucket bucket = ClassifyConflictBucket(FILESYSTEM_RENAME, itemFlags, fileSystemIo.get(), renameHr, sourcePath, destinationPath, false);
         const bool allowRetry = IsRetryableConflictBucket(bucket);
         const ConflictPromptBeginResult promptBegin =
             BeginConflictPrompt(*this,
@@ -16235,7 +16235,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRenameMutation(const
     PerItemCallbackCookie cookie{operationIndex};
     cookie.operationDestinationPath = destinationPath.native();
     FileSystemFlags itemFlags       = FILESYSTEM_FLAG_NONE;
-    wil::com_ptr<IFileSystemBoundObject> grantedExpectedDestination;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> grantedExpectedDestination;
     unsigned int retryCount = 0u;
     for (;;)
     {
@@ -16268,7 +16268,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRenameMutation(const
         HRESULT renameHr = S_OK;
         FileSystemConditionalMutationResult mutation{};
         mutation.sizeBytes = sizeof(mutation);
-        wil::com_ptr<IFileSystemBoundObject> renamedObject;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> renamedObject;
         const bool overwriteGranted = (itemFlags & FILESYSTEM_FLAG_ALLOW_OVERWRITE) != 0u;
         if (destination.state == FileOperations::ObjectBindingState::Bound && ! destinationIsSource && ! overwriteGranted)
         {
@@ -16367,9 +16367,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRenameMutation(const
             return finish(renameHr);
         }
 
-        const wil::com_ptr<IFileSystemIO> fileSystemIo = QueryFileSystemIo(_fileSystem.get());
+        const wil::com_ptr_nothrow<IFileSystemIO> fileSystemIo = QueryFileSystemIo(_fileSystem.get());
         const ConflictBucket bucket =
-            ClassifyConflictBucket(FILESYSTEM_RENAME, itemFlags, fileSystemIo, renameHr, sourcePath.native(), destinationPath.native(), false);
+            ClassifyConflictBucket(FILESYSTEM_RENAME, itemFlags, fileSystemIo.get(), renameHr, sourcePath.native(), destinationPath.native(), false);
         const bool allowRetry = IsRetryableConflictBucket(bucket);
         const ConflictPromptBeginResult promptBegin =
             BeginConflictPrompt(*this,
@@ -16486,7 +16486,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRename() noexcept
             static_cast<void>(StoreTypedItemResult(std::move(result)));
         }
     };
-    wil::com_ptr<IFileSystemIO> probeIo;
+    wil::com_ptr_nothrow<IFileSystemIO> probeIo;
     if (rename->scheduledProbed)
     {
         if (_scheduledProbedRenameSources.size() != rename->finalMappings.size())
@@ -25033,7 +25033,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                            const std::optional<FileSystemItemMutationResult>& recycleMutation,
                                            std::optional<FileOperations::ConflictObservationReference>& exactDeleteObservation) noexcept -> HRESULT
     {
-        wil::com_ptr<IFileSystemIdentityDelete> identityDelete;
+        wil::com_ptr_nothrow<IFileSystemIdentityDelete> identityDelete;
         if (! byNameScope.pinnedDeleteIdentity.has_value() ||
             FAILED(_fileSystem->QueryInterface(__uuidof(IFileSystemIdentityDelete), identityDelete.put_void())) || ! identityDelete)
         {
@@ -25864,7 +25864,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             });
             if (pinnedScope != scopes.end())
             {
-                wil::com_ptr<IFileSystemIdentityDelete> identityDelete;
+                wil::com_ptr_nothrow<IFileSystemIdentityDelete> identityDelete;
                 if (FAILED(_fileSystem->QueryInterface(__uuidof(IFileSystemIdentityDelete), identityDelete.put_void())) || ! identityDelete)
                 {
                     return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -26058,7 +26058,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         }
 
-        wil::com_ptr<IFileSystemBoundObject> deleteAuthority = retainedScope->root->retained.authority.boundObject;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> deleteAuthority = retainedScope->root->retained.authority.boundObject;
         if (retainedScope->deferredDirectoryDelete)
         {
             const auto strict = std::ranges::find_if(_deferredDirectoryDeleteBindings,
@@ -26129,7 +26129,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
     if (_executionMode == ExecutionMode::PerItem)
     {
-        wil::com_ptr<IFileSystemIO> fileSystemIo;
+        wil::com_ptr_nothrow<IFileSystemIO> fileSystemIo;
         static_cast<void>(_fileSystem->QueryInterface(IID_PPV_ARGS(fileSystemIo.addressof())));
         wil::com_ptr_nothrow<IFileSystemDirectoryOperations> fileSystemDirOps;
         static_cast<void>(_fileSystem->QueryInterface(IID_PPV_ARGS(fileSystemDirOps.addressof())));
@@ -26140,7 +26140,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         IFileSystem* const bridgeDestinationFileSystem =
             selectedAdmission->destination->fileSystem ? selectedAdmission->destination->fileSystem.get() : _fileSystem.get();
 
-        wil::com_ptr<IFileSystemIO> destinationFileSystemIo;
+        wil::com_ptr_nothrow<IFileSystemIO> destinationFileSystemIo;
         wil::com_ptr_nothrow<IFileSystemDirectoryOperations> destinationDirOps;
         static_cast<void>(bridgeDestinationFileSystem->QueryInterface(IID_PPV_ARGS(destinationFileSystemIo.addressof())));
         static_cast<void>(bridgeDestinationFileSystem->QueryInterface(IID_PPV_ARGS(destinationDirOps.addressof())));
@@ -28275,9 +28275,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 break;
                             }
 
-                            const FileSystemOperation bucketOperation             = _operation;
-                            const wil::com_ptr<IFileSystemIO>& bucketFileSystemIo = useCrossFileSystemBridge ? destinationFileSystemIo : fileSystemIo;
-                            ConflictBucket bucket                                 = ClassifyConflictBucket(
+                            const FileSystemOperation bucketOperation = _operation;
+                            IFileSystemIO* const bucketFileSystemIo   = useCrossFileSystemBridge ? destinationFileSystemIo.get() : fileSystemIo.get();
+                            ConflictBucket bucket                     = ClassifyConflictBucket(
                                 bucketOperation, itemFlags, bucketFileSystemIo, itemHr, sourceText, destinationItemText, bridgeUnsupportedReparse);
                             if (exactReadOnlyDeleteScope && cookie.readonlyDeleteBlocked.load(std::memory_order_acquire))
                                 bucket = ConflictBucket::ReadOnlyRegularFile;
@@ -29777,7 +29777,7 @@ bool FolderWindow::FileOperationState::DebugValidateSharedTransferBudgetForSelfT
             failure = L"Task-group lifetime control could not reserve the process budget.";
             return false;
         }
-        wil::com_ptr<IFileSystemTaskTransferBudget> budget;
+        wil::com_ptr_nothrow<IFileSystemTaskTransferBudget> budget;
         auto* created = new (std::nothrow) TaskTransferBudget(std::move(outer));
         if (! created)
         {
@@ -29792,7 +29792,7 @@ bool FolderWindow::FileOperationState::DebugValidateSharedTransferBudgetForSelfT
             failure = L"Task-group lifetime control could not create its child participant.";
             return false;
         }
-        wil::com_ptr<IUnknown> token;
+        wil::com_ptr_nothrow<IUnknown> token;
         struct DeadlineControl final : IFileSystemOperationControl
         {
             std::chrono::steady_clock::time_point deadline;
@@ -29860,7 +29860,7 @@ bool FolderWindow::FileOperationState::DebugValidateSharedTransferBudgetForSelfT
         }
         wil::com_ptr_nothrow<IFileSystemTaskTransferBudget> budget;
         budget.attach(created);
-        wil::com_ptr<IFileSystemTaskTransferBudget> a, b;
+        wil::com_ptr_nothrow<IFileSystemTaskTransferBudget> a, b;
         if (FAILED(budget->CreateParticipant(2u, a.put())) || ! a || FAILED(budget->CreateParticipant(4u, b.put())) || ! b ||
             a->NarrowParticipantLimit(0u) != E_INVALIDARG || a->NarrowParticipantLimit(17u) != E_INVALIDARG)
         {
@@ -29894,7 +29894,7 @@ bool FolderWindow::FileOperationState::DebugValidateSharedTransferBudgetForSelfT
         } controlA, controlB, seedControl;
         controlA.deadline = controlB.deadline = std::chrono::steady_clock::time_point::max();
         seedControl.deadline                  = std::chrono::steady_clock::now() + 3s;
-        wil::com_ptr<IUnknown> firstParticipantFile, secondParticipantFile;
+        wil::com_ptr_nothrow<IUnknown> firstParticipantFile, secondParticipantFile;
         if (FAILED(a->AcquireFile(&seedControl, nullptr, firstParticipantFile.put())) || ! firstParticipantFile ||
             FAILED(a->AcquireFile(&seedControl, nullptr, secondParticipantFile.put())) || ! secondParticipantFile || FAILED(a->NarrowParticipantLimit(1u)) ||
             created->DebugSnapshotForSelfTest().activeFiles != 2u || FAILED(a->NarrowParticipantLimit(4u)))
@@ -29907,7 +29907,7 @@ bool FolderWindow::FileOperationState::DebugValidateSharedTransferBudgetForSelfT
         std::binary_semaphore releaseB{0};
         std::jthread waitingA([&]() noexcept
         {
-            wil::com_ptr<IUnknown> token;
+            wil::com_ptr_nothrow<IUnknown> token;
             const HRESULT hr = a->AcquireFile(&controlA, nullptr, token.put());
             aHr.store(hr, std::memory_order_release);
             aGranted.store(static_cast<bool>(token), std::memory_order_release);

@@ -1248,11 +1248,11 @@ void FolderWindow::ConfirmLeftoverCleanupDialog() noexcept
         MessageBeep(MB_ICONWARNING);
         return;
     }
-    const Pane pane                          = _leftoverCleanupDialog->pane;
-    wil::com_ptr<IFileSystem> listedProvider = _leftoverCleanupDialog->fileSystem;
-    std::wstring listedPluginId              = _leftoverCleanupDialog->pluginId;
-    std::wstring listedPluginShortId         = _leftoverCleanupDialog->pluginShortId;
-    std::wstring listedInstanceContext       = _leftoverCleanupDialog->instanceContext;
+    const Pane pane                                  = _leftoverCleanupDialog->pane;
+    wil::com_ptr_nothrow<IFileSystem> listedProvider = _leftoverCleanupDialog->fileSystem;
+    std::wstring listedPluginId                      = _leftoverCleanupDialog->pluginId;
+    std::wstring listedPluginShortId                 = _leftoverCleanupDialog->pluginShortId;
+    std::wstring listedInstanceContext               = _leftoverCleanupDialog->instanceContext;
     RequestCloseLeftoverCleanupDialog();
     static_cast<void>(StartLeftoverCleanupDelete(
         pane, std::move(listedProvider), std::move(listedPluginId), std::move(listedPluginShortId), std::move(listedInstanceContext), std::move(paths)));

@@ -2629,7 +2629,7 @@ void ViewerImgRaw::StartPrefetchNeighbors(uint64_t requestId) noexcept
         return;
     }
 
-    const wil::com_ptr<IFileSystem> fileSystem = _fileSystem;
+    const wil::com_ptr_nothrow<IFileSystem> fileSystem = _fileSystem;
     if (! fileSystem)
     {
         return;
@@ -3131,7 +3131,7 @@ void ViewerImgRaw::StartAsyncOpen(HWND hwnd, std::wstring_view path, bool update
         InvalidateRect(hwnd, &_statusRect, FALSE);
     };
 
-    const wil::com_ptr<IFileSystem> fileSystem = _fileSystem;
+    const wil::com_ptr_nothrow<IFileSystem> fileSystem = _fileSystem;
     const std::wstring pathCopy(_currentPath);
     const std::wstring sidecarPathCopy(_currentSidecarJpegPath);
 

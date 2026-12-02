@@ -2387,7 +2387,7 @@ void ViewerSpace::SetHost(IHost* host) noexcept
     static_cast<void>(host->QueryInterface(__uuidof(IHostAlerts), _hostAlerts.put_void()));
     static_cast<void>(host->QueryInterface(__uuidof(IHostViewerActions), _hostViewerActions.put_void()));
 
-    wil::com_ptr<IHostPaneExecute> paneExecute;
+    wil::com_ptr_nothrow<IHostPaneExecute> paneExecute;
     const HRESULT hr = host->QueryInterface(__uuidof(IHostPaneExecute), paneExecute.put_void());
     if (SUCCEEDED(hr) && paneExecute)
     {
@@ -6545,7 +6545,7 @@ bool ViewerSpace::EnsureDirect2D(HWND hwnd) noexcept
 
     if (! _dogEarFlapGeometry && _d2dFactory)
     {
-        wil::com_ptr<ID2D1PathGeometry> geom;
+        wil::com_ptr_nothrow<ID2D1PathGeometry> geom;
         if (SUCCEEDED(_d2dFactory->CreatePathGeometry(geom.put())) && geom)
         {
             wil::com_ptr_nothrow<ID2D1GeometrySink> sink;

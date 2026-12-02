@@ -370,7 +370,7 @@ void BuildSplashUi(SplashWindowState& state) noexcept
     float dpiY = 96.0f;
     dc->GetDpi(&dpiX, &dpiY);
 
-    wil::com_ptr<ID2D1Device> currentDevice;
+    wil::com_ptr_nothrow<ID2D1Device> currentDevice;
     dc->GetDevice(currentDevice.put());
 
     const bool needsReload = ! state.splashLogoBitmap || ! state.splashLogoDevice || state.splashLogoDevice.get() != currentDevice.get() ||
@@ -435,7 +435,7 @@ void BuildSplashUi(SplashWindowState& state) noexcept
     bitmapProps.dpiY                  = dpiY;
     bitmapProps.bitmapOptions         = D2D1_BITMAP_OPTIONS_NONE;
 
-    wil::com_ptr<ID2D1Bitmap1> bitmap;
+    wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
     hr = dc->CreateBitmapFromWicBitmap(converter.get(), &bitmapProps, bitmap.put());
     if (FAILED(hr) || ! bitmap)
     {

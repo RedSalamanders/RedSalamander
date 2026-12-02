@@ -724,7 +724,7 @@ std::optional<NavigationMenuSnapshot> TryGetFileSystemNavigationMenuItems() noex
             continue;
         }
 
-        wil::com_ptr<INavigationMenu> menu;
+        wil::com_ptr_nothrow<INavigationMenu> menu;
         const HRESULT qiHr = entry.fileSystem->QueryInterface(__uuidof(INavigationMenu), menu.put_void());
         if (FAILED(qiHr) || ! menu)
         {

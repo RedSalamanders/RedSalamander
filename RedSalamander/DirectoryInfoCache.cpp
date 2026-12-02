@@ -1186,13 +1186,13 @@ void DirectoryInfoCache::StartWatcherLocked(const std::shared_ptr<Entry>& entry,
         cache.OnWatcherNotification(context, path, notification);
     };
 
-    wil::com_ptr<IFileSystem> provider = ResolveProviderLocked(entry->key.context);
+    wil::com_ptr_nothrow<IFileSystem> provider = ResolveProviderLocked(entry->key.context);
     if (! provider)
     {
         return;
     }
 
-    wil::com_ptr<IFileSystemDirectoryWatch> dirWatch;
+    wil::com_ptr_nothrow<IFileSystemDirectoryWatch> dirWatch;
     const HRESULT qiHr = provider->QueryInterface(__uuidof(IFileSystemDirectoryWatch), dirWatch.put_void());
     if (FAILED(qiHr) || ! dirWatch)
     {
@@ -1785,13 +1785,13 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
     }
 
     // Perform enumeration outside the cache lock.
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     {
         std::lock_guard lock(_mutex);
         fileSystem = ResolveProviderLocked(entry->key.context);
     }
 
-    wil::com_ptr<IFilesInformation> info;
+    wil::com_ptr_nothrow<IFilesInformation> info;
     Debug::Perf::Scope perf(L"DirectoryInfoCache.ReadDirectoryInfo");
     perf.SetDetail(entry->key.path);
 

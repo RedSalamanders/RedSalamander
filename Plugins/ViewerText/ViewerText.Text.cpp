@@ -838,7 +838,7 @@ IDWriteTextLayout* ViewerText::GetTextSegmentLayout(size_t startIndex, size_t en
 #ifdef ENABLE_TESTS
     _debugTextLayoutCacheMisses += 1u;
 #endif
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     const HRESULT createHr = _dwriteFactory->CreateTextLayout(
         _textBuffer.data() + startIndex, static_cast<UINT32>(length), _textViewFormat.get(), boundedWidth, std::max(1.0f, _textLineHeightDip), layout.put());
     if (FAILED(createHr) || ! layout)
@@ -4640,7 +4640,7 @@ bool ViewerText::StartAsyncTextStreamLoad(HWND hwnd, uint64_t startOffset, bool 
         ViewerText::FileEncoding encoding              = ViewerText::FileEncoding::Unknown;
         UINT codePage                                  = 0u;
         ViewerText::AsyncTextStreamFault injectedFault = ViewerText::AsyncTextStreamFault::None;
-        wil::com_ptr<IFileSystem> fileSystem;
+        wil::com_ptr_nothrow<IFileSystem> fileSystem;
         std::filesystem::path path;
         std::unique_ptr<AsyncTextStreamResult> result;
     };

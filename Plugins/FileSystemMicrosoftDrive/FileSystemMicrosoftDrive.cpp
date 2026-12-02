@@ -9153,7 +9153,7 @@ constexpr Common::DebugSelfTest::Check DebugCheck{L"Microsoft Drive"};
 
 [[nodiscard]] wil::com_ptr<FileSystemMicrosoftDrive> MakeDebugFileSystem() noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs;
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs;
     auto* raw = new (std::nothrow) FileSystemMicrosoftDrive(FileSystemMicrosoftDriveMode::OneDrivePersonal, nullptr);
     if (raw)
     {
@@ -9249,7 +9249,7 @@ struct DebugMergeMetadataScenarioResult
 
 void RunDebugMergeDestinationMetadataReuseSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"merge metadata-reuse selftest should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -9364,7 +9364,7 @@ struct DebugOverwriteValidationPerfResult
 
 void RunDebugOverwriteMutationValidationPerfSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"overwrite validation perf test should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -9423,7 +9423,7 @@ void RunDebugOverwriteMutationValidationPerfSelfTest(unsigned int& passed, unsig
 
 void RunDebugMergeDestinationHintOverwriteSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"merge destination-hint overwrite test should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -9508,7 +9508,7 @@ struct MovedAwayOverwriteDebugContext
 
 void RunDebugMovedAwayOverwriteFailsClosedSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"moved-away overwrite test should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -9619,7 +9619,7 @@ void RunDebugSamePathOverwriteRacesFailClosedSelfTest(unsigned int& passed, unsi
 {
     for (const SamePathOverwriteMutationKind kind : {SamePathOverwriteMutationKind::ReplaceItem, SamePathOverwriteMutationKind::RewriteAfterValidation})
     {
-        wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+        wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
         if (! DebugCheck(static_cast<bool>(fs), L"same-path overwrite race test should allocate Microsoft Drive instance", passed, failed))
         {
             return;
@@ -9809,7 +9809,7 @@ void RunDebugPublicOverwriteEntryPointMatrixSelfTest(unsigned int& passed, unsig
     {
         for (const bool promptGrantedOverwrite : {false, true})
         {
-            wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+            wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
             if (! DebugCheck(static_cast<bool>(fs), L"public overwrite matrix should allocate Microsoft Drive instance", passed, failed))
             {
                 return;
@@ -9947,8 +9947,8 @@ struct ParallelPublicOverwriteDebugContext
 
 void RunDebugParallelPublicOverwriteEntryPointsFailClosedSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> moveItemFs  = MakeDebugFileSystem();
-    wil::com_ptr<FileSystemMicrosoftDrive> moveItemsFs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> moveItemFs  = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> moveItemsFs = MakeDebugFileSystem();
     if (! DebugCheck(moveItemFs && moveItemsFs, L"parallel public overwrite test should allocate both Microsoft Drive instances", passed, failed))
     {
         return;
@@ -10038,7 +10038,7 @@ void RunDebugParallelPublicOverwriteEntryPointsFailClosedSelfTest(unsigned int& 
 
 void RunDebugMergeDestinationHintRetryToMissingSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"merge destination-hint Retry test should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -10089,7 +10089,7 @@ void RunDebugMergeDestinationHintRetryToMissingSelfTest(unsigned int& passed, un
 
 void RunDebugNestedMergeDestinationHintSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"nested merge destination-hint test should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -10156,7 +10156,7 @@ struct MergeLateDestinationDebugContext
 
 void RunDebugMergeLateDestinationFailsClosedSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"merge late-destination test should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -10446,7 +10446,7 @@ void RunDebugDeleteRetrySelfTest(unsigned int& passed, unsigned int& failed)
 
 void RunDebugR0dRecycleDeleteSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"R0d recycle Delete selftest should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -10487,7 +10487,7 @@ void RunDebugR0dRecycleDeleteSelfTest(unsigned int& passed, unsigned int& failed
 
 void RunDebugCommittedDeleteRetryNotFoundSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"committed DELETE retry selftest should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -10515,7 +10515,7 @@ void RunDebugCommittedDeleteRetryNotFoundSelfTest(unsigned int& passed, unsigned
 
 void RunDebugAmbiguousBackupPatchReconciliationSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"ambiguous backup PATCH selftest should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -10549,7 +10549,7 @@ void RunDebugAmbiguousBackupPatchReconciliationSelfTest(unsigned int& passed, un
 
 void RunDebugAmbiguousPrimaryPatchReconciliationSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"ambiguous primary PATCH selftest should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -10583,7 +10583,7 @@ void RunDebugAmbiguousPrimaryPatchReconciliationSelfTest(unsigned int& passed, u
 
 void RunDebugPreCommitPatchFailureSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"pre-commit PATCH selftest should allocate Microsoft Drive instance", passed, failed))
     {
         return;
@@ -10640,7 +10640,7 @@ void RunDebugPreCommitPatchFailureSelfTest(unsigned int& passed, unsigned int& f
 
 void RunDebugAmbiguousDeleteReconciliationSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
-    wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
+    wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"ambiguous DELETE selftest should allocate Microsoft Drive instance", passed, failed))
     {
         return;

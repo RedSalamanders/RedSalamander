@@ -61,7 +61,7 @@ struct SharedFactoryState
     return state.factory.get();
 }
 
-[[nodiscard]] wil::com_ptr<IDWriteTextFormat> SharedGlyphFormat(float fontSizePx, bool& useFluent, wil::com_ptr<IDWriteFactory>& dwriteFactory) noexcept
+[[nodiscard]] wil::com_ptr<IDWriteTextFormat> SharedGlyphFormat(float fontSizePx, bool& useFluent, wil::com_ptr_nothrow<IDWriteFactory>& dwriteFactory) noexcept
 {
     std::lock_guard lock(SharedStateMutex());
     SharedFactoryState& state = SharedState();
@@ -92,7 +92,7 @@ struct SharedFactoryState
         return it->second;
     }
 
-    wil::com_ptr<IDWriteTextFormat> format;
+    wil::com_ptr_nothrow<IDWriteTextFormat> format;
     const DxUi::Typography::Spec spec =
         state.fluentIconAvailable ? DxUi::Typography::MakeUiIconSpec(normalizedSizePx) : DxUi::Typography::MakeUiTextSpec(normalizedSizePx);
     if (FAILED(DxUi::Typography::CreateTextFormat(state.dwriteFactory.get(), spec, format.put(), L"")) || ! format)
@@ -268,8 +268,8 @@ wchar_t Session::DrawCenteredGlyph(const RECT& rectPx, wchar_t fluentGlyph, wcha
     }
 
     bool useFluent = false;
-    wil::com_ptr<IDWriteFactory> factory;
-    wil::com_ptr<IDWriteTextFormat> format = SharedGlyphFormat(fontSizePx, useFluent, factory);
+    wil::com_ptr_nothrow<IDWriteFactory> factory;
+    wil::com_ptr_nothrow<IDWriteTextFormat> format = SharedGlyphFormat(fontSizePx, useFluent, factory);
     if (! factory || ! format)
     {
         return L'\0';

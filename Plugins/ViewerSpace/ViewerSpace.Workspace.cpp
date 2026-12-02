@@ -93,7 +93,7 @@ struct ViewerSpace::WorkspaceExportBuild final
 
 void ViewerSpace::ExportCurrentView(bool csv) noexcept
 {
-    wil::com_ptr<IViewer> keepAlive = static_cast<IViewer*>(this);
+    wil::com_ptr_nothrow<IViewer> keepAlive = static_cast<IViewer*>(this);
     if (_exportDialogOpen)
         return;
     const bool needsHiddenProjection = ! _config.analysisPanelVisible && _analysisRows.empty() && ! _exportProjectionRequested;
@@ -174,7 +174,7 @@ void ViewerSpace::ExportCurrentView(bool csv) noexcept
 
 bool ViewerSpace::QueueWorkspaceExport(std::wstring_view outputPath, bool csv, const std::optional<Common::Files::LocalFileVersion>& acceptedVersion) noexcept
 {
-    wil::com_ptr<IViewer> keepAlive = static_cast<IViewer*>(this);
+    wil::com_ptr_nothrow<IViewer> keepAlive = static_cast<IViewer*>(this);
     if (! _hWnd || ! _workspaceLifetime || ! _model || outputPath.empty() || outputPath.size() > 32600u || _analysisGeneration != _displayGeneration ||
         _workspaceRebinding)
         return false;
@@ -786,7 +786,7 @@ void ViewerSpace::ShowScanProblems() noexcept
 
 void ViewerSpace::ShowWorkspaceFilters(bool breakdown) noexcept
 {
-    wil::com_ptr<IViewer> keepAlive = static_cast<IViewer*>(this);
+    wil::com_ptr_nothrow<IViewer> keepAlive = static_cast<IViewer*>(this);
     if (_reviewingCleanup || _showingProblems)
         return;
     if (breakdown && (_analysisGeneration != _displayGeneration || _analysisDirty || _analysisBuild))
@@ -1061,7 +1061,7 @@ void ViewerSpace::SendReviewedCleanup(bool recycle) noexcept
     raw.reserve(paths.size());
     for (const auto& path : paths)
         raw.push_back(path.c_str());
-    wil::com_ptr<IViewer> keepAlive = static_cast<IViewer*>(this);
+    wil::com_ptr_nothrow<IViewer> keepAlive = static_cast<IViewer*>(this);
     HostViewerActionRequest request{};
     request.sizeBytes    = sizeof(request);
     request.action       = recycle ? HOST_VIEWER_RECYCLE : HOST_VIEWER_DELETE;
@@ -1084,8 +1084,8 @@ void ViewerSpace::SendReviewedCleanup(bool recycle) noexcept
 
 void ViewerSpace::OpenFolderInOtherPane() noexcept
 {
-    wil::com_ptr<IViewer> keepAlive = static_cast<IViewer*>(this);
-    const auto item                 = _selectedGeneration == _displayGeneration ? ResolveAnalysisItem(_selectedItemId) : std::nullopt;
+    wil::com_ptr_nothrow<IViewer> keepAlive = static_cast<IViewer*>(this);
+    const auto item                         = _selectedGeneration == _displayGeneration ? ResolveAnalysisItem(_selectedItemId) : std::nullopt;
     if (! item.has_value() || item.value().isSynthetic || ! item.value().isDirectory || ! _hostViewerActions)
         return;
     const std::wstring path = BuildItemPathText(item.value().id);

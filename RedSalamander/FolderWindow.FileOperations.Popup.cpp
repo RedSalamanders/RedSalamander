@@ -6436,7 +6436,7 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalSu
         return S_OK;
     cached                   = {};
     const uint64_t startedUs = PerfNowUs();
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     HRESULT hr = _dwriteFactory->CreateTextLayout(
         task.resultSummary.data(), static_cast<UINT32>(task.resultSummary.size()), _bodyFormat.get(), widthPx, 4096.0f, layout.put());
     if (SUCCEEDED(hr))
@@ -6488,7 +6488,7 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalFa
     std::wstring text        = BuildTerminalFactsText(task);
     if (text.empty())
         return E_UNEXPECTED;
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     HRESULT hr = _dwriteFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), _bodyFormat.get(), widthPx, 4096.0f, layout.put());
     if (SUCCEEDED(hr))
         hr = layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -6626,7 +6626,7 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareCompletedG
         return S_OK;
     cached                   = {};
     const float availableDip = _controlsHost.PixelsToDip(widthPx);
-    wil::com_ptr<IDWriteTextLayout> headingLayout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> headingLayout;
     FileOperationsCompletedGroupLayout::Layout arranged{};
     const HRESULT hr = [&]() noexcept -> HRESULT
     {
@@ -6754,7 +6754,7 @@ void FileOperationsPopupInternal::FileOperationsPopupState::PrepareFooterSummary
         return;
 
     const uint64_t startedUs = PerfNowUs();
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     HRESULT hr = _dwriteFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), _smallFormat.get(), widthPx, 4096.0f, layout.put());
     if (SUCCEEDED(hr))
         hr = layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -10167,7 +10167,7 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
 #endif
 
     const uint64_t drawStartedUs = capturePerf ? PerfNowUs() : 0u;
-    wil::com_ptr<ID2D1CommandList> preparedBackground;
+    wil::com_ptr_nothrow<ID2D1CommandList> preparedBackground;
     HRESULT hrEndDraw = _target->CreateCommandList(preparedBackground.put());
     if (FAILED(hrEndDraw))
     {
@@ -10676,7 +10676,7 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                                 cached.measuredScaffold = std::move(scaffoldKey);
                                 ++_scanStatusMeasurementCount;
                             }
-                            wil::com_ptr<IDWriteTextLayout> layout;
+                            wil::com_ptr_nothrow<IDWriteTextLayout> layout;
                             if (FAILED(_dwriteFactory->CreateTextLayout(
                                     painted.data(), static_cast<UINT32>(painted.size()), _smallFormat.get(), width, lineH, layout.put())))
                             {
@@ -13120,7 +13120,7 @@ bool FileOperationsPopupInternal::FileOperationsPopupState::EnsureTaskbarList() 
     }
 #endif
 
-    wil::com_ptr<ITaskbarList3> taskbar;
+    wil::com_ptr_nothrow<ITaskbarList3> taskbar;
     HRESULT hr = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(taskbar.put()));
     if (FAILED(hr) || ! taskbar)
     {
@@ -15960,7 +15960,7 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnLayoutSnapshotR
             result.taskTerminalSummaryVisible = descriptor.text == taskIt->resultSummary && ! descriptor.text.empty();
             const auto& bounds                = descriptor.bounds;
             paintedSummaryBounds              = bounds;
-            wil::com_ptr<IDWriteTextLayout> measured;
+            wil::com_ptr_nothrow<IDWriteTextLayout> measured;
             DWRITE_TEXT_METRICS metrics{};
             const float availableWidth = bounds.right - bounds.left;
             const bool measuredOk =
@@ -16000,7 +16000,7 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnLayoutSnapshotR
             result.taskTerminalFactsVisible = region && ! descriptor.text.empty() && rectHasArea(bounds) && hostedBoundsMatch &&
                                               region->GetAccessibleAutomationId() == factsId && region->GetAccessibleName() == descriptor.text &&
                                               region->GetAccessibleHelpText() == descriptor.text && region->GetTooltipText() == descriptor.text;
-            wil::com_ptr<IDWriteTextLayout> measured;
+            wil::com_ptr_nothrow<IDWriteTextLayout> measured;
             DWRITE_TEXT_METRICS metrics{};
             const float availableWidth = bounds.right - bounds.left;
             const bool measuredOk =
@@ -16040,7 +16040,7 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnLayoutSnapshotR
             result.taskLastNoteText = descriptor.text;
             result.taskLastNoteRect = descriptor.bounds;
             const auto& bounds      = descriptor.bounds;
-            wil::com_ptr<IDWriteTextLayout> measured;
+            wil::com_ptr_nothrow<IDWriteTextLayout> measured;
             DWRITE_TEXT_METRICS metrics{};
             const float width = bounds.right - bounds.left;
             const bool measuredOk =

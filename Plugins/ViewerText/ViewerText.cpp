@@ -1870,7 +1870,7 @@ std::shared_ptr<ResolvedDiffTextFile> OpenReferencedDiffTextFile(IFileSystemIO* 
         return result;
     }
 
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     const HRESULT openHr = fileIo->CreateFileReader(path.c_str(), reader.put());
     if (FAILED(openHr) || ! reader)
     {
@@ -3583,7 +3583,7 @@ void ViewerText::SetHost(IHost* host) noexcept
         return;
     }
 
-    wil::com_ptr<IHostAlerts> alerts;
+    wil::com_ptr_nothrow<IHostAlerts> alerts;
     const HRESULT hr = host->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
     if (SUCCEEDED(hr) && alerts)
     {
@@ -5170,7 +5170,7 @@ void ViewerText::StartAsyncOpen(
     const DiffAutoOpenMode diffAutoOpenMode     = _config.diffAutoOpenMode;
     const bool canShowHex                       = static_cast<bool>(_hHex);
 
-    wil::com_ptr<IFileSystem> fileSystem = _fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem = _fileSystem;
 
     struct AsyncOpenWorkItem final
     {
@@ -6234,7 +6234,7 @@ void ViewerText::DrawLoadingOverlay(ID2D1HwndRenderTarget* target, ID2D1SolidCol
 
     if (! _loadingOverlayFormat && _dwriteFactory)
     {
-        wil::com_ptr<IDWriteTextFormat> format;
+        wil::com_ptr_nothrow<IDWriteTextFormat> format;
         const HRESULT hr = Typography::CreateTextFormat(_dwriteFactory.get(), Typography::MakeUiTextSpec(22.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD), format.put());
         if (SUCCEEDED(hr) && format)
         {
@@ -8470,7 +8470,7 @@ HRESULT ViewerText::SaveAsToPath(const std::filesystem::path& destinationPath,
             return E_NOINTERFACE;
         }
 
-        wil::com_ptr<IFileSystemIO> fileIo;
+        wil::com_ptr_nothrow<IFileSystemIO> fileIo;
         const HRESULT queryHr = _fileSystem->QueryInterface(__uuidof(IFileSystemIO), fileIo.put_void());
         if (FAILED(queryHr) || ! fileIo)
         {
@@ -8789,7 +8789,7 @@ HRESULT ViewerText::SaveAsToPath(const std::filesystem::path& destinationPath,
             return;
         }
 
-        wil::com_ptr<IFileReader> reopenedReader;
+        wil::com_ptr_nothrow<IFileReader> reopenedReader;
         if (SUCCEEDED(fileIo->CreateFileReader(_currentPath.c_str(), reopenedReader.put())) && reopenedReader)
         {
             _fileReader = std::move(reopenedReader);

@@ -767,8 +767,8 @@ void HotPathsPane::OnHotPathBrowseClicked(HWND host, PreferencesDialogState& sta
 
     if (chosenPath.empty())
     {
-        wil::com_ptr<IFileOpenDialog> dialog;
-        HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+        wil::com_ptr_nothrow<IFileOpenDialog> dialog;
+        HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
         if (FAILED(hr))
         {
             return;
@@ -784,8 +784,8 @@ void HotPathsPane::OnHotPathBrowseClicked(HWND host, PreferencesDialogState& sta
             return;
         }
 
-        wil::com_ptr<IShellItem> result;
-        hr = dialog->GetResult(&result);
+        wil::com_ptr_nothrow<IShellItem> result;
+        hr = dialog->GetResult(result.put());
         if (FAILED(hr) || ! result)
         {
             return;

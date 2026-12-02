@@ -1122,7 +1122,7 @@ private:
 }
 
 [[nodiscard]] bool TryCreateIsolatedFileSystem(std::wstring_view pluginId,
-                                               wil::com_ptr<IFileSystem>& outFileSystem,
+                                               wil::com_ptr_nothrow<IFileSystem>& outFileSystem,
                                                std::wstring& outPluginId,
                                                std::wstring& outPluginShortId,
                                                std::shared_ptr<wil::unique_hmodule>& outModulePin) noexcept
@@ -1159,7 +1159,7 @@ private:
     FactoryOptions options{};
     options.debugLevel = DEBUG_LEVEL_NONE;
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     const std::wstring requestedPluginId = entry->factoryPluginId.empty() ? entry->id : entry->factoryPluginId;
     if (requestedPluginId.empty())
     {
@@ -1178,7 +1178,7 @@ private:
 
     if (entry->informations)
     {
-        wil::com_ptr<IInformations> informations;
+        wil::com_ptr_nothrow<IInformations> informations;
         const HRESULT qiInfos = fileSystem->QueryInterface(__uuidof(IInformations), informations.put_void());
         if (FAILED(qiInfos) || ! informations)
         {
@@ -1233,7 +1233,7 @@ private:
         return true;
     }
 
-    wil::com_ptr<IFileSystem> localFileSystem;
+    wil::com_ptr_nothrow<IFileSystem> localFileSystem;
     std::wstring pluginId;
     std::wstring pluginShortId;
     std::shared_ptr<wil::unique_hmodule> modulePin;

@@ -107,7 +107,7 @@ namespace fs = std::filesystem;
     return value.lexically_normal();
 }
 
-[[nodiscard]] HRESULT CreateStreamForBytes(const std::vector<uint8_t>& bytes, wil::com_ptr<IStream>& outStream) noexcept
+[[nodiscard]] HRESULT CreateStreamForBytes(const std::vector<uint8_t>& bytes, wil::com_ptr_nothrow<IStream>& outStream) noexcept
 {
     outStream.reset();
     if (bytes.empty())
@@ -158,7 +158,7 @@ namespace fs = std::filesystem;
         return hr;
     }
 
-    wil::com_ptr<IStream> stream;
+    wil::com_ptr_nothrow<IStream> stream;
     if (const HRESULT hr = CreateStreamForBytes(bytes, stream); FAILED(hr))
     {
         return hr;

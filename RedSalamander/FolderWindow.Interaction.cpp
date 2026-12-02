@@ -287,7 +287,7 @@ bool FolderWindow::ExecuteTerminalHostCommand(std::wstring_view commandId) noexc
         {
             return false;
         }
-        wil::com_ptr<ITerminalActions> actions;
+        wil::com_ptr_nothrow<ITerminalActions> actions;
         if (FAILED(context.terminal->QueryInterface(__uuidof(ITerminalActions), actions.put_void())) || ! actions)
         {
             return false;

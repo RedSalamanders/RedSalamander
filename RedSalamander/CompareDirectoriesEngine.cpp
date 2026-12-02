@@ -4656,7 +4656,7 @@ wil::com_ptr<IFileSystem> CreateCompareDirectoriesFileSystem(ComparePane pane, s
         return nullptr;
     }
 
-    wil::com_ptr<IFileSystem> fs;
+    wil::com_ptr_nothrow<IFileSystem> fs;
     fs.attach(static_cast<IFileSystem*>(new CompareDirectoriesFileSystem(pane, std::move(session))));
     return fs;
 }

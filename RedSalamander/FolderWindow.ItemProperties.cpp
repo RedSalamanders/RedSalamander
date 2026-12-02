@@ -2847,17 +2847,17 @@ HRESULT FolderWindow::ShowItemPropertiesFromFolderView(Pane pane, std::filesyste
         return E_INVALIDARG;
     }
 
-    wil::com_ptr<IFileSystemIO> io;
+    wil::com_ptr_nothrow<IFileSystemIO> io;
     const HRESULT hrQI = state.fileSystem->QueryInterface(IID_PPV_ARGS(io.addressof()));
     if (FAILED(hrQI) || ! io)
     {
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
 
-    wil::com_ptr<IFileSystemItemStreams> streamOps;
+    wil::com_ptr_nothrow<IFileSystemItemStreams> streamOps;
     static_cast<void>(state.fileSystem->QueryInterface(IID_PPV_ARGS(streamOps.addressof())));
 
-    wil::com_ptr<IFileSystem> fileSystem = state.fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem = state.fileSystem;
     std::wstring fileSystemName;
     if (fileSystem)
     {

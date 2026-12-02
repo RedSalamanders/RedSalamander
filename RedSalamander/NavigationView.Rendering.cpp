@@ -90,8 +90,8 @@ std::mutex g_navigationViewSharedDeviceResourcesMutex;
 
     if (! resources.d2dDevice)
     {
-        wil::com_ptr<IDXGIDevice> dxgiDevice;
-        hr = resources.d3dDevice->QueryInterface(IID_PPV_ARGS(&dxgiDevice));
+        wil::com_ptr_nothrow<IDXGIDevice> dxgiDevice;
+        hr = resources.d3dDevice->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()));
         if (FAILED(hr))
         {
             Debug::Error(L"[NavigationView] QueryInterface(IDXGIDevice) failed (hr=0x{:08X})", static_cast<unsigned long>(hr));

@@ -166,7 +166,7 @@ void UnhookFileComboHostWindow(HWND hwnd) noexcept
 {
     static const auto resources = []() noexcept
     {
-        wil::com_ptr<ID2D1Factory> factory;
+        wil::com_ptr_nothrow<ID2D1Factory> factory;
         static_cast<void>(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.put()));
         return factory;
     }();
@@ -407,7 +407,7 @@ template <typename TInterface, typename... TInvokeArgs, typename TFn> wil::com_p
     using FnT      = std::decay_t<TFn>;
     auto* callback = new (std::nothrow) ComCallback<TInterface, FnT, TInvokeArgs...>(FnT(std::forward<TFn>(fn)));
 
-    wil::com_ptr<TInterface> out;
+    wil::com_ptr_nothrow<TInterface> out;
     if (callback)
     {
         out.attach(callback);
@@ -2322,7 +2322,7 @@ void ViewerWeb::SetHost(IHost* host) noexcept
         return;
     }
 
-    wil::com_ptr<IHostAlerts> alerts;
+    wil::com_ptr_nothrow<IHostAlerts> alerts;
     const HRESULT hr = _host->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
     if (SUCCEEDED(hr) && alerts)
     {
@@ -3474,7 +3474,7 @@ void ViewerWeb::ShowHostAlert(HWND targetWindow, HostAlertSeverity severity, con
 
     if (! _hostAlerts && _host)
     {
-        wil::com_ptr<IHostAlerts> alerts;
+        wil::com_ptr_nothrow<IHostAlerts> alerts;
         const HRESULT hr = _host->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
         if (SUCCEEDED(hr) && alerts)
         {
@@ -3716,7 +3716,7 @@ HRESULT ViewerWeb::CreateControllerFromEnvironment(HWND hwnd, ICoreWebView2Envir
         return E_POINTER;
     }
 
-    wil::com_ptr<ICoreWebView2Environment> controllerEnvironment = environment;
+    wil::com_ptr_nothrow<ICoreWebView2Environment> controllerEnvironment = environment;
     auto callback = MakeComCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
         [this, hwnd, sharedEnvironmentGeneration, controllerEnvironment = std::move(controllerEnvironment)](HRESULT controllerResult,
                                                                                                             ICoreWebView2Controller* controller) -> HRESULT
@@ -3747,7 +3747,7 @@ HRESULT ViewerWeb::CreateControllerFromEnvironment(HWND hwnd, ICoreWebView2Envir
 
         _webViewController = controller;
 
-        wil::com_ptr<ICoreWebView2> webView;
+        wil::com_ptr_nothrow<ICoreWebView2> webView;
         const HRESULT webViewHr = controller->get_CoreWebView2(webView.put());
         if (FAILED(webViewHr) || ! webView)
         {
@@ -3817,7 +3817,7 @@ HRESULT ViewerWeb::CreateControllerFromEnvironment(HWND hwnd, ICoreWebView2Envir
             return failSecuritySetup(securityHr);
         }
 
-        wil::com_ptr<ICoreWebView2Environment> environmentKeepAlive = controllerEnvironment;
+        wil::com_ptr_nothrow<ICoreWebView2Environment> environmentKeepAlive = controllerEnvironment;
         auto webResourceHandler = MakeComCallback<ICoreWebView2WebResourceRequestedEventHandler, ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs*>(
             [this, environmentKeepAlive = std::move(environmentKeepAlive)](ICoreWebView2* /*sender*/,
                                                                            ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT
@@ -4690,7 +4690,7 @@ void ViewerWeb::AsyncLoadProc(AsyncLoadResult* payload) noexcept
     const ViewerTheme theme       = result->themeSnapshot;
     const bool markdownShowSource = result->markdownShowSourceSnapshot;
 
-    wil::com_ptr<IFileSystem> fileSystem = result->fileSystemSnapshot;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem = result->fileSystemSnapshot;
 
     const auto cssRgb = [](COLORREF c) { return std::format("rgb({},{},{})", GetRValue(c), GetGValue(c), GetBValue(c)); };
 
@@ -4798,7 +4798,7 @@ void ViewerWeb::AsyncLoadProc(AsyncLoadResult* payload) noexcept
 
     if (kind == ViewerWebKind::Web)
     {
-        wil::com_ptr<IFileReader> reader;
+        wil::com_ptr_nothrow<IFileReader> reader;
         const HRESULT openHr = fileIo->CreateFileReader(result->path.c_str(), reader.put());
         if (FAILED(openHr) || ! reader)
         {
@@ -5305,7 +5305,7 @@ void ViewerWeb::AsyncSaveProc(AsyncSaveWorkItem* payload) noexcept
     auto releaseSelf     = wil::scope_exit([&]() noexcept { self->Release(); });
     const auto isCurrent = [&]() noexcept { return self->_saveRequestId.load(std::memory_order_acquire) == work->requestId; };
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     wil::com_ptr_nothrow<IFileSystemIO> fileIo;
     wil::com_ptr_nothrow<IFileReader> reader;
     Common::Files::LocalFileTransaction transaction;

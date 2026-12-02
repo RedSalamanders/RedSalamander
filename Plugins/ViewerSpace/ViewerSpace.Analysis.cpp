@@ -767,10 +767,10 @@ void ViewerSpace::FocusItemInPane(uint32_t id) noexcept
     {
         return;
     }
-    wil::com_ptr<IViewer> keepAlive = static_cast<IViewer*>(this);
-    const bool hasParent            = item.value().parentId != 0u;
-    const std::wstring folder       = hasParent ? BuildNodePathText(item.value().parentId) : BuildItemPathText(id);
-    const std::wstring name         = hasParent ? std::wstring(item.value().name) : std::wstring{};
+    wil::com_ptr_nothrow<IViewer> keepAlive = static_cast<IViewer*>(this);
+    const bool hasParent                    = item.value().parentId != 0u;
+    const std::wstring folder               = hasParent ? BuildNodePathText(item.value().parentId) : BuildItemPathText(id);
+    const std::wstring name                 = hasParent ? std::wstring(item.value().name) : std::wstring{};
     if (folder.empty())
         return;
     if (_hostViewerActions)

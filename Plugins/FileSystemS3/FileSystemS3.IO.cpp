@@ -2375,7 +2375,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         Debug::Error(L"FileSystemS3 multipart-writer selftest failed: {}", message);
     };
 
-    wil::com_ptr<FileSystemS3> owner;
+    wil::com_ptr_nothrow<FileSystemS3> owner;
     owner.attach(new (std::nothrow) FileSystemS3(FileSystemS3Mode::S3, nullptr));
     check(static_cast<bool>(owner), L"S3 filesystem allocation should succeed");
     if (! owner)
@@ -2561,7 +2561,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         wil::com_ptr_nothrow<IFileWriter> rejectedWriter;
         rejectedWriter.attach(new (std::nothrow)
                                   MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "too-large.bin", L"/bucket/too-large.bin", true));
-        wil::com_ptr<IFileWriterExpectedSize> expectedSizeWriter;
+        wil::com_ptr_nothrow<IFileWriterExpectedSize> expectedSizeWriter;
         check(rejectedWriter && rejectedWriter.try_query_to(expectedSizeWriter.put()) && expectedSizeWriter,
               L"S3 writer should expose expected-size planning through QueryInterface");
         check(expectedSizeWriter && expectedSizeWriter->SetExpectedSize(maximumPlannedBytes + 1u) == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE),
@@ -2585,7 +2585,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
                 MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "tiny.bin", std::format(L"/bucket/tiny-{}.bin", index), true);
             implementations[index] = implementation;
             writers[index].attach(implementation);
-            wil::com_ptr<IFileWriterExpectedSize> expectedSizeWriter;
+            wil::com_ptr_nothrow<IFileWriterExpectedSize> expectedSizeWriter;
             unsigned long written = 0u;
             prepared = prepared && writers[index] && writers[index].try_query_to(expectedSizeWriter.put()) && expectedSizeWriter &&
                        SUCCEEDED(expectedSizeWriter->SetExpectedSize(payload.size())) &&
@@ -2601,7 +2601,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
 
     resetContext();
     {
-        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr_nothrow<IFileWriter> writer;
         writer.attach(new (std::nothrow) MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "proof.bin", L"/bucket/proof.bin", true));
         check(static_cast<bool>(writer), L"committed-size proof writer allocation should succeed");
         wil::com_ptr_nothrow<IFileWriterCommitSizeProof> proof;
@@ -2647,7 +2647,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         g_multipartWriterBufferPeak.store(g_multipartWriterBuffersInUse.load(std::memory_order_acquire), std::memory_order_release);
         ScenarioResult result{};
         MultipartWriterMaxInFlightScope maxInFlightScope(maxInFlight);
-        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr_nothrow<IFileWriter> writer;
         writer.attach(new (std::nothrow) MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "final.bin", std::wstring(path), true));
         if (! writer)
         {
@@ -2738,7 +2738,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
     }
     {
         MultipartWriterMaxInFlightScope maxInFlightScope(2u);
-        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr_nothrow<IFileWriter> writer;
         writer.attach(new (std::nothrow) MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "ordered.bin", L"/bucket/ordered.bin", true));
         check(static_cast<bool>(writer), L"out-of-order completion writer allocation should succeed");
         if (writer)
@@ -2781,7 +2781,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
     }
     {
         MultipartWriterMaxInFlightScope maxInFlightScope(2u);
-        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr_nothrow<IFileWriter> writer;
         writer.attach(new (std::nothrow) MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "failure.bin", L"/bucket/failure.bin", true));
         check(static_cast<bool>(writer), L"first-failure writer allocation should succeed");
         if (writer)
@@ -2814,7 +2814,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
     resetContext();
     std::vector<std::byte> smallObject(1024u * 1024u, std::byte{0x2a});
     {
-        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr_nothrow<IFileWriter> writer;
         writer.attach(new (std::nothrow) MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "small.bin", L"/bucket/small.bin", true));
         check(static_cast<bool>(writer), L"small-object writer allocation should succeed");
         if (writer)
@@ -2838,7 +2838,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         context.publicationDestinationExists = true;
     }
     {
-        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr_nothrow<IFileWriter> writer;
         writer.attach(new (std::nothrow)
                           MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "small-race.bin", L"/bucket/small-race.bin", false));
         check(static_cast<bool>(writer), L"small-object no-overwrite race writer allocation should succeed");
@@ -2863,7 +2863,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         context.publicationDestinationExists = true;
     }
     {
-        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr_nothrow<IFileWriter> writer;
         writer.attach(new (std::nothrow) MultipartS3FileWriter(
             owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "small-overwrite.bin", L"/bucket/small-overwrite.bin", true));
         check(static_cast<bool>(writer), L"small-object overwrite-authorized race writer allocation should succeed");
@@ -2888,7 +2888,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         context.publicationDestinationExists = true;
     }
     {
-        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr_nothrow<IFileWriter> writer;
         writer.attach(new (std::nothrow)
                           MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "multipart-race.bin", L"/bucket/multipart-race.bin", false));
         check(static_cast<bool>(writer), L"multipart no-overwrite race writer allocation should succeed");
@@ -2913,7 +2913,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         context.publicationDestinationExists = true;
     }
     {
-        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr_nothrow<IFileWriter> writer;
         writer.attach(new (std::nothrow) MultipartS3FileWriter(
             owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "multipart-overwrite.bin", L"/bucket/multipart-overwrite.bin", true));
         check(static_cast<bool>(writer), L"multipart overwrite-authorized race writer allocation should succeed");
@@ -2936,7 +2936,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         std::lock_guard lock(context.mutex);
         context.abortFailuresRemaining = 1u;
     }
-    wil::com_ptr<IFileWriter> abandonedWriter;
+    wil::com_ptr_nothrow<IFileWriter> abandonedWriter;
     abandonedWriter.attach(new (std::nothrow)
                                MultipartS3FileWriter(owner.get(), FsS3::ResolvedAwsContext{}, "bucket", "orphan.bin", L"/bucket/orphan.bin", true));
     check(static_cast<bool>(abandonedWriter), L"multipart cleanup test writer allocation should succeed");

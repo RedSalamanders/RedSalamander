@@ -416,7 +416,7 @@ void ViewerPE::SetHost(IHost* host) noexcept
         return;
     }
 
-    wil::com_ptr<IHostAlerts> alerts;
+    wil::com_ptr_nothrow<IHostAlerts> alerts;
     const HRESULT hr = host->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
     if (SUCCEEDED(hr) && alerts)
     {
@@ -1594,7 +1594,7 @@ void ViewerPE::EnsureTextLayout(float viewportWidthDip, float viewportHeightDip)
 
     if (! _baseTextFormat)
     {
-        wil::com_ptr<IDWriteTextFormat> fmt;
+        wil::com_ptr_nothrow<IDWriteTextFormat> fmt;
         HRESULT hr = Typography::CreateTextFormat(_writeFactory.get(), Typography::MakeUiMonospaceSpec(11.0f), fmt.put(), L"en-us");
         if (FAILED(hr))
         {
@@ -1612,7 +1612,7 @@ void ViewerPE::EnsureTextLayout(float viewportWidthDip, float viewportHeightDip)
     std::wstring text;
     text = std::format(L"{}\n{}\n\n{}", _titleText, _subtitleText, _bodyText);
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     const HRESULT hr = _writeFactory->CreateTextLayout(
         text.c_str(), static_cast<UINT32>(text.size()), _baseTextFormat.get(), std::max(1.0f, viewportWidthDip), 1000000.0f, layout.put());
     if (FAILED(hr))

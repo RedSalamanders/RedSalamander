@@ -330,7 +330,7 @@ void FolderWindow::SelectionSizeWorkerMain(Pane pane, std::stop_token stopToken)
     while (! stopToken.stop_requested())
     {
         std::vector<std::filesystem::path> folders;
-        wil::com_ptr<IFileSystem> fileSystem;
+        wil::com_ptr_nothrow<IFileSystem> fileSystem;
         uint64_t generation = 0;
         std::shared_ptr<std::stop_source> stopSource;
 

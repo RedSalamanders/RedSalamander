@@ -2140,7 +2140,7 @@ void RunDebugMountedVolumeStorageProbeSelfTest(unsigned int& passed, unsigned in
 
     FileSystemStorageCharacteristics characteristics{};
     characteristics.sizeBytes = sizeof(FileSystemStorageCharacteristics);
-    wil::com_ptr<FileSystem> fileSystem;
+    wil::com_ptr_nothrow<FileSystem> fileSystem;
     fileSystem.attach(new (std::nothrow) FileSystem());
     if (! DebugCheck(static_cast<bool>(fileSystem), L"mounted-volume storage probe selftest should allocate a FileSystem instance", passed, failed))
     {
@@ -2363,7 +2363,7 @@ void RunDebugSubstStorageProbeSelfTest(unsigned int& passed, unsigned int& faile
 
     FileSystemStorageCharacteristics characteristics{};
     characteristics.sizeBytes = sizeof(FileSystemStorageCharacteristics);
-    wil::com_ptr<FileSystem> fileSystem;
+    wil::com_ptr_nothrow<FileSystem> fileSystem;
     fileSystem.attach(new (std::nothrow) FileSystem());
     if (! DebugCheck(static_cast<bool>(fileSystem), L"SUBST storage probe selftest should allocate a FileSystem instance", passed, failed))
     {
@@ -5870,7 +5870,7 @@ void RunDebugOperationControlSelfTest(unsigned int& passed, unsigned int& failed
     }
 
     options.deadlineTickCount64 = 0u;
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     reader.attach(new (std::nothrow) Win32FileReader(std::move(readerHandle), seed.size(), &options));
     if (! DebugCheck(static_cast<bool>(reader), L"operation-control selftest should allocate its reader", passed, failed))
     {
@@ -5889,7 +5889,7 @@ void RunDebugOperationControlSelfTest(unsigned int& passed, unsigned int& failed
     options.deadlineTickCount64 = 1u;
     wil::unique_handle writerHandle(CreateFileW(
         tempPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_TEMPORARY, nullptr));
-    wil::com_ptr<IFileWriter> writer;
+    wil::com_ptr_nothrow<IFileWriter> writer;
     if (writerHandle)
     {
         writer.attach(new (std::nothrow) Win32FileWriter(std::move(writerHandle), std::wstring{}, &options));
@@ -7252,7 +7252,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderFileSystemTestLo
     const auto releaseFileSystem = wil::scope_exit([&]() noexcept { fileSystem->Release(); });
 
     const auto ordinaryStartedAt = std::chrono::steady_clock::now();
-    wil::com_ptr<IFileReader> legacyReader;
+    wil::com_ptr_nothrow<IFileReader> legacyReader;
     HRESULT hr = fileSystem->CreateFileReader(ordinaryPath, legacyReader.put());
     if (FAILED(hr) || ! legacyReader)
     {
@@ -7273,7 +7273,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderFileSystemTestLo
     options.sizeBytes        = sizeof(options);
     options.linkPolicy       = FILESYSTEM_LINK_PRESERVE;
     options.operationControl = &ordinaryControl;
-    wil::com_ptr<IFileReader> boundReader;
+    wil::com_ptr_nothrow<IFileReader> boundReader;
     hr = boundObject->OpenReader(&options, boundReader.put());
     if (FAILED(hr) || ! boundReader)
     {

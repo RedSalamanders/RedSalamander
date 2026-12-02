@@ -2141,7 +2141,7 @@ SevenZipLibrary& GetSevenZipLibrary() noexcept
 class SevenZipFileInStream final : public IInStream, public IStreamGetSize
 {
 public:
-    static HRESULT Create(std::wstring_view path, wil::com_ptr<IInStream>& out) noexcept
+    static HRESULT Create(std::wstring_view path, wil::com_ptr_nothrow<IInStream>& out) noexcept
     {
         out.reset();
 
@@ -2408,7 +2408,7 @@ public:
         }
         volumePath = path.wstring();
 
-        wil::com_ptr<IInStream> stream;
+        wil::com_ptr_nothrow<IInStream> stream;
         const HRESULT hr = SevenZipFileInStream::Create(volumePath, stream);
         if (FAILED(hr))
         {
@@ -2684,9 +2684,9 @@ HRESULT CreateAndOpenArchive(const SevenZipExports& api,
                              void* enumerationCookie,
                              const std::atomic<uint64_t>* generation,
                              uint64_t expectedGeneration,
-                             wil::com_ptr<IInArchive>& outArchive,
-                             wil::com_ptr<IInStream>& outStream,
-                             wil::com_ptr<IArchiveOpenCallback>& outOpenCallback) noexcept
+                             wil::com_ptr_nothrow<IInArchive>& outArchive,
+                             wil::com_ptr_nothrow<IInStream>& outStream,
+                             wil::com_ptr_nothrow<IArchiveOpenCallback>& outOpenCallback) noexcept
 {
     outArchive.reset();
     outStream.reset();
@@ -2697,14 +2697,14 @@ HRESULT CreateAndOpenArchive(const SevenZipExports& api,
         return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
     }
 
-    wil::com_ptr<IInArchive> archive;
+    wil::com_ptr_nothrow<IInArchive> archive;
     HRESULT hr = api.createObject(&classId, &IID_IInArchive, archive.put_void());
     if (FAILED(hr) || ! archive)
     {
         return FAILED(hr) ? hr : E_NOINTERFACE;
     }
 
-    wil::com_ptr<IInStream> stream;
+    wil::com_ptr_nothrow<IInStream> stream;
     hr = SevenZipFileInStream::Create(archivePath, stream);
     if (FAILED(hr))
     {
@@ -2718,7 +2718,7 @@ HRESULT CreateAndOpenArchive(const SevenZipExports& api,
         return E_OUTOFMEMORY;
     }
 
-    wil::com_ptr<IArchiveOpenCallback> callback;
+    wil::com_ptr_nothrow<IArchiveOpenCallback> callback;
     callback.attach(callbackImpl);
 
     hr = archive->Open(stream.get(), nullptr, callback.get());
@@ -2736,9 +2736,9 @@ HRESULT CreateAndOpenArchive(const SevenZipExports& api,
 HRESULT OpenArchiveAuto(const SevenZipExports& api,
                         std::wstring_view archivePath,
                         std::wstring_view password,
-                        wil::com_ptr<IInArchive>& outArchive,
-                        wil::com_ptr<IInStream>& outStream,
-                        wil::com_ptr<IArchiveOpenCallback>& outOpenCallback,
+                        wil::com_ptr_nothrow<IInArchive>& outArchive,
+                        wil::com_ptr_nothrow<IInStream>& outStream,
+                        wil::com_ptr_nothrow<IArchiveOpenCallback>& outOpenCallback,
                         IFileSystemDirectoryEnumerationCallback* enumerationCallback = nullptr,
                         void* enumerationCookie                                      = nullptr,
                         const std::atomic<uint64_t>* generation                      = nullptr,
@@ -3531,9 +3531,9 @@ private:
 
         const SevenZipExports& api = library.Exports();
 
-        wil::com_ptr<IInArchive> archive;
-        wil::com_ptr<IInStream> stream;
-        wil::com_ptr<IArchiveOpenCallback> openCallback;
+        wil::com_ptr_nothrow<IInArchive> archive;
+        wil::com_ptr_nothrow<IInStream> stream;
+        wil::com_ptr_nothrow<IArchiveOpenCallback> openCallback;
         const HRESULT openHr = OpenArchiveAuto(api, _archivePath, _password, archive, stream, openCallback);
         if (FAILED(openHr))
         {
@@ -4110,9 +4110,9 @@ private:
     uint32_t _itemIndex     = 0;
     uint64_t _fileSizeBytes = 0;
 
-    wil::com_ptr<IInArchive> _archive;
-    wil::com_ptr<IInStream> _archiveStream;
-    wil::com_ptr<IArchiveOpenCallback> _openCallback;
+    wil::com_ptr_nothrow<IInArchive> _archive;
+    wil::com_ptr_nothrow<IInStream> _archiveStream;
+    wil::com_ptr_nothrow<IArchiveOpenCallback> _openCallback;
     wil::com_ptr<IInArchiveGetStream> _archiveGetStream;
     wil::com_ptr<ISequentialInStream> _itemStream;
 
@@ -4618,7 +4618,7 @@ struct DebugStoredZipEntry final
           L"corrupt archive fixture should be written completely");
     file.reset();
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     fileSystem.attach(static_cast<IFileSystem*>(new (std::nothrow) FileSystem7z()));
     check(static_cast<bool>(fileSystem), L"filesystem allocation should succeed");
     if (! fileSystem)
@@ -4849,9 +4849,9 @@ HRESULT FileSystem7z::BuildIndex(const std::wstring& archivePath,
 
     const SevenZipExports& api = library.Exports();
 
-    wil::com_ptr<IInArchive> archive;
-    wil::com_ptr<IInStream> stream;
-    wil::com_ptr<IArchiveOpenCallback> openCallback;
+    wil::com_ptr_nothrow<IInArchive> archive;
+    wil::com_ptr_nothrow<IInStream> stream;
+    wil::com_ptr_nothrow<IArchiveOpenCallback> openCallback;
 
     const HRESULT openHr = OpenArchiveAuto(api, archivePath, password, archive, stream, openCallback, callback, cookie, &_indexGeneration, expectedGeneration);
     if (FAILED(openHr))

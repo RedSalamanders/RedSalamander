@@ -3380,7 +3380,7 @@ struct DirectoryTransferProbeScenarioResult
 
 [[nodiscard]] wil::com_ptr<FileSystemS3> MakeDirectoryTransferTestFileSystem() noexcept
 {
-    wil::com_ptr<FileSystemS3> fs;
+    wil::com_ptr_nothrow<FileSystemS3> fs;
     auto* raw = new (std::nothrow) FileSystemS3(FileSystemS3Mode::S3, nullptr);
     if (raw != nullptr)
     {
@@ -3525,7 +3525,7 @@ void FsS3::RunDirectoryTransferProbeContractSelfTest(unsigned int& passed, unsig
         std::wcerr << L"[FAIL] FileSystemS3 directory-transfer probe: " << message << L'\n';
     };
 
-    wil::com_ptr<FileSystemS3> fs = MakeDirectoryTransferTestFileSystem();
+    wil::com_ptr_nothrow<FileSystemS3> fs = MakeDirectoryTransferTestFileSystem();
     check(static_cast<bool>(fs), L"S3 directory-transfer probe test should allocate a filesystem");
     if (! fs)
     {
@@ -4087,7 +4087,7 @@ void FsS3::RunSourceRevisionTransferContractSelfTest(unsigned int& passed, unsig
         Debug::Error(L"FileSystemS3 source-revision transfer selftest failed: {}", message);
     };
 
-    wil::com_ptr<FileSystemS3> fs = MakeDirectoryTransferTestFileSystem();
+    wil::com_ptr_nothrow<FileSystemS3> fs = MakeDirectoryTransferTestFileSystem();
     check(static_cast<bool>(fs), L"source-revision transfer test should allocate a filesystem");
     if (! fs)
     {
@@ -4431,7 +4431,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderS3R0bDeleteSelfT
 #if defined(_DEBUG)
 [[nodiscard]] wil::com_ptr<FileSystemS3> MakeDebugS3FileSystem() noexcept
 {
-    wil::com_ptr<FileSystemS3> fs;
+    wil::com_ptr_nothrow<FileSystemS3> fs;
     auto* raw = new (std::nothrow) FileSystemS3(FileSystemS3Mode::S3, nullptr);
     if (raw != nullptr)
     {

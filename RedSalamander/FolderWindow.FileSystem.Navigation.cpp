@@ -987,7 +987,7 @@ HRESULT FolderWindow::OpenTerminalPane(Pane sourcePane, const std::filesystem::p
 
     CloseTerminalPane(hostPane);
 
-    wil::com_ptr<ITerminal> terminal;
+    wil::com_ptr_nothrow<ITerminal> terminal;
     HRESULT hr = ViewerPluginManager::GetInstance().CreateTerminalInstance(L"builtin/terminal", *_settings, terminal);
     if (FAILED(hr) || ! terminal)
     {

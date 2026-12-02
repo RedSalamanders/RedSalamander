@@ -4012,7 +4012,7 @@ HRESULT ReportIssue(OperationContext& context, HRESULT status, FileSystemIssueAc
     {
         std::scoped_lock lock(context.parallel->callbackMutex);
 
-        wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
         HRESULT hr = context.callback->FileSystemIssue(context.type,
                                                        context.progressSource,
                                                        context.progressDestination,
@@ -4040,7 +4040,7 @@ HRESULT ReportIssue(OperationContext& context, HRESULT status, FileSystemIssueAc
         return CheckCancelLocked(context);
     }
 
-    wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
     HRESULT hr = context.callback->FileSystemIssue(
         context.type, context.progressSource, context.progressDestination, status, action, expectedDestination.put(), context.options, context.callbackCookie);
     hr = NormalizeCancellation(hr);
@@ -4490,7 +4490,7 @@ void MaybeReserveDestinationAllocation(const OperationContext& context,
 
     // I35 R10.5: the silent per-file phases around the content pump, timed one by one.
     LocalFilePhaseTimer phaseTimer(L"route=staged-overwrite", expectedFileBytes);
-    wil::com_ptr<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
     if (! expectedDestination)
     {
         constexpr FileSystemBindFlags destinationFlags =
@@ -4535,7 +4535,7 @@ void MaybeReserveDestinationAllocation(const OperationContext& context,
     }
 
     std::wstring stagePath;
-    wil::com_ptr<IFileWriter> writer;
+    wil::com_ptr_nothrow<IFileWriter> writer;
     wil::com_ptr_nothrow<IFileSystemBoundObject> ownedStage;
     constexpr unsigned int kMaxStageAttempts = 32u;
     for (unsigned int attempt = 0u; attempt < kMaxStageAttempts; ++attempt)
@@ -5422,7 +5422,7 @@ DWORD CALLBACK CopyProgressRoutine(LARGE_INTEGER totalFileSize,
         return finish(FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     }
 
-    wil::com_ptr<IFileWriter> writer;
+    wil::com_ptr_nothrow<IFileWriter> writer;
     wil::com_ptr_nothrow<IFileSystemBoundObject> ownedFinal;
     hr = context.objectBinding->CreateExclusiveWriter(destination.display.c_str(), context.options, writer.put(), ownedFinal.put());
     if (FAILED(hr) || ! writer || ! ownedFinal)
@@ -5813,7 +5813,7 @@ HRESULT CopyFileInternal(OperationContext& context, const PathInfo& source, cons
         return E_UNEXPECTED;
     }
 
-    wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
     const DWORD destinationAttributes = GetFileAttributesW(destination.extended.c_str());
     if (destinationAttributes != INVALID_FILE_ATTRIBUTES)
     {
@@ -6478,7 +6478,7 @@ struct LocalCreatedDirectory final
             return HRESULT_FROM_WIN32(ERROR_REPARSE_POINT_ENCOUNTERED);
         }
 
-        wil::com_ptr<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
         if (! expectedDestination)
         {
             constexpr FileSystemBindFlags bindFlags =
@@ -8821,7 +8821,7 @@ HRESULT MovePathInternal(OperationContext& context, const PathInfo& source, cons
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         }
 
-        wil::com_ptr<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
         if (! expectedDestination)
         {
             constexpr FileSystemBindFlags destinationFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA |
@@ -12020,7 +12020,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         }
     }
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     fileSystem.attach(new (std::nothrow) FileSystem());
     if (! check(static_cast<bool>(fileSystem), L"local provider should allocate"))
     {
@@ -12832,7 +12832,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         struct RenameAttempt final
         {
             FileSystemConditionalMutationResult result{};
-            wil::com_ptr<IFileSystemBoundObject> destination;
+            wil::com_ptr_nothrow<IFileSystemBoundObject> destination;
             HRESULT hr = E_PENDING;
         };
         const auto attemptRename = [&](const std::filesystem::path& destination, std::wstring_view detail) noexcept

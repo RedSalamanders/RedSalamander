@@ -1161,7 +1161,7 @@ void RunDebugCurlStreamingReaderContractSelfTests(unsigned int& passed, unsigned
           L"a request larger than the ring buffer must drain a chunk instead of deadlocking while awaiting terminal validation");
 
     ConnectionInfo connection{};
-    wil::com_ptr<CurlStreamingReader> reader;
+    wil::com_ptr_nothrow<CurlStreamingReader> reader;
     reader.attach(new (std::nothrow) CurlStreamingReader(std::move(connection), L"/selftest", 0u, false));
     check(static_cast<bool>(reader), L"reader allocation should succeed");
     if (! reader)
@@ -1195,7 +1195,7 @@ void RunDebugCurlStreamingReaderContractSelfTests(unsigned int& passed, unsigned
 
     const auto makeKnownReader = [](uint64_t sizeBytes) noexcept
     {
-        wil::com_ptr<CurlStreamingReader> result;
+        wil::com_ptr_nothrow<CurlStreamingReader> result;
         ConnectionInfo knownConnection{};
         result.attach(new (std::nothrow) CurlStreamingReader(std::move(knownConnection), L"/known-selftest", sizeBytes, true));
         return result;
@@ -1391,7 +1391,7 @@ void RunDebugCurlWriterOwnershipContractSelfTests(unsigned int& passed, unsigned
         Debug::Error(L"FileSystemCurl writer-ownership selftest failed: {}", message);
     };
 
-    wil::com_ptr<FileSystemCurl> owner;
+    wil::com_ptr_nothrow<FileSystemCurl> owner;
     owner.attach(new (std::nothrow) FileSystemCurl(FileSystemCurlProtocol::Imap, nullptr));
     check(static_cast<bool>(owner), L"temporary writer owner allocation should succeed");
     wil::unique_hfile file;
@@ -1408,7 +1408,7 @@ void RunDebugCurlWriterOwnershipContractSelfTests(unsigned int& passed, unsigned
               ! unsupportedImapWriter,
           L"IMAP writer publication should fail closed because the protocol has no recoverable rename primitive");
 
-    wil::com_ptr<IFileWriter> writer;
+    wil::com_ptr_nothrow<IFileWriter> writer;
     writer.attach(new (std::nothrow) TempFileWriter(
         owner, std::move(file), FileSystemCurlProtocol::Imap, FileSystemCurl::Settings{}, nullptr, L"//selftest/owned-writer.eml", FILESYSTEM_FLAG_NONE));
     check(static_cast<bool>(writer), L"temporary writer allocation should succeed");
@@ -1668,7 +1668,7 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::CreateFileWriter([[maybe_unused]] cons
         settings = _settings;
     }
 
-    wil::com_ptr<FileSystemCurl> writerOwner;
+    wil::com_ptr_nothrow<FileSystemCurl> writerOwner;
     writerOwner = this;
     wil::unique_hfile file;
     if (const HRESULT tempHr = Common::Files::CreateDeleteOnCloseTemporaryFile(kCurlTemporaryFileOptions, file); FAILED(tempHr))

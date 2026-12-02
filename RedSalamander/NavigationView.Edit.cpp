@@ -111,7 +111,7 @@ void RestoreWndProcHook(HWND hwnd, const wchar_t* originalWndProcProp, const wch
     }
 
     const float textSizeDip = static_cast<float>(MulDiv(13, static_cast<int>(std::max<UINT>(USER_DEFAULT_SCREEN_DPI, dpi)), USER_DEFAULT_SCREEN_DPI));
-    wil::com_ptr<IDWriteTextFormat> format;
+    wil::com_ptr_nothrow<IDWriteTextFormat> format;
     const HRESULT hr = DxUi::Typography::CreateTextFormat(dwriteFactory, DxUi::Typography::MakeUiTextSpec(textSizeDip), format.put(), L"");
     if (FAILED(hr) || ! format)
     {
@@ -141,7 +141,7 @@ void RestoreWndProcHook(HWND hwnd, const wchar_t* originalWndProcProp, const wch
     usesFluentIcon = DxUi::Typography::IsFontFamilyAvailable(dwriteFactory, DxUi::Typography::kSegoeFluentIconsFamily);
     iconGlyph      = usesFluentIcon ? FluentIcons::kWarning : FluentIcons::kFallbackWarning;
 
-    wil::com_ptr<IDWriteTextFormat> format;
+    wil::com_ptr_nothrow<IDWriteTextFormat> format;
     const HRESULT hr = DxUi::Typography::CreateTextFormat(
         dwriteFactory,
         usesFluentIcon ? DxUi::Typography::MakeUiIconSpec(iconSizeDip)
@@ -2537,14 +2537,14 @@ void NavigationView::UpdateEditValidationPopupWindow(NavigationDxTextHost& textH
     {
         return;
     }
-    wil::com_ptr<IDWriteTextFormat> validationFormat = CreateValidationPopupTextFormat(_dwriteFactory.get(), _dpi);
+    wil::com_ptr_nothrow<IDWriteTextFormat> validationFormat = CreateValidationPopupTextFormat(_dwriteFactory.get(), _dpi);
     if (! validationFormat)
     {
         return;
     }
-    bool usesFluentIcon                        = false;
-    wchar_t iconGlyph                          = L'\0';
-    wil::com_ptr<IDWriteTextFormat> iconFormat = CreateValidationPopupIconTextFormat(_dwriteFactory.get(), _dpi, usesFluentIcon, iconGlyph);
+    bool usesFluentIcon                                = false;
+    wchar_t iconGlyph                                  = L'\0';
+    wil::com_ptr_nothrow<IDWriteTextFormat> iconFormat = CreateValidationPopupIconTextFormat(_dwriteFactory.get(), _dpi, usesFluentIcon, iconGlyph);
 
     RECT anchorRect{};
     if (GetWindowRect(textHost.hwnd.get(), &anchorRect) == FALSE)
@@ -2673,14 +2673,14 @@ void NavigationView::PaintEditValidationPopup(HWND hwnd) noexcept
     {
         return;
     }
-    wil::com_ptr<IDWriteTextFormat> validationFormat = CreateValidationPopupTextFormat(_dwriteFactory.get(), _dpi);
+    wil::com_ptr_nothrow<IDWriteTextFormat> validationFormat = CreateValidationPopupTextFormat(_dwriteFactory.get(), _dpi);
     if (! validationFormat)
     {
         return;
     }
-    bool usesFluentIcon                        = false;
-    wchar_t iconGlyph                          = L'\0';
-    wil::com_ptr<IDWriteTextFormat> iconFormat = CreateValidationPopupIconTextFormat(_dwriteFactory.get(), _dpi, usesFluentIcon, iconGlyph);
+    bool usesFluentIcon                                = false;
+    wchar_t iconGlyph                                  = L'\0';
+    wil::com_ptr_nothrow<IDWriteTextFormat> iconFormat = CreateValidationPopupIconTextFormat(_dwriteFactory.get(), _dpi, usesFluentIcon, iconGlyph);
 
     RECT clientRect{};
     if (GetClientRect(hwnd, &clientRect) == FALSE)

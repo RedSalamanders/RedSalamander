@@ -93,7 +93,7 @@ private:
         std::wstring profileId;
         std::wstring providerId;
         std::wstring canonicalPath;
-        wil::com_ptr<ITerminal> terminal;
+        wil::com_ptr_nothrow<ITerminal> terminal;
         HWND child = nullptr;
     };
 

@@ -753,7 +753,7 @@ HRESULT FolderWindow::OpenViewerWithPluginInternal(std::wstring_view pluginId,
 
     ViewerPluginManager& pluginManager = ViewerPluginManager::GetInstance();
 
-    wil::com_ptr<IViewer> viewer;
+    wil::com_ptr_nothrow<IViewer> viewer;
     const HRESULT createHr = pluginManager.CreateViewerInstance(pluginId, *_settings, viewer);
     if (FAILED(createHr) || ! viewer)
     {

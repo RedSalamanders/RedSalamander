@@ -381,7 +381,7 @@ void ViewerSqlite::SetHost(IHost* host) noexcept
         return;
     }
 
-    wil::com_ptr<IHostAlerts> alerts;
+    wil::com_ptr_nothrow<IHostAlerts> alerts;
     const HRESULT hr = host->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
     if (SUCCEEDED(hr) && alerts)
     {
@@ -1647,12 +1647,12 @@ void ViewerSqlite::QueueOpenCurrentPath() noexcept
     UpdateStatusText(ReadStatusText(IDS_VIEWERSQLITE_STATUS_LOADING));
     UpdateControlState();
 
-    const uint64_t requestId             = _requestId.fetch_add(1, std::memory_order_relaxed) + 1u;
-    const HWND hwnd                      = _hWnd.get();
-    const std::wstring path              = _currentPath;
-    const std::wstring preferredTable    = _currentTable;
-    ViewerSqliteEngine::Config config    = _config;
-    wil::com_ptr<IFileSystem> fileSystem = _fileSystem;
+    const uint64_t requestId                     = _requestId.fetch_add(1, std::memory_order_relaxed) + 1u;
+    const HWND hwnd                              = _hWnd.get();
+    const std::wstring path                      = _currentPath;
+    const std::wstring preferredTable            = _currentTable;
+    ViewerSqliteEngine::Config config            = _config;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem = _fileSystem;
 
 #ifdef _DEBUG
     static_cast<void>(_pendingAsyncWork->fetch_add(1u, std::memory_order_relaxed));

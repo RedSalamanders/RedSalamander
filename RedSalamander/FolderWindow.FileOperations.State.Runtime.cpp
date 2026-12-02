@@ -1093,8 +1093,8 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
     }
     FolderWindow::Pane sourcePane                                      = admission.sourcePane;
     std::optional<FolderWindow::Pane> destinationPane                  = admission.destinationPane;
-    wil::com_ptr<IFileSystem> fileSystem                               = std::move(admission.fileSystem);
-    wil::com_ptr<IFileSystem> destinationFileSystem                    = std::move(admission.destinationFileSystem);
+    wil::com_ptr_nothrow<IFileSystem> fileSystem                       = std::move(admission.fileSystem);
+    wil::com_ptr_nothrow<IFileSystem> destinationFileSystem            = std::move(admission.destinationFileSystem);
     const FileSystemFlags flags                                        = admission.flags;
     bool waitForOthers                                                 = ! inlineRename && options.executionMode == FileOperations::ExecutionMode::Queue;
     uint64_t initialSpeedLimitBytesPerSecond                           = options.bandwidthLimitBytesPerSecond.value_or(0u);

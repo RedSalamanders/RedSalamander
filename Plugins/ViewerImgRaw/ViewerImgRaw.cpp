@@ -539,7 +539,7 @@ void ViewerImgRaw::SetHost(IHost* host) noexcept
         return;
     }
 
-    wil::com_ptr<IHostAlerts> alerts;
+    wil::com_ptr_nothrow<IHostAlerts> alerts;
     const HRESULT hr = host->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
     if (SUCCEEDED(hr) && alerts)
     {
@@ -2114,7 +2114,7 @@ void ViewerImgRaw::DrawLoadingOverlay(ID2D1HwndRenderTarget* target, ID2D1SolidC
 
     if (! _loadingOverlayFormat && _dwriteFactory)
     {
-        wil::com_ptr<IDWriteTextFormat> format;
+        wil::com_ptr_nothrow<IDWriteTextFormat> format;
         const HRESULT hr = Typography::CreateTextFormat(_dwriteFactory.get(), Typography::MakeUiTextSpec(22.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD), format.put());
         if (SUCCEEDED(hr) && format)
         {
@@ -2158,7 +2158,7 @@ void ViewerImgRaw::DrawLoadingOverlay(ID2D1HwndRenderTarget* target, ID2D1SolidC
     {
         if (! _loadingOverlaySubFormat && _dwriteFactory)
         {
-            wil::com_ptr<IDWriteTextFormat> format;
+            wil::com_ptr_nothrow<IDWriteTextFormat> format;
             const HRESULT hr = Typography::CreateTextFormat(_dwriteFactory.get(), Typography::MakeUiTextSpec(12.0f), format.put());
             if (SUCCEEDED(hr) && format)
             {
@@ -2266,7 +2266,7 @@ void ViewerImgRaw::DrawExifOverlay(ID2D1HwndRenderTarget* target, ID2D1SolidColo
 
     if (! _exifOverlayFormat && _dwriteFactory)
     {
-        wil::com_ptr<IDWriteTextFormat> format;
+        wil::com_ptr_nothrow<IDWriteTextFormat> format;
         const HRESULT hr = Typography::CreateTextFormat(_dwriteFactory.get(), Typography::MakeUiTextSpec(12.0f), format.put());
         if (SUCCEEDED(hr) && format)
         {
