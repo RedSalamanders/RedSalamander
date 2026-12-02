@@ -33,9 +33,9 @@ concurrency:
   queue: max
 jobs:
   report:
-    uses: RedSalamanders/.github/.github/workflows/integration-report.yml@73bae6d3f59f309217e10d0ae4df49c7c3a6da46
+    uses: RedSalamanders/.github/.github/workflows/integration-report.yml@deca88d3d3d23e564ae468fabcc10af5fca98ae7
     with:
-      engine_ref: 73bae6d3f59f309217e10d0ae4df49c7c3a6da46
+      engine_ref: deca88d3d3d23e564ae468fabcc10af5fca98ae7
       pull_request: ${{ inputs.pull_request }}
       identity: ${{ inputs.identity }}
       producer_run: ${{ inputs.producer_run }}
