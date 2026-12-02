@@ -1,0 +1,1 @@
+- Report unexpected task decisions during File Operations qualification and preserve fixtures when owned workers fail to drain.

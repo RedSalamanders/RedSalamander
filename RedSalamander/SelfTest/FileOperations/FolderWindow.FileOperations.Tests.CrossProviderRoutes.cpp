@@ -1426,9 +1426,10 @@ private:
     EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy = false;
     // Same plugin and instance context: no destination file system, the provider's own CopyItem route.
     const auto summary = RunCrossProviderTransfer(state, operations, scope.tasks, wil::com_ptr<IFileSystem>{}, {source}, destination, false);
-    if (! summary.has_value() || summary->resultHr != S_OK || summary->publishedItemCount != 1u)
-        return reject(
-            std::format(L"the cross-root Copy did not publish (hr=0x{:08X})", summary.has_value() ? static_cast<unsigned long>(summary->resultHr) : 0ul));
+    if (! summary.has_value())
+        return reject(L"the cross-root Copy returned no terminal result; see the transfer trace");
+    if (summary->resultHr != S_OK || summary->publishedItemCount != 1u)
+        return reject(std::format(L"the cross-root Copy did not publish (hr=0x{:08X})", static_cast<unsigned long>(summary->resultHr)));
     const auto info = state.completedTasks.find(scope.tasks.back());
     std::string copied;
     std::string expected;

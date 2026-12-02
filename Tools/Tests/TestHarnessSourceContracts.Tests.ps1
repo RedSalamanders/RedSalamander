@@ -1292,6 +1292,23 @@ Describe 'Test harness source contracts' {
         $fileOps | Should Match 'RecreateEmptyDirectory[\s\S]{0,600}SelfTest::RemoveAll\(path\)'
     }
 
+    It 'fails unattended File Operations measurements on the owned task decision and preserves undrained fixtures' {
+        $throughput = Get-RSText -Path 'RedSalamander\SelfTest\FileOperations\FolderWindow.FileOperations.Tests.Throughput.cpp'
+        $phases = Get-RSText -Path 'RedSalamander\SelfTest\FileOperations\FolderWindow.FileOperations.Tests.Phases10_13.cpp'
+        $copy = [regex]::Match($throughput, '(?ms)^\[\[nodiscard\]\] std::optional<ThroughputSample> RunThroughputCopy\(.*?^\}').Value
+        $copy | Should Match 'auto\* task = operations->FindTask\(taskId\);\s*if \(! task\)\s*return state\.completedTasks\.contains\(taskId\);'
+        $copy | Should Match 'unexpectedPrompt = TryGetConflictPromptCopy\(task\);\s*return unexpectedPrompt\.has_value\(\);'
+        $copy | Should Match '(?s)if \(unexpectedPrompt\.has_value\(\)\)\s*\{.+?unexpectedPrompt->status\)\);[\r\n\s]*return std::nullopt;'
+        $copy | Should Match 'if \(! operations->HasActiveOperations\(\)\)\s*static_cast<void>\(SelfTest::RemoveAll\(destinationParent\)\);'
+        $copy | Should Match 'kThroughputCopyTimeout'
+        $copy | Should Match 'ThroughputCopyComplete\(copiedCorpus, corpus\)'
+        $throughput | Should Match 'quiet = CancelOutstandingSelfTestOperations\(_operations\);\s*if \(! quiet\)\s*\{\s*_state\.retainTempRootOnFailure = true;'
+        $beeline = [regex]::Match($phases, '(?ms)^case SelfTestState::Step::Beeline_LoopbackShareMoveIsRename:.*?^\}').Value
+        $beeline | Should Match 'TryGetConflictPromptCopy\(state\.fileOps->FindTask\(state\.taskA\.value\(\)\)\)'
+        $beeline | Should Match 'Beeline loopback share Move task \{\} requested an unexpected decision'
+        $beeline | Should Match 'DebugGetPreparedTransferStrategyForSelfTest\(state\.taskA\.value\(\)\) != FileOperations::OperationStrategy::Native'
+    }
+
     It 'keeps nested settings-save child artifacts shallow and removes them before audit' {
         $settingsTests = Get-RSText -Path 'RedSalamander\SelfTest\Commands\Commands.Tests.Settings.cpp'
         $childLauncher = [regex]::Match(

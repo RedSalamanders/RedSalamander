@@ -190,7 +190,11 @@ CPU, GPU or frame latency and does not authorize future growth.
   `REDSALAMANDER_FILEOPS_THROUGHPUT_ROUTE=bridge`, to the registered SMB self-test root (a unique
   per-run child), to the loopback administrative-share alias when none is registered or
   `REDSALAMANDER_FILEOPS_THROUGHPUT_SMB_TARGET=loopback`, and within the local test root as the
-  regression reference. `REDSALAMANDER_FILEOPS_THROUGHPUT_VARIANTS` lists the transfer-tuning
+  regression reference. A throughput Copy that publishes an unexpected actionable
+  decision fails with its task ID, conflict bucket and HRESULT. The harness drains
+  owned work before removing the fixture and preserves scratch if the drain fails.
+  Copies with no pending decision keep the same completion deadline and corpus checks.
+  `REDSALAMANDER_FILEOPS_THROUGHPUT_VARIANTS` lists the transfer-tuning
   variants run back to back in one process (`adopted` by default; `base`, `e`, `el`, `ea`, `b`, `d`,
   `c`, `ebd`, `w`). Each run emits `FileOps.SelfTest.Throughput.Copy` (`value0` wall microseconds,
   `value1` bytes, `value2` the 1 s-bucket coefficient of variation in permille; `detail` carries
