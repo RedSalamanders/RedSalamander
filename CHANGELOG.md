@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Check the repository's member naming configuration and vcpkg baseline in the compiler-free PR job through the shared engine pin. Semantic Clang-Tidy remains an explicit native diagnostic.
 - Report unexpected task decisions during File Operations qualification and preserve fixtures when owned workers fail to drain.
 - Keep the original settings-save child diagnostics across retries and report whether a failed directory-cache read reached a registered provider.
 - Route the completed I66 File Operations plan to its Done record and link the remaining provider qualification and workflow follow-ups to their current owners.
