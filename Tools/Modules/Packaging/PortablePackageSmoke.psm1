@@ -5,6 +5,7 @@ $runtimeDependencyModule = Join-Path $PSScriptRoot 'RuntimeDependencies.psm1'
 $sanitizedEnvironmentModule = Join-Path $PSScriptRoot '..\Build\SanitizedEnvironment.psm1'
 Import-Module $runtimeDependencyModule -ErrorAction Stop
 Import-Module $sanitizedEnvironmentModule -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot '../Build/ProcessStreaming.psm1') -ErrorAction Stop
 
 function Invoke-RSPortableSmokeProcess {
     [CmdletBinding()]
@@ -22,6 +23,22 @@ function Invoke-RSPortableSmokeProcess {
 
     if ($exitCode -ne 0) {
         throw "Portable-package smoke process failed with exit code $exitCode`: $FilePath $($ArgumentList -join ' ')"
+    }
+}
+
+function Assert-RSPortableLauncherHelp {
+    param([string]$FilePath, [string]$HelpSwitch, [string]$WorkingDirectory)
+
+    $lines = [Collections.Generic.List[string]]::new()
+    $capture = {
+        param($Line, $IsError)
+        if (-not $IsError) { $lines.Add($Line) }
+    }.GetNewClosure()
+    $exitCode = Invoke-RSStreamingProcess -FilePath $FilePath -Arguments @($HelpSwitch) `
+        -WorkingDirectory $WorkingDirectory -TimeoutMilliseconds 60000 -StandardOutputEncoding ([Text.Encoding]::UTF8) `
+        -OutputLineCallback $capture
+    if ($exitCode -ne 0 -or -not $lines.Contains('  RedSalamander.exe [options]')) {
+        throw "Portable launcher help failed with exit code $exitCode`: $FilePath $HelpSwitch"
     }
 }
 
@@ -214,6 +231,10 @@ function Test-RSPortablePackage {
             Push-Location $extractRoot
             try {
                 Invoke-RSPortableSmokeProcess -FilePath (Join-Path $extractRoot 'RedSalamander.exe') -ArgumentList @('--help')
+
+                $outsidePackage = Split-Path -Parent $extractRoot
+                Assert-RSPortableLauncherHelp -FilePath (Join-Path $extractRoot 'RedLauncher.exe') -HelpSwitch '-h' -WorkingDirectory $outsidePackage
+                Assert-RSPortableLauncherHelp -FilePath (Join-Path $extractRoot 'red.exe') -HelpSwitch '/?' -WorkingDirectory $outsidePackage
 
                 $pluginContractPath = Join-Path $extractRoot 'PluginContractTests.exe'
                 Copy-Item -LiteralPath $pluginContractSource -Destination $pluginContractPath

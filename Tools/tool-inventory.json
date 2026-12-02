@@ -2187,6 +2187,7 @@
         "Tools/Tests/RelocatedTestSandbox.Tests.ps1",
         "Tools/Tests/RunAllTestsPlan.Tests.ps1",
         "Tools/Modules/Build/DxUiDependency.psm1",
+        "Tools/Modules/Packaging/PortablePackageSmoke.psm1",
         "Tools/Tests/DxUiDependency.Tests.ps1",
         "Tools/Modules/Testing/HostedTestDesktop.psm1",
         "Tools/Modules/Build/VcpkgToolIdentity.psm1",
@@ -2415,7 +2416,7 @@
       "kind": "module",
       "visibility": "internal",
       "lifecycle": "active",
-      "purpose": "Validate clean portable extraction, RedMonitor resource/runtime probe and notices, plus receipt-bound Ghostty closure and native load/free boundary.",
+      "purpose": "Validate clean portable extraction, captured child help through both packaged launchers, and the receipt-bound Ghostty runtime, notices, and native load/free boundary.",
       "usage": "Import from portable packaging automation and focused reproducibility tests.",
       "usedBy": [
         "Installer/zip/build-zip.ps1",

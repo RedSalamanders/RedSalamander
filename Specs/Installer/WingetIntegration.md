@@ -75,6 +75,8 @@ Select the original successful `Qualify main Release` run. `Prepare` previews th
 
 Product releases publish portable ZIP assets only. The Winget manifest requires anonymous immutable release URLs, matching ZIP hashes, the configured nested executable, and the project license. The qualification and publication contract is defined in [Build_UnifiedCI.md](../Build/Build_UnifiedCI.md); local manifest shape and generation remain described above.
 
+The pinned engine runs the configured `smokeTests` through the two installed aliases on x64 and native ARM64. Each alias's standalone help smoke requires completion of the package-root application's help command within the verifier's timeout. The launcher's child wait is capped at 30 seconds. See [Startup & Bootstrap](../Core/Core_StartupBootstrap.md#process-and-dll-search-hardening).
+
 ## Supported package type
 
 RedSalamander publishes only portable ZIP archives through Winget.

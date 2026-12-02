@@ -1,0 +1,1 @@
+- Make the packaged launcher wait for standalone help to complete, and check both installed WinGet aliases with bounded production help commands.

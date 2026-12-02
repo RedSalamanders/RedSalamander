@@ -9746,7 +9746,7 @@ HRESULT DeleteToRecycleBinCore(OperationContext& context, const PathInfo& path, 
         return E_INVALIDARG;
     }
 
-    wil::com_ptr<IFileOperation> fileOperation;
+    wil::com_ptr_nothrow<IFileOperation> fileOperation;
     HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(fileOperation.put()));
     if (FAILED(hr) || ! fileOperation)
     {
@@ -9760,14 +9760,14 @@ HRESULT DeleteToRecycleBinCore(OperationContext& context, const PathInfo& path, 
         return hr;
     }
 
-    wil::com_ptr<IShellItem> item;
+    wil::com_ptr_nothrow<IShellItem> item;
     hr = SHCreateItemFromParsingName(path.display.c_str(), nullptr, IID_PPV_ARGS(item.put()));
     if (FAILED(hr) || ! item)
     {
         return FAILED(hr) ? hr : E_INVALIDARG;
     }
 
-    wil::com_ptr<IFileOperationProgressSink> progressSink;
+    wil::com_ptr_nothrow<IFileOperationProgressSink> progressSink;
     auto* progressSinkImpl = new (std::nothrow) RecycleBinDeleteProgressSink(context);
     if (! progressSinkImpl)
     {
@@ -9950,7 +9950,7 @@ HRESULT DeleteToRecycleBinBatchedCore(OperationContext& context, std::span<Recyc
     Debug::Perf::Scope batchPerf(L"FileOps.RecycleBin.BatchDeleteUs");
     batchPerf.SetValue0(items.size());
 
-    wil::com_ptr<IFileOperation> fileOperation;
+    wil::com_ptr_nothrow<IFileOperation> fileOperation;
     HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(fileOperation.put()));
     if (FAILED(hr) || ! fileOperation)
     {
@@ -9967,7 +9967,7 @@ HRESULT DeleteToRecycleBinBatchedCore(OperationContext& context, std::span<Recyc
         return hr;
     }
 
-    wil::com_ptr<IFileOperationProgressSink> progressSink;
+    wil::com_ptr_nothrow<IFileOperationProgressSink> progressSink;
     auto* progressSinkImpl = new (std::nothrow) RecycleBinBatchProgressSink(context, items);
     if (progressSinkImpl == nullptr)
     {
@@ -9991,7 +9991,7 @@ HRESULT DeleteToRecycleBinBatchedCore(OperationContext& context, std::span<Recyc
         }
     });
 
-    wil::com_ptr<IShellItemArray> itemArray;
+    wil::com_ptr_nothrow<IShellItemArray> itemArray;
     {
         Debug::Perf::Scope buildPerf(L"FileOps.RecycleBin.BatchBuildUs");
         buildPerf.SetValue0(items.size());

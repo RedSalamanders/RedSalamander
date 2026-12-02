@@ -5,6 +5,8 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cwchar>
 #include <format>
 #include <limits>
@@ -28,6 +30,7 @@ constexpr DWORD kMinimumWindowsMajorVersion          = 10u;
 constexpr DWORD kMinimumWindowsMinorVersion          = 0u;
 constexpr DWORD kMinimumWindowsBuildNumber           = 22000u;
 constexpr DWORD kMinimumWindowsBuildRevision         = 2600u;
+constexpr DWORD kHelpWaitMilliseconds                = 30'000u;
 constexpr wchar_t kUnsupportedWindowsMessage[]       = L"RedSalamander requires Windows 11 build 22000.2600 or later.";
 constexpr wchar_t kWindowsCurrentVersionSubKey[]     = LR"(SOFTWARE\Microsoft\Windows NT\CurrentVersion)";
 constexpr wchar_t kWindowsUpdateBuildRevisionValue[] = L"UBR";
@@ -265,6 +268,17 @@ using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
     return ::CompareStringOrdinal(left.data(), static_cast<int>(left.size()), right.data(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
 }
 
+[[nodiscard]] bool IsStandaloneHelpInvocation(int argc, wchar_t** argv) noexcept
+{
+    if (argc != 2 || argv == nullptr || argv[1] == nullptr)
+    {
+        return false;
+    }
+
+    const std::wstring_view arg(argv[1]);
+    return EqualsNoCase(arg, L"--help") || EqualsNoCase(arg, L"-h") || EqualsNoCase(arg, L"/?");
+}
+
 [[nodiscard]] bool ShouldWaitForTargetExit(int argc, wchar_t** argv) noexcept
 {
     if (argc <= 1 || argv == nullptr)
@@ -352,18 +366,86 @@ int LaunchRedSalamander()
         ShowError(L"Failed to parse the launcher command line.");
         return 1;
     }
-    const bool waitForTargetExit = ShouldWaitForTargetExit(argc, argv.get());
+    const bool waitForHelp       = IsStandaloneHelpInvocation(argc, argv.get());
+    const bool waitForTargetExit = waitForHelp || ShouldWaitForTargetExit(argc, argv.get());
 
     std::wstring commandLine = BuildTargetCommandLine(targetPath, argc, argv.get());
     std::vector<wchar_t> commandLineBuffer(commandLine.begin(), commandLine.end());
     commandLineBuffer.push_back(L'\0');
 
-    STARTUPINFOW startupInfo{};
-    ::GetStartupInfoW(&startupInfo);
+    STARTUPINFOEXW startupInfo{};
+    ::GetStartupInfoW(&startupInfo.StartupInfo);
+    startupInfo.StartupInfo.cb = sizeof(startupInfo.StartupInfo);
+    BOOL inheritHandles        = FALSE;
+    DWORD creationFlags        = 0u;
+    wil::unique_hfile helpInput;
+    wil::unique_handle helpOutput;
+    std::array<HANDLE, 2> inheritedHelpHandles{};
+    std::vector<std::byte> attributeStorage;
+    const auto releaseAttributes = wil::scope_exit([&startupInfo]() noexcept
+    {
+        if (startupInfo.lpAttributeList != nullptr)
+        {
+            ::DeleteProcThreadAttributeList(startupInfo.lpAttributeList);
+        }
+    });
+
+    if (waitForHelp)
+    {
+        const HANDLE output    = ::GetStdHandle(STD_OUTPUT_HANDLE);
+        const DWORD outputType = ::GetFileType(output);
+        if (outputType == FILE_TYPE_PIPE || outputType == FILE_TYPE_DISK)
+        {
+            SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+            helpInput.reset(
+                ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+            const HANDLE currentProcess = ::GetCurrentProcess();
+            if (! helpInput || ::DuplicateHandle(currentProcess, output, currentProcess, helpOutput.put(), 0u, TRUE, DUPLICATE_SAME_ACCESS) == FALSE)
+            {
+                return 1;
+            }
+
+            SIZE_T attributeBytes = 0u;
+            static_cast<void>(::InitializeProcThreadAttributeList(nullptr, 1u, 0u, &attributeBytes));
+            if (attributeBytes == 0u)
+            {
+                return 1;
+            }
+            attributeStorage.resize(attributeBytes);
+            auto* attributeList = reinterpret_cast<PPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
+            if (::InitializeProcThreadAttributeList(attributeList, 1u, 0u, &attributeBytes) == FALSE)
+            {
+                return 1;
+            }
+            startupInfo.lpAttributeList = attributeList;
+
+            inheritedHelpHandles = {helpInput.get(), helpOutput.get()};
+            if (::UpdateProcThreadAttribute(
+                    attributeList, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHelpHandles.data(), sizeof(inheritedHelpHandles), nullptr, nullptr) == FALSE)
+            {
+                return 1;
+            }
+            startupInfo.StartupInfo.cb = sizeof(startupInfo);
+            startupInfo.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+            startupInfo.StartupInfo.hStdInput  = helpInput.get();
+            startupInfo.StartupInfo.hStdOutput = helpOutput.get();
+            startupInfo.StartupInfo.hStdError  = helpOutput.get();
+            inheritHandles                     = TRUE;
+            creationFlags                      = EXTENDED_STARTUPINFO_PRESENT;
+        }
+    }
 
     PROCESS_INFORMATION processInfo{};
-    if (::CreateProcessW(
-            targetPath.c_str(), commandLineBuffer.data(), nullptr, nullptr, FALSE, 0u, nullptr, packageDirectory.c_str(), &startupInfo, &processInfo) == FALSE)
+    if (::CreateProcessW(targetPath.c_str(),
+                         commandLineBuffer.data(),
+                         nullptr,
+                         nullptr,
+                         inheritHandles,
+                         creationFlags,
+                         nullptr,
+                         packageDirectory.c_str(),
+                         &startupInfo.StartupInfo,
+                         &processInfo) == FALSE)
     {
         const DWORD error = ::GetLastError();
         ShowError(std::format(L"Failed to launch '{}'. Win32 error {}.", targetPath, error));
@@ -374,7 +456,12 @@ int LaunchRedSalamander()
     wil::unique_handle thread(processInfo.hThread);
     if (waitForTargetExit)
     {
-        if (::WaitForSingleObject(process.get(), INFINITE) == WAIT_FAILED)
+        const DWORD waitResult = ::WaitForSingleObject(process.get(), waitForHelp ? kHelpWaitMilliseconds : INFINITE);
+        if (waitResult == WAIT_TIMEOUT)
+        {
+            return static_cast<int>(ERROR_TIMEOUT);
+        }
+        if (waitResult == WAIT_FAILED)
         {
             const DWORD error = ::GetLastError();
             ShowError(std::format(L"Failed while waiting for '{}'. Win32 error {}.", targetPath, error));
