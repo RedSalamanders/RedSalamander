@@ -12,6 +12,8 @@ CheckOptions:
     value: camelBack
   - key: readability-identifier-naming.ProtectedMemberPrefix
     value: '_'
+  - key: readability-identifier-naming.PublicMemberCase
+    value: camelBack
   - key: readability-identifier-naming.IgnoreMainLikeFunctions
     value: true
 ...

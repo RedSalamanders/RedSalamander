@@ -1,0 +1,1 @@
+- Check the repository's member naming configuration and vcpkg baseline in the compiler-free PR job through the shared engine pin. Semantic Clang-Tidy remains an explicit native diagnostic.
