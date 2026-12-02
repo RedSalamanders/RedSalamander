@@ -1,1 +1,0 @@
-- Use nonthrowing WIL COM owners across the audited HRESULT and noexcept paths and their output-parameter contracts.
