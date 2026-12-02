@@ -3848,7 +3848,7 @@ void RebuildGoToMenuDynamicItems(FolderWindow::Pane pane, HMENU goToMenu, UINT h
 
 [[nodiscard]] std::optional<std::wstring> TryGetKnownFolderDisplayName(REFKNOWNFOLDERID folderId) noexcept
 {
-    wil::com_ptr<IShellItem> folderItem;
+    wil::com_ptr_nothrow<IShellItem> folderItem;
     if (FAILED(SHGetKnownFolderItem(folderId, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(folderItem.put()))) || ! folderItem)
     {
         return std::nullopt;

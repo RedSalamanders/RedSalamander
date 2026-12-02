@@ -1376,12 +1376,12 @@ void AlertOverlayWindow::OnPaint() noexcept
     const float heightDip        = DipFromPx(_clientSizePx.cy);
     if (_target && _dwriteFactory && widthDip > 0.0f && heightDip > 0.0f)
     {
-        wil::com_ptr<ID2D1CommandList> frame;
+        wil::com_ptr_nothrow<ID2D1CommandList> frame;
         hr = _target->CreateCommandList(frame.put());
         if (SUCCEEDED(hr))
         {
             // Borrow the host context only for preparation, restoring all modified state.
-            wil::com_ptr<ID2D1Image> previousTarget;
+            wil::com_ptr_nothrow<ID2D1Image> previousTarget;
             _target->GetTarget(previousTarget.put());
             D2D1_MATRIX_3X2_F previousTransform{};
             _target->GetTransform(&previousTransform);
@@ -2899,7 +2899,7 @@ void AlertOverlayWindow::DiscardD2DResources() noexcept
 
 void AlertOverlayWindow::CaptureBackdrop(bool preserveExistingOnFailure) noexcept
 {
-    wil::com_ptr<ID2D1Bitmap> capturedBackdrop;
+    wil::com_ptr_nothrow<ID2D1Bitmap> capturedBackdrop;
     const auto publishCapture = wil::scope_exit([&] noexcept
     {
         if (capturedBackdrop)

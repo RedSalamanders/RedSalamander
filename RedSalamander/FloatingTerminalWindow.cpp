@@ -93,7 +93,7 @@ private:
         std::wstring profileId;
         std::wstring providerId;
         std::wstring canonicalPath;
-        wil::com_ptr<ITerminal> terminal;
+        wil::com_ptr_nothrow<ITerminal> terminal;
         HWND child = nullptr;
     };
 
@@ -911,7 +911,7 @@ HRESULT FloatingTerminalWindow::RouteShortcut(
     {
         return E_HANDLE;
     }
-    wil::com_ptr<ITerminalActions> actions;
+    wil::com_ptr_nothrow<ITerminalActions> actions;
     HRESULT hr = _tabs[index.value()]->terminal->QueryInterface(__uuidof(ITerminalActions), actions.put_void());
     if (FAILED(hr) || ! actions)
     {
@@ -978,7 +978,7 @@ bool FloatingTerminalWindow::QueryCommandState(std::wstring_view commandId, Comm
         const bool pluginAction = IsTerminalPluginActionId(commandId);
         if (pluginAction)
         {
-            wil::com_ptr<ITerminalActions> actions;
+            wil::com_ptr_nothrow<ITerminalActions> actions;
             if (FAILED(tab.terminal->QueryInterface(__uuidof(ITerminalActions), actions.put_void())) || ! actions)
             {
                 return true;
@@ -1158,7 +1158,7 @@ bool FloatingTerminalWindow::ExecuteCommand(std::wstring_view commandId) noexcep
     {
         return false;
     }
-    wil::com_ptr<ITerminalActions> actions;
+    wil::com_ptr_nothrow<ITerminalActions> actions;
     if (FAILED(_tabs[_selectedIndex]->terminal->QueryInterface(__uuidof(ITerminalActions), actions.put_void())) || ! actions)
     {
         return false;

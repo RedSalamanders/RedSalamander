@@ -113,8 +113,8 @@ struct ResolvedObject
     std::wstring pnpId;
     std::wstring objectId;
     MtpItem item;
-    wil::com_ptr<IPortableDevice> device;
-    wil::com_ptr<IPortableDeviceContent> content;
+    wil::com_ptr_nothrow<IPortableDevice> device;
+    wil::com_ptr_nothrow<IPortableDeviceContent> content;
 };
 
 void AbortPortableDeviceWriteStream(IStream* stream) noexcept;
@@ -130,14 +130,14 @@ struct WpdCancellationState
     WpdCancellationState& operator=(WpdCancellationState&&)      = delete;
 
     std::mutex mutex;
-    wil::com_ptr<IPortableDeviceContent> activeContent;
-    wil::com_ptr<IStream> activeStream;
+    wil::com_ptr_nothrow<IPortableDeviceContent> activeContent;
+    wil::com_ptr_nothrow<IStream> activeStream;
 };
 
 void RequestWpdCancel(WpdCancellationState& state) noexcept
 {
-    wil::com_ptr<IPortableDeviceContent> content;
-    wil::com_ptr<IStream> stream;
+    wil::com_ptr_nothrow<IPortableDeviceContent> content;
+    wil::com_ptr_nothrow<IStream> stream;
     {
         std::lock_guard lock(state.mutex);
         content = state.activeContent;
@@ -158,7 +158,9 @@ void RequestWpdCancel(WpdCancellationState& state) noexcept
 class ScopedActiveWpdContent
 {
 public:
-    ScopedActiveWpdContent(WpdCancellationState* state, const wil::com_ptr<IPortableDeviceContent>& content) noexcept : _state(state), _content(content.get())
+    ScopedActiveWpdContent(WpdCancellationState* state, const wil::com_ptr_nothrow<IPortableDeviceContent>& content) noexcept
+        : _state(state),
+          _content(content.get())
     {
         if (_state != nullptr && content)
         {
@@ -192,7 +194,7 @@ private:
 class ScopedActiveWpdStream
 {
 public:
-    ScopedActiveWpdStream(WpdCancellationState* state, const wil::com_ptr<IStream>& stream) noexcept : _state(state), _stream(stream.get())
+    ScopedActiveWpdStream(WpdCancellationState* state, const wil::com_ptr_nothrow<IStream>& stream) noexcept : _state(state), _stream(stream.get())
     {
         if (_state != nullptr && stream)
         {
@@ -262,7 +264,7 @@ bool DesiredAccessIsCovered(DWORD cachedAccess, DWORD desiredAccess) noexcept
     return value.ends_with(L"]") && (value.rfind(L" [puid:") != std::wstring_view::npos || value.rfind(L" [oid:") != std::wstring_view::npos);
 }
 
-HRESULT CreatePortableDeviceValues(wil::com_ptr<IPortableDeviceValues>& values)
+HRESULT CreatePortableDeviceValues(wil::com_ptr_nothrow<IPortableDeviceValues>& values)
 {
     values.reset();
     return CoCreateInstance(CLSID_PortableDeviceValues, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(values.put()));
@@ -275,7 +277,7 @@ HRESULT CreateClientInfo(DWORD desiredAccess, IPortableDeviceValues** values)
         return E_POINTER;
     }
 
-    wil::com_ptr<IPortableDeviceValues> clientInfo;
+    wil::com_ptr_nothrow<IPortableDeviceValues> clientInfo;
     RETURN_IF_FAILED(CreatePortableDeviceValues(clientInfo));
 
     RETURN_IF_FAILED(clientInfo->SetStringValue(WPD_CLIENT_NAME, L"RedSalamander"));
@@ -293,7 +295,7 @@ HRESULT EnumerateDevices(std::vector<DeviceDescriptor>& devices)
 {
     devices.clear();
 
-    wil::com_ptr<IPortableDeviceManager> manager;
+    wil::com_ptr_nothrow<IPortableDeviceManager> manager;
     HRESULT hr = CoCreateInstance(CLSID_PortableDeviceManager, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(manager.put()));
     if (FAILED(hr))
     {
@@ -379,25 +381,28 @@ MtpItem MakeRootDeviceItem(const DeviceDescriptor& device)
     };
 }
 
-HRESULT OpenDeviceSession(std::wstring_view pnpId, DWORD desiredAccess, wil::com_ptr<IPortableDevice>& device, wil::com_ptr<IPortableDeviceContent>& content)
+HRESULT OpenDeviceSession(std::wstring_view pnpId,
+                          DWORD desiredAccess,
+                          wil::com_ptr_nothrow<IPortableDevice>& device,
+                          wil::com_ptr_nothrow<IPortableDeviceContent>& content)
 {
     device.reset();
     content.reset();
 
-    wil::com_ptr<IPortableDevice> openedDevice;
+    wil::com_ptr_nothrow<IPortableDevice> openedDevice;
     HRESULT hr = CoCreateInstance(CLSID_PortableDeviceFTM, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(openedDevice.put()));
     if (FAILED(hr))
     {
         return hr;
     }
 
-    wil::com_ptr<IPortableDeviceValues> clientInfo;
+    wil::com_ptr_nothrow<IPortableDeviceValues> clientInfo;
     RETURN_IF_FAILED(CreateClientInfo(desiredAccess, clientInfo.put()));
 
     std::wstring pnpIdCopy(pnpId);
     RETURN_IF_FAILED(openedDevice->Open(pnpIdCopy.c_str(), clientInfo.get()));
 
-    wil::com_ptr<IPortableDeviceContent> openedContent;
+    wil::com_ptr_nothrow<IPortableDeviceContent> openedContent;
     RETURN_IF_FAILED(openedDevice->Content(openedContent.put()));
 
     device  = std::move(openedDevice);
@@ -405,7 +410,7 @@ HRESULT OpenDeviceSession(std::wstring_view pnpId, DWORD desiredAccess, wil::com
     return S_OK;
 }
 
-std::optional<std::wstring> GetStringProperty(const wil::com_ptr<IPortableDeviceValues>& values, REFPROPERTYKEY key)
+std::optional<std::wstring> GetStringProperty(const wil::com_ptr_nothrow<IPortableDeviceValues>& values, REFPROPERTYKEY key)
 {
     PWSTR rawValue = nullptr;
     HRESULT hr     = values->GetStringValue(key, &rawValue);
@@ -418,13 +423,13 @@ std::optional<std::wstring> GetStringProperty(const wil::com_ptr<IPortableDevice
     return std::wstring(rawValue);
 }
 
-bool GetBoolProperty(const wil::com_ptr<IPortableDeviceValues>& values, REFPROPERTYKEY key)
+bool GetBoolProperty(const wil::com_ptr_nothrow<IPortableDeviceValues>& values, REFPROPERTYKEY key)
 {
     BOOL value = FALSE;
     return SUCCEEDED(values->GetBoolValue(key, &value)) && value != FALSE;
 }
 
-ULONGLONG GetUnsignedLargeIntegerProperty(const wil::com_ptr<IPortableDeviceValues>& values, REFPROPERTYKEY key, ULONGLONG fallback = 0)
+ULONGLONG GetUnsignedLargeIntegerProperty(const wil::com_ptr_nothrow<IPortableDeviceValues>& values, REFPROPERTYKEY key, ULONGLONG fallback = 0)
 {
     ULONGLONG value = fallback;
     if (FAILED(values->GetUnsignedLargeIntegerValue(key, &value)))
@@ -435,7 +440,7 @@ ULONGLONG GetUnsignedLargeIntegerProperty(const wil::com_ptr<IPortableDeviceValu
     return value;
 }
 
-bool TryGetGuidProperty(const wil::com_ptr<IPortableDeviceValues>& values, REFPROPERTYKEY key, GUID& value)
+bool TryGetGuidProperty(const wil::com_ptr_nothrow<IPortableDeviceValues>& values, REFPROPERTYKEY key, GUID& value)
 {
     return SUCCEEDED(values->GetGuidValue(key, &value));
 }
@@ -445,7 +450,7 @@ bool IsFolderContentType(REFGUID contentType) noexcept
     return IsEqualGUID(contentType, WPD_CONTENT_TYPE_FOLDER) || IsEqualGUID(contentType, WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT);
 }
 
-HRESULT ValuesToObjectItem(std::wstring_view objectId, const wil::com_ptr<IPortableDeviceValues>& values, MtpItem& item)
+HRESULT ValuesToObjectItem(std::wstring_view objectId, const wil::com_ptr_nothrow<IPortableDeviceValues>& values, MtpItem& item)
 {
     std::wstring name =
         GetStringProperty(values, WPD_OBJECT_ORIGINAL_FILE_NAME).value_or(GetStringProperty(values, WPD_OBJECT_NAME).value_or(std::wstring(objectId)));
@@ -488,19 +493,19 @@ HRESULT ValuesToObjectItem(std::wstring_view objectId, const wil::com_ptr<IPorta
     return S_OK;
 }
 
-HRESULT GetObjectItem(const wil::com_ptr<IPortableDeviceContent>& content, std::wstring_view objectId, MtpItem& item)
+HRESULT GetObjectItem(const wil::com_ptr_nothrow<IPortableDeviceContent>& content, std::wstring_view objectId, MtpItem& item)
 {
-    wil::com_ptr<IPortableDeviceProperties> properties;
+    wil::com_ptr_nothrow<IPortableDeviceProperties> properties;
     RETURN_IF_FAILED(content->Properties(properties.put()));
 
     std::wstring objectIdCopy(objectId);
-    wil::com_ptr<IPortableDeviceValues> values;
+    wil::com_ptr_nothrow<IPortableDeviceValues> values;
     RETURN_IF_FAILED(properties->GetValues(objectIdCopy.c_str(), nullptr, values.put()));
 
     return ValuesToObjectItem(objectId, values, item);
 }
 
-HRESULT CreateObjectIdCollection(const std::vector<std::wstring>& objectIds, wil::com_ptr<IPortableDevicePropVariantCollection>& collection)
+HRESULT CreateObjectIdCollection(const std::vector<std::wstring>& objectIds, wil::com_ptr_nothrow<IPortableDevicePropVariantCollection>& collection)
 {
     collection.reset();
     RETURN_IF_FAILED(CoCreateInstance(CLSID_PortableDevicePropVariantCollection, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(collection.put())));
@@ -517,12 +522,12 @@ HRESULT CreateObjectIdCollection(const std::vector<std::wstring>& objectIds, wil
     return S_OK;
 }
 
-HRESULT CreateObjectIdCollection(std::wstring_view objectId, wil::com_ptr<IPortableDevicePropVariantCollection>& collection)
+HRESULT CreateObjectIdCollection(std::wstring_view objectId, wil::com_ptr_nothrow<IPortableDevicePropVariantCollection>& collection)
 {
     return CreateObjectIdCollection(std::vector<std::wstring>{std::wstring(objectId)}, collection);
 }
 
-HRESULT FirstFailureFromResultCollection(const wil::com_ptr<IPortableDevicePropVariantCollection>& results)
+HRESULT FirstFailureFromResultCollection(const wil::com_ptr_nothrow<IPortableDevicePropVariantCollection>& results)
 {
     if (! results)
     {
@@ -545,7 +550,7 @@ HRESULT FirstFailureFromResultCollection(const wil::com_ptr<IPortableDevicePropV
     return S_OK;
 }
 
-HRESULT FirstFailureFromValues(const wil::com_ptr<IPortableDeviceValues>& results)
+HRESULT FirstFailureFromValues(const wil::com_ptr_nothrow<IPortableDeviceValues>& results)
 {
     if (! results)
     {
@@ -569,7 +574,7 @@ HRESULT FirstFailureFromValues(const wil::com_ptr<IPortableDeviceValues>& result
     return S_OK;
 }
 
-HRESULT CreateObjectPropertyKeyCollection(wil::com_ptr<IPortableDeviceKeyCollection>& keys)
+HRESULT CreateObjectPropertyKeyCollection(wil::com_ptr_nothrow<IPortableDeviceKeyCollection>& keys)
 {
     keys.reset();
     RETURN_IF_FAILED(CoCreateInstance(CLSID_PortableDeviceKeyCollection, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(keys.put())));
@@ -650,7 +655,7 @@ public:
 
         for (DWORD index = 0; index < count; ++index)
         {
-            wil::com_ptr<IPortableDeviceValues> values;
+            wil::com_ptr_nothrow<IPortableDeviceValues> values;
             hr = pResults->GetAt(index, values.put());
             if (FAILED(hr))
             {
@@ -679,7 +684,7 @@ public:
         return S_OK;
     }
 
-    HRESULT WaitAndTake(std::unordered_map<std::wstring, wil::com_ptr<IPortableDeviceValues>>& valuesByObjectId, DWORD timeoutMs) noexcept
+    HRESULT WaitAndTake(std::unordered_map<std::wstring, wil::com_ptr_nothrow<IPortableDeviceValues>>& valuesByObjectId, DWORD timeoutMs) noexcept
     {
         std::unique_lock lock(_mutex);
         if (! _cv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this]() noexcept { return _done; }))
@@ -714,10 +719,10 @@ private:
     std::condition_variable _cv;
     bool _done      = false;
     HRESULT _status = S_OK;
-    std::unordered_map<std::wstring, wil::com_ptr<IPortableDeviceValues>> _valuesByObjectId;
+    std::unordered_map<std::wstring, wil::com_ptr_nothrow<IPortableDeviceValues>> _valuesByObjectId;
 };
 
-HRESULT TryEnumerateObjectItemsBulk(const wil::com_ptr<IPortableDeviceContent>& content,
+HRESULT TryEnumerateObjectItemsBulk(const wil::com_ptr_nothrow<IPortableDeviceContent>& content,
                                     const std::vector<std::wstring>& objectIds,
                                     std::vector<MtpItem>& items)
 {
@@ -727,20 +732,20 @@ HRESULT TryEnumerateObjectItemsBulk(const wil::com_ptr<IPortableDeviceContent>& 
         return S_OK;
     }
 
-    wil::com_ptr<IPortableDeviceProperties> properties;
+    wil::com_ptr_nothrow<IPortableDeviceProperties> properties;
     RETURN_IF_FAILED(content->Properties(properties.put()));
 
-    wil::com_ptr<IPortableDevicePropertiesBulk> bulkProperties;
+    wil::com_ptr_nothrow<IPortableDevicePropertiesBulk> bulkProperties;
     const HRESULT bulkQiHr = properties->QueryInterface(IID_PPV_ARGS(bulkProperties.put()));
     if (FAILED(bulkQiHr) || ! bulkProperties)
     {
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
 
-    wil::com_ptr<IPortableDevicePropVariantCollection> objectIdCollection;
+    wil::com_ptr_nothrow<IPortableDevicePropVariantCollection> objectIdCollection;
     RETURN_IF_FAILED(CreateObjectIdCollection(objectIds, objectIdCollection));
 
-    wil::com_ptr<IPortableDeviceKeyCollection> keys;
+    wil::com_ptr_nothrow<IPortableDeviceKeyCollection> keys;
     RETURN_IF_FAILED(CreateObjectPropertyKeyCollection(keys));
 
     auto* callbackRaw = new (std::nothrow) BulkPropertiesCallback();
@@ -748,14 +753,14 @@ HRESULT TryEnumerateObjectItemsBulk(const wil::com_ptr<IPortableDeviceContent>& 
     {
         return E_OUTOFMEMORY;
     }
-    wil::com_ptr<IPortableDevicePropertiesBulkCallback> callback;
+    wil::com_ptr_nothrow<IPortableDevicePropertiesBulkCallback> callback;
     callback.attach(callbackRaw);
 
     GUID context = GUID_NULL;
     RETURN_IF_FAILED(bulkProperties->QueueGetValuesByObjectList(objectIdCollection.get(), keys.get(), callback.get(), &context));
     RETURN_IF_FAILED(bulkProperties->Start(context));
 
-    std::unordered_map<std::wstring, wil::com_ptr<IPortableDeviceValues>> valuesByObjectId;
+    std::unordered_map<std::wstring, wil::com_ptr_nothrow<IPortableDeviceValues>> valuesByObjectId;
     const HRESULT waitHr = callbackRaw->WaitAndTake(valuesByObjectId, kBulkPropertiesCallbackTimeoutMs);
     if (FAILED(waitHr))
     {
@@ -823,11 +828,11 @@ void DisambiguateDuplicateNames(std::vector<MtpItem>& items)
     Debug::Perf::EmitValue(L"mtp.path.suffixed_entries", suffixedEntries, S_OK);
 }
 
-HRESULT EnumerateObjectIds(const wil::com_ptr<IPortableDeviceContent>& content, std::wstring_view parentObjectId, std::vector<std::wstring>& objectIds)
+HRESULT EnumerateObjectIds(const wil::com_ptr_nothrow<IPortableDeviceContent>& content, std::wstring_view parentObjectId, std::vector<std::wstring>& objectIds)
 {
     objectIds.clear();
 
-    wil::com_ptr<IEnumPortableDeviceObjectIDs> enumerator;
+    wil::com_ptr_nothrow<IEnumPortableDeviceObjectIDs> enumerator;
     std::wstring parentCopy(parentObjectId);
     RETURN_IF_FAILED(content->EnumObjects(0, parentCopy.c_str(), nullptr, enumerator.put()));
 
@@ -860,7 +865,7 @@ HRESULT EnumerateObjectIds(const wil::com_ptr<IPortableDeviceContent>& content, 
     return S_OK;
 }
 
-HRESULT EnumerateObjectItems(const wil::com_ptr<IPortableDeviceContent>& content, std::wstring_view parentObjectId, std::vector<MtpItem>& items)
+HRESULT EnumerateObjectItems(const wil::com_ptr_nothrow<IPortableDeviceContent>& content, std::wstring_view parentObjectId, std::vector<MtpItem>& items)
 {
     items.clear();
 
@@ -914,17 +919,17 @@ bool SameNormalizedParentPath(std::wstring_view sourcePath, const ResolvedDestin
     return NormalizeMtpPath(ParentPath(sourcePath)) == destination.parentPath;
 }
 
-HRESULT ReadPortableDeviceStream(const wil::com_ptr<IPortableDeviceContent>& content,
+HRESULT ReadPortableDeviceStream(const wil::com_ptr_nothrow<IPortableDeviceContent>& content,
                                  std::wstring_view objectId,
                                  uint64_t expectedSizeBytes,
                                  std::vector<std::byte>& bytes)
 {
     bytes.clear();
 
-    wil::com_ptr<IPortableDeviceResources> resources;
+    wil::com_ptr_nothrow<IPortableDeviceResources> resources;
     RETURN_IF_FAILED(content->Transfer(resources.put()));
 
-    wil::com_ptr<IStream> stream;
+    wil::com_ptr_nothrow<IStream> stream;
     DWORD optimalBufferSize = 0;
     std::wstring objectIdCopy(objectId);
     RETURN_IF_FAILED(resources->GetStream(objectIdCopy.c_str(), WPD_RESOURCE_DEFAULT, STGM_READ, &optimalBufferSize, stream.put()));
@@ -961,8 +966,8 @@ HRESULT ReadPortableDeviceStream(const wil::com_ptr<IPortableDeviceContent>& con
 class WpdStreamBackendFileReader final : public IMtpBackendFileReader
 {
 public:
-    WpdStreamBackendFileReader(wil::com_ptr<IPortableDeviceContent> content,
-                               wil::com_ptr<IStream> stream,
+    WpdStreamBackendFileReader(wil::com_ptr_nothrow<IPortableDeviceContent> content,
+                               wil::com_ptr_nothrow<IStream> stream,
                                uint64_t sizeBytes,
                                std::shared_ptr<WpdCancellationState> cancelState) noexcept
         : _content(std::move(content)),
@@ -1073,8 +1078,8 @@ public:
     }
 
 private:
-    wil::com_ptr<IPortableDeviceContent> _content;
-    wil::com_ptr<IStream> _stream;
+    wil::com_ptr_nothrow<IPortableDeviceContent> _content;
+    wil::com_ptr_nothrow<IStream> _stream;
     uint64_t _sizeBytes = 0;
     uint64_t _position  = 0;
     std::shared_ptr<WpdCancellationState> _cancelState;
@@ -1122,19 +1127,19 @@ struct SelfTestWpdOptions
 class WpdDeviceOperations
 {
 public:
-    virtual ~WpdDeviceOperations()                                                        = default;
-    virtual MtpBackendInfo GetInfo() const noexcept                                       = 0;
-    virtual HRESULT EnumerateDevices(std::vector<DeviceDescriptor>& devices) noexcept     = 0;
+    virtual ~WpdDeviceOperations()                                                              = default;
+    virtual MtpBackendInfo GetInfo() const noexcept                                             = 0;
+    virtual HRESULT EnumerateDevices(std::vector<DeviceDescriptor>& devices) noexcept           = 0;
     virtual HRESULT OpenSession(std::wstring_view pnpId,
                                 DWORD desiredAccess,
-                                wil::com_ptr<IPortableDevice>& device,
-                                wil::com_ptr<IPortableDeviceContent>& content) noexcept   = 0;
-    virtual HRESULT EnumerateItems(const wil::com_ptr<IPortableDeviceContent>& content,
+                                wil::com_ptr_nothrow<IPortableDevice>& device,
+                                wil::com_ptr_nothrow<IPortableDeviceContent>& content) noexcept = 0;
+    virtual HRESULT EnumerateItems(const wil::com_ptr_nothrow<IPortableDeviceContent>& content,
                                    std::wstring_view parentObjectId,
-                                   std::vector<MtpItem>& items) noexcept                  = 0;
+                                   std::vector<MtpItem>& items) noexcept                        = 0;
     virtual HRESULT CreateReader(const ResolvedObject& resolved,
                                  const std::shared_ptr<WpdCancellationState>& cancelState,
-                                 std::shared_ptr<IMtpBackendFileReader>& reader) noexcept = 0;
+                                 std::shared_ptr<IMtpBackendFileReader>& reader) noexcept       = 0;
 };
 
 class LiveWpdDeviceOperations final : public WpdDeviceOperations
@@ -1152,13 +1157,15 @@ public:
 
     HRESULT OpenSession(std::wstring_view pnpId,
                         DWORD desiredAccess,
-                        wil::com_ptr<IPortableDevice>& device,
-                        wil::com_ptr<IPortableDeviceContent>& content) noexcept override
+                        wil::com_ptr_nothrow<IPortableDevice>& device,
+                        wil::com_ptr_nothrow<IPortableDeviceContent>& content) noexcept override
     {
         return OpenDeviceSession(pnpId, desiredAccess, device, content);
     }
 
-    HRESULT EnumerateItems(const wil::com_ptr<IPortableDeviceContent>& content, std::wstring_view parentObjectId, std::vector<MtpItem>& items) noexcept override
+    HRESULT EnumerateItems(const wil::com_ptr_nothrow<IPortableDeviceContent>& content,
+                           std::wstring_view parentObjectId,
+                           std::vector<MtpItem>& items) noexcept override
     {
         return EnumerateObjectItems(content, parentObjectId, items);
     }
@@ -1170,7 +1177,7 @@ public:
         wil::com_ptr<IPortableDeviceResources> resources;
         RETURN_IF_FAILED(resolved.content->Transfer(resources.put()));
 
-        wil::com_ptr<IStream> stream;
+        wil::com_ptr_nothrow<IStream> stream;
         DWORD optimalBufferSize = 0;
         const std::wstring objectId(resolved.objectId);
         ScopedActiveWpdContent activeContent(cancelState.get(), resolved.content);
@@ -1210,14 +1217,17 @@ public:
         return S_OK;
     }
 
-    HRESULT OpenSession(std::wstring_view, DWORD, wil::com_ptr<IPortableDevice>& device, wil::com_ptr<IPortableDeviceContent>& content) noexcept override
+    HRESULT OpenSession(std::wstring_view,
+                        DWORD,
+                        wil::com_ptr_nothrow<IPortableDevice>& device,
+                        wil::com_ptr_nothrow<IPortableDeviceContent>& content) noexcept override
     {
         device.reset();
         content.reset();
         return S_OK;
     }
 
-    HRESULT EnumerateItems(const wil::com_ptr<IPortableDeviceContent>&, std::wstring_view parentObjectId, std::vector<MtpItem>& items) noexcept override
+    HRESULT EnumerateItems(const wil::com_ptr_nothrow<IPortableDeviceContent>&, std::wstring_view parentObjectId, std::vector<MtpItem>& items) noexcept override
     {
         items.clear();
         if (_options.sessionDeathOnce && parentObjectId == L"selftest-camera" && ! _sessionDeathReturned)
@@ -1283,7 +1293,7 @@ HRESULT CreateObjectValues(std::wstring_view parentObjectId,
                            REFGUID objectFormat,
                            std::optional<uint64_t> sizeBytes,
                            bool setOriginalFileName,
-                           wil::com_ptr<IPortableDeviceValues>& values)
+                           wil::com_ptr_nothrow<IPortableDeviceValues>& values)
 {
     RETURN_IF_FAILED(CreatePortableDeviceValues(values));
 
@@ -1312,7 +1322,7 @@ void AbortPortableDeviceWriteStream(IStream* stream) noexcept
         return;
     }
 
-    wil::com_ptr<IPortableDeviceDataStream> dataStream;
+    wil::com_ptr_nothrow<IPortableDeviceDataStream> dataStream;
     if (SUCCEEDED(stream->QueryInterface(IID_PPV_ARGS(dataStream.put()))) && dataStream)
     {
         static_cast<void>(dataStream->Cancel());
@@ -1503,22 +1513,22 @@ HRESULT CopyPortableDeviceStream(
     return transferred == expectedSizeBytes ? S_OK : HRESULT_FROM_WIN32(ERROR_CRC);
 }
 
-HRESULT DeleteObjectById(const wil::com_ptr<IPortableDeviceContent>& content, std::wstring_view objectId, bool recursive)
+HRESULT DeleteObjectById(const wil::com_ptr_nothrow<IPortableDeviceContent>& content, std::wstring_view objectId, bool recursive)
 {
-    wil::com_ptr<IPortableDevicePropVariantCollection> objectIds;
+    wil::com_ptr_nothrow<IPortableDevicePropVariantCollection> objectIds;
     RETURN_IF_FAILED(CreateObjectIdCollection(objectId, objectIds));
 
-    wil::com_ptr<IPortableDevicePropVariantCollection> results;
+    wil::com_ptr_nothrow<IPortableDevicePropVariantCollection> results;
     RETURN_IF_FAILED(content->Delete(recursive ? PORTABLE_DEVICE_DELETE_WITH_RECURSION : PORTABLE_DEVICE_DELETE_NO_RECURSION, objectIds.get(), results.put()));
     return FirstFailureFromResultCollection(results);
 }
 
-HRESULT RenameObjectById(const wil::com_ptr<IPortableDeviceContent>& content, std::wstring_view objectId, std::wstring_view leafName, bool folder)
+HRESULT RenameObjectById(const wil::com_ptr_nothrow<IPortableDeviceContent>& content, std::wstring_view objectId, std::wstring_view leafName, bool folder)
 {
-    wil::com_ptr<IPortableDeviceProperties> properties;
+    wil::com_ptr_nothrow<IPortableDeviceProperties> properties;
     RETURN_IF_FAILED(content->Properties(properties.put()));
 
-    wil::com_ptr<IPortableDeviceValues> values;
+    wil::com_ptr_nothrow<IPortableDeviceValues> values;
     RETURN_IF_FAILED(CreatePortableDeviceValues(values));
 
     const std::wstring leafCopy(leafName);
@@ -1529,21 +1539,21 @@ HRESULT RenameObjectById(const wil::com_ptr<IPortableDeviceContent>& content, st
         RETURN_IF_FAILED(values->SetStringValue(WPD_OBJECT_ORIGINAL_FILE_NAME, leafCopy.c_str()));
     }
 
-    wil::com_ptr<IPortableDeviceValues> results;
+    wil::com_ptr_nothrow<IPortableDeviceValues> results;
     RETURN_IF_FAILED(properties->SetValues(objectIdCopy.c_str(), values.get(), results.put()));
     return FirstFailureFromValues(results);
 }
 
-HRESULT CopyOrMoveNativeObject(const wil::com_ptr<IPortableDeviceContent>& content,
+HRESULT CopyOrMoveNativeObject(const wil::com_ptr_nothrow<IPortableDeviceContent>& content,
                                std::wstring_view sourceObjectId,
                                std::wstring_view destinationFolderObjectId,
                                bool move)
 {
-    wil::com_ptr<IPortableDevicePropVariantCollection> objectIds;
+    wil::com_ptr_nothrow<IPortableDevicePropVariantCollection> objectIds;
     RETURN_IF_FAILED(CreateObjectIdCollection(sourceObjectId, objectIds));
 
     const std::wstring destinationCopy(destinationFolderObjectId);
-    wil::com_ptr<IPortableDevicePropVariantCollection> results;
+    wil::com_ptr_nothrow<IPortableDevicePropVariantCollection> results;
     const HRESULT hr =
         move ? content->Move(objectIds.get(), destinationCopy.c_str(), results.put()) : content->Copy(objectIds.get(), destinationCopy.c_str(), results.put());
     if (FAILED(hr))
@@ -1850,7 +1860,7 @@ public:
         ScopedActiveWpdContent activeContent(_cancelState.get(), resolved.content);
         wil::com_ptr<IPortableDeviceResources> resources;
         RETURN_IF_FAILED(resolved.content->Transfer(resources.put()));
-        wil::com_ptr<IStream> stream;
+        wil::com_ptr_nothrow<IStream> stream;
         DWORD optimalBufferSize = 0u;
         const std::wstring objectId(resolved.objectId);
         RETURN_IF_FAILED(resources->GetStream(objectId.c_str(), WPD_RESOURCE_DEFAULT, STGM_READ, &optimalBufferSize, stream.put()));
@@ -2144,8 +2154,8 @@ private:
     {
         std::wstring pnpId;
         DWORD desiredAccess = 0;
-        wil::com_ptr<IPortableDevice> device;
-        wil::com_ptr<IPortableDeviceContent> content;
+        wil::com_ptr_nothrow<IPortableDevice> device;
+        wil::com_ptr_nothrow<IPortableDeviceContent> content;
     };
 
     struct CachedResolvedPath
@@ -2166,21 +2176,21 @@ private:
 
     HRESULT OpenDeviceSessionForBackend(std::wstring_view pnpId,
                                         DWORD desiredAccess,
-                                        wil::com_ptr<IPortableDevice>& device,
-                                        wil::com_ptr<IPortableDeviceContent>& content) noexcept
+                                        wil::com_ptr_nothrow<IPortableDevice>& device,
+                                        wil::com_ptr_nothrow<IPortableDeviceContent>& content) noexcept
     {
         _sessionOpens.fetch_add(1u, std::memory_order_acq_rel);
         return _operations->OpenSession(pnpId, desiredAccess, device, content);
     }
 
-    HRESULT EnumerateObjectItemsForBackend(const wil::com_ptr<IPortableDeviceContent>& content,
+    HRESULT EnumerateObjectItemsForBackend(const wil::com_ptr_nothrow<IPortableDeviceContent>& content,
                                            std::wstring_view parentObjectId,
                                            std::vector<MtpItem>& items) noexcept
     {
         return _operations->EnumerateItems(content, parentObjectId, items);
     }
 
-    HRESULT FindChildByDisplayNameForBackend(const wil::com_ptr<IPortableDeviceContent>& content,
+    HRESULT FindChildByDisplayNameForBackend(const wil::com_ptr_nothrow<IPortableDeviceContent>& content,
                                              std::wstring_view parentObjectId,
                                              std::wstring_view childName,
                                              MtpItem& child) noexcept
@@ -2294,8 +2304,8 @@ private:
 
     HRESULT GetOrOpenSession(std::wstring_view pnpId,
                              DWORD desiredAccess,
-                             wil::com_ptr<IPortableDevice>& device,
-                             wil::com_ptr<IPortableDeviceContent>& content) noexcept
+                             wil::com_ptr_nothrow<IPortableDevice>& device,
+                             wil::com_ptr_nothrow<IPortableDeviceContent>& content) noexcept
     {
         const std::wstring key = CaseFoldKey(pnpId);
         if (const auto cached = _sessionsByPnpId.find(key);
@@ -2331,8 +2341,8 @@ private:
             return S_OK;
         }
 
-        wil::com_ptr<IPortableDevice> device;
-        wil::com_ptr<IPortableDeviceContent> content;
+        wil::com_ptr_nothrow<IPortableDevice> device;
+        wil::com_ptr_nothrow<IPortableDeviceContent> content;
         const HRESULT sessionHr = GetOrOpenSession(cached->second.pnpId, desiredAccess, device, content);
         if (FAILED(sessionHr))
         {
@@ -2680,7 +2690,7 @@ private:
         ScopedActiveWpdContent activeContent(_cancelState.get(), destination.parent.content);
         RETURN_IF_FAILED(EnsureDestinationDoesNotExistCached(destination));
 
-        wil::com_ptr<IPortableDeviceValues> values;
+        wil::com_ptr_nothrow<IPortableDeviceValues> values;
         RETURN_IF_FAILED(CreateObjectValues(destination.parent.objectId,
                                             destination.leafName,
                                             WPD_CONTENT_TYPE_GENERIC_FILE,
@@ -2689,7 +2699,7 @@ private:
                                             true,
                                             values));
 
-        wil::com_ptr<IStream> stream;
+        wil::com_ptr_nothrow<IStream> stream;
         DWORD optimalBufferSize = 0;
         PWSTR rawCookie         = nullptr;
         auto freeCookie         = wil::scope_exit([&rawCookie]() noexcept
@@ -2732,11 +2742,11 @@ private:
         ScopedActiveWpdContent activeContent(_cancelState.get(), destination.parent.content);
         RETURN_IF_FAILED(EnsureDestinationDoesNotExistCached(destination));
 
-        wil::com_ptr<IPortableDeviceValues> values;
+        wil::com_ptr_nothrow<IPortableDeviceValues> values;
         RETURN_IF_FAILED(CreateObjectValues(
             destination.parent.objectId, destination.leafName, WPD_CONTENT_TYPE_GENERIC_FILE, WPD_OBJECT_FORMAT_UNSPECIFIED, sizeBytes, true, values));
 
-        wil::com_ptr<IStream> stream;
+        wil::com_ptr_nothrow<IStream> stream;
         DWORD optimalBufferSize = 0u;
         PWSTR rawCookie         = nullptr;
         auto freeCookie         = wil::scope_exit([&rawCookie]() noexcept
@@ -2773,7 +2783,7 @@ private:
         ScopedActiveWpdContent activeContent(_cancelState.get(), destination.parent.content);
         RETURN_IF_FAILED(EnsureDestinationDoesNotExistCached(destination));
 
-        wil::com_ptr<IPortableDeviceValues> values;
+        wil::com_ptr_nothrow<IPortableDeviceValues> values;
         RETURN_IF_FAILED(CreateObjectValues(
             destination.parent.objectId, destination.leafName, WPD_CONTENT_TYPE_FOLDER, WPD_OBJECT_FORMAT_PROPERTIES_ONLY, std::nullopt, false, values));
 
@@ -2805,13 +2815,13 @@ private:
 
         wil::com_ptr<IPortableDeviceResources> sourceResources;
         RETURN_IF_FAILED(source.content->Transfer(sourceResources.put()));
-        wil::com_ptr<IStream> sourceStream;
+        wil::com_ptr_nothrow<IStream> sourceStream;
         DWORD sourceOptimalBufferSize = 0u;
         const std::wstring sourceObjectId(source.objectId);
         RETURN_IF_FAILED(sourceResources->GetStream(sourceObjectId.c_str(), WPD_RESOURCE_DEFAULT, STGM_READ, &sourceOptimalBufferSize, sourceStream.put()));
         ScopedActiveWpdStream activeSourceStream(_cancelState.get(), sourceStream);
 
-        wil::com_ptr<IPortableDeviceValues> values;
+        wil::com_ptr_nothrow<IPortableDeviceValues> values;
         RETURN_IF_FAILED(CreateObjectValues(destination.parent.objectId,
                                             destination.leafName,
                                             WPD_CONTENT_TYPE_GENERIC_FILE,
@@ -2820,7 +2830,7 @@ private:
                                             true,
                                             values));
 
-        wil::com_ptr<IStream> destinationStream;
+        wil::com_ptr_nothrow<IStream> destinationStream;
         DWORD destinationOptimalBufferSize = 0u;
         PWSTR rawCookie                    = nullptr;
         auto freeCookie                    = wil::scope_exit([&rawCookie]() noexcept
@@ -2905,22 +2915,22 @@ HRESULT ReadConnectionBrowseDevicePersistentId(std::wstring_view pnpId, std::wst
         return E_INVALIDARG;
     }
 
-    wil::com_ptr<IPortableDevice> device;
-    wil::com_ptr<IPortableDeviceContent> content;
+    wil::com_ptr_nothrow<IPortableDevice> device;
+    wil::com_ptr_nothrow<IPortableDeviceContent> content;
     HRESULT hr = OpenDeviceSession(pnpId, kReadAccess, device, content);
     if (FAILED(hr))
     {
         return hr;
     }
 
-    wil::com_ptr<IPortableDeviceProperties> properties;
+    wil::com_ptr_nothrow<IPortableDeviceProperties> properties;
     hr = content->Properties(properties.put());
     if (FAILED(hr))
     {
         return hr;
     }
 
-    wil::com_ptr<IPortableDeviceValues> values;
+    wil::com_ptr_nothrow<IPortableDeviceValues> values;
     hr = properties->GetValues(WPD_DEVICE_OBJECT_ID, nullptr, values.put());
     if (FAILED(hr))
     {
@@ -2999,8 +3009,8 @@ HRESULT EnumerateMtpConnectionBrowseStorages(std::wstring_view parentDeviceId, s
         return com.hr;
     }
 
-    wil::com_ptr<IPortableDevice> device;
-    wil::com_ptr<IPortableDeviceContent> content;
+    wil::com_ptr_nothrow<IPortableDevice> device;
+    wil::com_ptr_nothrow<IPortableDeviceContent> content;
     HRESULT hr = OpenDeviceSession(parentDeviceId, kReadAccess, device, content);
     if (FAILED(hr))
     {

@@ -220,7 +220,9 @@ const std::vector<ViewerPluginManager::PluginEntry>& ViewerPluginManager::GetPlu
     return _plugins;
 }
 
-HRESULT ViewerPluginManager::CreateViewerInstance(std::wstring_view pluginId, Common::Settings::Settings& settings, wil::com_ptr<IViewer>& outViewer) noexcept
+HRESULT ViewerPluginManager::CreateViewerInstance(std::wstring_view pluginId,
+                                                  Common::Settings::Settings& settings,
+                                                  wil::com_ptr_nothrow<IViewer>& outViewer) noexcept
 {
     outViewer.reset();
 
@@ -251,14 +253,14 @@ HRESULT ViewerPluginManager::CreateViewerInstance(std::wstring_view pluginId, Co
     const auto createFactory = reinterpret_cast<CreateFactoryFunc>(entry->createFactory);
 #pragma warning(pop)
 
-    wil::com_ptr<IViewer> viewer;
+    wil::com_ptr_nothrow<IViewer> viewer;
     const HRESULT createHr = createFactory(__uuidof(IViewer), &options, GetHostServices(), RequestedPluginIdPtr(*entry), viewer.put_void());
     if (FAILED(createHr))
     {
         return createHr;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = viewer->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (SUCCEEDED(qiHr) && infos)
     {
@@ -271,7 +273,7 @@ HRESULT ViewerPluginManager::CreateViewerInstance(std::wstring_view pluginId, Co
 
 HRESULT ViewerPluginManager::CreateTerminalInstance(std::wstring_view pluginId,
                                                     Common::Settings::Settings& settings,
-                                                    wil::com_ptr<ITerminal>& outTerminal) noexcept
+                                                    wil::com_ptr_nothrow<ITerminal>& outTerminal) noexcept
 {
     outTerminal.reset();
 
@@ -301,14 +303,14 @@ HRESULT ViewerPluginManager::CreateTerminalInstance(std::wstring_view pluginId,
     const auto createFactory = reinterpret_cast<CreateFactoryFunc>(entry->createFactory);
 #pragma warning(pop)
 
-    wil::com_ptr<ITerminal> terminal;
+    wil::com_ptr_nothrow<ITerminal> terminal;
     const HRESULT createHr = createFactory(__uuidof(ITerminal), &options, GetHostServices(), RequestedPluginIdPtr(*entry), terminal.put_void());
     if (FAILED(createHr))
     {
         return createHr;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = terminal->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (SUCCEEDED(qiHr) && infos)
     {
@@ -448,14 +450,14 @@ HRESULT ViewerPluginManager::ValidateConfiguration(std::wstring_view pluginId, s
 #pragma warning(pop)
 
     const IID& requestedInterface = entry->type == PluginType::Terminal ? __uuidof(ITerminal) : __uuidof(IViewer);
-    wil::com_ptr<IUnknown> instance;
+    wil::com_ptr_nothrow<IUnknown> instance;
     const HRESULT createHr = createFactory(requestedInterface, &options, GetHostServices(), RequestedPluginIdPtr(*entry), instance.put_void());
     if (FAILED(createHr))
     {
         return createHr;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = instance->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (FAILED(qiHr) || ! infos)
     {
@@ -509,14 +511,14 @@ HRESULT ViewerPluginManager::GetConfigurationSchema(std::wstring_view pluginId, 
     }
 
     const IID& requestedInterface = entry->type == PluginType::Terminal ? __uuidof(ITerminal) : __uuidof(IViewer);
-    wil::com_ptr<IUnknown> instance;
+    wil::com_ptr_nothrow<IUnknown> instance;
     const HRESULT createHr = createFactory(requestedInterface, &options, GetHostServices(), RequestedPluginIdPtr(*entry), instance.put_void());
     if (FAILED(createHr))
     {
         return createHr;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = instance->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (FAILED(qiHr) || ! infos)
     {
@@ -564,14 +566,14 @@ HRESULT ViewerPluginManager::GetConfiguration(std::wstring_view pluginId, Common
 #pragma warning(pop)
 
     const IID& requestedInterface = entry->type == PluginType::Terminal ? __uuidof(ITerminal) : __uuidof(IViewer);
-    wil::com_ptr<IUnknown> instance;
+    wil::com_ptr_nothrow<IUnknown> instance;
     const HRESULT createHr = createFactory(requestedInterface, &options, GetHostServices(), RequestedPluginIdPtr(*entry), instance.put_void());
     if (FAILED(createHr))
     {
         return createHr;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = instance->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (FAILED(qiHr) || ! infos)
     {
@@ -619,14 +621,14 @@ HRESULT ViewerPluginManager::SetConfiguration(std::wstring_view pluginId, std::s
 #pragma warning(pop)
 
     const IID& requestedInterface = entry->type == PluginType::Terminal ? __uuidof(ITerminal) : __uuidof(IViewer);
-    wil::com_ptr<IUnknown> instance;
+    wil::com_ptr_nothrow<IUnknown> instance;
     const HRESULT createHr = createFactory(requestedInterface, &options, GetHostServices(), RequestedPluginIdPtr(*entry), instance.put_void());
     if (FAILED(createHr))
     {
         return createHr;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = instance->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (FAILED(qiHr) || ! infos)
     {
@@ -1196,7 +1198,7 @@ HRESULT ViewerPluginManager::EnsureLoaded(PluginEntry& entry) noexcept
     options.debugLevel = DEBUG_LEVEL_NONE;
 
     const IID& requestedInterface = entry.type == PluginType::Terminal ? __uuidof(ITerminal) : __uuidof(IViewer);
-    wil::com_ptr<IUnknown> instance;
+    wil::com_ptr_nothrow<IUnknown> instance;
     const HRESULT createHr = createFactory(requestedInterface, &options, GetHostServices(), RequestedPluginIdPtr(entry), instance.put_void());
     if (createHr == E_NOINTERFACE)
     {
@@ -1208,7 +1210,7 @@ HRESULT ViewerPluginManager::EnsureLoaded(PluginEntry& entry) noexcept
         return createHr;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = instance->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (FAILED(qiHr))
     {

@@ -392,14 +392,14 @@ struct SymbolicLinkReparseDataBuffer final
         return {.status = ShortcutTargetResolutionStatus::Failed, .hr = coHr};
     }
 
-    wil::com_ptr<IShellLinkW> shellLink;
+    wil::com_ptr_nothrow<IShellLinkW> shellLink;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(shellLink.put()));
     if (FAILED(hr) || ! shellLink)
     {
         return {.status = ShortcutTargetResolutionStatus::Failed, .hr = FAILED(hr) ? hr : E_POINTER};
     }
 
-    wil::com_ptr<IPersistFile> persistFile;
+    wil::com_ptr_nothrow<IPersistFile> persistFile;
     hr = shellLink->QueryInterface(IID_PPV_ARGS(persistFile.put()));
     if (FAILED(hr) || ! persistFile)
     {
@@ -611,7 +611,7 @@ struct SymbolicLinkReparseDataBuffer final
 
     wil::unique_cotaskmem_ptr<ITEMIDLIST_ABSOLUTE> pidl(reinterpret_cast<ITEMIDLIST_ABSOLUTE*>(rawPidl));
 
-    wil::com_ptr<IShellFolder> parentFolder;
+    wil::com_ptr_nothrow<IShellFolder> parentFolder;
     PCUITEMID_CHILD childPidl = nullptr;
     hr                        = SHBindToParent(pidl.get(), IID_IShellFolder, parentFolder.put_void(), &childPidl);
     if (FAILED(hr) || ! parentFolder || ! childPidl)
@@ -620,7 +620,7 @@ struct SymbolicLinkReparseDataBuffer final
         return FAILED(hr) ? hr : E_FAIL;
     }
 
-    wil::com_ptr<IContextMenu> contextMenu;
+    wil::com_ptr_nothrow<IContextMenu> contextMenu;
     hr = parentFolder->GetUIObjectOf(owner, 1, &childPidl, IID_IContextMenu, nullptr, contextMenu.put_void());
     if (FAILED(hr) || ! contextMenu)
     {

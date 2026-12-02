@@ -85,8 +85,8 @@ public:
 
     const std::vector<PluginEntry>& GetPlugins() const noexcept;
 
-    HRESULT CreateViewerInstance(std::wstring_view pluginId, Common::Settings::Settings& settings, wil::com_ptr<IViewer>& outViewer) noexcept;
-    HRESULT CreateTerminalInstance(std::wstring_view pluginId, Common::Settings::Settings& settings, wil::com_ptr<ITerminal>& outTerminal) noexcept;
+    HRESULT CreateViewerInstance(std::wstring_view pluginId, Common::Settings::Settings& settings, wil::com_ptr_nothrow<IViewer>& outViewer) noexcept;
+    HRESULT CreateTerminalInstance(std::wstring_view pluginId, Common::Settings::Settings& settings, wil::com_ptr_nothrow<ITerminal>& outTerminal) noexcept;
 
     HRESULT DisablePlugin(std::wstring_view pluginId, Common::Settings::Settings& settings) noexcept;
     HRESULT EnablePlugin(std::wstring_view pluginId, Common::Settings::Settings& settings) noexcept;

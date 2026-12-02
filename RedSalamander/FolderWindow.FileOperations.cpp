@@ -71,7 +71,7 @@ enum class ObjectBindingSupport : uint8_t
     {
         return ObjectBindingSupport::Failed;
     }
-    wil::com_ptr<IFileSystemObjectBinding> binding;
+    wil::com_ptr_nothrow<IFileSystemObjectBinding> binding;
     status = fileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), binding.put_void());
     if (status == E_NOINTERFACE && ! binding)
     {
@@ -93,7 +93,7 @@ enum class ObjectBindingSupport : uint8_t
         return false;
     }
 
-    wil::com_ptr<IInformations> informations;
+    wil::com_ptr_nothrow<IInformations> informations;
     HRESULT hr = fileSystem->QueryInterface(IID_PPV_ARGS(informations.addressof()));
     if (FAILED(hr) || ! informations)
     {
@@ -712,7 +712,7 @@ void ReportCapabilitiesContractViolationOnce(const IFileSystem* fileSystem, std:
                  static_cast<unsigned long>(hr));
 }
 
-[[nodiscard]] std::optional<FileSystemCapabilitiesV2> TryGetCapabilities(const wil::com_ptr<IFileSystem>& fileSystem,
+[[nodiscard]] std::optional<FileSystemCapabilitiesV2> TryGetCapabilities(IFileSystem* fileSystem,
                                                                          std::wstring_view path,
                                                                          FileSystemOperation operation,
                                                                          std::wstring_view pluginId = {}) noexcept
@@ -728,13 +728,13 @@ void ReportCapabilitiesContractViolationOnce(const IFileSystem* fileSystem, std:
     }
 
     const ULONGLONG capabilityQueryStart       = GetTickCount64();
-    FileSystemRouteContract::QueryResult query = FileSystemRouteContract::Query(fileSystem.get(), path, operation, pluginId);
+    FileSystemRouteContract::QueryResult query = FileSystemRouteContract::Query(fileSystem, path, operation, pluginId);
     const ULONGLONG capabilityQueryElapsed     = GetTickCount64() - capabilityQueryStart;
     if (query.state != FileSystemRouteContract::QueryState::Available)
     {
         if (query.state == FileSystemRouteContract::QueryState::ContractViolation)
         {
-            ReportCapabilitiesContractViolationOnce(fileSystem.get(), pluginId, query.status);
+            ReportCapabilitiesContractViolationOnce(fileSystem, pluginId, query.status);
         }
         return std::nullopt;
     }
@@ -788,7 +788,7 @@ void ReportCapabilitiesContractViolationOnce(const IFileSystem* fileSystem, std:
     return capabilities;
 }
 
-[[nodiscard]] std::optional<FileSystemPathIdentity> TryGetStablePathIdentity(const wil::com_ptr<IFileSystem>& fileSystem,
+[[nodiscard]] std::optional<FileSystemPathIdentity> TryGetStablePathIdentity(IFileSystem* fileSystem,
                                                                              std::wstring_view providerPath,
                                                                              std::wstring_view pluginId) noexcept
 {
@@ -800,7 +800,7 @@ void ReportCapabilitiesContractViolationOnce(const IFileSystem* fileSystem, std:
     return capabilities->pathIdentity;
 }
 
-[[nodiscard]] bool CanSameFileSystemOperationFromCapabilities(const wil::com_ptr<IFileSystem>& fileSystem,
+[[nodiscard]] bool CanSameFileSystemOperationFromCapabilities(IFileSystem* fileSystem,
                                                               std::wstring_view providerPath,
                                                               FileSystemOperation operation,
                                                               std::wstring_view pluginId = {},
@@ -836,10 +836,10 @@ void ReportCapabilitiesContractViolationOnce(const IFileSystem* fileSystem, std:
     return result.state == FileSystemRouteContract::QueryState::Available && result.value;
 }
 
-[[nodiscard]] bool CanCrossFileSystemCopyMove(const wil::com_ptr<IFileSystem>& sourceFileSystem,
+[[nodiscard]] bool CanCrossFileSystemCopyMove(IFileSystem* sourceFileSystem,
                                               std::wstring_view sourceProviderPath,
                                               std::wstring_view sourcePluginId,
-                                              const wil::com_ptr<IFileSystem>& destinationFileSystem,
+                                              IFileSystem* destinationFileSystem,
                                               std::wstring_view destinationProviderPath,
                                               std::wstring_view destinationPluginId,
                                               FileSystemOperation operation) noexcept
@@ -1255,7 +1255,7 @@ FileOperations::ObjectBindingResult FileOperations::BindObjectAuthority(IFileSys
         return finish(ObjectBindingState::ProviderContractViolation, E_INVALIDARG);
     }
 
-    wil::com_ptr<IFileSystemObjectBinding> binding;
+    wil::com_ptr_nothrow<IFileSystemObjectBinding> binding;
     const HRESULT queryHr = fileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), binding.put_void());
     if (queryHr == E_NOINTERFACE)
     {
@@ -1272,7 +1272,7 @@ FileOperations::ObjectBindingResult FileOperations::BindObjectAuthority(IFileSys
         return finish(ObjectBindingState::ProviderContractViolation, E_UNEXPECTED);
     }
 
-    wil::com_ptr<IFileSystemBoundObject> bound;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> bound;
     const std::wstring path(providerPath);
     const HRESULT bindHr = binding->BindObject(path.c_str(), flags, bound.put());
     if (bindHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || bindHr == E_NOTIMPL)
@@ -1479,8 +1479,8 @@ HRESULT FileOperationArtifacts::CaptureProviderObjectCandidate(IFileSystem* cons
     {
         return possibleFallback();
     }
-    wil::com_ptr<IFileSystem> retainedFileSystem               = fileSystem;
-    const std::optional<FileSystemCapabilitiesV2> capabilities = TryGetCapabilities(retainedFileSystem, providerPath, FILESYSTEM_RENAME, pluginId);
+    wil::com_ptr_nothrow<IFileSystem> retainedFileSystem       = fileSystem;
+    const std::optional<FileSystemCapabilitiesV2> capabilities = TryGetCapabilities(retainedFileSystem.get(), providerPath, FILESYSTEM_RENAME, pluginId);
     if (! capabilities.has_value() || ! HasStablePathIdentity(capabilities.value()))
     {
         return possibleFallback();
@@ -1597,9 +1597,9 @@ HRESULT FileOperationArtifacts::ProjectProviderChildObject(IFileSystem* const fi
     std::wstring childPath;
     if (fileSystem != nullptr && ! providerFolderPath.empty() && ! pluginId.empty())
     {
-        wil::com_ptr<IFileSystem> retainedFileSystem = fileSystem;
+        wil::com_ptr_nothrow<IFileSystem> retainedFileSystem = fileSystem;
         const std::optional<FileSystemCapabilitiesV2> folderCapabilities =
-            TryGetCapabilities(retainedFileSystem, providerFolderPath, FILESYSTEM_RENAME, pluginId);
+            TryGetCapabilities(retainedFileSystem.get(), providerFolderPath, FILESYSTEM_RENAME, pluginId);
         if (folderCapabilities.has_value() && HasStablePathIdentity(folderCapabilities.value()))
         {
             childPath = JoinFileSystemPath(folderCapabilities->pathIdentity.value(), providerFolderPath, childLeaf);
@@ -2141,7 +2141,7 @@ FileOperations::TransferSafetyState FileOperations::RevalidateTransferMutationGu
 FileOperations::ObjectBindingResult FileOperations::ValidateSuccessfulBoundObjectForSelfTest(IFileSystemBoundObject* bound,
                                                                                              std::wstring_view pathProfileId) noexcept
 {
-    wil::com_ptr<IFileSystemBoundObject> retained;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> retained;
     retained = bound;
     return CaptureReturnedObjectAuthority(std::move(retained), pathProfileId);
 }
@@ -2158,7 +2158,7 @@ bool FileOperations::TryQualifyEndpointForSelfTest(const wil::com_ptr<IFileSyste
     {
         return false;
     }
-    const std::optional<FileSystemCapabilitiesV2> capabilities = TryGetCapabilities(fileSystem, providerPath, operation, pluginId);
+    const std::optional<FileSystemCapabilitiesV2> capabilities = TryGetCapabilities(fileSystem.get(), providerPath, operation, pluginId);
     if (! capabilities.has_value() || ! HasStablePathIdentity(capabilities.value()))
     {
         return false;
@@ -2190,7 +2190,7 @@ bool CanCrossFileSystemCopyMoveForSelfTest(const wil::com_ptr<IFileSystem>& sour
                                            FileSystemOperation operation) noexcept
 {
     return CanCrossFileSystemCopyMove(
-        sourceFileSystem, sourceProviderPath, sourcePluginId, destinationFileSystem, destinationProviderPath, destinationPluginId, operation);
+        sourceFileSystem.get(), sourceProviderPath, sourcePluginId, destinationFileSystem.get(), destinationProviderPath, destinationPluginId, operation);
 }
 #endif
 
@@ -2200,7 +2200,7 @@ bool CanSameFileSystemOperation(const wil::com_ptr<IFileSystem>& fileSystem,
                                 std::wstring_view pluginId,
                                 FileSystemFlags flags) noexcept
 {
-    return CanSameFileSystemOperationFromCapabilities(fileSystem, providerPath, operation, pluginId, flags);
+    return CanSameFileSystemOperationFromCapabilities(fileSystem.get(), providerPath, operation, pluginId, flags);
 }
 
 void FolderWindow::FileOperationStateDeleter::operator()(FileOperationState* state) const noexcept
@@ -2508,7 +2508,7 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
     const FolderWindow::Pane sourcePane                                  = construction.sourcePane;
     const std::optional<FolderWindow::Pane> destinationPane              = construction.destinationPane;
     const wil::com_ptr<IFileSystem>& fileSystem                          = construction.fileSystem;
-    wil::com_ptr<IFileSystem> destinationFileSystem                      = std::move(construction.destinationFileSystem);
+    wil::com_ptr_nothrow<IFileSystem> destinationFileSystem              = std::move(construction.destinationFileSystem);
     std::vector<std::filesystem::path> sourcePaths                       = std::move(construction.sourcePaths);
     const std::filesystem::path& destinationFolder                       = construction.destinationFolder;
     const FileSystemFlags flags                                          = construction.flags;
@@ -2590,7 +2590,8 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
     sourcePartitions.reserve(sourcePaths.size());
     for (size_t index = 0; index < sourcePaths.size(); ++index)
     {
-        const std::optional<FileSystemCapabilitiesV2> capabilities = TryGetCapabilities(fileSystem, sourcePaths[index].native(), operation, sourcePluginId);
+        const std::optional<FileSystemCapabilitiesV2> capabilities =
+            TryGetCapabilities(fileSystem.get(), sourcePaths[index].native(), operation, sourcePluginId);
         if (! capabilities.has_value())
         {
             return reject(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), FileOperations::PlanRejectionBucket::MalformedEndpoint);
@@ -2660,9 +2661,9 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
             return reject(E_INVALIDARG, FileOperations::PlanRejectionBucket::MalformedDestination);
         }
 
-        const wil::com_ptr<IFileSystem>& effectiveDestinationFileSystem = destinationFileSystem ? destinationFileSystem : fileSystem;
-        const std::wstring& destinationPluginId                         = construction.destinationPluginId;
-        std::wstring destinationInstanceId                              = CanonicalInstanceId(destinationInstanceContext);
+        IFileSystem* const effectiveDestinationFileSystem = destinationFileSystem ? destinationFileSystem.get() : fileSystem.get();
+        const std::wstring& destinationPluginId           = construction.destinationPluginId;
+        std::wstring destinationInstanceId                = CanonicalInstanceId(destinationInstanceContext);
         if (destinationPluginId.empty())
         {
             return reject(E_INVALIDARG, FileOperations::PlanRejectionBucket::MalformedEndpoint);
@@ -2695,8 +2696,8 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
             .cancellationRouteClass              = destinationCapabilities->cancellationRouteClass,
             .providerWatchdogTimeoutMs           = destinationCapabilities->providerWatchdogTimeoutMs,
         };
-        wil::com_ptr<IFileSystemObjectBinding> sourceBinding;
-        wil::com_ptr<IFileSystemObjectBinding> destinationBinding;
+        wil::com_ptr_nothrow<IFileSystemObjectBinding> sourceBinding;
+        wil::com_ptr_nothrow<IFileSystemObjectBinding> destinationBinding;
         if (operation == FILESYSTEM_MOVE)
         {
             static_cast<void>(fileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), sourceBinding.put_void()));
@@ -2730,7 +2731,7 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
                 {
                     const size_t originalIndex = partition.originalIndices[capabilityIndex];
                     std::optional<FileSystemCapabilitiesV2> sourceCopy =
-                        TryGetCapabilities(fileSystem, sourcePaths[originalIndex].native(), FILESYSTEM_COPY, sourcePluginId);
+                        TryGetCapabilities(fileSystem.get(), sourcePaths[originalIndex].native(), FILESYSTEM_COPY, sourcePluginId);
                     if (! sourceCopy.has_value() || sourceCopy->pathProfileId != partition.capabilities[capabilityIndex].pathProfileId ||
                         sourceCopy->rootId != partition.capabilities[capabilityIndex].rootId || ! sourceCopy->pathIdentity.has_value() ||
                         ! SamePathIdentityContract(sourceCopy->pathIdentity.value(), partition.capabilities[capabilityIndex].pathIdentity.value()))
@@ -3036,7 +3037,8 @@ HRESULT FolderWindow::FileOperationState::AdmitInlineRename(FolderWindow::Pane s
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
 
-    const std::optional<FileSystemCapabilitiesV2> capabilities = TryGetCapabilities(fileSystem, sourcePath.native(), FILESYSTEM_RENAME, sourceState.pluginId);
+    const std::optional<FileSystemCapabilitiesV2> capabilities =
+        TryGetCapabilities(fileSystem.get(), sourcePath.native(), FILESYSTEM_RENAME, sourceState.pluginId);
     if (! capabilities.has_value() || ! capabilities->renameOperation || ! HasStablePathIdentity(capabilities.value()) ||
         ! HasContainedCancellationRoute(capabilities.value()))
     {
@@ -3178,7 +3180,7 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareBatchRenameAdmission() no
 
     constexpr FileSystemBindFlags ingressBindFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_RENAME);
-    wil::com_ptr<IFileSystemRouteCapabilities> route;
+    wil::com_ptr_nothrow<IFileSystemRouteCapabilities> route;
     const HRESULT routeHr = _fileSystem->QueryInterface(__uuidof(IFileSystemRouteCapabilities), route.put_void());
     if (FAILED(routeHr) || ! route)
     {
@@ -3215,7 +3217,7 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareBatchRenameAdmission() no
 
         ++capabilityCallCount;
         std::optional<FileSystemCapabilitiesV2> capabilities =
-            TryGetCapabilities(_fileSystem, operation.originalSource.native(), FILESYSTEM_RENAME, _sourcePluginId);
+            TryGetCapabilities(_fileSystem.get(), operation.originalSource.native(), FILESYSTEM_RENAME, _sourcePluginId);
         if (_cancelled.load(std::memory_order_acquire) || _stopToken.stop_requested())
         {
             result = HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -3585,7 +3587,7 @@ namespace
         return E_POINTER;
     }
 
-    wil::com_ptr<IFilesInformation> filesInformation;
+    wil::com_ptr_nothrow<IFilesInformation> filesInformation;
     const HRESULT hr = fileSystem->ReadDirectoryInfo(folder.c_str(), filesInformation.put());
     if (FAILED(hr))
     {
@@ -3643,7 +3645,7 @@ HRESULT FileOperations::FindCreateDirectorySuggestedSuffix(const wil::com_ptr<IF
     }
     std::vector<std::wstring> existingChildNames;
     RETURN_IF_FAILED(CollectExistingChildNames(fileSystem, folder, existingChildNames));
-    wil::com_ptr<IFileSystemRouteCapabilities> route;
+    wil::com_ptr_nothrow<IFileSystemRouteCapabilities> route;
     const HRESULT routeHr = fileSystem->QueryInterface(__uuidof(IFileSystemRouteCapabilities), route.put_void());
     if (FAILED(routeHr) || ! route)
     {
@@ -3837,7 +3839,7 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareArchiveTaskAdmission() no
     {
         if (CancelRequestedDurable())
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        const auto capabilities = TryGetCapabilities(_fileSystem, path, FILESYSTEM_COPY, _sourcePluginId);
+        const auto capabilities = TryGetCapabilities(_fileSystem.get(), path, FILESYSTEM_COPY, _sourcePluginId);
         if (! capabilities.has_value() || ! HasStablePathIdentity(capabilities.value()) || ! HasContainedCancellationRoute(capabilities.value()) ||
             capabilities->rootId.empty() || (destination ? ! capabilities->write : ! capabilities->read))
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -3985,7 +3987,7 @@ HRESULT FolderWindow::FileOperationState::QualifyCreateDirectory(const wil::com_
     }
 
     const std::optional<FileSystemCapabilitiesV2> parentCapabilities =
-        TryGetCapabilities(fileSystem, providerParentPath.native(), FILESYSTEM_CREATE_DIRECTORY, pluginId);
+        TryGetCapabilities(fileSystem.get(), providerParentPath.native(), FILESYSTEM_CREATE_DIRECTORY, pluginId);
     if (! parentCapabilities.has_value() || ! parentCapabilities->createDirectoryOperation || ! HasStablePathIdentity(parentCapabilities.value()) ||
         ! HasContainedCancellationRoute(parentCapabilities.value()) || parentCapabilities->rootId.empty())
     {
@@ -4004,7 +4006,8 @@ HRESULT FolderWindow::FileOperationState::QualifyCreateDirectory(const wil::com_
     }
     const std::wstring& candidatePath = nameContract.joinedPath;
 
-    const std::optional<FileSystemCapabilitiesV2> candidateCapabilities = TryGetCapabilities(fileSystem, candidatePath, FILESYSTEM_CREATE_DIRECTORY, pluginId);
+    const std::optional<FileSystemCapabilitiesV2> candidateCapabilities =
+        TryGetCapabilities(fileSystem.get(), candidatePath, FILESYSTEM_CREATE_DIRECTORY, pluginId);
     if (! candidateCapabilities.has_value() || ! candidateCapabilities->createDirectoryOperation || ! HasStablePathIdentity(candidateCapabilities.value()) ||
         ! HasContainedCancellationRoute(candidateCapabilities.value()) || candidateCapabilities->rootId.empty() ||
         candidateCapabilities->pathProfileId != parentCapabilities->pathProfileId || candidateCapabilities->rootId != parentCapabilities->rootId ||
@@ -4121,10 +4124,10 @@ HRESULT FolderWindow::StartFileOperationFromFolderView(Pane pane,
         return S_FALSE;
     }
 
-    Pane sourcePane                      = pane;
-    std::optional<Pane> destinationPane  = std::nullopt;
-    wil::com_ptr<IFileSystem> fileSystem = destinationState.fileSystem;
-    wil::com_ptr<IFileSystem> destinationFileSystem;
+    Pane sourcePane                              = pane;
+    std::optional<Pane> destinationPane          = std::nullopt;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem = destinationState.fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> destinationFileSystem;
     std::wstring sourcePluginIdOverride;
     std::wstring sourcePluginShortIdOverride;
     std::optional<std::wstring> sourceInstanceIdOverride;
@@ -4144,10 +4147,10 @@ HRESULT FolderWindow::StartFileOperationFromFolderView(Pane pane,
             {
                 return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
             }
-            if (! CanCrossFileSystemCopyMove(fileSystem,
+            if (! CanCrossFileSystemCopyMove(fileSystem.get(),
                                              request.sourcePaths.front().native(),
                                              destinationState.pluginId,
-                                             localEntry->fileSystem,
+                                             localEntry->fileSystem.get(),
                                              request.destinationFolder->native(),
                                              localEntry->id,
                                              FILESYSTEM_MOVE))
@@ -4168,10 +4171,10 @@ HRESULT FolderWindow::StartFileOperationFromFolderView(Pane pane,
 
         const std::filesystem::path destinationCapabilityPath =
             request.destinationFolder.value_or(destinationState.folderView.GetFolderPath().value_or(std::filesystem::path{}));
-        if (destinationCapabilityPath.empty() || ! CanCrossFileSystemCopyMove(localEntry->fileSystem,
+        if (destinationCapabilityPath.empty() || ! CanCrossFileSystemCopyMove(localEntry->fileSystem.get(),
                                                                               request.sourcePaths.front().native(),
                                                                               localEntry->id,
-                                                                              destinationState.fileSystem,
+                                                                              destinationState.fileSystem.get(),
                                                                               destinationCapabilityPath.native(),
                                                                               destinationState.pluginId,
                                                                               request.operation))
@@ -4208,7 +4211,8 @@ HRESULT FolderWindow::StartFileOperationFromFolderView(Pane pane,
         }
         else if (leftMatches && rightMatches)
         {
-            const auto capabilities = TryGetCapabilities(_leftPane.fileSystem, request.sourcePaths.front().native(), request.operation, request.sourcePluginId);
+            const auto capabilities =
+                TryGetCapabilities(_leftPane.fileSystem.get(), request.sourcePaths.front().native(), request.operation, request.sourcePluginId);
             if (! capabilities.has_value() || ! HasStablePathIdentity(capabilities.value()))
             {
                 return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -4267,8 +4271,8 @@ HRESULT FolderWindow::StartFileOperationFromFolderView(Pane pane,
 
     const std::wstring& sourcePluginIdForGate =
         sourcePluginIdOverride.empty() ? (sourcePane == Pane::Left ? _leftPane.pluginId : _rightPane.pluginId) : sourcePluginIdOverride;
-    if (! destinationFileSystem &&
-        ! CanSameFileSystemOperation(fileSystem, request.sourcePaths.front().native(), request.operation, sourcePluginIdForGate, request.flags))
+    if (! destinationFileSystem && ! CanSameFileSystemOperationFromCapabilities(
+                                       fileSystem.get(), request.sourcePaths.front().native(), request.operation, sourcePluginIdForGate, request.flags))
     {
         Debug::Error(L"FolderWindow::StartFileOperationFromFolderView provider rejected same-filesystem operation plugin:{} op:{}.",
                      sourcePluginIdForGate,
@@ -4285,7 +4289,7 @@ HRESULT FolderWindow::StartFileOperationFromFolderView(Pane pane,
     PaneState& sourceStateForFocus          = sourcePane == Pane::Left ? _leftPane : _rightPane;
     const bool tracksRemovalFocus           = request.operation == FILESYSTEM_DELETE || request.operation == FILESYSTEM_MOVE;
     const std::optional<FileSystemPathIdentity> removalPathIdentity =
-        tracksRemovalFocus ? TryGetStablePathIdentity(fileSystem, request.sourcePaths.front().native(), sourcePluginIdForGate) : std::nullopt;
+        tracksRemovalFocus ? TryGetStablePathIdentity(fileSystem.get(), request.sourcePaths.front().native(), sourcePluginIdForGate) : std::nullopt;
     const uint64_t removalFocusToken =
         removalPathIdentity.has_value() ? sourceStateForFocus.folderView.BeginRemovalFocusTracking(request.sourcePaths, removalPathIdentity.value()) : 0u;
     std::function<void(HRESULT)> requestCompletion  = std::move(request.completionCallback);
@@ -4455,12 +4459,12 @@ HRESULT FolderWindow::ExecuteViewerAction(const HostViewerActionRequest& request
 {
     if (taskId)
         *taskId = 0u;
-    wil::com_ptr<IUnknown> sourceIdentity;
+    wil::com_ptr_nothrow<IUnknown> sourceIdentity;
     if (! request.fileSystem || FAILED(request.fileSystem->QueryInterface(IID_PPV_ARGS(sourceIdentity.put()))))
         return E_INVALIDARG;
     const auto matches = [&](const PaneState& pane) noexcept
     {
-        wil::com_ptr<IUnknown> identity;
+        wil::com_ptr_nothrow<IUnknown> identity;
         return pane.fileSystem && SUCCEEDED(pane.fileSystem->QueryInterface(IID_PPV_ARGS(identity.put()))) && identity.get() == sourceIdentity.get();
     };
     if (matches(_leftPane) && matches(_rightPane) && (_leftPane.pluginId != _rightPane.pluginId || _leftPane.instanceContext != _rightPane.instanceContext))
@@ -4661,10 +4665,10 @@ HRESULT FolderWindow::StartFileOperationForResolvedItemsToOtherPane(std::wstring
         *outDestinationFolder = destinationFolder.value();
     }
 
-    const bool waitForOthers                        = _fileOperations->ShouldQueueNewTask();
-    const bool contextSame                          = CompareStringOrdinal(src.pluginId.c_str(), -1, dest.pluginId.c_str(), -1, TRUE) == CSTR_EQUAL &&
-                                                      NavigationLocation::EqualsNoCase(src.instanceContext, dest.instanceContext);
-    wil::com_ptr<IFileSystem> destinationFileSystem = contextSame ? nullptr : dest.fileSystem;
+    const bool waitForOthers                                = _fileOperations->ShouldQueueNewTask();
+    const bool contextSame                                  = CompareStringOrdinal(src.pluginId.c_str(), -1, dest.pluginId.c_str(), -1, TRUE) == CSTR_EQUAL &&
+                                                              NavigationLocation::EqualsNoCase(src.instanceContext, dest.instanceContext);
+    wil::com_ptr_nothrow<IFileSystem> destinationFileSystem = contextSame ? nullptr : dest.fileSystem;
     if (! destinationFileSystem && ! CanSameFileSystemOperation(src.fileSystem, sourcePaths.front().native(), operation, src.pluginId))
     {
         Debug::Error(L"FolderWindow::StartFileOperationForResolvedItemsToOtherPane provider rejected same-filesystem operation plugin:{} op:{}.",
@@ -4764,10 +4768,10 @@ HRESULT FolderWindow::StartFileOperationForResolvedPathsToOtherPane(std::wstring
         *outDestinationFolder = destinationFolder.value();
     }
 
-    const bool waitForOthers                        = _fileOperations->ShouldQueueNewTask();
-    const bool contextSame                          = CompareStringOrdinal(src.pluginId.c_str(), -1, dest.pluginId.c_str(), -1, TRUE) == CSTR_EQUAL &&
-                                                      NavigationLocation::EqualsNoCase(src.instanceContext, dest.instanceContext);
-    wil::com_ptr<IFileSystem> destinationFileSystem = contextSame ? nullptr : dest.fileSystem;
+    const bool waitForOthers                                = _fileOperations->ShouldQueueNewTask();
+    const bool contextSame                                  = CompareStringOrdinal(src.pluginId.c_str(), -1, dest.pluginId.c_str(), -1, TRUE) == CSTR_EQUAL &&
+                                                              NavigationLocation::EqualsNoCase(src.instanceContext, dest.instanceContext);
+    wil::com_ptr_nothrow<IFileSystem> destinationFileSystem = contextSame ? nullptr : dest.fileSystem;
     if (! destinationFileSystem && ! CanSameFileSystemOperation(src.fileSystem, sourcePaths.front().native(), operation, src.pluginId, flags))
     {
         Debug::Error(L"FolderWindow::StartFileOperationForResolvedPathsToOtherPane provider rejected same-filesystem operation plugin:{} op:{}.",
@@ -5264,7 +5268,7 @@ void FolderWindow::CommandDelete(Pane pane)
     // Homogeneous Local Recycle can group sibling paths into one Shell batch.
     // Admission chooses per-item execution if any items require permanent consent.
     const bool waitForOthers                                        = _fileOperations->ShouldQueueNewTask();
-    const std::optional<FileSystemPathIdentity> removalPathIdentity = TryGetStablePathIdentity(state.fileSystem, paths.front().native(), state.pluginId);
+    const std::optional<FileSystemPathIdentity> removalPathIdentity = TryGetStablePathIdentity(state.fileSystem.get(), paths.front().native(), state.pluginId);
     const uint64_t removalFocusToken = removalPathIdentity.has_value() ? state.folderView.BeginRemovalFocusTracking(paths, removalPathIdentity.value()) : 0u;
     uint64_t taskId                  = 0u;
     const FileOperationPromptDispatchScope promptDispatch(*this);
@@ -5317,7 +5321,7 @@ void FolderWindow::CommandPermanentDelete(Pane pane)
     }
 
     const bool waitForOthers                                        = _fileOperations->ShouldQueueNewTask();
-    const std::optional<FileSystemPathIdentity> removalPathIdentity = TryGetStablePathIdentity(state.fileSystem, paths.front().native(), state.pluginId);
+    const std::optional<FileSystemPathIdentity> removalPathIdentity = TryGetStablePathIdentity(state.fileSystem.get(), paths.front().native(), state.pluginId);
     const uint64_t removalFocusToken = removalPathIdentity.has_value() ? state.folderView.BeginRemovalFocusTracking(paths, removalPathIdentity.value()) : 0u;
     uint64_t taskId                  = 0u;
     const FileOperationPromptDispatchScope promptDispatch(*this);
@@ -5431,7 +5435,7 @@ bool FolderWindow::SanityCheckBothPanes(FolderWindow::PaneState& src, FolderWind
     if (ok && contextsDiffer && (operation == FILESYSTEM_COPY || operation == FILESYSTEM_MOVE))
     {
         if (! CanCrossFileSystemCopyMove(
-                src.fileSystem, sourceFolder->native(), src.pluginId, dest.fileSystem, destinationFolder->native(), dest.pluginId, operation))
+                src.fileSystem.get(), sourceFolder->native(), src.pluginId, dest.fileSystem.get(), destinationFolder->native(), dest.pluginId, operation))
         {
             Debug::Error(L"FolderWindow::SanityCheckBothPanes Cross-filesystem operation not allowed src:{} dest:{} op:{}.",
                          src.pluginId,
@@ -5534,7 +5538,7 @@ void FolderWindow::CommandMoveToOtherPane(Pane sourcePane, bool withOptions)
     const bool contextSame                          = CompareStringOrdinal(src.pluginId.c_str(), -1, dest.pluginId.c_str(), -1, TRUE) == CSTR_EQUAL &&
                                                       NavigationLocation::EqualsNoCase(src.instanceContext, dest.instanceContext);
     wil::com_ptr<IFileSystem> destinationFileSystem = contextSame ? nullptr : dest.fileSystem;
-    const std::optional<FileSystemPathIdentity> removalPathIdentity = TryGetStablePathIdentity(src.fileSystem, paths.front().native(), src.pluginId);
+    const std::optional<FileSystemPathIdentity> removalPathIdentity = TryGetStablePathIdentity(src.fileSystem.get(), paths.front().native(), src.pluginId);
     const uint64_t removalFocusToken = removalPathIdentity.has_value() ? src.folderView.BeginRemovalFocusTracking(paths, removalPathIdentity.value()) : 0u;
     uint64_t taskId                  = 0u;
     const FileOperationPromptDispatchScope promptDispatch(*this);

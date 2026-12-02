@@ -175,14 +175,14 @@ struct DecodedThumbnailPixels
         return E_INVALIDARG;
     }
 
-    wil::com_ptr<IWICBitmapDecoder> decoder;
+    wil::com_ptr_nothrow<IWICBitmapDecoder> decoder;
     HRESULT hr = factory->CreateDecoderFromFilename(fullPath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.put());
     if (FAILED(hr) || ! decoder)
     {
         return hr;
     }
 
-    wil::com_ptr<IWICBitmapFrameDecode> frame;
+    wil::com_ptr_nothrow<IWICBitmapFrameDecode> frame;
     hr = decoder->GetFrame(0u, frame.put());
     if (FAILED(hr) || ! frame)
     {
@@ -207,10 +207,10 @@ struct DecodedThumbnailPixels
     const UINT targetWidth  = std::max<UINT>(1u, static_cast<UINT>(std::round(static_cast<double>(sourceWidth) * scale)));
     const UINT targetHeight = std::max<UINT>(1u, static_cast<UINT>(std::round(static_cast<double>(sourceHeight) * scale)));
 
-    wil::com_ptr<IWICBitmapSource> source;
+    wil::com_ptr_nothrow<IWICBitmapSource> source;
     if (targetWidth != sourceWidth || targetHeight != sourceHeight)
     {
-        wil::com_ptr<IWICBitmapScaler> scaler;
+        wil::com_ptr_nothrow<IWICBitmapScaler> scaler;
         hr = factory->CreateBitmapScaler(scaler.put());
         if (FAILED(hr) || ! scaler)
         {
@@ -229,7 +229,7 @@ struct DecodedThumbnailPixels
         source = frame;
     }
 
-    wil::com_ptr<IWICFormatConverter> converter;
+    wil::com_ptr_nothrow<IWICFormatConverter> converter;
     hr = factory->CreateFormatConverter(converter.put());
     if (FAILED(hr) || ! converter)
     {
@@ -932,7 +932,7 @@ HRESULT FolderView::EnsureThumbnailWicFactory(wil::com_ptr<IWICImagingFactory>& 
             Debug::Warning(L"FolderView thumbnail WIC fallback expected worker MTA, apartment={}", static_cast<int>(apartmentType));
         }
 
-        wil::com_ptr<IWICImagingFactory> factory;
+        wil::com_ptr_nothrow<IWICImagingFactory> factory;
         HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.put()));
         if (FAILED(hr) || ! factory)
         {

@@ -177,7 +177,7 @@ enum class ExportFormat
     }
     [[maybe_unused]] const wil::unique_couninitialize_call coUninit;
 
-    wil::com_ptr<IFileSaveDialog> dialog;
+    wil::com_ptr_nothrow<IFileSaveDialog> dialog;
     const HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
     if (FAILED(hr) || ! dialog)
     {
@@ -224,7 +224,7 @@ enum class ExportFormat
         return std::nullopt;
     }
 
-    wil::com_ptr<IShellItem> item;
+    wil::com_ptr_nothrow<IShellItem> item;
     const HRESULT itemHr = dialog->GetResult(item.put());
     if (FAILED(itemHr) || ! item)
     {
@@ -416,7 +416,7 @@ void ViewerPE::SetHost(IHost* host) noexcept
         return;
     }
 
-    wil::com_ptr<IHostAlerts> alerts;
+    wil::com_ptr_nothrow<IHostAlerts> alerts;
     const HRESULT hr = host->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
     if (SUCCEEDED(hr) && alerts)
     {
@@ -1594,7 +1594,7 @@ void ViewerPE::EnsureTextLayout(float viewportWidthDip, float viewportHeightDip)
 
     if (! _baseTextFormat)
     {
-        wil::com_ptr<IDWriteTextFormat> fmt;
+        wil::com_ptr_nothrow<IDWriteTextFormat> fmt;
         HRESULT hr = Typography::CreateTextFormat(_writeFactory.get(), Typography::MakeUiMonospaceSpec(11.0f), fmt.put(), L"en-us");
         if (FAILED(hr))
         {
@@ -1612,7 +1612,7 @@ void ViewerPE::EnsureTextLayout(float viewportWidthDip, float viewportHeightDip)
     std::wstring text;
     text = std::format(L"{}\n{}\n\n{}", _titleText, _subtitleText, _bodyText);
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     const HRESULT hr = _writeFactory->CreateTextLayout(
         text.c_str(), static_cast<UINT32>(text.size()), _baseTextFormat.get(), std::max(1.0f, viewportWidthDip), 1000000.0f, layout.put());
     if (FAILED(hr))
@@ -1913,7 +1913,7 @@ void ViewerPE::StartAsyncParse(HWND hwnd, wil::com_ptr<IFileSystem> fileSystem, 
             return;
         }
 
-        wil::com_ptr<IFileSystemIO> fsio;
+        wil::com_ptr_nothrow<IFileSystemIO> fsio;
         HRESULT hr = fileSystem->QueryInterface(__uuidof(IFileSystemIO), fsio.put_void());
         if (FAILED(hr) || ! fsio)
         {
@@ -1921,7 +1921,7 @@ void ViewerPE::StartAsyncParse(HWND hwnd, wil::com_ptr<IFileSystem> fileSystem, 
             return;
         }
 
-        wil::com_ptr<IFileReader> reader;
+        wil::com_ptr_nothrow<IFileReader> reader;
         hr = fsio->CreateFileReader(path.c_str(), reader.put());
         if (FAILED(hr) || ! reader)
         {

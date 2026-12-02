@@ -659,7 +659,7 @@ int MeasureSingleLineTextWidthPx(const PreferencesTypographyContext& typography,
         return 0;
     }
 
-    wil::com_ptr<IDWriteTextFormat> format;
+    wil::com_ptr_nothrow<IDWriteTextFormat> format;
     if (FAILED(CreateTextFormat(factory, spec, format.put())) || ! format)
     {
         return 0;
@@ -683,7 +683,7 @@ int MeasureWrappedTextHeightPx(const PreferencesTypographyContext& typography, c
         return 0;
     }
 
-    wil::com_ptr<IDWriteTextFormat> format;
+    wil::com_ptr_nothrow<IDWriteTextFormat> format;
     if (FAILED(CreateTextFormat(factory, spec, format.put())) || ! format)
     {
         return 0;
@@ -693,7 +693,7 @@ int MeasureWrappedTextHeightPx(const PreferencesTypographyContext& typography, c
     static_cast<void>(format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING));
 
     const float layoutWidthDip = (std::max)(1.0f, (static_cast<float>(width) * 96.0f) / static_cast<float>(typography.dpi));
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     if (FAILED(factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.get(), layoutWidthDip, 4096.0f, layout.put())) || ! layout)
     {
         return 0;

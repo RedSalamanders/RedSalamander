@@ -1265,7 +1265,7 @@ constexpr std::wstring_view kListFailDirectoryEnvVar = L"REDSALAMANDER_FILEOPS_L
     }
     FileSystemContentProof proof{};
     proof.sizeBytes = sizeof(proof);
-    wil::com_ptr<IFileSystemBoundContentProof> contentProof;
+    wil::com_ptr_nothrow<IFileSystemBoundContentProof> contentProof;
     const HRESULT queryHr = ownedStage->QueryInterface(IID_PPV_ARGS(contentProof.addressof()));
     if (FAILED(queryHr) || ! contentProof)
     {
@@ -4012,7 +4012,7 @@ HRESULT ReportIssue(OperationContext& context, HRESULT status, FileSystemIssueAc
     {
         std::scoped_lock lock(context.parallel->callbackMutex);
 
-        wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
         HRESULT hr = context.callback->FileSystemIssue(context.type,
                                                        context.progressSource,
                                                        context.progressDestination,
@@ -4040,7 +4040,7 @@ HRESULT ReportIssue(OperationContext& context, HRESULT status, FileSystemIssueAc
         return CheckCancelLocked(context);
     }
 
-    wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
     HRESULT hr = context.callback->FileSystemIssue(
         context.type, context.progressSource, context.progressDestination, status, action, expectedDestination.put(), context.options, context.callbackCookie);
     hr = NormalizeCancellation(hr);
@@ -4448,7 +4448,7 @@ void MaybeReserveDestinationAllocation(const OperationContext& context,
     {
         return;
     }
-    wil::com_ptr<ILocalFileWriterAllocation> allocation;
+    wil::com_ptr_nothrow<ILocalFileWriterAllocation> allocation;
     if (FAILED(writer.QueryInterface(IID_PPV_ARGS(allocation.addressof()))) || ! allocation)
     {
         return;
@@ -4490,7 +4490,7 @@ void MaybeReserveDestinationAllocation(const OperationContext& context,
 
     // I35 R10.5: the silent per-file phases around the content pump, timed one by one.
     LocalFilePhaseTimer phaseTimer(L"route=staged-overwrite", expectedFileBytes);
-    wil::com_ptr<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
     if (! expectedDestination)
     {
         constexpr FileSystemBindFlags destinationFlags =
@@ -4509,14 +4509,14 @@ void MaybeReserveDestinationAllocation(const OperationContext& context,
 
     constexpr FileSystemBindFlags sourceFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA);
-    wil::com_ptr<IFileSystemBoundObject> sourceAuthority;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> sourceAuthority;
     HRESULT hr = context.objectBinding->BindObject(source.display.c_str(), sourceFlags, sourceAuthority.put());
     if (FAILED(hr) || ! sourceAuthority)
     {
         return FAILED(hr) ? hr : E_UNEXPECTED;
     }
 
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     hr = sourceAuthority->OpenReader(context.options, reader.put());
     if (FAILED(hr) || ! reader)
     {
@@ -4535,8 +4535,8 @@ void MaybeReserveDestinationAllocation(const OperationContext& context,
     }
 
     std::wstring stagePath;
-    wil::com_ptr<IFileWriter> writer;
-    wil::com_ptr<IFileSystemBoundObject> ownedStage;
+    wil::com_ptr_nothrow<IFileWriter> writer;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> ownedStage;
     constexpr unsigned int kMaxStageAttempts = 32u;
     for (unsigned int attempt = 0u; attempt < kMaxStageAttempts; ++attempt)
     {
@@ -4597,7 +4597,7 @@ void MaybeReserveDestinationAllocation(const OperationContext& context,
     // (sparse and EFS before content; streams, MOTW, EA, ordinary metadata and the security
     // comparison after commit, on the exact stage before publication). Without it an Overwrite
     // silently dropped named streams, MOTW and EA even on NTFS.
-    wil::com_ptr<IFileSystemBoundMetadata> sourceMetadata;
+    wil::com_ptr_nothrow<IFileSystemBoundMetadata> sourceMetadata;
     static_cast<void>(sourceAuthority->QueryInterface(IID_PPV_ARGS(sourceMetadata.addressof())));
     FileSystemMetadataTransferResult prepareMetadata{};
     prepareMetadata.sizeBytes    = sizeof(prepareMetadata);
@@ -4733,7 +4733,7 @@ void MaybeReserveDestinationAllocation(const OperationContext& context,
 
     FileSystemConditionalMutationResult mutationResult{};
     mutationResult.sizeBytes = sizeof(mutationResult);
-    wil::com_ptr<IFileSystemBoundObject> publishedAuthority;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> publishedAuthority;
     ReportNativeFileWork(context, FileSystemFileWorkPhase::Publishing);
     hr = ownedStage->PublishAs(
         destination.display.c_str(), expectedDestination.get(), publicationFlags, context.options, &mutationResult, publishedAuthority.put());
@@ -5390,14 +5390,14 @@ DWORD CALLBACK CopyProgressRoutine(LARGE_INTEGER totalFileSize,
     LocalFilePhaseTimer phaseTimer(L"route=direct-final", expectedFileBytes);
     constexpr FileSystemBindFlags sourceFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA);
-    wil::com_ptr<IFileSystemBoundObject> sourceAuthority;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> sourceAuthority;
     HRESULT hr = context.objectBinding->BindObject(source.display.c_str(), sourceFlags, sourceAuthority.put());
     if (FAILED(hr) || ! sourceAuthority)
     {
         return finish(FAILED(hr) ? hr : E_UNEXPECTED);
     }
 
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     hr = sourceAuthority->OpenReader(context.options, reader.put());
     if (FAILED(hr) || ! reader)
     {
@@ -5415,15 +5415,15 @@ DWORD CALLBACK CopyProgressRoutine(LARGE_INTEGER totalFileSize,
         return finish(HRESULT_FROM_WIN32(ERROR_FILE_INVALID));
     }
 
-    wil::com_ptr<IFileSystemBoundMetadata> sourceMetadata;
+    wil::com_ptr_nothrow<IFileSystemBoundMetadata> sourceMetadata;
     hr = sourceAuthority->QueryInterface(IID_PPV_ARGS(sourceMetadata.addressof()));
     if (FAILED(hr) || ! sourceMetadata)
     {
         return finish(FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     }
 
-    wil::com_ptr<IFileWriter> writer;
-    wil::com_ptr<IFileSystemBoundObject> ownedFinal;
+    wil::com_ptr_nothrow<IFileWriter> writer;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> ownedFinal;
     hr = context.objectBinding->CreateExclusiveWriter(destination.display.c_str(), context.options, writer.put(), ownedFinal.put());
     if (FAILED(hr) || ! writer || ! ownedFinal)
     {
@@ -5769,7 +5769,7 @@ HRESULT CopyFileInternal(OperationContext& context, const PathInfo& source, cons
     }
 
     constexpr FileSystemBindFlags sourceFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
-    wil::com_ptr<IFileSystemBoundObject> sourceAuthority;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> sourceAuthority;
     HRESULT hr = context.objectBinding->BindObject(source.display.c_str(), sourceFlags, sourceAuthority.put());
     if (FAILED(hr) || ! sourceAuthority)
     {
@@ -5813,7 +5813,7 @@ HRESULT CopyFileInternal(OperationContext& context, const PathInfo& source, cons
         return E_UNEXPECTED;
     }
 
-    wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
     const DWORD destinationAttributes = GetFileAttributesW(destination.extended.c_str());
     if (destinationAttributes != INVALID_FILE_ATTRIBUTES)
     {
@@ -5852,7 +5852,7 @@ HRESULT CopyFileInternal(OperationContext& context, const PathInfo& source, cons
     }
 
     std::wstring stagePath;
-    wil::com_ptr<IFileSystemBoundObject> ownedStage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> ownedStage;
     constexpr unsigned int kMaxStageAttempts = 32u;
     for (unsigned int attempt = 0u; attempt < kMaxStageAttempts; ++attempt)
     {
@@ -5937,7 +5937,7 @@ HRESULT CopyFileInternal(OperationContext& context, const PathInfo& source, cons
 
     FileSystemConditionalMutationResult mutationResult{};
     mutationResult.sizeBytes = sizeof(mutationResult);
-    wil::com_ptr<IFileSystemBoundObject> publishedAuthority;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> publishedAuthority;
     ReportNativeFileWork(context, FileSystemFileWorkPhase::Publishing);
     hr = ownedStage->PublishAs(
         destination.display.c_str(), expectedDestination.get(), publicationFlags, context.options, &mutationResult, publishedAuthority.put());
@@ -6168,7 +6168,7 @@ void ReportCallDiscoveryClosed(OperationContext& context, CallDiscoveryAggregato
             ! IsReparsePoint(data.dwFileAttributes) && context.objectBinding)
         {
             constexpr FileSystemBindFlags bindFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
-            wil::com_ptr<IFileSystemBoundObject> bound;
+            wil::com_ptr_nothrow<IFileSystemBoundObject> bound;
             FileSystemBoundObjectSnapshot snapshot{};
             snapshot.sizeBytes = sizeof(snapshot);
             if (SUCCEEDED(context.objectBinding->BindObject(sourcePath.c_str(), bindFlags, bound.put())) && bound && SUCCEEDED(bound->GetSnapshot(&snapshot)) &&
@@ -6346,7 +6346,7 @@ struct LocalCreatedDirectory final
     }
 
     std::wstring stagePath;
-    wil::com_ptr<IFileSystemBoundObject> ownedStage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> ownedStage;
     constexpr unsigned int kMaximumStageAttempts = 32u;
     HRESULT hr                                   = E_UNEXPECTED;
     for (unsigned int attempt = 0u; attempt < kMaximumStageAttempts; ++attempt)
@@ -6419,7 +6419,7 @@ struct LocalCreatedDirectory final
 
     FileSystemConditionalMutationResult result{};
     result.sizeBytes = sizeof(result);
-    wil::com_ptr<IFileSystemBoundObject> publishedAuthority;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> publishedAuthority;
     hr = ownedStage->PublishAs(destination.display.c_str(), expectedDestination, publicationFlags, context.options, &result, publishedAuthority.put());
     if (result.outcomeKnown == FALSE)
     {
@@ -6478,7 +6478,7 @@ struct LocalCreatedDirectory final
             return HRESULT_FROM_WIN32(ERROR_REPARSE_POINT_ENCOUNTERED);
         }
 
-        wil::com_ptr<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
         if (! expectedDestination)
         {
             constexpr FileSystemBindFlags bindFlags =
@@ -6525,7 +6525,7 @@ void RestoreLocalCreatedDirectoryMetadata(OperationContext& context, const PathI
         return;
     }
     constexpr FileSystemBindFlags sourceFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
-    wil::com_ptr<IFileSystemBoundObject> sourceAuthority;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> sourceAuthority;
     if (FAILED(context.objectBinding->BindObject(source.display.c_str(), sourceFlags, sourceAuthority.put())) || ! sourceAuthority)
     {
         return;
@@ -8821,7 +8821,7 @@ HRESULT MovePathInternal(OperationContext& context, const PathInfo& source, cons
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         }
 
-        wil::com_ptr<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination = context.oneShotExpectedDestination;
         if (! expectedDestination)
         {
             constexpr FileSystemBindFlags destinationFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA |
@@ -8835,7 +8835,7 @@ HRESULT MovePathInternal(OperationContext& context, const PathInfo& source, cons
 
         constexpr FileSystemBindFlags sourceFlags =
             static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_RENAME);
-        wil::com_ptr<IFileSystemBoundObject> sourceAuthority;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> sourceAuthority;
         hr = context.objectBinding->BindObject(source.display.c_str(), sourceFlags, sourceAuthority.put());
         if (FAILED(hr) || ! sourceAuthority)
         {
@@ -8864,7 +8864,7 @@ HRESULT MovePathInternal(OperationContext& context, const PathInfo& source, cons
         }
         FileSystemConditionalMutationResult mutationResult{};
         mutationResult.sizeBytes = sizeof(mutationResult);
-        wil::com_ptr<IFileSystemBoundObject> renamedAuthority;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> renamedAuthority;
         hr = sourceAuthority->RenameIfUnchanged(
             destination.display.c_str(), expectedDestination.get(), renameFlags, context.options, &mutationResult, renamedAuthority.put());
         if (mutationResult.outcomeKnown == FALSE)
@@ -12020,13 +12020,13 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         }
     }
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     fileSystem.attach(new (std::nothrow) FileSystem());
     if (! check(static_cast<bool>(fileSystem), L"local provider should allocate"))
     {
         return;
     }
-    wil::com_ptr<IFileSystemObjectBinding> binding;
+    wil::com_ptr_nothrow<IFileSystemObjectBinding> binding;
     if (! check(SUCCEEDED(fileSystem->QueryInterface(__uuidof(IFileSystemObjectBinding), binding.put_void())) && binding,
                 L"local provider should expose optional object binding"))
     {
@@ -12035,8 +12035,8 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
 
     constexpr FileSystemBindFlags readFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA);
-    wil::com_ptr<IFileSystemBoundObject> originalBound;
-    wil::com_ptr<IFileSystemBoundObject> aliasBound;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> originalBound;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> aliasBound;
     if (! check(SUCCEEDED(binding->BindObject(original.c_str(), readFlags, originalBound.put())) && originalBound, L"regular file should bind") ||
         ! check(SUCCEEDED(binding->BindObject(alias.c_str(), readFlags, aliasBound.put())) && aliasBound, L"hard-link alias should bind"))
     {
@@ -12057,7 +12057,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         return;
     }
 
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     if (! check(SUCCEEDED(originalBound->OpenReader(nullptr, reader.put())) && reader, L"read-authorized binding should reopen by handle"))
     {
         return;
@@ -12072,7 +12072,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
     }
     reader.reset();
 
-    wil::com_ptr<IFileSystemBoundObject> absent;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> absent;
     const HRESULT missingHr = binding->BindObject(missing.c_str(), readFlags, absent.put());
     if (! check((missingHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || missingHr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)) && ! absent,
                 L"disappeared path should report missing without a bound object"))
@@ -12092,7 +12092,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
             return;
         }
     }
-    wil::com_ptr<IFileSystemBoundObject> replacementBound;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> replacementBound;
     if (! check(SUCCEEDED(binding->BindObject(original.c_str(), readFlags, replacementBound.put())) && replacementBound, L"replacement path should bind"))
     {
         return;
@@ -12213,8 +12213,8 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         return;
     }
 
-    wil::com_ptr<IFileSystemBoundObject> junctionBound;
-    wil::com_ptr<IFileSystemBoundObject> targetBound;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> junctionBound;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> targetBound;
     constexpr FileSystemBindFlags metadataFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
     if (! check(SUCCEEDED(binding->BindObject(junction.c_str(), metadataFlags, junctionBound.put())) && junctionBound,
                 L"junction object should bind no-follow") ||
@@ -12241,7 +12241,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
                                                    FileSystemLinkTargetMapping expectedMapping,
                                                    const std::filesystem::path& expectedAbsoluteTarget) noexcept -> bool
     {
-        wil::com_ptr<IFileSystemBoundObject> boundLink;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> boundLink;
         if (FAILED(binding->BindObject(sourceLink.c_str(), metadataFlags, boundLink.put())) || ! boundLink)
         {
             return false;
@@ -12367,7 +12367,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         return;
     }
 
-    wil::com_ptr<IFileSystemBoundObject> ownedLinkStage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> ownedLinkStage;
     if (! check(SUCCEEDED(binding->CreateExclusiveLink(linkStagePath.c_str(), &linkInformation, &options, ownedLinkStage.put())) && ownedLinkStage &&
                     (GetFileAttributesW(linkStagePath.c_str()) & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ==
                         (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT),
@@ -12375,7 +12375,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
     {
         return;
     }
-    wil::com_ptr<IFileSystemBoundObject> collidingLinkStage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> collidingLinkStage;
     const HRESULT linkCollisionHr = binding->CreateExclusiveLink(linkStagePath.c_str(), &linkInformation, &options, collidingLinkStage.put());
     if (! check((linkCollisionHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) || linkCollisionHr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) &&
                     ! collidingLinkStage,
@@ -12437,8 +12437,8 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
             for (const auto* path : {&parent, &ancestor, &movedParent, &movedAncestor})
                 static_cast<void>(RemoveDirectoryW(path->c_str()));
         });
-        wil::com_ptr<IFileSystemCorroboratedRename> rename;
-        wil::com_ptr<IFileSystemCorroboratedRenameSource> token;
+        wil::com_ptr_nothrow<IFileSystemCorroboratedRename> rename;
+        wil::com_ptr_nothrow<IFileSystemCorroboratedRenameSource> token;
         if (! check(SUCCEEDED(fileSystem->QueryInterface(__uuidof(IFileSystemCorroboratedRename), rename.put_void())) && rename &&
                         CreateDirectoryW(ancestor.c_str(), nullptr) != FALSE && CreateDirectoryW(parent.c_str(), nullptr) != FALSE &&
                         writeFile(source, std::byte{0x31}) && writeFile(occupied, std::byte{0x61}),
@@ -12547,7 +12547,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
 
     constexpr FileSystemBindFlags publicationFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_PUBLICATION);
-    wil::com_ptr<IFileSystemBoundObject> directoryStage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> directoryStage;
     if (! check(SUCCEEDED(binding->CreateExclusiveDirectory(directoryStagePath.c_str(), &options, directoryStage.put())) && directoryStage,
                 L"exclusive directory creation should return exact owned authority"))
     {
@@ -12555,7 +12555,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
     }
     FileSystemBoundObjectSnapshot directorySnapshot{};
     directorySnapshot.sizeBytes = sizeof(directorySnapshot);
-    wil::com_ptr<IFileSystemBoundObject> collidingDirectoryStage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> collidingDirectoryStage;
     const HRESULT directoryCollisionHr = binding->CreateExclusiveDirectory(directoryStagePath.c_str(), &options, collidingDirectoryStage.put());
     if (! check(SUCCEEDED(directoryStage->GetSnapshot(&directorySnapshot)) && directorySnapshot.kind == FILESYSTEM_BOUND_DIRECTORY,
                 L"exclusive directory authority should report directory kind") ||
@@ -12568,7 +12568,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
 
     FileSystemConditionalMutationResult directoryPublishResult{};
     directoryPublishResult.sizeBytes = sizeof(directoryPublishResult);
-    wil::com_ptr<IFileSystemBoundObject> publishedDirectory;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> publishedDirectory;
     if (! check(SUCCEEDED(directoryStage->PublishAs(
                     directoryPublishedPath.c_str(), nullptr, FILESYSTEM_FLAG_NONE, &options, &directoryPublishResult, publishedDirectory.put())) &&
                     directoryPublishResult.outcomeKnown != FALSE && directoryPublishResult.mutationCommitted != FALSE && publishedDirectory &&
@@ -12582,8 +12582,8 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
     {
         return;
     }
-    wil::com_ptr<IFileSystemBoundObject> expectedLink;
-    wil::com_ptr<IFileSystemBoundObject> linkReplacementStage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> expectedLink;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> linkReplacementStage;
     if (! check(SUCCEEDED(binding->BindObject(junction.c_str(), publicationFlags, expectedLink.put())) && expectedLink,
                 L"destination junction should bind no-follow for typed replacement") ||
         ! check(SUCCEEDED(binding->CreateExclusiveDirectory(linkReplacementStagePath.c_str(), &options, linkReplacementStage.put())) && linkReplacementStage,
@@ -12594,7 +12594,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
 
     FileSystemConditionalMutationResult linkReplaceResult{};
     linkReplaceResult.sizeBytes = sizeof(linkReplaceResult);
-    wil::com_ptr<IFileSystemBoundObject> replacedLink;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> replacedLink;
     const HRESULT untypedLinkReplaceHr = linkReplacementStage->PublishAs(
         junction.c_str(), expectedLink.get(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, &options, &linkReplaceResult, replacedLink.put());
     const DWORD junctionAttributesBeforeTypedReplace = GetFileAttributesW(junction.c_str());
@@ -12624,8 +12624,8 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         return;
     }
 
-    wil::com_ptr<IFileWriter> stageWriter;
-    wil::com_ptr<IFileSystemBoundObject> ownedStage;
+    wil::com_ptr_nothrow<IFileWriter> stageWriter;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> ownedStage;
     if (! check(SUCCEEDED(binding->CreateExclusiveWriter(stagePath.c_str(), &options, stageWriter.put(), ownedStage.put())) && stageWriter && ownedStage,
                 L"exclusive stage creation should return writer and exact ownership") ||
         ! check((GetFileAttributesW(stagePath.c_str()) & FILE_ATTRIBUTE_HIDDEN) == 0u, L"owned stages remain visible to the file manager"))
@@ -12633,8 +12633,8 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         return;
     }
 
-    wil::com_ptr<IFileWriter> collidingWriter;
-    wil::com_ptr<IFileSystemBoundObject> collidingStage;
+    wil::com_ptr_nothrow<IFileWriter> collidingWriter;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> collidingStage;
     const HRESULT collisionHr = binding->CreateExclusiveWriter(stagePath.c_str(), &options, collidingWriter.put(), collidingStage.put());
     if (! check((collisionHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) || collisionHr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) && ! collidingWriter &&
                     ! collidingStage,
@@ -12647,7 +12647,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
 
     FileSystemConditionalMutationResult publishResult{};
     publishResult.sizeBytes = sizeof(publishResult);
-    wil::com_ptr<IFileSystemBoundObject> published;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> published;
     if (! check(SUCCEEDED(ownedStage->PublishAs(publishedPath.c_str(), nullptr, FILESYSTEM_FLAG_NONE, &options, &publishResult, published.put())) &&
                     publishResult.outcomeKnown != FALSE && publishResult.mutationCommitted != FALSE && publishResult.originalStillPresent == FALSE && published,
                 L"owned stage should publish only-if-absent through its exact handle") ||
@@ -12663,8 +12663,8 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         return;
     }
 
-    wil::com_ptr<IFileWriter> abortWriter;
-    wil::com_ptr<IFileSystemBoundObject> abortStage;
+    wil::com_ptr_nothrow<IFileWriter> abortWriter;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> abortStage;
     if (! check(SUCCEEDED(binding->CreateExclusiveWriter(abortStagePath.c_str(), &options, abortWriter.put(), abortStage.put())) && abortWriter && abortStage &&
                     writeStage(abortWriter.get(), std::byte{0x62}),
                 L"abort fixture should create and commit an owned stage"))
@@ -12686,9 +12686,9 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
     {
         return;
     }
-    wil::com_ptr<IFileSystemBoundObject> expectedDestination;
-    wil::com_ptr<IFileWriter> replaceWriter;
-    wil::com_ptr<IFileSystemBoundObject> replaceStage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> expectedDestination;
+    wil::com_ptr_nothrow<IFileWriter> replaceWriter;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> replaceStage;
     if (! check(SUCCEEDED(binding->BindObject(replaceDestinationPath.c_str(), publicationFlags, expectedDestination.put())) && expectedDestination,
                 L"existing destination should bind for exact replacement") ||
         ! check(SUCCEEDED(binding->CreateExclusiveWriter(replaceStagePath.c_str(), &options, replaceWriter.put(), replaceStage.put())) && replaceWriter &&
@@ -12733,9 +12733,9 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
     {
         return;
     }
-    wil::com_ptr<IFileSystemBoundObject> staleExpectedDestination;
-    wil::com_ptr<IFileWriter> raceWriter;
-    wil::com_ptr<IFileSystemBoundObject> raceStage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> staleExpectedDestination;
+    wil::com_ptr_nothrow<IFileWriter> raceWriter;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> raceStage;
     if (! check(SUCCEEDED(binding->BindObject(raceDestinationPath.c_str(), publicationFlags, staleExpectedDestination.put())) && staleExpectedDestination,
                 L"race destination should bind before replacement") ||
         ! check(SUCCEEDED(binding->CreateExclusiveWriter(raceStagePath.c_str(), &options, raceWriter.put(), raceStage.put())) && raceWriter && raceStage &&
@@ -12823,7 +12823,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
             return found && std::wstring_view(data.cFileName) == GetPathLeaf(path.native());
         };
         constexpr auto renameFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_RENAME | FILESYSTEM_BIND_READ_METADATA);
-        wil::com_ptr<IFileSystemBoundObject> boundSource;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> boundSource;
         if (! check(writeFile(source, std::byte{0x75}) && writeFile(occupiedDestination, std::byte{0x76}) &&
                         SUCCEEDED(binding->BindObject(source.c_str(), renameFlags, boundSource.put())) && boundSource,
                     L"exact rename fixture must bind its own regular file and seed an independent collision"))
@@ -12832,7 +12832,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         struct RenameAttempt final
         {
             FileSystemConditionalMutationResult result{};
-            wil::com_ptr<IFileSystemBoundObject> destination;
+            wil::com_ptr_nothrow<IFileSystemBoundObject> destination;
             HRESULT hr = E_PENDING;
         };
         const auto attemptRename = [&](const std::filesystem::path& destination, std::wstring_view detail) noexcept
@@ -12888,7 +12888,7 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
                     L"case-only post-commit failure injection must be armed"))
             return;
         const auto recovered = attemptRename(recoveredDestination, L"case-only recovery");
-        wil::com_ptr<IFileSystemBoundObject> observed;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> observed;
         BOOL sameFinal = FALSE;
         firstByte      = {};
         if (! check(recovered.hr == S_OK && recovered.destination && recovered.result.outcomeKnown && recovered.result.mutationCommitted &&
@@ -12903,8 +12903,8 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
 #endif
 
     static_cast<void>(SetEnvironmentVariableW(kStageIdentityPathEnv, retainedStagePath.c_str()));
-    wil::com_ptr<IFileWriter> retainedWriter;
-    wil::com_ptr<IFileSystemBoundObject> retainedStage;
+    wil::com_ptr_nothrow<IFileWriter> retainedWriter;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> retainedStage;
     if (! check(SUCCEEDED(binding->CreateExclusiveWriter(retainedStagePath.c_str(), &options, retainedWriter.put(), retainedStage.put())) && retainedWriter &&
                     retainedStage && writeStage(retainedWriter.get(), std::byte{0x73}) && GetEnvironmentVariableW(kStageIdentityFiredEnv, nullptr, 0u) != 0u,
                 L"a CREATE_NEW stage should retain exact handle authority when FileIdInfo is unsupported"))
@@ -12936,8 +12936,8 @@ void FileSystemInternal::RunDebugObjectBindingSelfTest(unsigned int& passed, uns
         return;
     }
 
-    wil::com_ptr<IFileWriter> uncertainDeleteWriter;
-    wil::com_ptr<IFileSystemBoundObject> uncertainDeleteStage;
+    wil::com_ptr_nothrow<IFileWriter> uncertainDeleteWriter;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> uncertainDeleteStage;
     if (! check(
             SUCCEEDED(binding->CreateExclusiveWriter(uncertainDeleteStagePath.c_str(), &options, uncertainDeleteWriter.put(), uncertainDeleteStage.put())) &&
                 uncertainDeleteWriter && uncertainDeleteStage && writeStage(uncertainDeleteWriter.get(), std::byte{0x74}),
@@ -13013,7 +13013,7 @@ void FileSystemInternal::RunDebugRecycleHeldCancellationSelfTest(unsigned int& p
         context, FILESYSTEM_DELETE, FILESYSTEM_FLAG_USE_RECYCLE_BIN, &options, nullptr, nullptr, 1u, FileSystemReparsePointPolicy::Preserve);
     context.parallel = &parallel;
 
-    wil::com_ptr<IFileOperationProgressSink> sink;
+    wil::com_ptr_nothrow<IFileOperationProgressSink> sink;
     sink.attach(new (std::nothrow) RecycleBinDeleteProgressSink(context));
     if (! check(sink != nullptr, L"the held-Recycle cancellation self-test must create its progress sink"))
     {

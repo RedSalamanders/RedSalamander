@@ -5052,7 +5052,7 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::GetDriveInfo(const wchar_t* path, Driv
 
     Settings settings;
     FileSystemCurlProtocol protocol = FileSystemCurlProtocol::Sftp;
-    wil::com_ptr<IHostConnections> hostConnections;
+    wil::com_ptr_nothrow<IHostConnections> hostConnections;
     const wchar_t* scheme = nullptr;
     {
         std::lock_guard lock(_stateMutex);

@@ -409,7 +409,7 @@ private:
                                                         uint64_t& nameQueryCount,
                                                         uint64_t& arenaFallbackCount) noexcept
 {
-    wil::com_ptr<IFilesInformation> info;
+    wil::com_ptr_nothrow<IFilesInformation> info;
     HRESULT hr = fileSystem.ReadDirectoryInfo(std::wstring(parentPath).c_str(), info.addressof());
     if (FAILED(hr))
     {
@@ -723,7 +723,7 @@ void ApplyProviderDestinationValidation(const BatchRenamePaneContext& context,
                                                                const std::vector<BatchRename::Target>& targets,
                                                                const BatchRename::Rules& rules) noexcept
 {
-    wil::com_ptr<IFileSystemRouteCapabilities> route;
+    wil::com_ptr_nothrow<IFileSystemRouteCapabilities> route;
     const HRESULT routeInterfaceHr =
         context.fileSystem ? context.fileSystem->QueryInterface(__uuidof(IFileSystemRouteCapabilities), route.put_void()) : E_POINTER;
     const FileSystemRouteContract::QueryResult routeResult =
@@ -1085,7 +1085,7 @@ template <typename Visitor>
         std::filesystem::path directory = std::move(pending.back());
         pending.pop_back();
 
-        wil::com_ptr<IFilesInformation> info;
+        wil::com_ptr_nothrow<IFilesInformation> info;
         const HRESULT readHr = context.fileSystem->ReadDirectoryInfo(directory.c_str(), info.addressof());
         if (FAILED(readHr) || ! info)
         {
@@ -1179,7 +1179,7 @@ template <typename Visitor>
             ParentDirectoryEntries entries{};
             entries.parent        = parent;
             entries.parentPathKey = parentPathKey;
-            wil::com_ptr<IFilesInformation> info;
+            wil::com_ptr_nothrow<IFilesInformation> info;
             entries.hr = context.fileSystem->ReadDirectoryInfo(parent.c_str(), info.addressof());
             if (SUCCEEDED(entries.hr) && info)
             {

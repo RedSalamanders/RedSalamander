@@ -630,7 +630,7 @@ void BuildParallelDirectoryResult(SearchRuntime& runtime,
         return;
     }
 
-    wil::com_ptr<IFilesInformation> information;
+    wil::com_ptr_nothrow<IFilesInformation> information;
     HRESULT hr = runtime.fileSystem->ReadDirectoryInfo(frame.fullPath.c_str(), information.put());
     if (FAILED(hr))
     {
@@ -1378,7 +1378,7 @@ HRESULT MatchFileContent(SearchRuntime& runtime, const std::wstring& fullPath, S
     result = {};
 
     PathInfo pathInfo = MakePathInfo(fullPath);
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     HRESULT hr = runtime.fileSystem->CreateFileReader(pathInfo.extended.c_str(), reader.put());
     if (FAILED(hr))
     {
@@ -2092,7 +2092,7 @@ struct ParallelChunkWork final
     result = {};
 
     PathInfo pathInfo = MakePathInfo(fullPath);
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     HRESULT hr = runtime.fileSystem->CreateFileReader(pathInfo.extended.c_str(), reader.put());
     if (FAILED(hr))
     {
@@ -2508,7 +2508,7 @@ HRESULT SearchDirectoryTree(SearchRuntime& runtime) noexcept
             return hr;
         }
 
-        wil::com_ptr<IFilesInformation> information;
+        wil::com_ptr_nothrow<IFilesInformation> information;
         hr = runtime.fileSystem->ReadDirectoryInfo(frame.fullPath.c_str(), information.put());
         if (FAILED(hr))
         {

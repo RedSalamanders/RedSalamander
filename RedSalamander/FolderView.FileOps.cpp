@@ -382,7 +382,7 @@ void InvalidateMoveClipboardAfterVerifiedCompletion(DWORD expectedSequenceNumber
 {
     createdPath.clear();
 
-    wil::com_ptr<IShellLinkW> shellLink;
+    wil::com_ptr_nothrow<IShellLinkW> shellLink;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(shellLink.addressof()));
     if (FAILED(hr))
     {
@@ -408,7 +408,7 @@ void InvalidateMoveClipboardAfterVerifiedCompletion(DWORD expectedSequenceNumber
         static_cast<void>(shellLink->SetDescription(description.c_str()));
     }
 
-    wil::com_ptr<IPersistFile> persist;
+    wil::com_ptr_nothrow<IPersistFile> persist;
     hr = shellLink->QueryInterface(IID_PPV_ARGS(persist.addressof()));
     if (FAILED(hr))
     {

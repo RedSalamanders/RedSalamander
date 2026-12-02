@@ -1690,7 +1690,7 @@ bool ViewerText::EnsureHexViewDirect2D(HWND hwnd) noexcept
 
     if (_hexCharWidthDip <= 0.0f || _hexLineHeightDip <= 0.0f)
     {
-        wil::com_ptr<IDWriteTextLayout> layout;
+        wil::com_ptr_nothrow<IDWriteTextLayout> layout;
         const HRESULT hr = _dwriteFactory->CreateTextLayout(L"0", 1, _hexViewFormat.get(), 1024.0f, 1024.0f, layout.put());
         if (SUCCEEDED(hr) && layout)
         {

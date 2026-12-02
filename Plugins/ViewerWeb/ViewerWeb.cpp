@@ -166,7 +166,7 @@ void UnhookFileComboHostWindow(HWND hwnd) noexcept
 {
     static const auto resources = []() noexcept
     {
-        wil::com_ptr<ID2D1Factory> factory;
+        wil::com_ptr_nothrow<ID2D1Factory> factory;
         static_cast<void>(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.put()));
         return factory;
     }();
@@ -190,7 +190,7 @@ void UnhookFileComboHostWindow(HWND hwnd) noexcept
     }
 
     const UINT dpi = std::max<UINT>(GetDpiForWindow(hwnd), USER_DEFAULT_SCREEN_DPI);
-    wil::com_ptr<IDWriteTextFormat> format;
+    wil::com_ptr_nothrow<IDWriteTextFormat> format;
     if (FAILED(Typography::CreateTextFormat(dwriteFactory, Typography::MakeUiTextSpec(12.0f), format.put())) || ! format)
     {
         return false;
@@ -203,7 +203,7 @@ void UnhookFileComboHostWindow(HWND hwnd) noexcept
     props.dpiX                          = static_cast<float>(dpi);
     props.dpiY                          = static_cast<float>(dpi);
 
-    wil::com_ptr<ID2D1DCRenderTarget> target;
+    wil::com_ptr_nothrow<ID2D1DCRenderTarget> target;
     if (FAILED(d2dFactory->CreateDCRenderTarget(&props, target.put())) || ! target)
     {
         return false;
@@ -213,7 +213,7 @@ void UnhookFileComboHostWindow(HWND hwnd) noexcept
         return false;
     }
 
-    wil::com_ptr<ID2D1SolidColorBrush> brush;
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brush;
     if (FAILED(target->CreateSolidColorBrush(D2DColor(textColor), brush.put())) || ! brush)
     {
         return false;
@@ -407,7 +407,7 @@ template <typename TInterface, typename... TInvokeArgs, typename TFn> wil::com_p
     using FnT      = std::decay_t<TFn>;
     auto* callback = new (std::nothrow) ComCallback<TInterface, FnT, TInvokeArgs...>(FnT(std::forward<TFn>(fn)));
 
-    wil::com_ptr<TInterface> out;
+    wil::com_ptr_nothrow<TInterface> out;
     if (callback)
     {
         out.attach(callback);
@@ -2322,7 +2322,7 @@ void ViewerWeb::SetHost(IHost* host) noexcept
         return;
     }
 
-    wil::com_ptr<IHostAlerts> alerts;
+    wil::com_ptr_nothrow<IHostAlerts> alerts;
     const HRESULT hr = _host->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
     if (SUCCEEDED(hr) && alerts)
     {
@@ -2890,7 +2890,7 @@ LRESULT ViewerWeb::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept
 #endif
         if (_webView)
         {
-            wil::com_ptr<ICoreWebView2Settings> settings;
+            wil::com_ptr_nothrow<ICoreWebView2Settings> settings;
             if (SUCCEEDED(_webView->get_Settings(settings.put())) && settings)
             {
                 static_cast<void>(settings->get_IsScriptEnabled(&snapshot->scriptsEnabled));
@@ -3474,7 +3474,7 @@ void ViewerWeb::ShowHostAlert(HWND targetWindow, HostAlertSeverity severity, con
 
     if (! _hostAlerts && _host)
     {
-        wil::com_ptr<IHostAlerts> alerts;
+        wil::com_ptr_nothrow<IHostAlerts> alerts;
         const HRESULT hr = _host->QueryInterface(__uuidof(IHostAlerts), alerts.put_void());
         if (SUCCEEDED(hr) && alerts)
         {
@@ -3516,7 +3516,7 @@ bool ViewerWeb::OfferTextViewerFallbackPrompt() noexcept
         return false;
     }
 
-    wil::com_ptr<IHostPrompts> prompts;
+    wil::com_ptr_nothrow<IHostPrompts> prompts;
     const HRESULT promptsHr = _host->QueryInterface(__uuidof(IHostPrompts), prompts.put_void());
     if (FAILED(promptsHr) || ! prompts)
     {
@@ -3574,7 +3574,7 @@ HRESULT ViewerWeb::OpenCurrentDocumentInTextViewer() noexcept
         return E_UNEXPECTED;
     }
 
-    wil::com_ptr<IHostViewers> hostViewers;
+    wil::com_ptr_nothrow<IHostViewers> hostViewers;
     const HRESULT viewersHr = _host->QueryInterface(__uuidof(IHostViewers), hostViewers.put_void());
     if (FAILED(viewersHr) || ! hostViewers)
     {
@@ -3716,7 +3716,7 @@ HRESULT ViewerWeb::CreateControllerFromEnvironment(HWND hwnd, ICoreWebView2Envir
         return E_POINTER;
     }
 
-    wil::com_ptr<ICoreWebView2Environment> controllerEnvironment = environment;
+    wil::com_ptr_nothrow<ICoreWebView2Environment> controllerEnvironment = environment;
     auto callback = MakeComCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
         [this, hwnd, sharedEnvironmentGeneration, controllerEnvironment = std::move(controllerEnvironment)](HRESULT controllerResult,
                                                                                                             ICoreWebView2Controller* controller) -> HRESULT
@@ -3747,7 +3747,7 @@ HRESULT ViewerWeb::CreateControllerFromEnvironment(HWND hwnd, ICoreWebView2Envir
 
         _webViewController = controller;
 
-        wil::com_ptr<ICoreWebView2> webView;
+        wil::com_ptr_nothrow<ICoreWebView2> webView;
         const HRESULT webViewHr = controller->get_CoreWebView2(webView.put());
         if (FAILED(webViewHr) || ! webView)
         {
@@ -3817,7 +3817,7 @@ HRESULT ViewerWeb::CreateControllerFromEnvironment(HWND hwnd, ICoreWebView2Envir
             return failSecuritySetup(securityHr);
         }
 
-        wil::com_ptr<ICoreWebView2Environment> environmentKeepAlive = controllerEnvironment;
+        wil::com_ptr_nothrow<ICoreWebView2Environment> environmentKeepAlive = controllerEnvironment;
         auto webResourceHandler = MakeComCallback<ICoreWebView2WebResourceRequestedEventHandler, ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs*>(
             [this, environmentKeepAlive = std::move(environmentKeepAlive)](ICoreWebView2* /*sender*/,
                                                                            ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT
@@ -3837,7 +3837,7 @@ HRESULT ViewerWeb::CreateControllerFromEnvironment(HWND hwnd, ICoreWebView2Envir
                 return failInternalRequest(E_POINTER);
             }
 
-            wil::com_ptr<ICoreWebView2WebResourceRequest> request;
+            wil::com_ptr_nothrow<ICoreWebView2WebResourceRequest> request;
             const HRESULT requestHr = args->get_Request(request.put());
             if (FAILED(requestHr) || ! request)
             {
@@ -3857,12 +3857,12 @@ HRESULT ViewerWeb::CreateControllerFromEnvironment(HWND hwnd, ICoreWebView2Envir
                 return failInternalRequest(E_ACCESSDENIED);
             }
 
-            wil::com_ptr<ICoreWebView2WebResourceResponse> response;
+            wil::com_ptr_nothrow<ICoreWebView2WebResourceResponse> response;
             if (_internalDocumentUrl.has_value() && OrdinalString::EqualsNoCase(requestUrl, _internalDocumentUrl.value()) && _pendingDocumentUtf8.has_value())
             {
                 const auto* data = reinterpret_cast<const BYTE*>(_pendingDocumentUtf8->data());
                 const UINT size  = static_cast<UINT>(std::min<size_t>(_pendingDocumentUtf8->size(), static_cast<size_t>(std::numeric_limits<UINT>::max())));
-                wil::com_ptr<IStream> stream;
+                wil::com_ptr_nothrow<IStream> stream;
                 stream.attach(SHCreateMemStream(data, size));
                 if (! stream)
                 {
@@ -4360,7 +4360,7 @@ HRESULT ViewerWeb::ConfigureWebViewSettings() noexcept
         return E_UNEXPECTED;
     }
 
-    wil::com_ptr<ICoreWebView2Settings> settings;
+    wil::com_ptr_nothrow<ICoreWebView2Settings> settings;
     const HRESULT settingsHr = _webView->get_Settings(settings.put());
     if (FAILED(settingsHr) || ! settings)
     {
@@ -4389,7 +4389,7 @@ HRESULT ViewerWeb::ConfigureWebViewSettings() noexcept
     static_cast<void>(settings->put_AreDefaultContextMenusEnabled(TRUE));
     static_cast<void>(settings->put_IsZoomControlEnabled(TRUE));
 
-    wil::com_ptr<ICoreWebView2Settings3> settings3;
+    wil::com_ptr_nothrow<ICoreWebView2Settings3> settings3;
     if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(settings3.put()))) && settings3)
     {
         static_cast<void>(settings3->put_AreBrowserAcceleratorKeysEnabled(TRUE));
@@ -4402,7 +4402,7 @@ void ViewerWeb::ApplyWebViewThemeScript() noexcept
 {
     if (_webViewController)
     {
-        wil::com_ptr<ICoreWebView2Controller2> controller2;
+        wil::com_ptr_nothrow<ICoreWebView2Controller2> controller2;
         if (SUCCEEDED(_webViewController->QueryInterface(IID_PPV_ARGS(controller2.put()))) && controller2)
         {
             const COLORREF bg = _hasTheme ? ColorRefFromArgb(_theme.backgroundArgb) : GetSysColor(COLOR_WINDOW);
@@ -4690,7 +4690,7 @@ void ViewerWeb::AsyncLoadProc(AsyncLoadResult* payload) noexcept
     const ViewerTheme theme       = result->themeSnapshot;
     const bool markdownShowSource = result->markdownShowSourceSnapshot;
 
-    wil::com_ptr<IFileSystem> fileSystem = result->fileSystemSnapshot;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem = result->fileSystemSnapshot;
 
     const auto cssRgb = [](COLORREF c) { return std::format("rgb({},{},{})", GetRValue(c), GetGValue(c), GetBValue(c)); };
 
@@ -4786,7 +4786,7 @@ void ViewerWeb::AsyncLoadProc(AsyncLoadResult* payload) noexcept
         return;
     }
 
-    wil::com_ptr<IFileSystemIO> fileIo;
+    wil::com_ptr_nothrow<IFileSystemIO> fileIo;
     const HRESULT fileIoHr = fileSystem->QueryInterface(__uuidof(IFileSystemIO), fileIo.put_void());
     if (FAILED(fileIoHr) || ! fileIo)
     {
@@ -4798,7 +4798,7 @@ void ViewerWeb::AsyncLoadProc(AsyncLoadResult* payload) noexcept
 
     if (kind == ViewerWebKind::Web)
     {
-        wil::com_ptr<IFileReader> reader;
+        wil::com_ptr_nothrow<IFileReader> reader;
         const HRESULT openHr = fileIo->CreateFileReader(result->path.c_str(), reader.put());
         if (FAILED(openHr) || ! reader)
         {
@@ -4925,7 +4925,7 @@ void ViewerWeb::AsyncLoadProc(AsyncLoadResult* payload) noexcept
     }
 
     // JSON/Markdown: load file into memory (UTF-8/UTF-16 with BOM supported).
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     const HRESULT openHr = fileIo->CreateFileReader(result->path.c_str(), reader.put());
     if (FAILED(openHr) || ! reader)
     {
@@ -5305,9 +5305,9 @@ void ViewerWeb::AsyncSaveProc(AsyncSaveWorkItem* payload) noexcept
     auto releaseSelf     = wil::scope_exit([&]() noexcept { self->Release(); });
     const auto isCurrent = [&]() noexcept { return self->_saveRequestId.load(std::memory_order_acquire) == work->requestId; };
 
-    wil::com_ptr<IFileSystem> fileSystem;
-    wil::com_ptr<IFileSystemIO> fileIo;
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystemIO> fileIo;
+    wil::com_ptr_nothrow<IFileReader> reader;
     Common::Files::LocalFileTransaction transaction;
 
     const auto closeOpenResources = [&]() noexcept
@@ -5848,7 +5848,7 @@ namespace
 {
 std::optional<Common::Files::GuardedSaveSelection> ShowSaveAsDialog(HWND hwnd, std::wstring_view suggestedFileName) noexcept
 {
-    wil::com_ptr<IFileSaveDialog> dialog;
+    wil::com_ptr_nothrow<IFileSaveDialog> dialog;
     const HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
     if (FAILED(hr) || ! dialog)
     {

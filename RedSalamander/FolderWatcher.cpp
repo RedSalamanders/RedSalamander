@@ -76,8 +76,8 @@ HRESULT FolderWatcher::Start() noexcept
 
     _stopping.store(false, std::memory_order_release);
 
-    wil::com_ptr<IFileSystemDirectoryWatch> watch = _pluginWatch;
-    const std::wstring folderPath                 = _folderPath;
+    wil::com_ptr_nothrow<IFileSystemDirectoryWatch> watch = _pluginWatch;
+    const std::wstring folderPath                         = _folderPath;
 
     lock.unlock();
 
@@ -103,8 +103,8 @@ void FolderWatcher::Stop() noexcept
 
     _stopping.store(true, std::memory_order_release);
 
-    wil::com_ptr<IFileSystemDirectoryWatch> watch = _pluginWatch;
-    const std::wstring folderPath                 = _folderPath;
+    wil::com_ptr_nothrow<IFileSystemDirectoryWatch> watch = _pluginWatch;
+    const std::wstring folderPath                         = _folderPath;
     _running.store(false, std::memory_order_release);
 
     lock.unlock();

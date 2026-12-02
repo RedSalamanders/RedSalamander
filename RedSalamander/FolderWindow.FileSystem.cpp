@@ -4064,8 +4064,8 @@ HRESULT FolderWindow::EnsurePaneFileSystem(Pane pane, std::wstring_view pluginId
     {
         state.folderView.CancelPendingEnumeration();
 
-        wil::unique_hmodule previousModule = std::move(state.fileSystemModule);
-        wil::com_ptr<IFileSystem> previous = std::move(state.fileSystem);
+        wil::unique_hmodule previousModule         = std::move(state.fileSystemModule);
+        wil::com_ptr_nothrow<IFileSystem> previous = std::move(state.fileSystem);
 
         state.fileSystem = nullptr;
         state.fileSystemModule.reset();
@@ -4097,7 +4097,7 @@ HRESULT FolderWindow::EnsurePaneFileSystem(Pane pane, std::wstring_view pluginId
         state.pluginShortId = entry->shortId;
         DirectoryInfoCache::GetInstance().RegisterProvider(state.fileSystem.get(), state.pluginId, state.pluginShortId, state.instanceContext);
 
-        wil::com_ptr<IInformations> informationsInstance;
+        wil::com_ptr_nothrow<IInformations> informationsInstance;
         const HRESULT qiInfos = state.fileSystem->QueryInterface(__uuidof(IInformations), informationsInstance.put_void());
         if (SUCCEEDED(qiInfos) && informationsInstance && entry->informations)
         {
@@ -4138,7 +4138,7 @@ HRESULT FolderWindow::EnsurePaneFileSystem(Pane pane, std::wstring_view pluginId
     FactoryOptions options{};
     options.debugLevel = DEBUG_LEVEL_NONE;
 
-    wil::com_ptr<IFileSystem> fileSystemInstance;
+    wil::com_ptr_nothrow<IFileSystem> fileSystemInstance;
     const std::wstring requestedPluginId = entry->factoryPluginId.empty() ? entry->id : entry->factoryPluginId;
     if (requestedPluginId.empty())
     {
@@ -4155,7 +4155,7 @@ HRESULT FolderWindow::EnsurePaneFileSystem(Pane pane, std::wstring_view pluginId
         return FAILED(createHr) ? createHr : E_FAIL;
     }
 
-    wil::com_ptr<IInformations> informationsInstance;
+    wil::com_ptr_nothrow<IInformations> informationsInstance;
     const HRESULT qiInfos = fileSystemInstance->QueryInterface(__uuidof(IInformations), informationsInstance.put_void());
     if (FAILED(qiInfos) || ! informationsInstance)
     {
@@ -4175,8 +4175,8 @@ HRESULT FolderWindow::EnsurePaneFileSystem(Pane pane, std::wstring_view pluginId
 
     state.folderView.CancelPendingEnumeration();
 
-    wil::unique_hmodule previousModule = std::move(state.fileSystemModule);
-    wil::com_ptr<IFileSystem> previous = std::move(state.fileSystem);
+    wil::unique_hmodule previousModule         = std::move(state.fileSystemModule);
+    wil::com_ptr_nothrow<IFileSystem> previous = std::move(state.fileSystem);
 
     state.fileSystem       = std::move(fileSystemInstance);
     state.fileSystemModule = std::move(keepAlive);
@@ -4253,7 +4253,7 @@ void FolderWindow::ReleaseFileSystemPluginsForRefresh() noexcept
 
     auto releasePane = [](PaneState& state) noexcept
     {
-        wil::com_ptr<IFileSystem> emptyFileSystem;
+        wil::com_ptr_nothrow<IFileSystem> emptyFileSystem;
         state.folderView.SetFileSystem(emptyFileSystem);
         state.navigationView.SetFileSystem(emptyFileSystem);
         state.fileSystem.reset();
@@ -4336,8 +4336,8 @@ HRESULT FolderWindow::SetFileSystemInstanceForPane(
 
     state.folderView.CancelPendingEnumeration();
 
-    wil::unique_hmodule previousModule = std::move(state.fileSystemModule);
-    wil::com_ptr<IFileSystem> previous = std::move(state.fileSystem);
+    wil::unique_hmodule previousModule         = std::move(state.fileSystemModule);
+    wil::com_ptr_nothrow<IFileSystem> previous = std::move(state.fileSystem);
 
     state.fileSystem = std::move(fileSystem);
     state.fileSystemModule.reset();

@@ -2077,7 +2077,7 @@ struct ChangeAttributesProgressState final
         ++progress.scannedFolders;
         progress.MaybePostTaskUpdate();
 
-        wil::com_ptr<IFilesInformation> filesInformation;
+        wil::com_ptr_nothrow<IFilesInformation> filesInformation;
         const HRESULT readHr = fileSystem->ReadDirectoryInfo(folder.c_str(), filesInformation.put());
         if (FAILED(readHr))
         {
@@ -6492,7 +6492,7 @@ constexpr auto kArchiveDirectoryFlags = static_cast<FileSystemBindFlags>(FILESYS
 
 [[nodiscard]] HRESULT BindArchiveSourceForRead(const FileOperations::ArchiveCleanupReceipt* receipt,
                                                const std::filesystem::path& path,
-                                               wil::com_ptr<IFileSystemBoundObject>& source) noexcept
+                                               wil::com_ptr_nothrow<IFileSystemBoundObject>& source) noexcept
 {
     if (! receipt)
         return S_OK;
@@ -6509,7 +6509,7 @@ constexpr auto kArchiveDirectoryFlags = static_cast<FileSystemBindFlags>(FILESYS
 
 [[nodiscard]] HRESULT BindPackSourceForRead(const FileOperations::ArchiveCleanupReceipt* receipt,
                                             const ArchiveEntrySource& entry,
-                                            wil::com_ptr<IFileSystemBoundObject>& source) noexcept
+                                            wil::com_ptr_nothrow<IFileSystemBoundObject>& source) noexcept
 {
     if (entry.boundSource)
     {
@@ -6977,7 +6977,7 @@ private:
     outCrc32 = 0u;
     outSize  = 0u;
 
-    wil::com_ptr<IFileSystemBoundObject> source;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> source;
     RETURN_IF_FAILED(BindPackSourceForRead(cleanup, entry, source));
     ArchiveReadInput sourceFile;
     if (const HRESULT hr = sourceFile.Open(entry.sourcePath, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, source.get()); FAILED(hr))
@@ -7093,9 +7093,9 @@ struct PackTreeBindings final
                                         FileSystemBindFlags flags,
                                         FileOperations::BoundObjectAuthority& authority) noexcept
 {
-    wil::com_ptr<IFileSystemBoundDirectory> directory;
+    wil::com_ptr_nothrow<IFileSystemBoundDirectory> directory;
     RETURN_IF_FAILED(parent.boundObject->QueryInterface(IID_PPV_ARGS(directory.addressof())));
-    wil::com_ptr<IFileSystemBoundObject> child;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> child;
     const HRESULT bind = directory->BindChild(path.filename().c_str(), flags, child.put());
     if (bind != S_OK)
         return FAILED(bind) ? bind : E_UNEXPECTED;
@@ -7186,7 +7186,7 @@ struct PackTreeBindings final
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         return S_OK;
     };
-    wil::com_ptr<IFileSystemBoundDirectory> directory;
+    wil::com_ptr_nothrow<IFileSystemBoundDirectory> directory;
     RETURN_IF_FAILED(parent.boundObject->QueryInterface(IID_PPV_ARGS(directory.addressof())));
     const HRESULT listing = directory->VisitChildren(visitor, &context);
     if (listing != S_OK)
@@ -7587,7 +7587,7 @@ public:
         if (entry.sourcePath.empty())
             return E_INVALIDARG;
 
-        wil::com_ptr<IFileSystemBoundObject> source;
+        wil::com_ptr_nothrow<IFileSystemBoundObject> source;
         RETURN_IF_FAILED(BindPackSourceForRead(cleanup, entry, source));
         ArchiveReadInput input;
         if (const HRESULT hr = input.Open(entry.sourcePath, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, source.get()); FAILED(hr))
@@ -11645,7 +11645,7 @@ HRESULT FolderWindow::DebugSetTerminalConfiguration(Pane hostPane, const char* c
     {
         return E_HANDLE;
     }
-    wil::com_ptr<IInformations> information;
+    wil::com_ptr_nothrow<IInformations> information;
     const HRESULT queryHr = host.terminal->QueryInterface(__uuidof(IInformations), information.put_void());
     return SUCCEEDED(queryHr) && information ? information->SetConfiguration(configurationJsonUtf8) : queryHr;
 }
@@ -13265,7 +13265,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteUnpackArchive(const FileO
         current.hr = checkpoint(ArchiveWorkCheckpoint::Work);
         if (SUCCEEDED(current.hr))
         {
-            wil::com_ptr<IFileSystemBoundObject> source;
+            wil::com_ptr_nothrow<IFileSystemBoundObject> source;
             current.hr           = BindArchiveSourceForRead(request.cleanup.get(), archivePath, source);
             result.sourceChanged = FAILED(current.hr);
             if (SUCCEEDED(current.hr))

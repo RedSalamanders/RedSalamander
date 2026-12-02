@@ -152,7 +152,7 @@ struct CreatedFileSystemInstance
     FactoryOptions options{};
     options.debugLevel = DEBUG_LEVEL_NONE;
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     const std::wstring requestedPluginId = entry->factoryPluginId.empty() ? entry->id : entry->factoryPluginId;
     if (requestedPluginId.empty())
     {
@@ -169,7 +169,7 @@ struct CreatedFileSystemInstance
         return std::nullopt;
     }
 
-    wil::com_ptr<IInformations> informations;
+    wil::com_ptr_nothrow<IInformations> informations;
     const HRESULT qiInfos = fileSystem->QueryInterface(__uuidof(IInformations), informations.put_void());
     if (FAILED(qiInfos) || ! informations)
     {
@@ -192,7 +192,7 @@ struct CreatedFileSystemInstance
 
     if (! instanceContext.empty())
     {
-        wil::com_ptr<IFileSystemInitialize> initializer;
+        wil::com_ptr_nothrow<IFileSystemInitialize> initializer;
         const HRESULT qiInit = fileSystem->QueryInterface(__uuidof(IFileSystemInitialize), initializer.put_void());
         if (FAILED(qiInit) || ! initializer)
         {
@@ -724,10 +724,10 @@ void CompareDirectoriesWindow::OnDestroy() noexcept
         {
             wil::unique_hmodule leftModule;
             wil::unique_hmodule rightModule;
-            wil::com_ptr<IFileSystem> leftBaseFs;
-            wil::com_ptr<IFileSystem> rightBaseFs;
-            wil::com_ptr<IFileSystem> fsLeft;
-            wil::com_ptr<IFileSystem> fsRight;
+            wil::com_ptr_nothrow<IFileSystem> leftBaseFs;
+            wil::com_ptr_nothrow<IFileSystem> rightBaseFs;
+            wil::com_ptr_nothrow<IFileSystem> fsLeft;
+            wil::com_ptr_nothrow<IFileSystem> fsRight;
             std::shared_ptr<CompareDirectoriesSession> session;
 
             CompareDestroyCleanup()                                        = default;

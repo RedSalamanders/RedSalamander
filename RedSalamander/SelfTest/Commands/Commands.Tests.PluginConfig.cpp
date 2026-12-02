@@ -277,7 +277,7 @@
 [[nodiscard]] bool TestViewerTextPluginConfigurationRoundTrip(CaseState& state) noexcept
 {
     Common::Settings::Settings isolatedSettings{};
-    wil::com_ptr<IViewer> viewer;
+    wil::com_ptr_nothrow<IViewer> viewer;
     const HRESULT createHr = ViewerPluginManager::GetInstance().CreateViewerInstance(L"builtin/viewer-text", isolatedSettings, viewer);
     state.Require(SUCCEEDED(createHr) && viewer,
                   std::format(L"Failed to create isolated ViewerText instance. hr=0x{:08X}", static_cast<unsigned long>(createHr)));
@@ -614,7 +614,7 @@
         closeExistingViewerWindows();
 
         Common::Settings::Settings isolatedSettings{};
-        wil::com_ptr<IViewer> viewer;
+        wil::com_ptr_nothrow<IViewer> viewer;
         const HRESULT createHr = ViewerPluginManager::GetInstance().CreateViewerInstance(L"builtin/viewer-text", isolatedSettings, viewer);
         state.Require(
             SUCCEEDED(createHr) && viewer,
@@ -1054,7 +1054,7 @@
         closeExistingViewerWindows();
 
         Common::Settings::Settings isolatedSettings{};
-        wil::com_ptr<IViewer> viewer;
+        wil::com_ptr_nothrow<IViewer> viewer;
         const HRESULT createHr = ViewerPluginManager::GetInstance().CreateViewerInstance(L"builtin/viewer-text", isolatedSettings, viewer);
         state.Require(
             SUCCEEDED(createHr) && viewer,
@@ -1873,7 +1873,7 @@
     closeExistingViewerWindows();
 
     Common::Settings::Settings isolatedSettings{};
-    wil::com_ptr<IViewer> viewer;
+    wil::com_ptr_nothrow<IViewer> viewer;
     const HRESULT createHr = ViewerPluginManager::GetInstance().CreateViewerInstance(pluginId, isolatedSettings, viewer);
     state.Require(SUCCEEDED(createHr) && viewer,
                   std::format(L"{}: failed to create viewer '{}' hr=0x{:08X}", scenarioName, pluginId, static_cast<unsigned long>(createHr)));
@@ -5740,13 +5740,16 @@ private:
             fileOperationsSource.find("UnsupportedDeviceNamespace") != std::string::npos &&
             fileOperationsSource.find("ProviderContractViolation") != std::string::npos,
         L"Object binding and transfer safety guards must emit timing metrics and fail typed validation on unsafe envelopes or malformed provider success.");
-    state.Require(fileOperationsSource.find("TryGetCapabilities(fileSystem, L\"/\"") == std::string::npos &&
-                      fileOperationsSource.find("TryGetCapabilities(sourceFileSystem, L\"/\"") == std::string::npos &&
-                      fileOperationsSource.find("TryGetCapabilities(destinationFileSystem, L\"/\"") == std::string::npos,
-                  L"Production capability gates must query the concrete source/destination path, never an instance-root placeholder.");
     // Preserve both required authority calls and forbidden path guesses across formatting changes.
     std::string compactFileOperationsSource = fileOperationsSource;
     std::erase_if(compactFileOperationsSource, [](char value) noexcept { return value == ' ' || value == '\t' || value == '\r' || value == '\n'; });
+    state.Require(compactFileOperationsSource.find("TryGetCapabilities(fileSystem,L\"/\"") == std::string::npos &&
+                      compactFileOperationsSource.find("TryGetCapabilities(sourceFileSystem,L\"/\"") == std::string::npos &&
+                      compactFileOperationsSource.find("TryGetCapabilities(destinationFileSystem,L\"/\"") == std::string::npos &&
+                      compactFileOperationsSource.find("TryGetCapabilities(fileSystem.get(),L\"/\"") == std::string::npos &&
+                      compactFileOperationsSource.find("TryGetCapabilities(sourceFileSystem.get(),L\"/\"") == std::string::npos &&
+                      compactFileOperationsSource.find("TryGetCapabilities(destinationFileSystem.get(),L\"/\"") == std::string::npos,
+                  L"Production capability gates must query the concrete source/destination path, never an instance-root placeholder.");
     state.Require(compactFileOperationsSource.find("IsStrictDescendantPath(sourceEndpoint.pathIdentity.value(),sourcePath,destinationPath)") !=
                           std::string::npos &&
                       compactFileOperationsSource.find("TryGetFileSystemParentPath(typedPlan.sourceEndpoint.pathIdentity.value(),sourcePath,sourceParent)") !=
@@ -6453,7 +6456,7 @@ private:
     }
     isolatedSettings.plugins.configurationByPluginId[L"builtin/terminal"] = std::move(storedConfiguration);
 
-    wil::com_ptr<ITerminal> terminal;
+    wil::com_ptr_nothrow<ITerminal> terminal;
     const HRESULT createHr = ViewerPluginManager::GetInstance().CreateTerminalInstance(L"builtin/terminal", isolatedSettings, terminal);
     state.Require(SUCCEEDED(createHr) && terminal,
                   std::format(L"Failed to create isolated Terminal instance. hr=0x{:08X}", static_cast<unsigned long>(createHr)));
@@ -6515,7 +6518,7 @@ private:
     const bool kindPreserved = deferred != entries.end() && deferred->type == ViewerPluginManager::PluginType::Terminal && deferred->unloadDeferred &&
                                ! deferred->disabled && ! deferred->loadable;
     state.Require(kindPreserved, L"A deferred Terminal placeholder must preserve its plugin kind, identity and enabled state.");
-    wil::com_ptr<ITerminal> blockedTerminal;
+    wil::com_ptr_nothrow<ITerminal> blockedTerminal;
     const HRESULT blockedHr = manager.CreateTerminalInstance(L"builtin/terminal", isolatedSettings, blockedTerminal);
     state.Require(blockedHr == HRESULT_FROM_WIN32(ERROR_BUSY) && ! blockedTerminal,
                   L"Ordinary Terminal creation must remain blocked while the old instance still owns its module.");
@@ -6584,12 +6587,12 @@ private:
             instance.reset();
             if (fixture.type == ViewerPluginManager::PluginType::Terminal)
             {
-                wil::com_ptr<ITerminal> terminal;
+                wil::com_ptr_nothrow<ITerminal> terminal;
                 const HRESULT hr = manager.CreateTerminalInstance(fixture.id, g_settings, terminal);
                 instance         = terminal;
                 return hr;
             }
-            wil::com_ptr<IViewer> viewer;
+            wil::com_ptr_nothrow<IViewer> viewer;
             const HRESULT hr = manager.CreateViewerInstance(fixture.id, g_settings, viewer);
             instance         = viewer;
             return hr;

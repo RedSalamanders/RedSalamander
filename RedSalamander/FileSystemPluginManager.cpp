@@ -872,14 +872,14 @@ FileSystemPluginManager::ValidateConfiguration(std::wstring_view pluginId, std::
     FactoryOptions options{};
     options.debugLevel = DEBUG_LEVEL_NONE;
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     const HRESULT createHr = createFactory(__uuidof(IFileSystem), &options, GetHostServices(), entry->factoryPluginId.c_str(), fileSystem.put_void());
     if (FAILED(createHr))
     {
         return createHr;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = fileSystem->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (FAILED(qiHr) || ! infos)
     {
@@ -1444,7 +1444,7 @@ HRESULT FileSystemPluginManager::EnsureLoaded(PluginEntry& entry, Common::Settin
     FactoryOptions options{};
     options.debugLevel = DEBUG_LEVEL_NONE;
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     const HRESULT createHr = createFactory(__uuidof(IFileSystem), &options, GetHostServices(), entry.factoryPluginId.c_str(), fileSystem.put_void());
     if (FAILED(createHr))
     {
@@ -1452,7 +1452,7 @@ HRESULT FileSystemPluginManager::EnsureLoaded(PluginEntry& entry, Common::Settin
         return createHr;
     }
 
-    wil::com_ptr<IInformations> infos;
+    wil::com_ptr_nothrow<IInformations> infos;
     const HRESULT qiHr = fileSystem->QueryInterface(__uuidof(IInformations), infos.put_void());
     if (FAILED(qiHr))
     {

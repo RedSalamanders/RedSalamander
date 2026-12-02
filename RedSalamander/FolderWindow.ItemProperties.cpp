@@ -823,7 +823,7 @@ void NormalizeItemPropertiesSectionOrder(ItemPropertiesDocument& doc)
         return kFallbackHeightDip;
     }
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     if (FAILED(factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, (std::max)(1.0f, widthDip), 4096.0f, layout.addressof())) ||
         ! layout)
     {
@@ -2403,7 +2403,7 @@ std::wstring FolderWindow::BuildPreviewPropertiesTextForPath(Pane sourcePane, co
         return {};
     }
 
-    wil::com_ptr<IFileSystemIO> io;
+    wil::com_ptr_nothrow<IFileSystemIO> io;
     const HRESULT hrQI = state.fileSystem->QueryInterface(IID_PPV_ARGS(io.addressof()));
     if (FAILED(hrQI) || ! io)
     {
@@ -2541,7 +2541,7 @@ bool FolderWindow::ShowPreviewPropertiesForPath(Pane sourcePane, Pane hostPane, 
         return false;
     }
 
-    wil::com_ptr<IFileSystemIO> io;
+    wil::com_ptr_nothrow<IFileSystemIO> io;
     const HRESULT hrQI = source.fileSystem->QueryInterface(IID_PPV_ARGS(io.addressof()));
     if (FAILED(hrQI) || ! io)
     {
@@ -2847,21 +2847,21 @@ HRESULT FolderWindow::ShowItemPropertiesFromFolderView(Pane pane, std::filesyste
         return E_INVALIDARG;
     }
 
-    wil::com_ptr<IFileSystemIO> io;
+    wil::com_ptr_nothrow<IFileSystemIO> io;
     const HRESULT hrQI = state.fileSystem->QueryInterface(IID_PPV_ARGS(io.addressof()));
     if (FAILED(hrQI) || ! io)
     {
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
 
-    wil::com_ptr<IFileSystemItemStreams> streamOps;
+    wil::com_ptr_nothrow<IFileSystemItemStreams> streamOps;
     static_cast<void>(state.fileSystem->QueryInterface(IID_PPV_ARGS(streamOps.addressof())));
 
-    wil::com_ptr<IFileSystem> fileSystem = state.fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem = state.fileSystem;
     std::wstring fileSystemName;
     if (fileSystem)
     {
-        wil::com_ptr<IInformations> fileSystemInfo;
+        wil::com_ptr_nothrow<IInformations> fileSystemInfo;
         if (SUCCEEDED(fileSystem->QueryInterface(__uuidof(IInformations), fileSystemInfo.put_void())) && fileSystemInfo)
         {
             const PluginMetaData* meta = nullptr;

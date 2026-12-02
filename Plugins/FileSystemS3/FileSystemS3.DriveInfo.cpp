@@ -10,7 +10,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::GetDriveInfo(const wchar_t* path, DriveI
     }
 
     Settings settings;
-    wil::com_ptr<IHostConnections> hostConnections;
+    wil::com_ptr_nothrow<IHostConnections> hostConnections;
     FileSystemS3Mode mode = FileSystemS3Mode::S3;
     const wchar_t* scheme = nullptr;
     {

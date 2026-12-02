@@ -185,7 +185,7 @@ std::optional<ExportSaveDialogResult> ShowExportSaveDialog(HWND hwnd, ExportForm
         return std::nullopt;
     }
 
-    wil::com_ptr<IFileSaveDialog> dialog;
+    wil::com_ptr_nothrow<IFileSaveDialog> dialog;
     const HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
     if (FAILED(hr) || ! dialog)
     {
@@ -599,7 +599,7 @@ HRESULT EncodeBgraToImageFileWic(const std::wstring& outputPath,
         return tempHr;
     }
 
-    wil::com_ptr<IWICImagingFactory> factory;
+    wil::com_ptr_nothrow<IWICImagingFactory> factory;
     HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.put()));
     if (FAILED(hr) || ! factory)
     {
@@ -637,7 +637,7 @@ HRESULT EncodeBgraToImageFileWic(const std::wstring& outputPath,
         default: outStatusMessage = LoadStringResource(g_hInstance, IDS_VIEWERRAW_EXPORT_FORMAT_UNSUPPORTED); return E_INVALIDARG;
     }
 
-    wil::com_ptr<IWICBitmapEncoder> encoder;
+    wil::com_ptr_nothrow<IWICBitmapEncoder> encoder;
     hr = factory->CreateEncoder(container, nullptr, encoder.put());
     if (FAILED(hr) || ! encoder)
     {
@@ -652,8 +652,8 @@ HRESULT EncodeBgraToImageFileWic(const std::wstring& outputPath,
         return hr;
     }
 
-    wil::com_ptr<IWICBitmapFrameEncode> frame;
-    wil::com_ptr<IPropertyBag2> frameOptions;
+    wil::com_ptr_nothrow<IWICBitmapFrameEncode> frame;
+    wil::com_ptr_nothrow<IPropertyBag2> frameOptions;
     hr = encoder->CreateNewFrame(frame.put(), frameOptions.put());
     if (FAILED(hr) || ! frame)
     {
@@ -687,7 +687,7 @@ HRESULT EncodeBgraToImageFileWic(const std::wstring& outputPath,
     const UINT stride     = static_cast<UINT>(layout.rowBytes);
     const UINT bufferSize = static_cast<UINT>(layout.bgraBytes);
 
-    wil::com_ptr<IWICBitmap> bitmap;
+    wil::com_ptr_nothrow<IWICBitmap> bitmap;
     hr = factory->CreateBitmapFromMemory(width, height, GUID_WICPixelFormat32bppBGRA, stride, bufferSize, const_cast<BYTE*>(bgra.data()), bitmap.put());
     if (FAILED(hr) || ! bitmap)
     {
@@ -695,11 +695,11 @@ HRESULT EncodeBgraToImageFileWic(const std::wstring& outputPath,
         return FAILED(hr) ? hr : E_FAIL;
     }
 
-    wil::com_ptr<IWICBitmapSource> source = bitmap;
-    wil::com_ptr<IWICPalette> paletteToSet;
+    wil::com_ptr_nothrow<IWICBitmapSource> source = bitmap;
+    wil::com_ptr_nothrow<IWICPalette> paletteToSet;
     if (format == GUID_WICPixelFormat8bppIndexed)
     {
-        wil::com_ptr<IWICPalette> palette;
+        wil::com_ptr_nothrow<IWICPalette> palette;
         hr = factory->CreatePalette(palette.put());
         if (FAILED(hr) || ! palette)
         {
@@ -714,7 +714,7 @@ HRESULT EncodeBgraToImageFileWic(const std::wstring& outputPath,
             return hr;
         }
 
-        wil::com_ptr<IWICFormatConverter> converter;
+        wil::com_ptr_nothrow<IWICFormatConverter> converter;
         hr = factory->CreateFormatConverter(converter.put());
         if (FAILED(hr) || ! converter)
         {
@@ -734,7 +734,7 @@ HRESULT EncodeBgraToImageFileWic(const std::wstring& outputPath,
     }
     else if (format != GUID_WICPixelFormat32bppBGRA)
     {
-        wil::com_ptr<IWICFormatConverter> converter;
+        wil::com_ptr_nothrow<IWICFormatConverter> converter;
         hr = factory->CreateFormatConverter(converter.put());
         if (FAILED(hr) || ! converter)
         {

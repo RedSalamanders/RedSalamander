@@ -642,14 +642,14 @@ struct SymbolicLinkReparseDataBufferForProperties final
         return std::nullopt;
     }
 
-    wil::com_ptr<IShellLinkW> shellLink;
+    wil::com_ptr_nothrow<IShellLinkW> shellLink;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(shellLink.put()));
     if (FAILED(hr) || ! shellLink)
     {
         return std::nullopt;
     }
 
-    wil::com_ptr<IPersistFile> persistFile;
+    wil::com_ptr_nothrow<IPersistFile> persistFile;
     hr = shellLink->QueryInterface(IID_PPV_ARGS(persistFile.put()));
     if (FAILED(hr) || ! persistFile)
     {
@@ -2140,7 +2140,7 @@ void RunDebugMountedVolumeStorageProbeSelfTest(unsigned int& passed, unsigned in
 
     FileSystemStorageCharacteristics characteristics{};
     characteristics.sizeBytes = sizeof(FileSystemStorageCharacteristics);
-    wil::com_ptr<FileSystem> fileSystem;
+    wil::com_ptr_nothrow<FileSystem> fileSystem;
     fileSystem.attach(new (std::nothrow) FileSystem());
     if (! DebugCheck(static_cast<bool>(fileSystem), L"mounted-volume storage probe selftest should allocate a FileSystem instance", passed, failed))
     {
@@ -2363,7 +2363,7 @@ void RunDebugSubstStorageProbeSelfTest(unsigned int& passed, unsigned int& faile
 
     FileSystemStorageCharacteristics characteristics{};
     characteristics.sizeBytes = sizeof(FileSystemStorageCharacteristics);
-    wil::com_ptr<FileSystem> fileSystem;
+    wil::com_ptr_nothrow<FileSystem> fileSystem;
     fileSystem.attach(new (std::nothrow) FileSystem());
     if (! DebugCheck(static_cast<bool>(fileSystem), L"SUBST storage probe selftest should allocate a FileSystem instance", passed, failed))
     {
@@ -5870,7 +5870,7 @@ void RunDebugOperationControlSelfTest(unsigned int& passed, unsigned int& failed
     }
 
     options.deadlineTickCount64 = 0u;
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     reader.attach(new (std::nothrow) Win32FileReader(std::move(readerHandle), seed.size(), &options));
     if (! DebugCheck(static_cast<bool>(reader), L"operation-control selftest should allocate its reader", passed, failed))
     {
@@ -5889,7 +5889,7 @@ void RunDebugOperationControlSelfTest(unsigned int& passed, unsigned int& failed
     options.deadlineTickCount64 = 1u;
     wil::unique_handle writerHandle(CreateFileW(
         tempPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_TEMPORARY, nullptr));
-    wil::com_ptr<IFileWriter> writer;
+    wil::com_ptr_nothrow<IFileWriter> writer;
     if (writerHandle)
     {
         writer.attach(new (std::nothrow) Win32FileWriter(std::move(writerHandle), std::wstring{}, &options));
@@ -6800,7 +6800,7 @@ HRESULT FileSystemInternal::CaptureLocalDirectoryIdentity(IFileSystemBoundObject
 
     // No FileIdInfo: the stage's identity is its retained handle, which is still open, so the file index it reports
     // belongs to this folder now.
-    wil::com_ptr<ILocalBoundObjectControl> control;
+    wil::com_ptr_nothrow<ILocalBoundObjectControl> control;
     hr = published->QueryInterface(__uuidof(ILocalBoundObjectControl), control.put_void());
     if (FAILED(hr) || ! control)
     {
@@ -7252,7 +7252,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderFileSystemTestLo
     const auto releaseFileSystem = wil::scope_exit([&]() noexcept { fileSystem->Release(); });
 
     const auto ordinaryStartedAt = std::chrono::steady_clock::now();
-    wil::com_ptr<IFileReader> legacyReader;
+    wil::com_ptr_nothrow<IFileReader> legacyReader;
     HRESULT hr = fileSystem->CreateFileReader(ordinaryPath, legacyReader.put());
     if (FAILED(hr) || ! legacyReader)
     {
@@ -7261,7 +7261,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderFileSystemTestLo
 
     constexpr FileSystemBindFlags bindFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA);
-    wil::com_ptr<IFileSystemBoundObject> boundObject;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> boundObject;
     hr = fileSystem->BindObject(ordinaryPath, bindFlags, boundObject.put());
     if (FAILED(hr) || ! boundObject)
     {
@@ -7273,7 +7273,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderFileSystemTestLo
     options.sizeBytes        = sizeof(options);
     options.linkPolicy       = FILESYSTEM_LINK_PRESERVE;
     options.operationControl = &ordinaryControl;
-    wil::com_ptr<IFileReader> boundReader;
+    wil::com_ptr_nothrow<IFileReader> boundReader;
     hr = boundObject->OpenReader(&options, boundReader.put());
     if (FAILED(hr) || ! boundReader)
     {
@@ -7384,7 +7384,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderFileSystemTestLo
 
     LocalReaderCancellationTestControl blockedControl;
     options.operationControl = &blockedControl;
-    wil::com_ptr<IFileReader> blockedReader;
+    wil::com_ptr_nothrow<IFileReader> blockedReader;
     blockedReader.attach(new (std::nothrow) Win32FileReader(std::move(clientPipe), 1u, &options));
     if (! blockedReader)
     {
@@ -7818,7 +7818,7 @@ HRESULT STDMETHODCALLTYPE FileSystem::PublishOverExpectedOccupant(IFileSystemBou
     {
         return E_POINTER;
     }
-    wil::com_ptr<ILocalBoundObjectControl> control;
+    wil::com_ptr_nothrow<ILocalBoundObjectControl> control;
     if (FAILED(ownedStage->QueryInterface(__uuidof(ILocalBoundObjectControl), control.put_void())) || ! control)
     {
         return E_INVALIDARG;
@@ -8788,7 +8788,7 @@ HRESULT STDMETHODCALLTYPE FileSystem::CreateExclusiveWriter(const wchar_t* stage
     constexpr FileSystemBindFlags stageFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_DELETE |
                                          FILESYSTEM_BIND_RENAME | FILESYSTEM_BIND_PUBLICATION);
-    wil::com_ptr<IFileSystemBoundObject> stage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> stage;
     stage.attach(new (std::nothrow) LocalBoundObject(std::move(boundHandle), identity, FILESYSTEM_BOUND_REGULAR_FILE, 0u, stageFlags, true, stagePath));
     if (! stage)
     {
@@ -8903,7 +8903,7 @@ HRESULT STDMETHODCALLTYPE FileSystem::ReadBoundLink(IFileSystemBoundObject* boun
         return controlHr;
     }
 
-    wil::com_ptr<ILocalBoundObjectControl> control;
+    wil::com_ptr_nothrow<ILocalBoundObjectControl> control;
     const HRESULT queryHr = boundLink->QueryInterface(__uuidof(ILocalBoundObjectControl), control.put_void());
     if (FAILED(queryHr) || ! control)
     {
@@ -8967,7 +8967,7 @@ HRESULT STDMETHODCALLTYPE FileSystem::CreateExclusiveLink(const wchar_t* stagePa
 
     constexpr FileSystemBindFlags stageFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA |
                                                                                 FILESYSTEM_BIND_DELETE | FILESYSTEM_BIND_RENAME | FILESYSTEM_BIND_PUBLICATION);
-    wil::com_ptr<IFileSystemBoundObject> stage;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> stage;
     stage.attach(new (std::nothrow) LocalBoundObject(
         std::move(linkHandle), identity, FILESYSTEM_BOUND_LINK, std::numeric_limits<uint64_t>::max(), stageFlags, true, stagePath));
     if (! stage)

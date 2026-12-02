@@ -907,7 +907,7 @@ float MeasureTextWidthDip(IDWriteFactory* factory, IDWriteTextFormat* format, st
         return 0.0f;
     }
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     static constexpr float kMeasureWidthDip  = 8192.0f;
     static constexpr float kMeasureHeightDip = 256.0f;
     const HRESULT hr = factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, kMeasureWidthDip, kMeasureHeightDip, layout.put());
@@ -2387,7 +2387,7 @@ void ViewerSpace::SetHost(IHost* host) noexcept
     static_cast<void>(host->QueryInterface(__uuidof(IHostAlerts), _hostAlerts.put_void()));
     static_cast<void>(host->QueryInterface(__uuidof(IHostViewerActions), _hostViewerActions.put_void()));
 
-    wil::com_ptr<IHostPaneExecute> paneExecute;
+    wil::com_ptr_nothrow<IHostPaneExecute> paneExecute;
     const HRESULT hr = host->QueryInterface(__uuidof(IHostPaneExecute), paneExecute.put_void());
     if (SUCCEEDED(hr) && paneExecute)
     {
@@ -6545,10 +6545,10 @@ bool ViewerSpace::EnsureDirect2D(HWND hwnd) noexcept
 
     if (! _dogEarFlapGeometry && _d2dFactory)
     {
-        wil::com_ptr<ID2D1PathGeometry> geom;
+        wil::com_ptr_nothrow<ID2D1PathGeometry> geom;
         if (SUCCEEDED(_d2dFactory->CreatePathGeometry(geom.put())) && geom)
         {
-            wil::com_ptr<ID2D1GeometrySink> sink;
+            wil::com_ptr_nothrow<ID2D1GeometrySink> sink;
             if (SUCCEEDED(geom->Open(sink.put())) && sink)
             {
                 sink->BeginFigure(D2D1::Point2F(0.0f, 0.0f), D2D1_FIGURE_BEGIN_FILLED);
@@ -6608,8 +6608,8 @@ bool ViewerSpace::EnsureDirect2D(HWND hwnd) noexcept
             Debug::Warning(L"ViewerSpace: Hardware D3D11 device unavailable; rendering through WARP.");
         }
 
-        wil::com_ptr<IDXGIDevice> dxgiDevice;
-        wil::com_ptr<IDXGIAdapter> adapter;
+        wil::com_ptr_nothrow<IDXGIDevice> dxgiDevice;
+        wil::com_ptr_nothrow<IDXGIAdapter> adapter;
         const auto dxgiFactoryStartedAt  = std::chrono::steady_clock::now();
         const HRESULT dxgiHr             = _renderer.d3dDevice->QueryInterface(IID_PPV_ARGS(dxgiDevice.addressof()));
         const HRESULT adapterHr          = SUCCEEDED(dxgiHr) && dxgiDevice ? dxgiDevice->GetAdapter(adapter.addressof()) : E_FAIL;
@@ -6721,7 +6721,7 @@ bool ViewerSpace::EnsureDirect2D(HWND hwnd) noexcept
         HRESULT targetBitmapHr           = S_OK;
         auto emitTargetBitmap            = wil::scope_exit([&]() noexcept
         { Debug::Perf::EmitDurationUs(L"viewer.space.render.target_bitmap_us", Debug::Perf::ElapsedUs(targetBitmapStartedAt), 0u, 0u, targetBitmapHr); });
-        wil::com_ptr<IDXGISurface> surface;
+        wil::com_ptr_nothrow<IDXGISurface> surface;
         const HRESULT bufferHr = _renderer.swapChain ? _renderer.swapChain->GetBuffer(0u, IID_PPV_ARGS(surface.addressof())) : E_FAIL;
         targetBitmapHr         = bufferHr;
         if (FAILED(bufferHr) || ! surface)
@@ -7051,7 +7051,7 @@ bool ViewerSpace::EnsureDirect2D(HWND hwnd) noexcept
         DWRITE_TRIMMING trimming{};
         trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
 
-        wil::com_ptr<IDWriteInlineObject> ellipsis;
+        wil::com_ptr_nothrow<IDWriteInlineObject> ellipsis;
         if (SUCCEEDED(_dwriteFactory->CreateEllipsisTrimmingSign(format, ellipsis.put())))
         {
             format->SetTrimming(&trimming, ellipsis.get());
@@ -7763,7 +7763,7 @@ void ViewerSpace::PaintTooltipOverlay() noexcept
         return;
     }
 
-    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr_nothrow<IDWriteTextLayout> layout;
     const HRESULT layoutHr = _dwriteFactory->CreateTextLayout(
         _tooltipText.c_str(), static_cast<UINT32>(_tooltipText.size()), _tooltipFormat.get(), maxWidthDip, maxHeightDip, layout.put());
     if (FAILED(layoutHr) || ! layout)
@@ -9395,7 +9395,7 @@ void ViewerSpace::ScanMain(std::stop_token stopToken,
         // exclusion toggles and refresh rebinding only consume this copied typed contract.
         // The shared validator requires the exact metadata provider ID, including its
         // namespace. A display name or short ID is not authority for path equivalence.
-        wil::com_ptr<IInformations> information;
+        wil::com_ptr_nothrow<IInformations> information;
         const PluginMetaData* metadata = nullptr;
         std::wstring providerId;
         if (fileSystem.try_query_to(information.put()) && information && SUCCEEDED(information->GetMetaData(&metadata)) && metadata && metadata->id)
@@ -9543,7 +9543,7 @@ void ViewerSpace::ScanMain(std::stop_token stopToken,
         // metadata read, on the scan worker; selection and hover consume retained values exclusively.
         if (item.modelNodeId == rootNodeId && ! stopToken.stop_requested())
         {
-            wil::com_ptr<IFileSystemIO> io;
+            wil::com_ptr_nothrow<IFileSystemIO> io;
             FileSystemBasicInformation info{};
             info.sizeBytes = sizeof(info);
             if (SUCCEEDED(fileSystem->QueryInterface(__uuidof(IFileSystemIO), io.put_void())) && io &&
@@ -9558,7 +9558,7 @@ void ViewerSpace::ScanMain(std::stop_token stopToken,
             }
         }
 
-        wil::com_ptr<IFilesInformation> filesInformation;
+        wil::com_ptr_nothrow<IFilesInformation> filesInformation;
 #ifdef ENABLE_TESTS
         HRESULT enumHr = E_FAIL;
         {
@@ -14181,8 +14181,8 @@ HRESULT STDMETHODCALLTYPE ViewerSpace::Open(const ViewerOpenContext* context) no
 
     if (_fileSystem)
     {
-        wil::com_ptr<IUnknown> previousIdentity;
-        wil::com_ptr<IUnknown> nextIdentity;
+        wil::com_ptr_nothrow<IUnknown> previousIdentity;
+        wil::com_ptr_nothrow<IUnknown> nextIdentity;
         if (! _fileSystem.try_query_to(previousIdentity.put()) || FAILED(context->fileSystem->QueryInterface(IID_PPV_ARGS(nextIdentity.put()))) ||
             previousIdentity.get() != nextIdentity.get())
         {
@@ -14206,7 +14206,7 @@ HRESULT STDMETHODCALLTYPE ViewerSpace::Open(const ViewerOpenContext* context) no
     _fileSystemShortId.clear();
     _fileSystemIsWin32 = true;
 
-    wil::com_ptr<IInformations> fileSystemInfo;
+    wil::com_ptr_nothrow<IInformations> fileSystemInfo;
     if (_fileSystem.try_query_to(fileSystemInfo.put()) && fileSystemInfo)
     {
         const PluginMetaData* metaData = nullptr;

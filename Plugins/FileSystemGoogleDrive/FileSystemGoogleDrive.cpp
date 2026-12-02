@@ -1409,7 +1409,7 @@ HRESULT STDMETHODCALLTYPE FileSystemGoogleDrive::ExecuteMenuCommand(unsigned int
             return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         }
 
-        wil::com_ptr<IHostConnections> hostConnections = _hostConnections;
+        wil::com_ptr_nothrow<IHostConnections> hostConnections = _hostConnections;
         if (! hostConnections)
         {
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -3241,7 +3241,7 @@ HRESULT FileSystemGoogleDrive::ResolveConnection(const wchar_t* path, bool acqui
 #endif
 
     Settings defaults{};
-    wil::com_ptr<IHostConnections> hostConnections;
+    wil::com_ptr_nothrow<IHostConnections> hostConnections;
     {
         std::scoped_lock lock(_stateMutex);
         defaults        = _settings;

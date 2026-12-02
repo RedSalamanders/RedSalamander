@@ -337,7 +337,7 @@ HRESULT FolderView::DebugPerformFileDropForSelfTest(const std::vector<std::files
         return E_OUTOFMEMORY;
     }
 
-    wil::com_ptr<IDataObject> dataObject;
+    wil::com_ptr_nothrow<IDataObject> dataObject;
     dataObject.attach(dataObjectRaw);
     const DWORD effectiveAllowedEffects = allowedEffects == DROPEFFECT_NONE ? effect : allowedEffects;
     return PerformDrop(dataObject.get(), keyState, effectiveAllowedEffects, clientPoint, performedEffect);
@@ -794,7 +794,7 @@ HRESULT FolderView::PerformDrop(IDataObject* dataObject, DWORD keyState, DWORD a
         {
             for (const auto& path : paths)
             {
-                wil::com_ptr<IShellLinkW> shellLink;
+                wil::com_ptr_nothrow<IShellLinkW> shellLink;
                 HRESULT hrLink = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(shellLink.addressof()));
                 if (FAILED(hrLink))
                 {
@@ -817,7 +817,7 @@ HRESULT FolderView::PerformDrop(IDataObject* dataObject, DWORD keyState, DWORD a
                     shellLink->SetDescription(description.c_str());
                 }
 
-                wil::com_ptr<IPersistFile> persist;
+                wil::com_ptr_nothrow<IPersistFile> persist;
                 hrLink = shellLink->QueryInterface(IID_PPV_ARGS(persist.addressof()));
                 if (FAILED(hrLink))
                 {

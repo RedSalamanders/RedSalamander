@@ -83,7 +83,7 @@ std::optional<DebugPluginConfigurationBrowseResult> g_debugNextPluginConfigurati
     }
 #endif
 
-    wil::com_ptr<IFileOpenDialog> dialog;
+    wil::com_ptr_nothrow<IFileOpenDialog> dialog;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
     if (FAILED(hr) || ! dialog)
     {
@@ -102,7 +102,7 @@ std::optional<DebugPluginConfigurationBrowseResult> g_debugNextPluginConfigurati
         return false;
     }
 
-    wil::com_ptr<IShellItem> result;
+    wil::com_ptr_nothrow<IShellItem> result;
     if (FAILED(dialog->GetResult(result.put())) || ! result)
     {
         return false;

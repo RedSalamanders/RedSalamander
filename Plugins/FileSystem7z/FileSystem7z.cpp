@@ -2141,7 +2141,7 @@ SevenZipLibrary& GetSevenZipLibrary() noexcept
 class SevenZipFileInStream final : public IInStream, public IStreamGetSize
 {
 public:
-    static HRESULT Create(std::wstring_view path, wil::com_ptr<IInStream>& out) noexcept
+    static HRESULT Create(std::wstring_view path, wil::com_ptr_nothrow<IInStream>& out) noexcept
     {
         out.reset();
 
@@ -2408,7 +2408,7 @@ public:
         }
         volumePath = path.wstring();
 
-        wil::com_ptr<IInStream> stream;
+        wil::com_ptr_nothrow<IInStream> stream;
         const HRESULT hr = SevenZipFileInStream::Create(volumePath, stream);
         if (FAILED(hr))
         {
@@ -2684,9 +2684,9 @@ HRESULT CreateAndOpenArchive(const SevenZipExports& api,
                              void* enumerationCookie,
                              const std::atomic<uint64_t>* generation,
                              uint64_t expectedGeneration,
-                             wil::com_ptr<IInArchive>& outArchive,
-                             wil::com_ptr<IInStream>& outStream,
-                             wil::com_ptr<IArchiveOpenCallback>& outOpenCallback) noexcept
+                             wil::com_ptr_nothrow<IInArchive>& outArchive,
+                             wil::com_ptr_nothrow<IInStream>& outStream,
+                             wil::com_ptr_nothrow<IArchiveOpenCallback>& outOpenCallback) noexcept
 {
     outArchive.reset();
     outStream.reset();
@@ -2697,14 +2697,14 @@ HRESULT CreateAndOpenArchive(const SevenZipExports& api,
         return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
     }
 
-    wil::com_ptr<IInArchive> archive;
+    wil::com_ptr_nothrow<IInArchive> archive;
     HRESULT hr = api.createObject(&classId, &IID_IInArchive, archive.put_void());
     if (FAILED(hr) || ! archive)
     {
         return FAILED(hr) ? hr : E_NOINTERFACE;
     }
 
-    wil::com_ptr<IInStream> stream;
+    wil::com_ptr_nothrow<IInStream> stream;
     hr = SevenZipFileInStream::Create(archivePath, stream);
     if (FAILED(hr))
     {
@@ -2718,7 +2718,7 @@ HRESULT CreateAndOpenArchive(const SevenZipExports& api,
         return E_OUTOFMEMORY;
     }
 
-    wil::com_ptr<IArchiveOpenCallback> callback;
+    wil::com_ptr_nothrow<IArchiveOpenCallback> callback;
     callback.attach(callbackImpl);
 
     hr = archive->Open(stream.get(), nullptr, callback.get());
@@ -2736,9 +2736,9 @@ HRESULT CreateAndOpenArchive(const SevenZipExports& api,
 HRESULT OpenArchiveAuto(const SevenZipExports& api,
                         std::wstring_view archivePath,
                         std::wstring_view password,
-                        wil::com_ptr<IInArchive>& outArchive,
-                        wil::com_ptr<IInStream>& outStream,
-                        wil::com_ptr<IArchiveOpenCallback>& outOpenCallback,
+                        wil::com_ptr_nothrow<IInArchive>& outArchive,
+                        wil::com_ptr_nothrow<IInStream>& outStream,
+                        wil::com_ptr_nothrow<IArchiveOpenCallback>& outOpenCallback,
                         IFileSystemDirectoryEnumerationCallback* enumerationCallback = nullptr,
                         void* enumerationCookie                                      = nullptr,
                         const std::atomic<uint64_t>* generation                      = nullptr,
@@ -3531,9 +3531,9 @@ private:
 
         const SevenZipExports& api = library.Exports();
 
-        wil::com_ptr<IInArchive> archive;
-        wil::com_ptr<IInStream> stream;
-        wil::com_ptr<IArchiveOpenCallback> openCallback;
+        wil::com_ptr_nothrow<IInArchive> archive;
+        wil::com_ptr_nothrow<IInStream> stream;
+        wil::com_ptr_nothrow<IArchiveOpenCallback> openCallback;
         const HRESULT openHr = OpenArchiveAuto(api, _archivePath, _password, archive, stream, openCallback);
         if (FAILED(openHr))
         {
@@ -4110,9 +4110,9 @@ private:
     uint32_t _itemIndex     = 0;
     uint64_t _fileSizeBytes = 0;
 
-    wil::com_ptr<IInArchive> _archive;
-    wil::com_ptr<IInStream> _archiveStream;
-    wil::com_ptr<IArchiveOpenCallback> _openCallback;
+    wil::com_ptr_nothrow<IInArchive> _archive;
+    wil::com_ptr_nothrow<IInStream> _archiveStream;
+    wil::com_ptr_nothrow<IArchiveOpenCallback> _openCallback;
     wil::com_ptr<IInArchiveGetStream> _archiveGetStream;
     wil::com_ptr<ISequentialInStream> _itemStream;
 
@@ -4517,13 +4517,13 @@ struct DebugStoredZipEntry final
           L"collision archive fixture should be written completely");
     file.reset();
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     fileSystem.attach(static_cast<IFileSystem*>(new (std::nothrow) FileSystem7z()));
     if (! fileSystem)
     {
         return E_OUTOFMEMORY;
     }
-    wil::com_ptr<IFileSystemInitialize> initialize;
+    wil::com_ptr_nothrow<IFileSystemInitialize> initialize;
     if (! fileSystem.try_query_to(initialize.put()) || ! initialize)
     {
         return E_NOINTERFACE;
@@ -4535,7 +4535,7 @@ struct DebugStoredZipEntry final
         return initializeHr;
     }
 
-    wil::com_ptr<IFilesInformation> rootInfo;
+    wil::com_ptr_nothrow<IFilesInformation> rootInfo;
     const HRESULT rootHr = fileSystem->ReadDirectoryInfo(L"/", rootInfo.put());
     check(SUCCEEDED(rootHr) && rootInfo, L"collision archive root should remain browsable");
     if (! rootInfo)
@@ -4565,12 +4565,12 @@ struct DebugStoredZipEntry final
     }
     check(foundFoo && foundDup && foundRoot, L"collision archive root should retain first entries and unaffected siblings");
 
-    wil::com_ptr<IFileSystemIO> fileIo;
+    wil::com_ptr_nothrow<IFileSystemIO> fileIo;
     if (! fileSystem.try_query_to(fileIo.put()) || ! fileIo)
     {
         return E_NOINTERFACE;
     }
-    wil::com_ptr<IFileReader> blockedReader;
+    wil::com_ptr_nothrow<IFileReader> blockedReader;
     const HRESULT blockedHr = fileIo->CreateFileReader(L"/foo/bar.txt", blockedReader.put());
     check(blockedHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || blockedHr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND),
           L"an entry below a first-indexed file must be dropped instead of exposed through an invalid hierarchy");
@@ -4618,7 +4618,7 @@ struct DebugStoredZipEntry final
           L"corrupt archive fixture should be written completely");
     file.reset();
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     fileSystem.attach(static_cast<IFileSystem*>(new (std::nothrow) FileSystem7z()));
     check(static_cast<bool>(fileSystem), L"filesystem allocation should succeed");
     if (! fileSystem)
@@ -4626,7 +4626,7 @@ struct DebugStoredZipEntry final
         return E_OUTOFMEMORY;
     }
 
-    wil::com_ptr<IFileSystemInitialize> initialize;
+    wil::com_ptr_nothrow<IFileSystemInitialize> initialize;
     check(fileSystem.try_query_to(initialize.put()) && initialize, L"filesystem should expose initialization");
     if (! initialize)
     {
@@ -4635,14 +4635,14 @@ struct DebugStoredZipEntry final
 
     check(SUCCEEDED(initialize->Initialize(archivePath.c_str(), nullptr)), L"corrupt payload archive should remain structurally openable");
 
-    wil::com_ptr<IFileSystemIO> fileIo;
+    wil::com_ptr_nothrow<IFileSystemIO> fileIo;
     check(fileSystem.try_query_to(fileIo.put()) && fileIo, L"filesystem should expose file readers");
     if (! fileIo)
     {
         return E_NOINTERFACE;
     }
 
-    wil::com_ptr<IFileReader> reader;
+    wil::com_ptr_nothrow<IFileReader> reader;
     g_debugForceSevenZipExtractPipelineForSelfTest.store(true, std::memory_order_release);
     const auto restoreReaderPipeline = wil::scope_exit([&] { g_debugForceSevenZipExtractPipelineForSelfTest.store(false, std::memory_order_release); });
     const HRESULT readerHr           = fileIo->CreateFileReader(L"/payload.bin", reader.put());
@@ -4725,16 +4725,16 @@ struct DebugStoredZipEntry final
     }
     file.reset();
 
-    wil::com_ptr<IFileSystem> fileSystem;
+    wil::com_ptr_nothrow<IFileSystem> fileSystem;
     fileSystem.attach(static_cast<IFileSystem*>(new (std::nothrow) FileSystem7z()));
     if (! fileSystem)
     {
         return E_OUTOFMEMORY;
     }
 
-    wil::com_ptr<IInformations> information;
-    wil::com_ptr<IFileSystemInitialize> initialize;
-    wil::com_ptr<IFileSystemCancellableDirectoryEnumeration> cancellable;
+    wil::com_ptr_nothrow<IInformations> information;
+    wil::com_ptr_nothrow<IFileSystemInitialize> initialize;
+    wil::com_ptr_nothrow<IFileSystemCancellableDirectoryEnumeration> cancellable;
     if (! fileSystem.try_query_to(information.put()) || ! information || ! fileSystem.try_query_to(initialize.put()) || ! initialize ||
         ! fileSystem.try_query_to(cancellable.put()) || ! cancellable)
     {
@@ -4767,7 +4767,7 @@ struct DebugStoredZipEntry final
     } callback;
 
     const uint64_t startTick = GetTickCount64();
-    wil::com_ptr<IFilesInformation> cancelledResult;
+    wil::com_ptr_nothrow<IFilesInformation> cancelledResult;
     const HRESULT cancelledHr = cancellable->ReadDirectoryInfoCancellable(L"/", &callback, nullptr, cancelledResult.put());
     const uint64_t elapsedMs  = GetTickCount64() - startTick;
     check(cancelledHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && ! cancelledResult,
@@ -4775,7 +4775,7 @@ struct DebugStoredZipEntry final
     check(callback.progressCalls > 0u && elapsedMs < 500u, L"cancellation should interrupt the simulated blocked index promptly");
 
     check(information->SetConfiguration("{}") == S_OK, L"debug delay should reset after cancellation");
-    wil::com_ptr<IFilesInformation> retryResult;
+    wil::com_ptr_nothrow<IFilesInformation> retryResult;
     const HRESULT retryHr = fileSystem->ReadDirectoryInfo(L"/", retryResult.put());
     check(retryHr == S_OK && retryResult, L"a cancelled index build must remain retryable and complete on the next request");
     return failed == 0u ? S_OK : E_FAIL;
@@ -4849,9 +4849,9 @@ HRESULT FileSystem7z::BuildIndex(const std::wstring& archivePath,
 
     const SevenZipExports& api = library.Exports();
 
-    wil::com_ptr<IInArchive> archive;
-    wil::com_ptr<IInStream> stream;
-    wil::com_ptr<IArchiveOpenCallback> openCallback;
+    wil::com_ptr_nothrow<IInArchive> archive;
+    wil::com_ptr_nothrow<IInStream> stream;
+    wil::com_ptr_nothrow<IArchiveOpenCallback> openCallback;
 
     const HRESULT openHr = OpenArchiveAuto(api, archivePath, password, archive, stream, openCallback, callback, cookie, &_indexGeneration, expectedGeneration);
     if (FAILED(openHr))

@@ -8773,7 +8773,7 @@ private:
 struct StandaloneViewerPointerProbe final
 {
     CreatedFileSystemInstance fileSystem;
-    wil::com_ptr<IViewer> viewer;
+    wil::com_ptr_nothrow<IViewer> viewer;
     HWND hwnd = nullptr;
     std::wstring windowClassName;
 
@@ -34853,7 +34853,7 @@ template <typename Body> [[nodiscard]] bool RunFolderViewActivationPressCase(HWN
         // Acquire an ordinary unopened owner through the normal factory before
         // probing exports. A deferred catalog placeholder has no module yet.
         auto& terminalManager = ViewerPluginManager::GetInstance();
-        wil::com_ptr<ITerminal> terminalModuleOwner;
+        wil::com_ptr_nothrow<ITerminal> terminalModuleOwner;
         HRESULT terminalLoadHr   = E_PENDING;
         const auto terminalReady = RedSalamander::TestSupport::PumpMessagesUntil(
             [&]() noexcept
@@ -34897,7 +34897,7 @@ template <typename Body> [[nodiscard]] bool RunFolderViewActivationPressCase(HWN
         if (! isDocumentation)
             return false;
         arm(TRUE);
-        wil::com_ptr<ITerminal> fixtureProbe, ordinaryProbe;
+        wil::com_ptr_nothrow<ITerminal> fixtureProbe, ordinaryProbe;
         state.Require(SUCCEEDED(ViewerPluginManager::GetInstance().CreateTerminalInstance(L"builtin/terminal", settings, fixtureProbe)) &&
                           SUCCEEDED(ViewerPluginManager::GetInstance().CreateTerminalInstance(L"builtin/terminal", settings, ordinaryProbe)),
                       L"Terminal factory probes could not be created.");
