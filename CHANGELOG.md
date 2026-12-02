@@ -4,6 +4,10 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Plan I68 collision rules and practical permanent deletion with proven-distinct destinations for `Delete source` (covering Managed Move, same-disk Native Move, and eligible same-share SMB Native Move), displayed source/destination revalidation, independent merge receipt aggregation, explicit arbitration of overlapping rules, and accurate outcome counts.
+  - Specify provider-signaled Recycle unavailability with source-scoped two-button consent, selected-kind enforcement for path-based deletion, terminal escalation status with mutation evidence, and paired SMB and Native Move performance controls.
+  - Implementation, localization, and native and live SMB qualification remain pending under I68.
+- Record the I67 ecosystem audit plan for Curl rename, guarded writes, crash recovery, tooling, and exact hosted qualification.
 - Make the packaged launcher wait for standalone help to complete, and check both installed WinGet aliases with bounded production help commands.
 - Use nonthrowing COM owners in the single-item and batched Recycle Bin shell paths.
 - Use nonthrowing WIL COM owners across the audited HRESULT and noexcept paths and their output-parameter contracts.

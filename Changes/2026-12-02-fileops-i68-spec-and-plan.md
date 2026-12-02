@@ -1,3 +1,0 @@
-- Plan I68 collision rules and practical permanent deletion with proven-distinct destinations for `Delete source` (covering Managed Move, same-disk Native Move, and eligible same-share SMB Native Move), displayed source/destination revalidation, independent merge receipt aggregation, explicit arbitration of overlapping rules, and accurate outcome counts.
-  - Specify provider-signaled Recycle unavailability with source-scoped two-button consent, selected-kind enforcement for path-based deletion, terminal escalation status with mutation evidence, and paired SMB and Native Move performance controls.
-  - Implementation, localization, and native and live SMB qualification remain pending under I68.
