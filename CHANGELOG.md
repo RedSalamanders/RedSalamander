@@ -4,6 +4,9 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Make the packaged launcher wait for standalone help to complete, and check both installed WinGet aliases with bounded production help commands.
+- Use nonthrowing COM owners in the single-item and batched Recycle Bin shell paths.
+- Use nonthrowing WIL COM owners across the audited HRESULT and noexcept paths and their output-parameter contracts.
 - Check the repository's member naming configuration and vcpkg baseline in the compiler-free PR job through the shared engine pin. Semantic Clang-Tidy remains an explicit native diagnostic.
 - Report unexpected task decisions during File Operations qualification and preserve fixtures when owned workers fail to drain.
 - Keep the original settings-save child diagnostics across retries and report whether a failed directory-cache read reached a registered provider.
