@@ -1,0 +1,1 @@
+- Use nonthrowing COM owners in the single-item and batched Recycle Bin shell paths.
