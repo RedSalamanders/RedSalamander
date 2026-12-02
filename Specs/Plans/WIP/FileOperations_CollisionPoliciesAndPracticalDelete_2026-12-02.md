@@ -1,122 +1,298 @@
 # I68 File Operations collision policies and practical permanent delete
 
-**ACTIVE · planned 2 December 2026 at `02e1f8973`**
+**ACTIVE · reviewed 2 December 2026 on main at `7e0f0a146` · D-3 and D-5 decisions open**
 
-This is a **non-normative implementation plan**. Current normative behavior lives in the domain contracts ([File Operations](../../FileSystem/FileSystem_FileOperations.md), [File Operations popup](../../UI/UI_FileOperationsPopup.md), and [virtual filesystem ABI](../../Plugins/Plugins_VirtualFileSystem.md)); this plan owns sequencing, owner decisions, acceptance scenarios, and verification until implementation and closeout complete.
+This plan records proposed behavior, sequencing and acceptance. The domain specs describe the
+shipped behavior. Change each owning contract alongside the implementation and tests for that
+slice. Close I68 only after its approved scope is qualified.
 
-Before coding any slice, run the drift check from the repository root:
+Before implementation, refresh the integration reference and check the changes against the
+reviewed base. Resolve drift in the named functions and tests before editing them.
 
 ```powershell
-git log --oneline 02e1f8973..HEAD
-git diff --stat 02e1f8973..HEAD -- RedSalamander Common Plugins Specs docs Tools Tests
-git status --short
+git fetch origin
+git log --oneline 7e0f0a146..origin/main
+git diff --stat 7e0f0a146..origin/main -- RedSalamander Common Plugins Specs docs Tools Tests
+git status --short --branch
 ```
 
-## 1. Problem statement and outcomes
+## 1. Shipped behavior and proposed outcomes
 
-Two over-conservative rules in File Operations break ordinary user workflows across drives, SMB/NAS shares, and remote storage:
+- `Delete source` is a Managed Move choice on a qualified Local source. The shipped repeat
+  grant requires the same size and date. BUG-09 withholds destructive distinctness across
+  differing Local roots, including genuinely distinct native volumes. I68 proposes direct
+  placement, qualified cross-root and non-Local Managed coverage, and same-root Native Move
+  coverage for selected files and directory-merge children, including eligible same-share SMB.
+- Identity-less Local Permanent Delete and guarded Recycle escalation use the I35 corroboration
+  route, including the bounded subtree manifest for folders. The route can refuse on a changed
+  observation with `ERROR_REVISION_MISMATCH`. The reported failure has no retained run linked
+  here. Reproduce it, link the run, and identify the changed fields or tree entries. Metadata
+  drift, new descendants and active operation artifacts are different cases. I68 proposes
+  simpler consent and a faster qualified delete.
+- Early refusals in `executeRecycleEscalation` can leave the initial Recycle HRESULT in
+  `task.result`. D-6 corrects this independently of consent wording or delete authority.
 
-1. **Over-broad cross-root withholding of `Delete source`.** Audit remediation `BUG-09` (`localCrossRootDistinctnessUnproved`) protects against overlapping views of one Local file. It also withholds `Delete source` for genuinely distinct files on separate native volumes. Identity-less and non-Local sources need route-specific qualification, and `Apply to all` on `Delete source` only covers same-size-and-date pairs today.
-2. **Over-strict SMB/NAS "delete by name" verification and stale error reporting.** On SMB/NAS shares without `FileIdInfo`, Permanent Delete (`Shift+Del`) and Recycle-unavailable escalation double-enumerated and BLAKE3-hashed entire directory trees, forced a multi-sentence `"Permanent delete by name"` / `"Delete by name"` prompt, and aborted with `ERROR_REVISION_MISMATCH` (`0x8007051A`) on benign `GetFileInformationByHandle` metadata drift (or `.rs_tmp_` files). Furthermore, `executeRecycleEscalation` failed to store `checkHr` on early refusals, causing `task.result` to surface a stale `0x80070032` (`ERROR_NOT_SUPPORTED`) from the initial Recycle attempt instead of the real failure.
+## 2. Ownership
 
-When `I68` is complete:
+- [File Operations](../../FileSystem/FileSystem_FileOperations.md) owns eligibility, authority,
+  interlocks and typed outcomes. [File Operations popup](../../UI/UI_FileOperationsPopup.md)
+  owns consent and result presentation. [End-user guidance](../../../docs/FileOperations.md)
+  follows the implemented behavior.
+- [Virtual filesystem](../../Plugins/Plugins_VirtualFileSystem.md) owns provider route
+  semantics. [Plugin API](../../Plugins/Plugins_PluginAPI.md) owns ABI compatibility. The
+  [public filesystem header](../../../Common/PlugInterfaces/FileSystem.h) owns the compiled
+  interface. [Curl provider behavior](../../FileSystem/FileSystem_FtpSftpScp.md) owns its
+  pathname delete contract.
+- [Self-tests](../../Testing/Testing_SelfTests.md),
+  [Performance Validation](../../Testing/Testing_PerformanceValidation.md) and
+  [Run Evidence](../../Testing/Testing_RunEvidence.md) own qualification and evidence.
+- I68 owns [I64](FileOperations_CollectedCollisionsAndResiduals_2026-11-11.md) items `R-D1`,
+  `RB5` and `RB6`. I64 retains collected collisions and uses the active collision eligibility
+  rules for G2.4. [I18](UI_ConfirmationPreferencesAndOperationOutcomes_2026-09-08.md) retains
+  start-confirmation preferences and metadata policy. Coordinate shared File Operations files
+  with I60, I64 and I67. Preserve `_queueOrderKey` as the ordering key.
 
-- `Delete source` works across proven distinct locations while retaining the BUG-09 alias guard. Collision rules compare size and last-write date for files that collide by name. The timestamp tolerance remains two seconds.
-- Eligible Move file collisions (both Managed Move and same-disk Native Move) expose `Delete source` directly. `Apply to all` can repeat it across different sizes and dates. The grouped `More...` menu offers only the conditional task-wide rules that match the current pair.
-- Permanent Delete and Recycle escalation use plain **Permanently delete** wording. Proven Recycle Bin unavailability asks once per qualified source location per task. The identity-less path route checks the selected kind at deletion without full-tree preflight hashing. `task.result` carries the escalation outcome and its own mutation truth.
+## 3. Open owner decisions
 
-## 2. Ownership and coordination
+### D-3 Scope of repeating Delete source
 
-- **Owning specs.** [File Operations](../../FileSystem/FileSystem_FileOperations.md) owns eligibility, consent and mutation truth. [File Operations popup](../../UI/UI_FileOperationsPopup.md) owns the cards and result wording. The [virtual filesystem ABI](../../Plugins/Plugins_VirtualFileSystem.md) owns provider authority and capability. [Performance Validation](../../Testing/Testing_PerformanceValidation.md) owns the regression and measurement requirements.
-- **Transferred `I64` scope.** `I68` owns `R-D1`, `RB5` and `RB6` from [I64](FileOperations_CollectedCollisionsAndResiduals_2026-11-11.md). For `RB6`, qualify `Delete source` on eligible non-Local Managed routes and implement `Delete source` (with `Apply to all` and conditional `Delete source` rules) on eligible same-disk Native Move regular-file collisions. `I64` retains collected collisions (slice G) and its other residuals. [I18](UI_ConfirmationPreferencesAndOperationOutcomes_2026-09-08.md) retains start-confirmation preferences and metadata-outcome policy.
-- **Shared files:** Coordinate edits in `FolderWindow.FileOperations.State.cpp`, `FolderWindow.FileOperations.Popup.cpp`, and `FolderWindow.FileOperationsInternal.h` against `I60`, `I64`, and `I67`. Keep `_queueOrderKey` untouched.
+**OPEN.** [I63 D-5](../Done/FileOperations_UxFidelityAndPaneActivation_2026-11-10.md) and the
+shipped contract limit recurring `Delete source` consent to regular-file pairs with the same
+size and date. I63 D-16 rejects byte comparison. The following extensions need a recorded
+owner choice and its allowed scope.
 
-## 3. Decisions revised 2026-12-02
+| Option | Effect and cost |
+|---|---|
+| Keep the shipped repeat limit | Same-size-and-date pairs can repeat. Different or unknown facts require a decision for each pair. The direct button still works for an eligible single collision. |
+| Approve named older or smaller rules | The corresponding comparison and explicit task-wide choice can authorize a different pair. Keep the existing checkbox scope unless separately approved under this decision. |
+| Approve unconditional checkbox repeat | Apply to all can remove later eligible sources regardless of size or date. Record whether unknown comparison facts are covered and give the checkbox scope clear wording. |
 
-- **D-1 Prove destructive distinctness.**
-  - On the same qualified Local root, keep comparable `IsSameObject` checks and the controlled same-root sharing probe where identity is unsupported. Exact same paths, hard links and known aliases block `Delete source`.
-  - Across roots or providers, require independently verified distinct native volumes, comparable identities in a provider-qualified shared identity domain, or another qualified proof that the paths cannot alias. A different `rootId` or a negative comparison between unrelated ID namespaces leaves the pair unproved. Use the same rule for identity-less Managed Move cleanup after replacement.
-  - For example, a NAS can export one photos folder as both `\\nas\photos` and `\\nas\backup-view`. `\\nas\photos\trip.jpg` and `\\nas\backup-view\trip.jpg` then name the same directory entry. Deleting the source would make `trip.jpg` disappear from both views. Two independently verified native volumes mounted at `C:\` and `D:\` can establish distinctness.
-- **D-2 Offer and resolve contextual rules.**
-  - `More...` groups the matching rules by intent. Replace offers `Replace all older` (incoming newer) and `Replace all smaller` (incoming larger). Skip offers `Skip all with the same size and date`. Delete source offers `Delete source for all with the same size and date`, `Delete source for all older` (source older) and `Delete source for all smaller` (source smaller).
-  - A conditional rule applies task-wide regardless of the checkbox. It needs the facts it tests and the action must be eligible for that pair. Conditional rules exclude read-only occupants, links, folders, type mismatches and the existing equal-size one-hour DST class.
-  - Evaluate all applicable rules before the cached checkbox answer. If they disagree, show a fresh prompt even with an active cached answer. If they agree, execute once and credit the first matching rule in the fixed display order above. The two same-size-and-date rules replace one another without clearing the unconditional grant. Keep accepted decisions in Issues and derive the finished-card result from completed item outcomes.
-- **D-3 Make `Delete source` direct on eligible Move collisions (Managed and Native).**
-  - Use the direct button on regular-file collisions for both Managed Move and same-root Native Move (selected-root and directory-merge file collisions, including same-disk and eligible same-share SMB Native Move) when both items are regular files, the source has a qualified removal route, and D-1's distinctness rule proves the two files are distinct (with same-root Native Move taking D-1's same-root branch so hard-links and aliases stay blocked, and withholding on shares that do not enforce the sharing probe). Promote one extra rule before `Cancel` and show `More...` for two or more. `Cancel` stays rightmost, default and Escape.
-  - Checked `Apply to all` repeats `Delete source` within its eligible collision scope regardless of size or date. Carry the displayed source's stable identity (where available) alongside the destination's through consent and recheck both source identity, destination distinctness, and regular-file kinds immediately before source removal (both after single-item consent and in repeat execution, including after any Recycle-unavailable consent). Note explicitly that Windows Shell Recycle still acts by pathname at mutation time, whereas bound permanent deletion operates on the verified handle. If any recheck fails, keep the source. Resolve the collision again when either the displayed source's or displayed destination's available identity or revision changed, or when the live facts no longer match the conditional choice. Show **Kept destination and removed source** only after confirmed removal.
-  - **Native Move handoff and merge receipt aggregation:** Both selected-root Native Move and `RelocateChild` in `RenameMergeDirectory` carry the accepted `DiscardSource` decision for the exact pair (never conflating it with `Skip`), require a proved known non-commit from any attempted rename, and execute the host's source-removal logic once (including when a destination appears after preflight). Track child source removals independently from child destination relocations in `RenameMergeDirectory` and `FileOperationItemResultReducer`: an all-discard merge that empties and removes its source folder reports `PublicationState::NotPublished` and `SourceDisposition::Removed` (*kept destination and removed source*); a mixed merge (e.g. `a.txt` discarded and `b.txt` kept/failed) keeps `PublicationState::NotPublished` when no child relocated while marking committed source-removal work so committed or indeterminate merges are never replayed and confirmed removals are counted accurately.
-- **D-4 Ask at the scope supported by the Recycle facts.**
-  - Use **Permanently delete** in Delete and Move. Require a concrete provider signal in `Plugins/FileSystem` (not hardcoding `recycleOperation = true` on UNC/SMB shares) or a qualified location fact establishing that Recycle is unavailable before using the two-button question, while keeping fixed Recycle-capable volumes advertising Recycle available so oversized items use per-item escalation. The Shell can return `ERROR_NOT_SUPPORTED` for both an oversized item and a location without a bin.
-  - For verified unavailability, `Permanently delete` and `Cancel` are the only buttons. One worker asks while the others wait, and an acceptance applies to eligible items of the same task and qualified **source** endpoint. Another source location requires its own consent. Cancel ends the task and wakes waiters.
-  - When Recycle is supported or its location-level availability is uncertain, an eligible Recycle failure uses the per-item prompt. For Delete the choices are `Permanently delete`, `Skip`, `Permanently delete all remaining` when eligible, and `Cancel`. A Move `Delete source` refusal offers `Permanently delete`, `Keep source` and `Cancel`. An attempted Recycle may escalate only with a valid known non-commit and the original still present. Continue-on-error in Delete keeps its non-prompting behavior.
-- **D-5 Check the selected kind at the destructive operation.**
-  - Prefer bound `DeleteIfUnchanged` where binding works, then provider-stable `DeleteIfIdentity` where supported, including on S3 and Google Drive. A failed, missing or indeterminate bind or conditional check does not authorize a weaker route.
-  - On an eligible path without stable identity, consent covers the live path of the selected kind, including the folder's current contents when recursive. Capture that kind before consent, including for every item eligible for a later scoped escalation. Reject a file that became a folder, a folder that became a link, and every other kind change before mutation. A missing item or unreadable kind also stops the attempt.
-  - The provider checks the selected root's kind and each discovered child's observed kind on the same no-follow handle it uses for deletion or traversal, or enforces it in a provider-native conditional mutation. A separate host-side stat leaves a race. Keep the existing per-directory pins and same-host interlocks and delete only a selected link itself without following it. Skip pre- and post-consent subtree manifests on this route. Incidental SMB metadata drift and ordinary `.rs_tmp_` names do not fail it by themselves. Pack/Unpack cleanup and post-publication Managed Move retain their stronger authority.
-- **D-6 Record escalation truth at the terminal outcome.**
-  - Record the actual HRESULT and the valid non-commit facts when escalation is refused before mutation. Once permanent deletion is attempted, use that attempt's receipt. Preserve partial and indeterminate outcomes and their existing retry rules. Keep the original Recycle HRESULT as the problem that led to escalation.
+For a same-size-and-date first pair on a bin-less source, the broader checkbox and one
+permanent-delete consent could together remove a later newer or larger source without copying
+it. A qualified distinct destination and a successful identity check do not establish that it
+contains the desired version. Until the owner decides, use the shipped repeat limit and leave
+older, smaller and unrestricted source-deletion grants disabled.
 
-## 4. Implementation slices
+### D-5 Scope of consent on a path without stable identity
 
-Start the independent D-6 fix and the D-4/D-5 provider work in Slice 4 before integrating the
-affected source-removal routes in Slice 2.
+**OPEN.** Changing the corroborated route revisits the expected-facts authority in I63 D-4.
+The required file-to-folder veto applies at the deleting operation. Keep the selected root
+and each observed descendant within their recorded kinds. A real folder that became a link
+is refused, and a selected link is removed as a leaf.
 
-### Slice 1 — Normative specs, WIP index, and localized resources
+| Option | Effect and cost |
+|---|---|
+| Preserve expected facts and selected membership | Retain the corroborated route while qualifying any cheaper witness. For regular files, measure whether reliable size, last-write or other facts can be checked on the deleting handle without a tree walk. Preserving selected membership for folders requires its own evidence. |
+| Approve same-kind live-path consent | The proposed route may delete a same-kind replacement at the selected name and descendants added before recursive traversal discovers them. The card explicitly covers the current file at the path or the folder's current contents. This can remove the subtree manifests and their repeated enumeration. |
 
-- [x] Create `I68` and index it in [WIP index](README.md).
-- [x] Reconcile the owning specs and the `I64` transfer with the revised decisions. Record the provider and platform gates as pending.
-- [ ] Add/update string IDs in [Resource.h](../../../RedSalamander/Resource.h), [RedSalamander.rc](../../../RedSalamander/RedSalamander.rc), and all four satellite `.rc` files (`cs-CZ`, `fr-FR`, `ja-JP`, `sk-SK`) using positional `{0}` placeholders (`IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER`, `IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME`, `IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_OLDER`, `IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SMALLER`, unified no-Recycle-Bin / permanent-delete strings, and finished-card summary strings).
-- [ ] Update the existing `IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN` question and `IDS_FILEOPS_RESULT_ALREADY_THERE_SOURCE_REMOVED` summary in the base and all four satellite resources. Align the related notes and counts with the selected source scope and the confirmed result.
+Capture the actual `0x8007051A` failure and the phase and fields that differed on the owned
+SMB fixture. Start with creation time, last-write time, volume serial, file index and the
+addition or removal of entries such as `.rs_tmp_`. Separate harmless metadata drift from a
+real replacement or a live writer. Until the owner decides and the route is qualified, use
+the shipped corroborated contract for eligible Local identity-less items.
 
-### Slice 2 — Destructive distinctness and Move `Delete source` (Managed and Native)
+## 4. Proposed behavior
 
-- [ ] Update `localCrossRootDistinctnessUnproved`, `SourceAndDestinationAreDistinctFiles`, and the displayed source/destination identity revalidation in [State.cpp](../../../RedSalamander/FolderWindow.FileOperations.State.cpp). Preserve same-root controls and require positive distinctness evidence on both destructive call sites. Prove a safe cross-volume route and preserve the BUG-09 alias refusal. Carry displayed source identity through consent and recheck it alongside destination identity before removal (noting pathname-only Shell Recycle vs bound permanent delete).
-- [ ] Update `offerDiscardSource` and the execution gate for eligible Managed sources after the relevant Slice 4 provider qualifier is ready. Inventory the actual provider/profile combinations and record each qualified route or the reason it is ineligible. A writable or native-Move-capable provider still needs an admitted Managed route and a qualified removal route. Document and test the limits for Copy-only routes as part of `RB6`.
-- [ ] Update `RemoveSourceWithoutRecycleBin` for the scoped D-4 grant and D-5 authority chain. Recheck the live collision, displayed source identity, and distinctness after consent and before source removal.
-- [ ] Update [ConflictBroker.cpp](../../../RedSalamander/FileOperationsConflictBroker.cpp), `IsCachedConflictDecisionEligible` and the popup's checkbox help for the D-3 repeat scope.
-- [ ] Implement `Delete source` (direct button, `Apply to all`, conditional `Delete source` rules, and Recycle / Recycle-unavailable consent) on same-root Native Move regular-file collisions (selected-root Native Move, `RelocateChild` in `RenameMergeDirectory`, and eligible same-share SMB Native Move under D-1's same-root branch). Carry the exact-pair `DiscardSource` handoff from `State.cpp:10624` / `:22549`, require a known non-commit from any attempted rename, handle a destination appearing after preflight, and separate source-removal commits from destination publication in `RenameMergeDirectory` (`State.cpp:27455`) and `FileOperationItemResultReducer` (`FileOperationItemResultReducer.h:113`) for all-discard, mixed, and indeterminate merges to close `RB6`.
+### D-6 Recycle escalation result
 
-### Slice 3 — Extended conditional bulk policies and grouped `More ▾` UI
+In `executeRecycleEscalation`, pair the actual terminal HRESULT with the corresponding
+mutation evidence. A refusal before a permanent-delete attempt records the refusal status
+and retains any valid Recycle mutation evidence. Once a delete is attempted, use that
+attempt's receipt. Missing, malformed or contradictory receipts stay indeterminate.
+Preserve partial or indeterminate results and their retry restrictions. Keep the first
+Recycle HRESULT as the diagnostic reason for escalation. Apply this to both executors.
 
-- [ ] Extend `ConflictAction`, `ConflictArbiter` policy grants, and outcome attribution in [FileOperationsInternal.h](../../../RedSalamander/FolderWindow.FileOperationsInternal.h). Verify the maximum simultaneous action count against every consumer before changing prompt storage.
-- [ ] Update `BuildConflictActionPolicy`, `FinalizePresentation`, `LoadConflictPolicyGrantLocked`, `ConflictPolicyItemAction`, and `GrantConflictPolicyLocked` in [State.cpp](../../../RedSalamander/FolderWindow.FileOperations.State.cpp):
-  - Make `DiscardSource` a direct primary button on eligible Move collisions.
-  - Populate matching conditional rules (`ReplaceOlder`, `ReplaceSmaller`, `SkipSameSizeAndDate`, `DiscardSourceSameSizeAndDate`, `DiscardSourceOlder`, `DiscardSourceSmaller`).
-  - Distinguish no matching policy from conflicting policies so a cached answer cannot mask disagreement. Use the fixed attribution order for agreement. Apply mutual exclusion only to the two same-size-and-date policy grants.
-- [ ] Wire labels, grouped menu separators, Issues decisions and terminal Result counts across [PromptText.cpp](../../../RedSalamander/FolderWindow.FileOperations.PromptText.cpp), [State.Diagnostics.cpp](../../../RedSalamander/FolderWindow.FileOperations.State.Diagnostics.cpp), [Popup.cpp](../../../RedSalamander/FolderWindow.FileOperations.Popup.cpp), and [DecisionMirror.cpp](../../../RedSalamander/FolderWindow.FileOperations.DecisionMirror.cpp). Verify command mapping and keyboard/UIA order on both prompt surfaces.
+### D-4 Recycle availability and consent scope
 
-### Slice 4 — Practical SMB/NAS Permanent Delete and stale `task.result` fix
+- First qualify a signal from the Local filesystem provider or a verified location fact
+  for Recycle unavailability on the source endpoint. A drive class or generic
+  `ERROR_NOT_SUPPORTED` alone cannot distinguish a bin-less location from an oversized
+  item. Preserve the existing guarded and per-item routes on endpoints where the
+  qualification cannot distinguish them.
+- As part of that qualification, evaluate a read-only Shell query such as `SHQueryRecycleBinW`
+  for the resolved source volume. Compare a bin-less SMB share, a redirected folder with
+  working Recycle, and a Recycle-capable volume with an oversized item. Require evidence
+  that any signal describes availability on the selected endpoint before publishing it.
+- With availability known **at admission**, an eligible ordinary `Del` request can enter
+  the initial Permanent Delete route. Preserve its explicit permanent subset and
+  accompanying Recycle count. This confirmation covers its selected Permanent plans.
+- After an attempted Recycle, require a valid known non-commit with the original still
+  present. For verified unavailability, use **Permanently delete** and **Cancel** once per
+  task and qualified source endpoint. Cache that grant only for its plugin, instance,
+  profile and root. Move's qualified bin-less source uses this same source-scope grant.
+  A worker asks once while the others wait. Cancel ends the task and releases the waiters.
+- An eligible per-item failure on a capable or uncertain location retains **Permanently
+  delete**, **Skip**, **Permanently delete all remaining** for eligible multi-item Deletes,
+  and **Cancel**. The per-item Move variant uses **Keep source**. Keep the existing
+  Continue-on-error behavior for attempted Recycle failures. Both prompt routes keep Cancel
+  rightmost, default and Escape.
+- Choose where to carry the provider signal and verify its consumers. `recycleOperation`
+  currently affects `ResolveDeleteMode`. Using it to admit Permanent Delete exercises the
+  initial confirmation. Prove a late source-scoped grant through an explicit escalation
+  witness, including which endpoint it covers.
 
-- [ ] Land the independent D-6 status and receipt fix in `executeRecycleEscalation` and the item reducer, including early exits in both executors.
-- [ ] Implement and qualify the D-4 provider signal in `Plugins/FileSystem` for verified Recycle unavailability on bin-less locations (such as raw UNC/SMB shares) and the source-scope grant before enabling the two-button prompt. Keep fixed Recycle-capable volumes reporting Recycle available, and keep per-item escalation and the original Recycle receipt available for failures whose cause is uncertain.
-- [ ] Qualify the D-5 provider operation before changing host routing. Establish how the expected kind reaches the mutating handle or provider operation. The existing `DeleteItem` signature alone carries no expected kind. Reuse Local's no-follow delete traversal with its retained handles and verify the check on the recursive root that is actually traversed. Record per-profile support for remote paths and keep the `DeleteIfIdentity` routes. Reconcile any provider contract changes with [FileSystem.h](../../../Common/PlugInterfaces/FileSystem.h).
-- [ ] Apply the unified prompt language and the scoped consent in [State.cpp](../../../RedSalamander/FolderWindow.FileOperations.State.cpp), [PromptText.cpp](../../../RedSalamander/FolderWindow.FileOperations.PromptText.cpp), and [State.Diagnostics.cpp](../../../RedSalamander/FolderWindow.FileOperations.State.Diagnostics.cpp). Keep `RefuseByNameRootHeldByAnotherTask` and `GuardLiveOutputBeforeInvalidation` effective on path-based deletion.
+### D-5 Provider operation
 
-### Slice 5 — Tests, performance evidence, docs, and closeout
+Prefer bound `DeleteIfUnchanged`, then provider-stable `DeleteIfIdentity` when supported.
+A route declared unsupported before mutation can use its separately qualified fallback.
+A failed exact check, missing receipt or indeterminate outcome stops the attempt. Capture the
+selected root's kind before consent, and before any Recycle attempt that can escalate.
+Record the kind of each descendant when traversal discovers it. Check the expected kind on
+the actual no-follow deletion or traversal handle, or in a provider-native conditional
+mutation. A kind change yields `ERROR_REVISION_MISMATCH` for the affected entry. Missing
+items and unreadable kinds also stop the attempt. Preserve any committed sibling work.
+Keep the retained parent handles, `RefuseByNameRootHeldByAnotherTask`,
+`GuardLiveOutputBeforeInvalidation`, no-follow link handling and Possible leftover disclosure.
 
-- [ ] Update and add native tests for the shipped entry points.
-  - Preserve the same-volume hard-link and BUG-09 overlapping-view controls, including unsupported/namespace-relative IDs and post-replacement source retention. Exercise a qualified disjoint-volume positive case, an eligible identity-less pair and each qualified non-Local Managed profile. Verify same-root Native Move `Delete source` end-to-end (distinct files keep destination and remove source; same-disk hard-link alias withholds `Delete source`; same-share SMB Native Move uses D-1's same-root sharing probe and withholds when sharing is unenforced; destination appearing after preflight; conditional `Delete source` rules and `Apply to all` work on Native Move; all-discard, mixed, and indeterminate `RenameMergeDirectory` merges keep `PublicationState::NotPublished`, prevent replay, keep existing destinations untouched, and count removals accurately). Test both a destination swap and a **source swap** (and destination removal) while a `Delete source` prompt waits.
-  - Cover `Apply to all` across different sizes and dates, exact scope and exclusions, all six conditional rules, same-action attribution, mutually exclusive rules, and disagreement with a cached direct answer. Distinguish successful removal from a policy decision followed by refusal. Exercise zero, one and two extra actions in the popup and mirror at long-label locales and relevant DPI.
-  - Cover a known bin-less location, an oversized item and an unknown location, multiple source scopes, concurrent workers, Cancel, and valid and invalid Recycle receipts. Exercise both Delete executors and the Move consent route, plus a **live ordinary `Del` test on the SMB fixture** verifying the single two-button prompt alongside the `Shift+Del` Permanent Delete NAS fixture.
-  - Cover identity-less delete with metadata-only drift, a same-kind pathname replacement, a selected file replaced by a folder, a folder replaced by a junction, a new descendant, and a discovered child whose kind changes before mutation. Assert the exact surviving objects, non-traversal, same-host guards, bound/conditional identity checks and archive-cleanup exclusions. Verify `task.result` for early refusal, cancellation, partial deletion and unknown outcome after mutation.
-- [ ] Update [docs/FileOperations.md](../../../docs/FileOperations.md) once implementation lands so user documentation matches shipped behavior.
-- [ ] Capture paired Release timing on comparable SMB folder trees and on Native Move. For SMB, measure time to visible consent and acceptance to terminal result separately, record traversal/manifest work, and verify surviving/deleted items. For Native Move, pair a collision-heavy Native Move with an active policy against a non-colliding Native Move control to verify zero added identity-probe work on ordinary renames. Retain evidence under `Measurements/TestRuns/` with archives under `Specs/TestRuns/`.
+Design the compatible provider operation before changing host routing. Prefer an optional
+typed interface discovered through `QueryInterface` that can establish support for its
+path profile and consume the expected kind with the existing receipt semantics. Determine
+whether the optional interface provides sufficient capability discovery or needs a separate
+capability. Record the IID, capability and any ABI version changes against the Plugin API
+contract and qualify old/new combinations. `DeleteItem`'s current signature carries only
+the path and its existing arguments.
 
-## 5. Verification
+| Provider route | Authority and fallback |
+|---|---|
+| Local and SMB with stable binding | Bound exact authority. Qualify the actual Windows handle lifecycle. |
+| Local SMB without stable binding | Preserve the I35 corroborated route until D-5 is decided and the new operation is qualified. |
+| S3 and Google Drive | Preserve their provider-stable conditional identity routes. |
+| FTP, SFTP and SCP | Preserve their shipped C10 behavior. Qualify protocol-specific guarantees before enabling the revised consent. A qualifying nonrecursive file delete must reject a folder replacement. File-to-link and recursive traversal guarantees need separate evidence. |
+| Microsoft Drive, MTP and archives | Use the actual advertised delete capabilities and current restrictions. A writable profile alone grants neither permanent delete nor Managed source removal. |
 
-- Spec & governance checks:
-  - `.\Tools\Get-SpecInventory.ps1 -FailOnFindings -NoReports`
-  - `.\Tools\Test-Changelog.ps1`
-  - `Invoke-Pester .\Tools\Tests\SpecInformationArchitecture.Tests.ps1 -PassThru`
-  - `Invoke-Pester .\Tools\Tests\ResourceLocalizationContracts.Tests.ps1 -PassThru`
-- Native build & tests (once Slices 2–4 land):
-  - `.\test.ps1 -Explain` followed by affected native suites across x64 Debug, Release, and ASan Debug (plus ARM64 builds per repository policy).
-  - Run `Delete_NasFileIdInfoUnsupportedByName` (updated case) against `REDSALAMANDER_SELFTEST_SMB_ROOT`.
+Pack/Unpack cleanup and automatic post-publication Managed Move retain their stronger
+requirements. The D-5 owner choice governs whether the new path route may omit subtree
+manifests or use different corroboration.
 
-## 6. Done criteria and STOP conditions
+### D-1 Destructive distinctness
 
-- **Done criteria.** Complete all slices, reconcile the code and [NormativeConsistency.json](../../NormativeConsistency.json) with the owning specs and [docs/FileOperations.md](../../../docs/FileOperations.md), and record the required native, localization, provider and SMB evidence. Close the transferred `I64` items only once their stated coverage and limits are verified. Move `I68` to `Specs/Plans/Done/` with the Done index and protected-history admission.
-- **STOP conditions:**
-  - Keep the source when destructive distinctness cannot be proved. Refuse kind changes at the provider boundary and preserve no-follow traversal and stronger available authority.
-  - Stop and ask the owner if any UI shortcut or `More ▾` menu layout breaks existing popup card height/accessibility invariants or requires a `DxUi` pin change.
-  - Do not mark `I68` Done until C++ implementation, localization parity, native x64 Debug/Release/ASan runs, and SMB verification have all run and passed.
+| Pair | Required proof and outcome |
+|---|---|
+| Same qualified Local root, including eligible same-share SMB | Withhold for identical paths, hard links and known aliases. Compare bound identities in the same qualified domain. If identity is Unsupported, use the controlled same-root sharing probe with its second-open negative control and withhold when sharing is unenforced or inconclusive. |
+| Distinct native volumes | Verify volume identity on the two opened files, for example their native volume GUIDs via `GetFinalPathNameByHandleW`. Treat drive letters, lexical root fallbacks, `subst` and mount spellings as addresses. |
+| Differing SMB roots, Local to SMB, or SMB to Local | Require a qualified shared identity domain or independent proof of distinctness. Qualify actual supported pairs and record withheld combinations. |
+| Non-Local Managed source | Require admitted Managed Move, a qualified removal route, and comparable identity or other positive distinctness evidence. Copy-only keeps its source. |
+
+Two NAS exports can expose the same directory entry under `\\nas\photos\trip.jpg` and
+`\\nas\backup-view\trip.jpg`. Different opaque roots or negative comparisons of unrelated IDs
+leave the pair unproved. Preserve the BUG-09 alias refusal in both `Delete source` admission
+and identity-less Managed Move cleanup after replacement. Retain the bounded sharing retry
+and measure the additional identity or sharing probes on eligible collisions.
+
+### D-2 Contextual rules
+
+In display order, the Replace group offers `Replace all older` (incoming newer) and `Replace
+all smaller` (incoming larger). Skip offers `Skip all with the same size and date`. The Move
+group offers `Delete source for all with the same size and date`. The proposed `Delete
+source for all older` (source older) and `Delete source for all smaller` (source smaller)
+require D-3 approval.
+
+A conditional rule applies task-wide independent of the checkbox. Require its particular
+facts and the underlying item action. Exclude read-only occupants, links, folders, type
+mismatches and the existing equal-size one-hour DST class. Keep the two-second tolerance.
+Promote one additional action before Cancel. Use grouped `More...` for two or more.
+
+Evaluate all applicable rules before a direct cached answer. For agreement, apply once
+and credit the first match in display order. For disagreement, show a fresh prompt that
+bypasses the direct cache. Resolve that pair once from the visible answer. A one-item
+answer or ordinary checkbox choice leaves the two rules active, so a later disagreement
+on another pair can ask again. The two same-size-and-date rules replace one another
+without clearing the separately scoped direct grant. Keep accepted
+applications in Issues, and count confirmed terminal outcomes once on the finished card.
+
+### D-3 Move collision and source-removal handoff
+
+- Place the direct `Delete source` action after Skip on eligible Managed and same-root
+  Native file collisions. Include eligible same-share SMB and both selected-root and
+  directory-merge Native paths. Use D-1 for each pair. Preserve eligibility for the direct
+  action on a read-only destination and its separate repeat scope. Keep conditional rules
+  restricted as above.
+- Carry both displayed identities and revisions where available through consent. Recheck
+  regular-file kinds, identity and distinctness immediately before removal, including
+  after Recycle escalation consent. When a comparable identity or revision changes,
+  invalidate that pair's decision and keep the source. Do the same when live facts no
+  longer satisfy a conditional decision. If the task re-presents the pair, require a
+  visible answer that bypasses its conditional and checkbox grants. Preserve unrelated
+  grants. Shell Recycle acts by pathname, with its receipt reduced separately. Bound
+  permanent deletion consumes the held authority.
+- On Native Move, carry the exact accepted pair out of the selected-root executor or
+  `RelocateChild` in `RenameMergeDirectory`. Consume it once after a proved non-commit from
+  any attempted rename. Cover a destination appearing after preflight. Use the same host
+  removal path for explicit and eligible repeated choices.
+- Aggregate committed and indeterminate source removals independently of publication.
+  Preserve the selected source directory when a child is kept. Remove an emptied source
+  directory through the existing guarded cleanup. Prevent replay of committed or uncertain
+  work. The result **Kept destination and removed source** requires confirmed removal.
+
+## 5. Implementation order
+
+1. **D-6 independently.** Fix status and receipt storage first. Trace each early return in
+   `executeRecycleEscalation` through `storeSourceMutationTruth` and the reducer. Qualify
+   per-item and bulk paths so a corrected HRESULT preserves any committed or uncertain work.
+2. **SMB Delete.** Address the reported user-facing failure next. The scope depends on the
+   provider investigation. Reproduce the drift, qualify the D-4 signal and prove the D-5
+   operation's kind check through the Local delete traversal. Cover both Delete executors
+   and the actual provider consent and receipt. Resolve D-5 before enabling any broader
+   path authorization. Retain the current fallbacks for unqualified providers.
+3. **Move and collision policy.** The largest slice spans provider proof, two Native paths,
+   policy evaluation and presentation. Qualify D-1's proof and provider matrix. Add the Native
+   handoff and independent receipt reduction in [State.cpp](../../../RedSalamander/FolderWindow.FileOperations.State.cpp)
+   and the [item result reducer](../../../RedSalamander/FileOperationItemResultReducer.h)
+   and update the [conflict broker](../../../RedSalamander/FileOperationsConflictBroker.cpp).
+   Implement D-2's arbitration and the D-3 scope the owner approves. Check the maximum
+   simultaneous actions against `ConflictPromptState::kMaxActions`, the command mapping
+   and both prompt surfaces before changing storage.
+4. **Presentation and closeout for each slice.** Update the owning specs with the behavior
+   that lands. Cover popup, decision mirror, Issues and typed counts. Reuse existing
+   `IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN` and
+   `IDS_FILEOPS_RESULT_ALREADY_THERE_SOURCE_REMOVED` where appropriate. Check free IDs in
+   [Resource.h](../../../RedSalamander/Resource.h) before allocating labels for enabled
+   rules. Update the base and four satellites with positional placeholders. Mark machine
+   translations unreviewed until reviewed, and update the end-user guide with the shipped
+   behavior.
+
+## 6. Acceptance
+
+| Case | Expected witness |
+|---|---|
+| 1. Recycle escalation result | Early refusal and Cancel report their actual HRESULT. An attempted permanent deletion supplies its own receipt. Verify valid, missing, malformed and contradictory receipts. Partial and indeterminate outcomes retain their retry restrictions. Cover both executors. |
+| 2. Ordinary Del and Recycle refusal | On the live SMB fixture, observe the provider signal, admitted Delete mode and the two-button question. Exercise a separate late verified refusal with multiple endpoints, parallel workers and Cancel. Assert which grant was consumed and preserve the original's non-commit receipt. An oversized item and unknown availability use the per-item route. |
+| 3. SMB Permanent Delete | Run `Shift+Del` on the owned identity-less NAS fixture. Test metadata-only drift, same-kind path reuse and a new descendant against the chosen D-5 scope. Reject a selected file replaced by a folder, a real folder replaced by a junction and an observed child whose kind changes before mutation. Verify surviving objects, no-follow traversal, interlocks and archive exclusions. |
+| 4. Distinctness and provider routes | Offer on verified disjoint native volumes. Keep the same-volume hard-link and BUG-09 cross-view refusals, including post-replacement source retention. Qualify eligible same-share SMB with comparable identities or the controlled sharing probe. Exercise the unenforced probe and record supported and withheld Local/SMB and non-Local profile pairs. |
+| 5. Changed collision and Native handoff | Test selected-root and merge child collisions, a destination appearing after preflight, and source or destination replacement while consent waits. With a conditional or checkbox grant active, a changed identity cannot cause removal until a fresh visible consent. A destination that is missing or no longer eligible keeps the source. |
+| 6. Native merge result | All-discard with confirmed empty-root removal is `NotPublished` and `Removed`. Discard plus Skip with zero renames is `NotPublished` with a retained root and committed partial work. A confirmed child rename plus a discard retains `Published`. A confirmed rename plus an indeterminate source-only removal retains the publication proof and reports the indeterminate outcome. Keep existing destinations and prevent replay. |
+| 7. Repeat scope and overlapping rules | With a checkbox grant active, exercise successive pairs where two enabled rules disagree, such as incoming newer and source smaller. If the approved scope leaves no opposing predicates, exercise disagreement with synthetic grants in the arbiter test. Test both same-size-and-date rule replacements and single credit on agreement. Verify the approved repeat scope with a later newer or larger source and a D-4 grant on the same endpoint. Cover read-only occupants, comparison boundaries and unknown facts. |
+| 8. Presentation and decisions | Check zero, one and two extra actions in the popup and mirror, popup height, generation safety, keyboard/UIA order, long localized labels at relevant DPI, default/Escape Cancel, and Issues and Result counts grounded in their decision and terminal receipts. |
+
+## 7. Verification and closeout
+
+- Register each new case in the owning suite and any applicable family and native inventory.
+  Verify each File Operations case is reachable through `kFileOpsFamilyDefinitions` and
+  appears in the family's results. Use `test.ps1 -Explain` and affected test-enabled x64
+  Debug, Release and ASan Debug coverage.
+  Include File Operations and focused Commands keyboard/UIA, provider and source-contract
+  checks. Run `Tools/Tests/TestHarnessSourceContracts.Tests.ps1` for relevant harness or
+  inventory changes. Use ARM64 builds and any required runtime gates. At delivery, run
+  `test.ps1 -Mode PrePush`.
+- Use the existing marked sandboxes. Real two-volume coverage needs
+  `-AllowAlternateVolumeTestRoot` on an authorized alternate root. Run the updated
+  `Delete_NasFileIdInfoUnsupportedByName` and the ordinary Del witness under the approved
+  `REDSALAMANDER_SELFTEST_SMB_ROOT`. Preserve guarded Recycle coverage from
+  `FileOps_SmbRecycleRefusal`. A missing or unsuitable prerequisite leaves the relevant
+  live qualification pending.
+- Pair Release before/after SMB delete measurements on comparable owned trees. Record time
+  to visible consent and from answer to terminal result, enumerations and entries hashed
+  or walked, HRESULT and verified surviving objects. Reuse the `FileOps.Local.ByNameWalk.*`
+  evidence where applicable. For noncolliding Native Move, use the same fixture before and
+  after and compare identity-probe counts for zero added work. Record the collision-heavy
+  Native workload with an active policy separately. Retain evidence under
+  `Measurements/TestRuns/` and archive under `Specs/TestRuns/`.
+- Run `Tools/Get-SpecInventory.ps1 -FailOnFindings -NoReports` and
+  `Tools/Test-Changelog.ps1`. Run the spec information architecture and localization
+  contract Pester checks when their affected validation applies. Follow the owning
+  desktop-lease and test-harness contracts for interactive evidence.
+- Resolve and record both owner decisions and their costs before enabling either broader
+  deletion rule. Close R-D1, RB5 and RB6 only with their qualified coverage and documented
+  limits. Reconcile [NormativeConsistency.json](../../NormativeConsistency.json) with
+  implementation and evidence. Move I68 to `Specs/Plans/Done/` only after the remaining
+  accepted gates pass, with the Done index and protected-history admission.

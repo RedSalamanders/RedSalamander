@@ -356,8 +356,9 @@ the answer in the slice's closeout.
   undecided record, notify. Put the accepted diagnostic in the store's pending list; a bridge thread
   flushes it.
 - [ ] G2.4 The record is decided when its receipt is set, or a policy grant applies, or the cache holds
-  an eligible decision for it. The decided test reuses the existing eligibility rules (for example
-  `Delete source` only for the same size and date). Answer semantics follow G-D1.
+  an eligible decision for it. Use the current collision rules, including the shipped same-size-and-date
+  limit on `Delete source` repeat. [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md#3-open-owner-decisions)
+  owns any approved change to that limit. Answer semantics follow G-D1.
 - [ ] G2.5 `Task::WaitWhilePaused`: add `&& ! prompt.collected` to both places that compute
   `shouldWaitForConflict`, keeping the `ownerThreadId == 0` effect visible.
 - [ ] G2.6 Preemption (G-D2 (a)). In `BeginConflictPrompt` the wait becomes "no prompt active, or the
@@ -613,7 +614,7 @@ a thing the I63 text required, the item says "not confirmed in the I63 log".
   a gap against I63's own contract. Check the contract text first and either fix the code or amend the
   text.
 - [ ] RB5 `Delete source` without item identity. Transferred to [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) with R-D1. Completion requires the identity-less source variants and proven distinctness.
-- [ ] RB6 Non-Local and same-disk Native Move `Delete source` scope. Transferred to [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md). It qualifies eligible non-Local Managed routes and implements and tests `Delete source` (with `Apply to all` and conditional `Delete source` rules) on eligible same-disk Native Move regular-file collisions before closing this item.
+- [ ] RB6 Non-Local and same-root Native Move `Delete source` scope. Transferred to [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md). It qualifies eligible non-Local Managed routes and same-root Native Move regular-file collisions, including eligible same-share SMB, with the repeat scope approved under I68.
 - [ ] RB7 *Partly done 2026-11-11: the Issues "Problem" text of the no-Recycle-Bin question row now is
   the question the card asked (`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`), not "Recycle Bin
   delete failed." The question's Cancel now cancels the task at once and is remembered, so no waiting

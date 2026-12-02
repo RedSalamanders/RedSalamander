@@ -1625,48 +1625,19 @@ Related documents:
 
 ### Local cross-root destructive distinctness
 
-The early private controls in `FileOps_ReviewRemediationContracts` exercise the production guard,
-Managed admission and prompt with a test-only identity namespace seam. Retain the overlapping
-views of one physical entry, the independent positive-identity refusal, and the same-volume
-hard-link control. The overlapping-view and unqualified distinct-file controls withhold
-`Delete source`, keep ordinary collision actions and verify unchanged bytes. Preserve the
-identity-less replacement control that publishes the destination and retains its source when
-distinctness remains unproved. Run these controls before any queued-admission prerequisite skip.
-
-For [I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md), add a
-positive control with independently qualified distinct volumes and exercise the real destructive
-decision there. Verify the retained destination and the selected source's disposition, including
-the result receipt. Record the alias, hard-link, uncertain and qualified-disjoint outcomes
-individually. `FileOps.SelfTest.LocalCrossRootDistinctness` records the diagnostic duration,
-prompt count and eligible action. Keep setup and verification outside timing. An owned alias
-fixture tests refusal. A configured SMB/export run is required for live provider qualification.
-
-### Native Move collision and non-colliding control (I68)
-
-Pair a collision-heavy same-root Native Move workload with an active collision policy against a
-non-colliding Native Move control on the same profile and fixture class. Verify that non-colliding
-ordinary renames incur zero additional identity-probe or distinctness-check work, and verify that
-all-discard, mixed, and indeterminate `RenameMergeDirectory` merges keep `PublicationState::NotPublished`
-when no child was relocated while preventing replay of committed source removals.
-
-### Identity-less Permanent Delete on SMB (I68)
-
-On the same owned SMB/NAS fixture and Release profile, pair a baseline manifest-based folder
-Permanent Delete with the candidate kind-checked path route. Pin source/build and provider
-identity, tree size and topology. Report time from admission to visible consent and from answer
-to terminal result separately. Record manifest/tree traversal work in each phase, including
-enumerations and entries hashed, alongside terminal HRESULT and item counts. Verify the
-surviving and removed objects outside the measured spans. Exercise both `Shift+Del` (Permanent
-Delete) and ordinary `Del` (observing the single two-button prompt when the provider signals
-Recycle unavailability) alongside the Recycle escalation entry point and an oversized-item
-Recycle-capable control, each with its own consent and receipt witness.
-
-The functional controls include metadata-only drift, same-kind path reuse, a file replaced by a
-folder, a real directory replaced by a junction, a new descendant and an execution-time kind
-swap of a discovered child. Check the expected kind on the provider's actual delete route. Verify no-follow traversal,
-retained parent handles, same-host protection and partial/indeterminate reporting. Missing or
-unsuitable SMB prerequisites leave live qualification pending. Retain paired Release evidence
-and the archive under `Specs/TestRuns/`.
+The early private controls in `FileOps_ReviewRemediationContracts` protect Managed regular-file
+collision admission across differing qualified Local roots. They run the production guard, admission
+and prompt with the existing test-only reported-identity namespace seam. The same-entry and distinct-file
+controls must both withhold Delete source while preserving ordinary collision actions; both answer
+Cancel and verify unchanged bytes. Comparable positive identity remains an independent refusal control.
+`FileOps.SelfTest.LocalCrossRootDistinctness` records diagnostic execution plus responder-drain duration,
+prompt count (`value0`) and whether Delete source was offered (`value1`); setup, byte verification and
+JSONL emission are outside its span. The expected offered count is zero, not a wall-time budget.
+`FileOps.Conflict.LocalDistinctnessUnproved` counts actual helper refusals, including a third early
+identityless-overwrite control, which must publish the new bytes and retain its source with a completed
+typed result. All three controls precede queued-admission prerequisite skips in that exact case.
+Archive these treatment/correctness observations with source/receipt/profile identity; they establish
+neither a historical speedup nor physical NAS/export identity or cross-system sharing qualification.
 
 ### Queue head selector component comparison (`queue_head_selector_v1`)
 

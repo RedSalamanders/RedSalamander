@@ -74,101 +74,86 @@ guard keeps a deferred owner reset from admitting work through a stale window.
 13. Copy captures the File Operations link policy at admission. An inherited setting uses the source provider’s existing policy. An explicit Copy confirmation choice overrides the captured default. A Move never applies the Copy link policy. Every
     Move relocates every link object literally, by native rename on one endpoint or by literal
     publication across endpoints.
-13a. **Delete source** (I63 B4, revised under [I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md)).
-    The host can offer this action when a Move (either a Managed Move through the bridge or a
-    same-root Native Move, across both selected-root and directory-merge file collisions, including
-    same-disk and eligible same-share SMB Native Move) collides with an existing regular file, both
-    items are regular files, the source has a qualified removal route, and the two files are proved
-    distinct under the rules below. Choosing `Delete source` keeps the existing destination
-    untouched without copying bytes or renaming over it, and removes the source (sending it to the
-    Recycle Bin when the item can be recycled, or following the Recycle-unavailable / per-item
-    permanent-delete consent and authority chain otherwise). A confirmed removal completes the item
-    as *kept destination and removed source*. On a same-root Native Move, the same-root distinctness
-    rule below (`IsSameObject == FALSE`, or the same-root sharing probe where identity is
-    unsupported) keeps hard-links and same-volume aliases blocked and withholds `Delete source` on
-    shares that do not enforce sharing. A Copy-only route keeps its source. I68 implements same-root
-    Native Move `Delete source` and qualifies and documents the remaining route limits.
-
-    Both selected-root Native Move and `RenameMergeDirectory` child moves carry an accepted `Delete
-    source` decision for that exact colliding pair (never conflating it with `Skip`), require a
-    proved known non-commit from any attempted rename, and run the host's source-removal logic once
-    (including when a destination appears after preflight). For a directory merge, child source
-    removals are tracked independently from child destination relocations: an all-discard merge that
-    empties and removes the source directory commits source removal without claiming destination
-    publication (`PublicationState::NotPublished`, `SourceDisposition::Removed`, *kept destination and
-    removed source*); a mixed merge (some sources discarded, others skipped or kept) keeps
-    `PublicationState::NotPublished` when no child relocated while recording committed source-removal
-    work so committed or indeterminate merges are never replayed; and an indeterminate child source
-    removal yields an indeterminate item outcome.
-
-    Destructive distinctness requires positive evidence:
-    - On a qualified Local root, use comparable bound `IsSameObject`. When identity is unsupported,
-      the same-root sharing probe can establish distinctness: hold the destination denying all
-      sharing, confirm a second open of that destination is denied, and open the source for reading.
-      Both must be regular files. Retry a transient sharing refusal on the destination up to five
-      attempts, 25 ms apart.
-    - Across roots or providers, use independently verified distinct native volumes, comparable
-      identities in a provider-qualified shared identity domain, or another qualified proof that
-      the paths cannot alias. A qualified root identifies a route and can be a lexical fallback.
-      Different opaque root IDs or different results from separate object-ID namespaces leave
-      distinctness unproved.
-    - A same canonical path within its namespace, positive sameness, and unproved distinctness
-      each withhold source removal. For example, two NAS exports can name the same folder and the
-      same directory entry under two paths. Deleting its source name also removes the entry
-      visible from the destination export.
-
-    After the answer, carry the displayed source's stable identity (where available) alongside the
-    destination's and revalidate both regular files, the displayed source identity, and their
-    distinctness immediately before the source mutation, including after any permanent-delete
-    consent. A missing source or destination, a changed-kind item, a swapped source identity, or an
-    unproved destination keeps the source. Note that Windows Shell Recycle operates by pathname at
-    mutation time (whereas bound permanent deletion operates through the verified handle). When a
-    comparable identity or revision of the displayed source or destination has changed, or
-    eligibility or the facts used by a conditional rule are stale, resolve the collision again with
-    the current facts before authorizing removal.
-    An offered Recycle route uses the guarded provider Recycle call and its mutation receipt.
-    When Recycle is known unavailable on the source endpoint, `Permanently delete` and `Cancel`
-    are the only choices. The grant covers eligible items on that endpoint within the task.
-    A qualified per-item Recycle failure without proven location-wide unavailability uses
-    `Permanently delete`, `Keep source` and `Cancel`. Cancel ends the task. Permanent removal
-    consumes the strongest available authority and the kind check in [Delete and Recycle](#delete-and-recycle).
-    A known refusal keeps the source with the reason. An unknown mutation outcome is an Error
-    and cannot be retried.
-
-    Checking `Apply to all` with `Delete source` repeats it for eligible collisions in that
-    task's repeat scope regardless of size or date. Unchecked applies to the current pair.
-    The repeat grant preserves each item's removal and distinctness checks. The new routes
-    and repeat behavior are pending implementation under I68.
-13b. **Bulk policies** (I63 B6, extended under [I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md)).
-    The following fixed display order also determines attribution when rules agree.
-    Each rule requires an eligible repeat scope, the facts it tests, and an offered underlying
-    action on the current pair.
-    - `Replace all older` matches an incoming file newer by more than the two-second tolerance.
-    - `Replace all smaller` matches an incoming file that is strictly larger.
-    - `Skip all with the same size and date` matches equal size and dates within the tolerance.
-    - `Delete source for all with the same size and date` uses the same match on an eligible Move.
-    - `Delete source for all older` matches an incoming source older by more than the tolerance.
-    - `Delete source for all smaller` matches an incoming source that is strictly smaller.
-
-    A read-only occupant, link, folder, type mismatch or the equal-size one-hour DST class
-    excludes these rules. An unknown size or date excludes rules that use that fact. Choosing a
-    rule answers the current item and grants the conditional rule for the task regardless of
-    the checkbox. The two same-size-and-date rules replace one another under the conflict lock.
-    This leaves the separately scoped unconditional checkbox grant available for pairs with no
-    applicable conditional rule.
-
-    For each later pair, evaluate all active rules whose predicates and action eligibility still
-    hold. One match executes that action. Matches that agree execute once and use the first
-    matching rule above for attribution. Matches that disagree require a fresh prompt and bypass
-    any cached direct answer for the pair. With no applicable rule, an eligible cached direct
-    answer can apply. Preset rules are governed by invariant 13c.
-
-    The task records one Information note when a rule is first set and one Issues aggregate
-    for its accepted applications. The finished-card Result counts confirmed terminal outcomes
-    once per item. A refused, failed or indeterminate action cannot count as a successful
-    replacement or source removal. Policy skips remain ordinary skips. Size and date comparisons
-    describe the pair without asserting content equality. The new rules and arbitration are
-    pending implementation under I68.
+13a. **Delete source** (I63 B4). A Managed Move that meets an existing regular file may be answered
+    `Delete source`: the existing destination is kept untouched, nothing is bound, staged or copied,
+    and the source goes to the Recycle Bin. The item's result is *already there, source removed*; it
+    is not a skip, and the task is not Partial for it. The action is host-executed and the provider
+    issue ABI is unchanged. It is offered only by the bridge's file pre-flight, and only when all of
+    these hold: the task is a Move whose source the bridge may remove (Managed); the source is on the
+    Local provider, the one provider whose Delete either uses the Recycle Bin or refuses before any
+    change; the destination is a regular file, not a link or a folder; and the destination is
+    provably another file than the source. That last fact comes from the two bound objects'
+    identities within the admitted qualification below, or, where an eligible destination's location
+    opens the file and cannot identify it, from the
+    location itself: the destination is held denying all sharing and the source's own name is then
+    opened for reading; a sharing refusal means one file reached by two names. The location is
+    first checked for the rule this relies on: a second open of the held destination must be
+    refused, and a location that admits it cannot answer. Both names must be regular files, not
+    links or folders. A destination another reader holds for a moment is tried five times, 25 ms
+    apart. Any doubt withholds the action. When both admitted endpoints are Local and their qualified
+    roots differ (including a differing instance or path profile), negative bound IDs cannot prove
+    distinctness: overlapping export/transport views may report valid IDs in different namespaces.
+    The bridge withholds `Delete source` for that pair and does not substitute the sharing fallback,
+    whose same-destination control does not establish cross-view sharing coherence. This includes
+    roots that happen to encode different native volume GUIDs: root IDs remain opaque and may also
+    be lexical fallbacks, so this repair parses no root text and adds no storage probe. Equal qualified
+    Local roots and other providers retain their existing behavior; positive equality still rejects
+    aliases before destructive admission. The conservative cost is that even distinct files across
+    differing Local roots cannot use `Delete source`; normal Replace, Keep both, Skip and Cancel remain
+    governed by their existing capabilities. The removal is by name through the provider's Recycle route, immediately
+    after the answer; a source changed in between is still recycled and can be restored. Where the
+    source's location has no Recycle Bin, the provider refuses the Recycle before any change and the
+    task asks one question on the card (D-5): `This location has no Recycle Bin. Delete the source
+    files permanently?`, with `Permanently delete`, `Keep source` and `Cancel`. Cancel is the default
+    and the Escape action; it cancels the task at once, so no waiting worker asks the question
+    again. There is no Apply-to-all box and no task-wide button, because the answer
+    already covers the task. The question is the Recycle-refusal consent class of a Move, which no
+    other Move route raises. The task asks it at most once: one worker asks while the others wait,
+    and the answer stays on the task's conflict arbiter for every later source of the task whose
+    Recycle is refused this way. `Keep source` keeps the source; the item ends as a skip does, with
+    an Information note. `Permanently delete` uses the strongest authority the source's location
+    gives. The source is bound before the question and bound again, with delete access, after it.
+    The second object must have the first one's identity, size and last-write time. The destination
+    must still be provably another file than the source, by the proof above, made again because
+    time has passed. The delete consumes that bound object, whose handle refuses writers, renames and
+    other deletes from the second bind on. A source that changed, that may be the destination itself
+    under another name, that is read-only, or that the provider does not delete is kept: the item
+    ends as a skip with a Warning that says why, never as an Error that ends the task. A delete whose
+    outcome is unknown is an Error and is not retried. A source the location cannot bind is kept
+    without the question. Cost of the safeguard: two binds and two metadata reads per such source,
+    plus the proof's binds (or its two opens at a destination without identity). Benefit: a
+    permanent delete removes only the object the user agreed to remove. Apply to
+    all covers this action only for a collision whose two files have the same size and date by the
+    engine's comparison; for any other pair the answer covers that item alone, and a remembered
+    answer is reused only for later pairs with the same size and date. Equal size and date are not a
+    content comparison, and no result says the files are identical. A remembered `Delete source`
+    shares its repeat key with the other answers of that collision class: the latest answer given
+    for all replaces the earlier one.
+13b. **Bulk policies** (I63 B6). A regular-file collision prompt may offer two task-wide policies,
+    `Skip all with the same size and date` and `Replace all older`. Each is offered only when the
+    prompt's own pair matches it (the engine's comparison says the same size and date, or the
+    incoming file is newer by more than the two-second timestamp tolerance) and only where the
+    prompt offers Apply to all; `Replace all older` also needs `Replace` to be offered for that pair.
+    Choosing one answers the current item and records the policy on the task under its conflict
+    lock, next to the Apply-to-all answers. A policy is never cleared during its task, with one
+    exception: `Skip all with the same size and date` and a remembered `Delete source` for all (13a)
+    cover the same pairs, and the one given last replaces the other. At every later collision the
+    engine reads both items' facts, as it does for any collision, and a policy decides the item
+    without asking only when the collision is a plain regular-file collision (not a read-only
+    occupant, a link, a folder, a type mismatch, the one-hour class or a pair whose facts are
+    unknown) and its pair matches. Policies are consulted before the remembered Apply-to-all
+    answers: for a matching pair the policy wins, and an Apply-to-all answer given later covers only
+    the pairs no policy matches. The two policies cover disjoint pairs and both may be active in one
+    task. A policy skip is the typed user skip of the `Skip` button: both files stay, a Move keeps
+    its source, no content is opened and no stage is created. A policy replacement takes exactly the
+    route of a single `Replace`, including, where the destination cannot identify files, the
+    occupant facts read for that item. Both collision routes, the bridge's file pre-flight and an
+    issue raised by a provider, reach the one decision point where policies are applied. The task
+    records one Information note when each policy is first set and counts the items each policy
+    decided; the card's Result line says `N already there` and `N replaced because older`, and the
+    skipped items are also ordinary skips in every other count. Equal size and date are not a
+    content comparison. A policy set before the task starts is 13c. Not in this version: a
+    task-wide `Delete source` beyond 13a and item-scoped policy receipts for I18.
 13c. **Preset collision policy** (I63 B6.5, D-13). A task may carry one immutable value, fixed at
     admission (`OperationAdmission::presetCollisionPolicy`), for what it does when a regular file
     already exists at the destination: `Ask` (the default), `Skip`, `Replace older` or `Keep both`.
@@ -238,20 +223,22 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     `Copied; source kept` with the reason (a Warning, not an Error), when the facts differ, the
     location refuses the delete (for example, the file is in use), the facts cannot be read, or the
     file carries a Mark of the Web, an alternate data stream, extended attributes, encryption or a
-    cloud placeholder.
-    When an existing destination item was replaced, recheck destructive distinctness under
-    invariant 13a before the by-facts source cleanup. A copy published over the source under an
-    alias can answer the source's facts. Require the proof even when the reported roots differ.
-    If the proof fails, leave the published destination in place and report the source retained.
-    Bound Managed cleanup consumes its own exact source and publication authority.
-    Remove a source folder only when the Move emptied it, through the provider's empty-folder
-    removal, which fails on a folder that still holds anything. A link source is copied and kept.
-    The Move supplies the consent for this post-publication cleanup. The task records one
-    Information note that items were checked by name, size and dates, shared with invariant 14.
-    A change that preserves the file's corroboration facts can go undetected. The same applies
-    to a file swapped out and back between the facts read and the copy's open. As with Copy
-    from such a location, the pathname reader omits streams and extended attributes, so a file
-    with those features keeps its source.
+    cloud placeholder. When an existing destination item was replaced, the location is first asked
+    whether the source and the published file are two files (the same-file probe of 13a, here
+    without a source binding), because a copy published over the source itself under another
+    spelling has the source's facts; unless they are distinct, the source is kept. Differing qualified
+    Local roots withhold that destructive distinctness proof as in 13a: replacement may succeed, but
+    the identityless source is retained with the existing localized reason. This does not disable
+    ordinary bound Managed cleanup, which consumes its separate exact source/publication authority.
+    A source folder
+    is removed only when the Move emptied it, through the provider's empty-folder removal by name,
+    which fails on a folder that still holds anything; a link source is copied and kept. Nothing is
+    asked beyond the Move itself; this is not Permanent Delete by name, whose confirmation is
+    unchanged. The task records one Information note that items were checked by name, size and
+    dates, shared with invariant 14. Limits: a change that keeps a file's facts is not noticed, nor a
+    file swapped in and back under the name between the facts read and the copy's open; and, as
+    for a Copy from such a location, a file's streams and extended attributes are not copied, which
+    is why such a file keeps its source.
 
 ## Identity vocabulary
 
@@ -263,10 +250,9 @@ guard keeps a deferred owner reset from admitting work through a stale window.
 | Revision identity | Immutable provider generation, VersionId, or ETag where the path profile guarantees it |
 | Content identity | BLAKE3, an equivalent exact provider content proof, or the digest the destination service reports for the object its writer published (R3-2) |
 | Bound object | Open handle or provider token retaining identity and authorized operations |
-| Identity-less location | A Local path the provider opens but cannot identify: `BindObject` returns `ERROR_NOT_SUPPORTED` (`Unsupported`), as on an SMB/NAS redirector without `FileIdInfo`. An open that fails (`Indeterminate`) is not identity-less, including an open the location refuses with `ERROR_NOT_SUPPORTED`, which the Local provider reports as `ERROR_OPEN_FAILED` |
-| Collision facts | On a filename collision, size and last-write date drive the matching clauses of a rule. The timestamp tolerance is two seconds. These facts grant neither content identity nor destructive distinctness. |
-| Corroboration facts | Kind, compared attributes, size, last-write and creation time, and the file index and volume serial when the location reports a nonzero index. Invariant 15 uses them for identity-less Managed Move cleanup. The index alone cannot establish identity. |
-| Pinned tree | The legacy I35 R7.3 corroborated-delete manifest of relative paths, kinds and metadata for every entry below a folder, summarized by a BLAKE3 digest and counts. Keep this contract for the legacy route and its historical validation while the I68 path route is pending. |
+| Identity-less location | A Local path the provider opens but cannot identify: `BindObject` returns `ERROR_NOT_SUPPORTED` (`Unsupported`), as on a redirector without `FileIdInfo` (I35 R7.3, D-7.3). An open that fails (`Indeterminate`) is not identity-less, including an open the location refuses with `ERROR_NOT_SUPPORTED`, which the Local provider reports as `ERROR_OPEN_FAILED` |
+| Corroboration facts | What a delete by name compares instead of an identity: kind, the compared attributes, size (a file), last-write time (a file; and a folder, where it moves when a direct child is added, removed or renamed), creation time, and the 64-bit file index with the volume serial only when the location reports a nonzero index (corroboration only, never sole proof); a folder adds its pinned tree |
+| Pinned tree | What a folder deleted by name deletes, and nothing else: the no-follow manifest of every entry below it (relative path, kind, compared attributes, size and last-write time of a file or link, creation time, and the listed file index; a folder's last-write time is left out because its parent's listing updates it lazily and every change it reflects is an entry of the tree), taken before its card, again after the answer and again on the handle that deletes it; its BLAKE3 digest and counts are part of the folder's corroboration facts, and only its entries are deleted, each after its own facts are compared (I35 R7.3) |
 | Complete item | Fully committed destination object with required publication semantics |
 
 The qualified endpoint `rootId` is the provider's opaque, path-scoped namespace-root identity and
@@ -369,11 +355,72 @@ not fall back to a pathname reader when that exact open fails. Legacy `CreateFil
 only for providers that explicitly do not support object binding. A missing, indeterminate, or
 contract-invalid binding fails closed before content transfer.
 
-Permanent Delete on a route without object binding (C10) uses provider-stable `IFileSystemIdentityDelete`
-where available, including S3 and Google Drive. Pin the selected root while preparing, revalidate
-it after consent and consume it through `DeleteIfIdentity`. For a route without stable identity,
-I68 qualifies a no-follow, kind-checked mutation under [Delete and Recycle](#delete-and-recycle).
-The Local corroboration interface continues to serve invariant 15.
+Permanent Delete on a route without object binding (C10): while the task prepares, the host asks
+the provider for the identity of every selected root through `IFileSystemIdentityDelete` (an object
+key with its version or ETag on S3, a file id on Google Drive), re-resolves it after the card's
+answer, and deletes through `DeleteIfIdentity`, which the provider refuses with
+`ERROR_REVISION_MISMATCH` when the live identity differs; nothing is deleted then and the item is a
+definitive non-commit. A provider that cannot name the object (FTP/SFTP/SCP) keeps the native path
+delete, and the card's consent text adds that this location deletes whatever the name refers to when
+the deletion runs (`IDS_FILEOPS_CONSENT_PERMANENT_DELETE_BY_NAME`), as a paragraph of its own after
+the card's question (`consentNote`), never inside the counts text. A directory identity names the
+directory object; descendants keep the provider's own per-observation rules.
+
+The Local provider also implements `IFileSystemIdentityDelete`, for identity-less objects only (I35
+R7.3, D-7.3): `ResolveDeleteIdentity` opens the path no-follow, attributes-only and fully shared and
+returns its corroboration facts as text (`lc1|k=…|a=…[|s=…]|w=…|c=…[|v=…|i=…][|m=…|n=…]`; a folder
+carries kind, attributes, last-write and creation time but no size, and its pinned tree). A folder is
+listed whole through a no-follow listing handle of its own, still fully shared: a link or junction is a
+leaf, never entered; the folders of one depth are listed at the same time on the shared File Operations
+scheduler (the provider's delete concurrency, at most 8), each through its own no-follow handle; the listing
+uses `FileIdBothDirectoryInfo` (`FileFullDirectoryInfo`, without file index, on a redirector that refuses
+it). `m` is the BLAKE3 digest of the canonical manifest (every
+entry's relative path, sorted ordinally over its upper-case form, with its kind, compared attributes,
+size and last-write time for a file or link, creation time and listed file index; a folder's
+last-write time is left out, since its parent's listing updates it lazily) and `n` its file, folder
+and link counts, so an entry added, removed, renamed or changed anywhere in the tree is a difference.
+The listing is bounded at 200,000 entries, 32 MiB of relative names and `kTraversalMaxDepth` levels;
+over a bound it returns `HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA)` with a log record and nothing is
+deleted. It returns `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)` for any object the location can identify,
+so a delete by name never replaces exact authority, and reports an open or a listing the location
+refuses with `ERROR_NOT_SUPPORTED` (the item's, or a listed sub-folder's) as `ERROR_OPEN_FAILED`. `DeleteIfIdentity` deletes exactly the pinned tree. It
+opens the selected root once, no-follow, for `DELETE` (and listing, for a folder) while sharing only
+reads (no other program can write, rename or delete the item itself), compares the root's own facts on
+that handle (a difference refuses before anything is listed), then lists the folder's tree again through
+it, reporting each listed folder's contents as discovered as the listing reaches them, and compares the
+digest: any difference, an identity the location now reports, or a tree now over the bounds is
+`ERROR_REVISION_MISMATCH` with nothing deleted, and an open failure (another program holding the item) is
+returned as such, a known non-commit. It then deletes only the listed entries. Every listed folder is
+opened no-follow for `DELETE`, sharing only reads, and held from the check of its facts (kind, compared
+attributes, creation time, listed index) until its own deletion through that very handle, so no other
+program can rename it, turn it into a link or replace it meanwhile, and no path below a held folder can
+be redirected; folders are held top-down, a level at a time. Each file and link is opened no-follow
+through its held folders, sharing only reads, and deleted through that handle once its facts equal the
+listed ones. That handle requests attribute-write access only when the listed entry is readonly and
+may require the separately consented readonly clear and rollback; the readonly bit is among the facts
+checked on the same handle, so a changed bit refuses deletion. Files and links go first (a chunk's folders taken in turn, so entries deleted at the same
+time rarely share a folder), then folders deepest level first, each pass on the shared File Operations
+scheduler with the provider's delete concurrency; at most 1,024 folders are held at once
+(plus the chain above them): a larger tree goes in chunks of sibling subtrees that fit, a subtree that
+alone does not fit going through the same way under its own held folder (one stack level each; a nearly
+exhausted stack stops the delete with `ERROR_STACK_OVERFLOW`, as the recursive Copy walkers do). A pass
+or a listing level the scheduler ends before every item ran (its shutdown) stops the delete with
+`ERROR_OPERATION_ABORTED`. The root goes last, through the compared handle. A listed entry that changed or is gone stops the delete with `ERROR_REVISION_MISMATCH`;
+a folder that holds anything the listing never saw cannot be removed (`ERROR_DIR_NOT_EMPTY`) and stops it
+too; nothing new starts after a stop (passes already running finish their current entries), and nothing
+is listed again, so an item another task or program adds to the tree after the listing, through any
+spelling or route, is never deleted. Two residuals remain: corroboration cannot see a change that keeps
+a file's size, dates and attributes (an in-place write that keeps them is deleted with its file), and an
+SMB client's directory cache can let the execution listing match a pin although the tree changed since,
+so a change made shortly before the delete may be noticed only when the delete reaches it (a partial
+stop instead of "refused, nothing deleted"). Until the first deletion every stop is a known non-commit;
+after it the receipt is {outcome known, mutation committed, original still present}, the reducer's
+partial-tree shape (the item fails with its source retained). The call reports every listed entry plus
+the item as its items, so the host can say how many of the listed items were deleted. The provider trace
+names the step (open, compare, entry, compare-entry, folder, compare-folder, disposition) with the
+deleted and listed counts (`FileOps.Local.DeleteByNameStopped`; `FileOps.Local.DeleteByNameTree` with the
+deletion time and a `parallel` or `serial` detail), and the listing its time, entries and name bytes
+(`FileOps.Local.DeleteByNameManifest`).
 
 ## Typed operation contract
 
@@ -1506,8 +1553,7 @@ left under its temporary sibling.
 | In-tree link target cannot be mapped/published | Retain the source link and dependent source ancestry; report target conflict | Source retained | Never infer another mutation grant |
 | Name infeasible | Keep Both if a valid name exists; otherwise Skip / Cancel | Cancel | Same feasibility class |
 | Sharing/access/transient provider error | Retry / Skip / Cancel | Cancel | Exact error class |
-| Per-item Recycle failure | Permanently delete / Skip (Keep source on Move) / Cancel, with Permanently delete all remaining directly before Cancel for eligible multi-item Deletes | Cancel | Item scope or the explicit qualified source grant |
-| Proven Recycle unavailable | Permanently delete / Cancel | Cancel | One consent per task and qualified source endpoint |
+| Recycle failed | Delete permanently / Skip / Cancel; in a multi-item task also the direct action Delete all remaining permanently, immediately before Cancel | Cancel | Never the checkbox; only the explicit task-scoped choice (see Delete and Recycle) |
 
 Ordinary decisions use one repeat checkbox when the typed scope is eligible. Use **Apply to all**
 when several offered actions can repeat and **Apply to all when skipping** when only Skip can repeat.
@@ -1585,15 +1631,15 @@ also checks ordinary checked Skip on actual colliding files and preserves both d
 
 The safe `Cancel` action is directly visible and remains the default and Escape action for ordinary
 name conflicts. The I26 placement approved on 2026-09-19 publishes eligible actions in the direct
-order Keep Both, Overwrite (displayed as Replace / French Remplacer), Skip, Cancel. I68 adds
-`Delete source` after Skip on eligible Managed Move collisions. Read-only/link variants retain their specific action
+order Keep Both, Overwrite (displayed as Replace / French Remplacer), Skip, Cancel; it removes the
+three-primary-button cap for these collisions. Read-only/link variants retain their specific action
 identity, label and authority gates in the replacement slot. Width never moves these choices into
 More; the consumer wraps them. The policy publishes overflow when two or more actions remain
 outside the primary group. A single remaining action appears directly before Cancel with the same
-default and Escape action. The per-item Recycle escalation's `Permanently delete all remaining`
-action also appears directly before Cancel when eligible. A confirmed unavailable Recycle route
-uses only `Permanently delete` and `Cancel`. Other conflict classes retain their published order
-and safe defaults, including Queue after for same-host overlap.
+default and Escape action. Recycle escalation's task-scoped grant follows the same rule (I63 decision D-6): alone
+outside the primary group, it is a direct action immediately before Cancel, never the default and never
+the Escape action. Other conflict classes retain their published order and safe defaults, including Queue after
+for same-host overlap.
 This engine placement is implemented with focused x64 Debug policy/native integration evidence in
 [I26's policy slice](../TestRuns/4cb089111a23/FileOps/2026-09-19_105819-i26-policy-candidate/README.md).
 The consumer implements measured whole-action wrapping; V65 x64 qualification and its limits are
@@ -1779,10 +1825,9 @@ provider results still drive per-item outcomes, focus restoration and guarded es
 An explicit executor selection is available to existing callers that require it.
 
 Recycle and Permanent are distinct `DeletePlan` modes. Permanent Delete requires fresh explicit
-consent and continuity of its admitted delete authority. A qualified path-based operation carries
-the selected kind and traversal scope described below. Admission decides native authority from the
-provider's binding interface and gathers the confirmation's words from the pane listing. When exact
-host binding exists, the task retains each
+consent and confirmation-to-mutation identity continuity. Admission makes no provider call for it:
+it decides native authority from the provider's binding interface alone and gathers the
+confirmation's words from the pane listing. When exact host binding exists, the task retains each
 selected root no-follow. Local plain directories initially retain a metadata identity witness,
 without a strict Delete handle: a queued Delete must not prevent its predecessor from publishing a
 staged child. Overlap advice and queueing therefore precede the directory confirmation. Once all
@@ -1790,14 +1835,14 @@ predecessors have ended, active admission reserves every conflicting scope pair,
 and the task acquires strict Delete handles. Each new handle must agree with its still-retained
 witness through `CrossCheckBoundObjectIdentity`, kind and non-reparse checks before any contents walk.
 A changed, missing or unopenable root refuses before confirmation or mutation; metadata authority
-never receives `DeleteIfUnchanged`. Files and links retain their strict binding rules.
-Mixed selections retain the ordinary strict file/link pins while queued.
+never receives `DeleteIfUnchanged`. Files, links, native-authority and corroborated-by-name routes
+retain their existing binding rules. Mixed selections retain the ordinary strict file/link pins
+while queued.
 
-A Local Unsupported metadata probe is only one part of path-based admission. The strict
-Delete bind must also report Unsupported and the provider must qualify for the kind-checked
-operation. A denied or failed strict open is a preparation failure. If the strict probe
-unexpectedly supplies exact identity after the metadata probe could not, the task refuses
-with `ERROR_RETRY` and acquires the necessary authority on a fresh attempt.
+An Unsupported metadata probe never enables the by-name route by itself. The original strict
+Delete bind must also report Unsupported; a denied or failed strict open stays a preparation
+failure. If the strict probe unexpectedly supplies exact identity after metadata could not, the
+task refuses with `ERROR_RETRY` rather than weakening identity or retaining a strict queue-time pin.
 
 After every strict directory grant has been checked, `IFileSystemBoundObjectPinHandoff` retires this
 task's old metadata kernel pins before confirmation. Existing immutable snapshots keep identity
@@ -1819,15 +1864,19 @@ on the strict authority. It never confirms one object and later deletes a pathna
 The strict Local roots deny write and delete sharing throughout confirmation and mutation, so a
 pathname swap during the question or re-check is refused. Cancellation or failure releases the strict
 bindings before active admission is withdrawn or successors are notified. `FileOps.Delete.DirectoryLeaseUs`
-records the checked acquisition cost.
-A provider without host binding may support Permanent Delete through its contract-tested native
-mutation (plan `nativeAuthority`). The executor consumes a retained provider identity through
-`DeleteIfIdentity` where supported. The I68 path route qualifies separately under the kind and
-traversal rules below. Every provider completion may include a versioned
-`FileSystemItemMutationResult` containing the per-item `outcomeKnown`, `mutationCommitted` and
-`originalStillPresent` truth. The host copies it during the callback and reduces that receipt
-with the actual HRESULT. An absent, malformed, contradictory or indeterminate receipt leaves
-the destructive outcome unresolved and cannot authorize recovery.
+records the checked acquisition cost. A provider
+without host binding supports Permanent Delete through its contract-tested native mutation (plan
+`nativeAuthority`): admission finds no bound object (`Unsupported`), records no ingress snapshot and
+no exact-delete interlock authority (the interlock's confirmation-to-mutation continuity check applies
+only to bound authority), and execution calls the provider's `DeleteItem` for the
+selected path, keeping the receipt that mutation returns (S3 consumes its exact generation, MTP its
+object identity; FTP/SFTP/SCP have no object identity and delete the selected path, so a same-named
+replacement created between confirmation and deletion is deleted there, the documented residual every
+FTP client shares). A missing or indeterminate native receipt stays `Indeterminate`; the mode is never
+guessed from the HRESULT. Every provider completion may include a versioned `FileSystemItemMutationResult` containing
+the provider's per-item `outcomeKnown`, `mutationCommitted`, and `originalStillPresent` truth. The
+host copies that record during the callback. A missing, malformed, indeterminate, or contradictory
+record can never authorize destructive recovery.
 
 Concurrency, bandwidth, connection-profile, and scheduler settings constrain only an operation that
 has already passed typed capability and identity admission. They never grant a missing mutation capability:
@@ -1850,18 +1899,19 @@ does not inherit this shortcut: shell-owned work remains unknown unless its per-
 provides terminal mutation truth.
 
 Delete admission resolves each selected path against the typed provider route. An available
-permanent-delete route with confirmed Recycle unavailability requires permanent consent before
-mutation. A descriptor that offers the guarded Local Shell route leaves the item's Recycle
-support unknown. The requested Recycle mode uses that route when support is unknown.
-Move's `Delete source` uses the same known-unavailable shortcut for its source endpoint.
-Any attempted Recycle may escalate only with a valid known non-commit and the original still present.
+Delete route with an explicit Recycle refusal requires permanent consent before mutation. A Local
+descriptor that offers the guarded Shell route still leaves the item's Recycle support unknown.
+The requested Recycle mode uses that guarded route when support is unknown. An unavailable
+or unqualified provider route cannot grant either operation. Move's Delete source uses the same
+known-unavailable shortcut with its own one-per-task consent. A guarded attempt reaches that consent
+only with a proved non-commit and the original still present.
 
 A mixed selection admits separate Recycle and Permanent Delete plans under one task. Permanent
 consent covers only the permanent plans and discloses the accompanying Recycle count. Cancel
 stops the entire task before either group mutates. Accepted permanent items use the per-item
-executor, a typed consent receipt and the admitted authority for each selected root. Recycle
-items retain their guards and receipt rules. A homogeneous Local Recycle task still uses Shell
-batching where its ingress can benefit from it.
+executor, a typed consent receipt and the existing object or by-name checks. Recycle items
+retain their guards and receipt rules. A homogeneous Local Recycle task still uses Shell batching
+where its ingress can benefit from it.
 
 Recycle never deletes permanently. Local Recycle runs the Shell's `IFileOperation` without its
 confirmation UI, which would otherwise answer the Shell's own "delete permanently?" question when it
@@ -1871,15 +1921,16 @@ every item offered without that flag before any mutation. This flag behavior is 
 UNC/SMB share (the loopback administrative-share alias); for a volume without a Recycle Bin or an
 item over the bin quota it is expected, and the backstop below covers a Shell that deletes such an
 item anyway. The refused item completes with `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)` and a known
-non-commit with the original still present. The HRESULT alone cannot distinguish location-wide
-unavailability from an item that is too large to recycle. The consent path below makes that
-distinction independently. Both executors honour continue-on-error the same way (owner decision,
-2026-10-07): with it, a failed Recycle keeps its known non-commit, is reported `Failed` with an
-`item.continueOnError` diagnostic, and the task continues with its other items and ends
-`ERROR_PARTIAL_COPY`. The per-item executor records this before the escalation. The BulkItems
-executor applies the same rule after its provider call. Without continue-on-error, the BulkItems
-provider call stops at its first failure and the host resolves each eligible Recycle refusal.
-The task then goes on as the per-item executor would. Exactly one further provider call
+non-commit with the original still present, and the exact-item `RecycleEscalation` below then asks
+before any permanent delete. Both executors honour continue-on-error the same way (owner decision,
+2026-10-07): with it, a failed Recycle is never escalated; the item keeps its known non-commit, is
+reported `Failed` with an `item.continueOnError` diagnostic, and the task continues with its other
+items and ends `ERROR_PARTIAL_COPY`. The per-item executor records this before the escalation; the
+BulkItems executor (the pane Delete command), which escalates after its one provider call, applies
+the same rule to each failed item. Only without continue-on-error does a failed Recycle reach the
+escalation prompt below. The BulkItems provider call then stops at its first failed item. Once the
+escalation has resolved every failure that call reached (Delete permanently, the task-scoped choice
+below, or Skip), the task goes on as the per-item executor would: exactly one further provider call
 recycles every item the stopped call never reached, each result mapped back to its own selected item,
 and their failures then escalate in turn in selection order. That call alone passes continue-on-error
 to the provider (the task's own continue-on-error policy is unchanged), so it attempts every item it
@@ -1922,8 +1973,8 @@ at its first failure, and the task ends with that failure: every failed item not
 keeps its known non-commit and is reported `Failed` and retained, and is never prompted or covered
 by a task-scoped grant accepted earlier in the task. With continue-on-error nothing escalates, as
 above.
-Local currently advertises the guarded Shell route for SMB and removable locations. Under I68
-the broad permanent-delete grant requires independent, positively qualified location evidence.
+Local keeps advertising Recycle for SMB
+and removable routes; this refusal and the escalation, not admission, handle a location without a Recycle Bin. The Shell
 decides recyclability for a whole batched `IFileOperation`, and a refusal ends that operation before
 it touches another item, so the refused entry and every entry the Shell never offered are replayed one
 by one through the single-item route, which recycles or refuses each on its own. An entry the Shell
@@ -1944,84 +1995,162 @@ the same operation-control discovery callback used by the mutation walk. Those b
 delete progress only after `DeleteIfUnchanged` reports a committed removal; a known non-commit leaves
 them discovered but not completed. The host does not start a second pathname size walk.
 
-### Recycle escalation and its result (I68)
+Recycle failure may create a one-item `RecycleEscalation` receipt only when all of these conditions
+hold:
 
-An attempted Recycle can escalate after a valid known non-commit with the original still present.
-The operation must still hold the required source authority. For an exact Local route, the
-pre-operation witness and the fresh `READ_METADATA | DELETE | NO_FOLLOW` bind must agree on
-identity, revision where available, and kind. The fresh handle denies write and delete sharing
-through the prompt and executes `DeleteIfUnchanged`. A provider with a stable conditional identity
-uses that identity. A qualified path route must carry the selected kind recorded before Recycle,
-as described below. Keep the existing refusal for destroyed, unknown or contradictory outcomes,
-for identity or kind changes, and for access or binding failure.
+1. the Recycle provider reports a known non-commit with the original still present;
+2. the task still owns the exact no-follow pre-operation source authority from its mutation
+   interlock;
+3. a fresh `READ_METADATA | DELETE | NO_FOLLOW` bind matches that retained object identity,
+   revision (when present), and kind;
+4. the user chooses **Delete permanently** for that exact rebound object.
 
-Use the location's qualified Recycle facts to choose the consent scope.
-- For a source endpoint with proven Recycle unavailability, offer **Permanently delete** and
-  **Cancel** once per task and qualified source endpoint. An explicit provider capability/location
-  signal (never hardcoding Recycle available on UNC/SMB shares without verification, and never
-  inferring unavailability from a generic Shell failure or drive type alone) establishes this;
-  fixed Recycle-capable volumes keep Recycle available so oversized items continue to use per-item
-  escalation. One worker asks while others sharing the scope wait. A later item is covered only if
-  it is eligible on the same plugin, instance, profile and root.
-- A Recycle-capable location or uncertain cause uses per-item escalation. For Delete, offer
-  **Permanently delete**, **Skip**, **Permanently delete all remaining** for an eligible
-  multi-item task, and **Cancel**. The all-remaining action explicitly grants later eligible
-  per-item failures in this task on the same qualified source endpoint. Move's per-item
-  `Delete source` escalation offers **Permanently delete**, **Keep source** and **Cancel**.
-- Both prompts put Cancel last and make it default and Escape. Cancel ends the task and releases
-  waiters without a repeat question. Escalation has no Apply-to-all checkbox. Grants expire at
-  task completion. Apply the same receipt and source checks to every later item. A fresh task
-  or a different source endpoint needs its own authority.
+The fresh delete-bound authority remains alive through the prompt. It denies concurrent write/delete
+sharing and `DeleteIfUnchanged` mutates that retained object directly, so the host does not reopen the
+pathname after consent. A source replacement before the fresh bind fails before the prompt; an
+indeterminate Recycle result, unavailable binding, identity mismatch, cancellation, or unknown delete
+outcome keeps the source and never retries permanent deletion. Default is Cancel; Skip keeps the item
+(this item only); Cancel ends the task. There is no Apply-to-all checkbox and no Skip All. The old
+behavior of clearing the Recycle flag and retrying provider pathname deletion is prohibited.
 
-A selected folder uses the plan's recursive flag. Bound escalation may display tree facts gathered
-while the root is held. A count is descriptive and is shown only when known. A grant already
-covers the applicable consent for later items, so avoid a walk solely to repeat the count.
-On the path route, use existing selection facts and the current-contents wording below.
+On a volume without a Recycle Bin every item of a large Delete fails the same way, so a task with
+more than one selected item also offers, as a direct action of a real escalation prompt, the explicit
+task-scoped choice **Delete all remaining permanently** (owner decision Q2; a direct action since I63
+decision D-6, because it would be the only entry of a menu). Accepting it deletes
+the prompted item exactly as **Delete permanently** does and records one task-scoped grant in that
+task's decision cache, keyed by the Recycle-failed class, the provider profile, and the delete
+endpoint's root (the route/volume). A later item of the same task consumes the grant instead of
+showing another prompt only when it meets conditions 1-3 above on that same profile and root; it is
+then deleted through its own fresh binding and its own `DeleteIfUnchanged`, exactly like an
+individually accepted item, and a folder is deleted recursively as below (the grant covers files
+and folders alike). Each such item is counted in the task's one cached-scope accepted record for
+the originating prompt (Q10, above), records a `delete.recycle.escalated` diagnostic, and folds its
+typed result into that record. An
+item whose Recycle outcome is unknown, destroyed or contradictory, whose identity changed or could
+not be bound, or that is on another profile or root never consumes the grant: the unknown,
+destroyed, contradictory and identity failures fail without a prompt as above, and another root
+asks again. The grant is never offered without a real escalation prompt, never shown as the
+Apply-to-all checkbox, never stored in Preferences, and ends with the task: a new task asks again.
+A one-item task does not offer it. Continue-on-error, as above, keeps every failed item without
+offering it.
 
-Record the escalation's terminal HRESULT and mutation truth together. A refusal before a
-permanent-delete attempt stores its actual HRESULT and the valid non-commit evidence. Skip and
-Cancel record their own outcomes. After a permanent-delete attempt, use that attempt's receipt
-and preserve its committed, retained, partial or indeterminate facts. Invalid or missing
-evidence of an attempted mutation leaves the result indeterminate. Keep the original Recycle
-failure as prompt and diagnostic context. `task.result` reports the actual escalation outcome
-in both the per-item and bulk executors. A partial or unknown result does not authorize an
-ordinary destructive retry.
+A selected folder escalates like a file. `DeleteIfUnchanged` receives the plan's flags, as the
+plan's permanent Delete would: `FILESYSTEM_FLAG_RECURSIVE` when the Delete is recursive (the pane
+Delete always is) and `FILESYSTEM_FLAG_CONTINUE_ON_ERROR` when the task has it, so an accepted
+**Delete permanently** removes the folder's contents and then the exact bound folder. Because the
+consent covers the whole tree, a recursive folder escalation reports the tree, not the folder
+entry: before the prompt the host sizes the bound folder's path recursively (links and mount points
+count as leaves, as the delete walk treats them) and reports the folder plus its files and
+subfolders as the item count and the files' total as the bytes. The walk stops when the task is
+canceled. These counts describe the tree when the prompt opens and grant nothing; a partial or failed
+walk reports no counts rather than understating them. A folder the task already holds a matching
+task-scoped grant for shows no prompt, so the host does not walk it for counts. A file reports one
+item and its committed size. A child the recursive delete cannot remove leaves the folder present: the escalation is a known
+non-commit of the selected folder and the item fails without another prompt.
 
-### Identity-less locations and selected-kind deletion (I35 R7.3, revised under I68)
+When the exact permanent-delete escalation succeeds, that result replaces the earlier Recycle failure
+for item completion and diagnostics. The final item is successful; the stale Recycle HRESULT is retained
+only as historical prompt context and cannot make the completed escalation appear Failed. A skipped or
+canceled escalation similarly reports its explicit terminal action without weakening the original
+known-noncommit/source-retained mutation truth.
 
-Use the strongest available delete authority. A bound object uses `DeleteIfUnchanged`. A
-provider-stable version or item ID uses `DeleteIfIdentity`. The path route applies only where
-stable identity is explicitly unsupported and the provider qualifies for a no-follow
-selected-kind delete. A failed, missing or indeterminate bind or conditional check keeps its
-original failure.
+### Identity-less locations: delete by name (I35 R7.3, D-7.3)
 
-Preparing records the selected root's kind (regular file, real folder, or link/reparse point)
-before consent, including every selected item that a later task-scoped grant could cover. For
-Recycle escalation it captures that kind before the Recycle attempt. When the path route is
-needed, consent covers the live path of that kind. A recursive folder delete covers the folder's
-current contents, including children added before traversal discovers them. The card conveys this
-in plain language. A replacement of the same kind at an identity-less path is within this consent
-when no stable object identity is available.
+When a Local permanent Delete root binds `Unsupported` (the location opened it but exposes no file
+identity, as the NAS probed on 2026-10-11 does), Preparing pins its corroboration facts through
+`ResolveDeleteIdentity` instead of failing, in a conservative interlock scope marked by-name; it never
+retains exact delete authority or reuses a `Bound` state for it. A folder's facts include its pinned
+tree; a folder over the listing's bounds is refused there, before any card, with
+`preparation.deleteRoot.byName`, `ERROR_NOT_ENOUGH_QUOTA` and the plain reason "Too many items to check
+by name" (`IDS_FILEOPS_NOTE_BY_NAME_TOO_MANY_ITEMS`), nothing deleted. Only `Unsupported` qualifies: an
+`Indeterminate` bind (sharing violation, access denied, delete pending) keeps failing at Preparing and
+logs the open and identity results separately (`Debug::Warning`, `fileops.delete.root.pinFailed`, and
+`preparation.deleteRoot` with `openHr=… identityHr=…`); it is never offered by name. Such a root is
+not retried at Preparing: the task fails with both results and the user starts the delete again once
+the other program let go (an accepted UX gap, S4 departure 2; a root another program takes after the
+card's answer gets the item's Retry question). Only a task that asks its own consent for such a root
+takes this route: the permanent-delete card (`_permanentDeleteConfirmationPending`) or a Recycle's
+escalation question. A Pack or Unpack cleanup, whose consent is captured before the task, keeps the
+refusal (as `DeleteHandoffForPlan` keeps its leftovers' refusal), and execution refuses a by-name root
+whose consent is not the task's own `PermanentDelete` card with `ERROR_NOT_SUPPORTED`. A by-name root
+that another live task of this host holds in a prepared or active scope (the same path, an ancestor or
+a descendant, at the same provider root) is refused with `ERROR_BUSY` and
+`delete.byName.heldByAnotherTask`, at Preparing, again after the answer, and again right before each
+`DeleteIfIdentity` (a task admitted after the answer, for example one the user let run at the same
+time, is caught there).
 
-The provider checks the selected kind on the same no-follow handle it uses for mutation or
-traversal, or carries the condition in its native mutation. A missing item or unreadable kind
-fails before deletion. A kind change returns `ERROR_REVISION_MISMATCH` without a mutation. A
-file that became a folder must never authorize traversal, and a real folder that became a link
-must never authorize deleting or walking that link. A selected link is removed as a leaf.
-After traversal observes a child, its observed kind is the expectation for removal or descent.
-If it changes, keep the replacement and report the incomplete directory delete. Local preserves
-retained no-follow handles for the root and each active directory frame. A preflight stat followed
-by an unguarded reopen does not meet the condition.
+The same-host overlap advisory compares a by-name root by path, exactly as it compares an exact delete
+root, whether the delete's card waits, it is prepared, waits in the queue or runs: a Permanent Delete
+publishes its prepared registration before its card is shown, so a task admitted while the card waits
+sees the root. A task admitted around it whose scopes name the root, an ancestor or a descendant at the
+same provider root is asked `Another task is working in the same place` with **Queue after these
+tasks** as the default and never **Run at the same time** (`CanRunConcurrently()` is false whenever an
+overlapping pair involves a delete by name): the question names that delete first and says what it does
+to the task (`IDS_FMT_FILEOPS_OVERLAP_DELETED_BY_NAME_WRITTEN` for a task that writes or changes items
+there, `IDS_FMT_FILEOPS_OVERLAP_DELETED_BY_NAME_READ` for one that reads there), and queued after it the
+task enters only once the delete ended. The question's texts hold for every case: the delete may remove
+a file or a folder by name, a Recycle's by-name facts may never be used, and the asked task may write
+into, change, read or remove an ancestor of that item ("Task #3 may delete by name an item that this
+task writes or changes, or a folder that holds it", or "reads"). A newer task still waiting on that
+question does not hold the root for the delete's re-checks: it cannot enter before it answers, and its
+answer cannot be to run beside the delete. Queue-after edges never close a cycle: a peer that already
+waits on the asking task, directly or through other tasks' Queue-after decisions, is not named, and a
+decision published after such a chain formed drops the edge that would close it
+(`FileOps.Overlap.CycleEdgeDropped`). A spelling of the same folder through another root of the same
+identity domain (another share name or a mapped drive), or a writer outside admission (Pack writing its
+archive, Unpack extracting), cannot be compared by path: the conservative interlock serializes running
+tasks, and the pinned tree makes the delete refuse a tree that changed before its last listing, or stop
+when it reaches a change after it; an item added to the tree is never deleted, with the residuals named
+above (a change that keeps a file's size, dates and attributes; a change an SMB directory cache hides
+until the delete reaches it).
 
-The path route avoids pre- and post-consent subtree manifest walks. Incidental metadata drift
-on identity-less SMB and ordinary `.rs_tmp_` names do not fail it by themselves. Keep the
-Possible leftover warning when applicable. Retain the same-host overlap and live-output
-interlocks. Overlapping by-path scopes queue and cannot be forced to run together. An active
-holder at the mutation boundary yields `ERROR_BUSY`. Pack/Unpack cleanup requires its own
-exact authority. Post-publication Managed Move cleanup uses invariant 15.
+The card asks one explicit consent in its own class (`PermanentDeleteByNameConfirmation`, title
+"Permanent delete by name"): **Delete by name** and **Cancel**, Cancel rightmost, the default and the Escape
+action, no Apply to all and not a preference. Its question ends with a paragraph saying, in the C10
+wording family (never the engine word *identity*, P5), that the location cannot prove which object a
+name refers to, that only what it lists now is deleted by name (each selected item and everything inside
+a selected folder), that each item is checked again right before it is deleted (attributes, dates and a
+file's size), the delete stopping at an item that changed and never deleting anything added after the
+listing, and the residuals: a change that keeps a file's size and dates cannot be noticed, and some
+network shares report recent changes late, so the delete may stop after part of a folder is gone
+(`IDS_FILEOPS_CONSENT_BY_NAME_CHECKED`), plus the leftover warning
+(`IDS_FILEOPS_CONSENT_POSSIBLE_LEFTOVER`) when a selected root has a Possible name. After the answer
+each root is re-resolved, a folder's pinned tree included, and refused on any difference
+(`delete.confirmation.identityChanged`, `ERROR_REVISION_MISMATCH`, nothing deleted); execution then
+calls `DeleteIfIdentity`, which compares the facts and the tree again on the handle that deletes and
+deletes only the listed entries. A refused or stopped root records `delete.permanent.byName` with the
+step it stopped at and the open and corroboration results (`openHr=… identityHr=…`): `open` (nothing
+deleted; an item another program holds without delete sharing gets the item's own Retry question, never
+a weaker route), `compare` (a changed item or tree, a definitive non-commit, nothing deleted),
+`contents` (a folder checked but stopped before anything was deleted: the folder and its items were
+kept), `partial` (part of the pinned tree was deleted before the stop: the receipt is committed with the
+folder still present, the item fails with its source retained, and an Error, the same severity as on the
+Recycle escalation, says "The delete by name stopped after deleting N of the M items it listed; the
+folder and the items still in it were kept" (`IDS_FMT_FILEOPS_NOTE_BY_NAME_PARTIAL`, N and M from the
+call's progress counts), never "kept" for everything) or `disposition` (a file checked but not deleted).
+A Delete item's committed receipt stays committed: a later call for the same item that reports nothing
+deleted never turns it back into "nothing changed". The host tells a stop after the check from a refused open by the discovery the provider
+reports only after the facts matched, and a partial delete from a stop before any deletion by the
+provider's receipt. A live-output conflict
+never offers "Delete it anyway" for a delete by name: it waits or skips. A removal records a Debug
+`delete.permanent.byName` per item and one Information note per task ("Deleted by name: this location
+cannot prove which object a name refers to.").
 
-The revised consent, path qualification and escalation status rules are pending under
-[I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md).
+A Recycle the location refuses on such a root escalates through the same route behind its own consent
+class (`RecycleFailedByName`: **Delete by name**, Skip, Cancel the default; for a multi-item task the
+explicit **Delete all remaining by name** as a direct action, whose task-scoped grant is keyed by that class and
+never covers an exact-identity escalation, nor the reverse). Preparing pins a Recycle root's facts best
+effort for this (a folder's pinned tree included); a root whose pin failed keeps the reason with its
+scope (`byNamePinStatus`), so its refused Recycle offers no delete by name and says why: over the
+listing's bounds, the plain reason "Too many items to check by name"
+(`IDS_FILEOPS_NOTE_BY_NAME_TOO_MANY_ITEMS`, `ERROR_NOT_ENOUGH_QUOTA`), otherwise the pin's own
+result. The facts and a
+folder's tree are re-checked before the question and after the answer, the provider deletes only the
+pinned tree as above, another live task holding the path refuses it (checked right before its delete), a
+refusal names its step as above (`delete.recycle.byName`, never "kept" once the check passed; a partial
+stop carries the same note), and a removal records the Information note `delete.recycle.byName`. Rename and expected-destination replacement proofs never
+use this route; a Managed Move uses its file delete only for its own source, as invariant 15 states (I63 B7). Only the
+Local provider offers it for a binding provider (D-7.3); providers without binding keep C10.
 
 With Delete after approved, regular-file Pack submits an exact `DeletePlan` after successful archive
 publication. Unpack submits an exact `DeletePlan` after complete, successful extraction. A Pack
@@ -2214,9 +2343,9 @@ The shared deferred-consent gate owns insufficient/unknown space, hydration, spa
 plaintext, metadata-loss Move, and Recycle escalation. It serializes the prompt through the task
 arbiter while unrelated workers may remain paused at their governed boundary. The prompt carries
 known item/byte facts plus source/destination identity when available; unknown facts stay unknown.
-Cancel is the safe default and is normally displayed last. Both Recycle escalation variants
-display Cancel last and use it for initial focus, Enter's default and Escape. A submitted action
-outside the published layout is coerced to Cancel.
+Cancel is the safe default and is normally displayed last. On Recycle escalation it stays rightmost
+and receives initial and default focus. Escape invokes Cancel. An action outside the published
+layout is coerced to Cancel.
 
 | Deferred risk | Actions before Cancel | Eligible scope |
 |---|---|---|
@@ -2227,8 +2356,7 @@ outside the published layout is coerced to Cancel.
 | EFS plaintext and sparse inflation together | Copy/Move without encryption or Copy and keep source on Move | Same task, combined risk and destination root when explicitly selected |
 | Placeholder hydration/recall | Download and continue | Same task/risk/destination root when explicitly selected |
 | Security-significant metadata loss on an unpublished Move stage | Move anyway / Copy and keep source / Skip item | Same task/risk/destination root when explicitly selected |
-| Per-item Recycle escalation | Permanently delete / Skip (Keep source on Move) / Permanently delete all remaining (eligible multi-item Delete) | Exact item, or the explicit all-remaining grant on the same qualified source endpoint |
-| Proven Recycle unavailable | Permanently delete | Eligible items of this task on the same qualified source endpoint |
+| Recycle escalation | Delete permanently / Skip; Delete all remaining permanently (multi-item task, a direct action) | Exact item, or the explicit task-scoped choice for later known non-commits on the same profile/root; never the Apply-to-all checkbox |
 
 When the staged transfer has established both EFS loss and sparse inflation before writing file data,
 the deferred-consent gate presents the two consequences together. A matching combined decision covers
@@ -2391,13 +2519,20 @@ owned by `Specs/Testing/Testing_PerformanceValidation.md`. Missing approved alte
 prerequisites retain a skip and leave this evidence pending. No containment policy,
 production guard, destructive distinctness rule or existing correctness assertion changes.
 
-Regular-file destructive distinctness is owned by invariant 13a. The early controls in
-`FileOps_ReviewRemediationContracts` preserve comparable positive sameness and refusal for
-overlapping exports with unrelated object IDs. An uncertain cross-root identity-less replacement
-publishes the new bytes and retains the source. I68 adds a separate genuinely disjoint, qualified
-positive case. See [the cross-root validation contract](../Testing/Testing_PerformanceValidation.md#local-cross-root-destructive-distinctness).
-The established same-path case checks that Copy selects a distinct sibling and Move returns
-`ERROR_ALREADY_EXISTS` where an unsupported identity cannot distinguish an item from itself.
+Regular-file destructive distinctness is a separate qualification owned by invariant 13a.
+`FileOps.Conflict.LocalDistinctnessUnproved` counts an uncertain Local pair refused by that helper,
+including its post-replacement identityless-cleanup call; it is not a SameObject finding or a provider
+identity-domain change. The early no-activation cross-view controls in `FileOps_ReviewRemediationContracts`
+execute real private Managed file admissions: different reported IDs for one physical entry and an
+ordinary distinct-file control both withhold `Delete source`, retain the other collision actions,
+and are answered Cancel before any recycle. Comparable positive identity still refuses the alias.
+`FileOps.SelfTest.LocalCrossRootDistinctness` retains per-control diagnostic duration, actual prompt
+count and whether `Delete source` was offered. A third early control executes an uncertain cross-root
+identityless-source replacement and requires the typed result to report publication plus retained source,
+not Error. All three controls precede the case's existing queued-admission prerequisite skips.
+The established same-path case runs before this cross-alias probe: within one qualified root,
+unsupported identity still makes Copy select its normal distinct sibling and Move return
+`ERROR_ALREADY_EXISTS`. Comparable SameObject handling remains unchanged.
 The no-desktop, no-activation `FileOps_ReviewRemediationContracts` case covers aliases, nonexistent descendants, outward links,
 long paths, cancellation, an invalid control parent, a missing source, attempted marker retirement,
 and attempted control-parent relocation. These deterministic local fixtures
@@ -3841,9 +3976,7 @@ The File Operations selftest and provider-contract matrix cover:
 - clipboard sequence change, queue failure, cancel, partial, Copy-only, and unknown;
 - managed-Move source/destination swaps and conditional-delete failures;
 - verification and metadata gates;
-- Recycle escalation identity and no Apply-to-all checkbox. I68 adds proven unavailability
-  versus per-item failure, distinct source scopes, type swaps through the actual provider delete,
-  and HRESULT and receipt correlation in both executor routes.
+- Recycle escalation identity and no Apply-to-all checkbox;
 - identity-less Local locations (I35 R7.3/R7.4/R7.6, `FileOpsFamily_IdentityLess`): on the loopback
   alias with the bind injection, the by-name card (Cancel keeps the item, Delete by name removes it
   with one Information note), a size change on the deleting handle and a last-write change before the

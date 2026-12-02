@@ -676,18 +676,23 @@ It shows Preparing (`PreparingExecution`) around the reserved consent, with Wait
 entered, and queue-reorder and Start now actions cannot change the reservation. With every selected
 root strictly pinned, the card shows "Permanent delete" with the question the modal used
 ("Permanently delete {what} from {where}. This cannot be undone."). Its actions are **Permanently
-delete** and **Cancel**. Cancel is rightmost, default and Escape and ends the task before
-mutation. Confirm starts the admitted authority checks and deletion. When Delete includes selected
-items whose provider confirms Recycle is unavailable, the card identifies the permanent subset and
-gives the count of accompanying Recycle items. Cancel keeps the whole selection unchanged. Archive
-cleanup uses its earlier permanent-delete confirmation and any required Possible leftover warning.
-
-A qualified identity-less path uses the same **Permanent delete** title and buttons. For a file,
-ask to delete the file currently at the path. For a recursive folder, ask **Permanently delete
-this folder and its current contents?**
-Use the known selection facts, and keep the concise Possible leftover warning when applicable.
-The selected kind must still match at deletion. The prompt and provider changes are pending under
-[I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md).
+delete** and **Cancel**. Cancel is rightmost and is the default and Escape action. It ends the task
+before any mutation and leaves no completed-history success entry. Permanently delete lets the task
+re-check the confirmed pathnames against the pinned objects and then run. When Delete includes a
+location whose provider says Recycle is unavailable, the same card covers just the selected items
+that need permanent consent. It identifies that subset and gives the count of accompanying Recycle
+items. Confirm starts their admitted routes. Cancel keeps the whole selection unchanged. Archive cleanup uses
+its earlier permanent-delete confirmation, including the possible-leftover disclosure when required. On a location that deletes by name
+the question ends with its own paragraph (the consent note): for a provider without object identity,
+that this location deletes whatever the name refers to (C10); for a Local location without file
+identities (I35 R7.3), the card is titled "Permanent delete by name", its affirmative action is
+**Delete by name**, and the note says that only what it lists now is deleted by name (each selected item
+and everything inside a selected folder), that each item is checked again right before it is deleted,
+the delete stopping at an item that changed and never deleting anything added after the listing, and
+that a change keeping a file's size and dates cannot be noticed and some network shares report recent
+changes late, so the delete may stop after part of a folder is gone. When a selected root has a
+Possible leftover name, the note adds that some items may be left over from an interrupted copy or move
+and that one may be the only copy of an original.
 
 When a task without a covering Run relation is about to delete, rename, move, or replace an exact
 item that another task is still publishing, the same card changes to a deferred-consent prompt titled
@@ -1543,11 +1548,12 @@ A menu button is shown only when its menu will contain at least two commands. A 
 shown as its own direct button, with its own caption, the standard variant and the same command
 route. No command means no button. The button and its menu are built from one list, so they cannot
 disagree. This holds for the completed card's `More...`, the conflict prompt's `More...` and the pane
-decision mirror. On a per-item Recycle escalation for an eligible multi-item Delete,
-`Permanently delete all remaining` appears directly before Cancel. When a qualified source
-location has proven Recycle unavailability, `Permanently delete` and `Cancel` are the only
-buttons in both Delete and Move (pending under [I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md)).
-Both prompts open with focus on Cancel. Cancel is rightmost, default and Escape.
+decision mirror. There is no exception (I63 decision D-6, owner, 2026-11-11): Recycle escalation's
+task-scoped `Delete all remaining permanently` and `Delete all remaining by name` are the only action
+beside the direct ones, so each is a direct button immediately before Cancel. It is never the default
+or the Escape action, and the prompt still opens with focus on Cancel. The cost is stated plainly: one
+press of that button deletes this item and every later item of the task that also cannot be recycled,
+with no second step.
 
 ## User-facing policy
 
@@ -1623,12 +1629,16 @@ Card, footer and prompt wording follow these rules (I35, 2026-10-11);
   owner or an owned window is foreground; it is never a nested message loop. Closing the
   popup while a decision is pending leaves the mirror and the pane status bars' `N decision(s) pending`
   segment in place; the popup's taskbar button flashes once when decisions start to wait.
-- **Locations without stable file identity (P6c, revised under [I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md)).**
-  Use the **Permanent delete** card or the appropriate Recycle escalation card for the qualified route.
-  Explain that a recursive folder delete includes its current contents. Preserve the concise Possible
-  leftover warning when applicable and `Open location in File Explorer` when blocked by an open failure.
-  A kind change produces an item failure with a reason and keeps the replacement. Retry for an
-  execution-time sharing refusal requires the usual known non-commit and a fresh authority check.
+- **Locations that cannot identify an item (P6c, R7.1-R7.3, D-7.3).** An interrupted-operation leftover, or any
+  file, on a location that cannot prove which object a name refers to gets a plain-language reason, an
+  `Open location in File Explorer` action and a corroborated delete by name behind one explicit consent: the
+  `Permanent delete by name` card (`Delete by name`, Cancel the default and the Escape action), or the
+  Recycle escalation's `Delete by name` question. Its words follow P5: the card and the notes say the
+  location `cannot prove which object a name refers to`, never the engine word *identity*. An item that
+  cannot even be opened is never offered a delete by name: when another program took it after the card's
+  answer, the item's own question offers Retry; a root another program already held when the task
+  prepared fails the task, with the open and the identity results in its details, and the user starts the
+  delete again (no Retry before the card: an accepted gap of I35 S4, departure 2).
 - **Completion (P7).** `autoDismissSuccess` keeps its default (off) and its combined success/canceled
   meaning (owner decision D-5.3); a separate canceled option is an optional follow-up after I18 §7.5.
 
@@ -1782,9 +1792,9 @@ Issues record with its canonical bucket, qualified source/destination, selected 
 grant, and typed axes; a skip the user chose is an Information note, so its row is shown only with
 informational notes on (see "User-facing policy", P1 and P2). An eligible checkbox can authorize
 Skip for the same typed scope.
-Recycle escalation uses explicit consent buttons. `Permanently delete all remaining` or the
-verified-unavailable `Permanently delete` action records an acceptance for its qualified
-source scope. Later consumers of that grant use the cached-scope origin.
+Recycle escalation never gains the Apply-to-all checkbox. Its `Delete all remaining permanently`
+action is recorded as Delete permanently plus its explicit task grant, and each later item that
+consumes it is recorded with the cached-scope origin.
 
 ### Interrupted Move restart card
 
@@ -1851,16 +1861,16 @@ and never turns an unavailable identity into a Continue receipt. The blocked pro
 fail-closed sentence `The operation was not started.` and names at most three items, each as
 `<leaf> (0x<HRESULT>): <reason>` followed by `…and N more item(s).` when more are blocked. The reason
 is `This location cannot prove which object a name refers to, so Red Salamander cannot confirm the
-item is unchanged.` for an unsupported identity (P5), or `The item could not be opened
-(<system message>). Retry
+item is unchanged.` for an unsupported identity (P5: the card never says *identity*; the by-name consent and
+notes use the same words), or `The item could not be opened (<system message>). Retry
 later or close programs using it.` for a failed open. Its actions are `Retry` (only when an item
 failed to open and the caller can capture the candidates again), `Open location in File Explorer`
 (only when an item is a Local path; the message then ends with `To remove these items, open the location
 in File Explorer.`) and `Close`, the default and Escape action. No action grants a receipt.
-A Delete of a leftover that its location opened but cannot identify can use its own qualified
-Permanent Delete consent (I35 R7.3/R7.6). Its card carries the leftover warning. A Recycle shows
-the ordinary OK/Cancel warning without a receipt for that item, and escalation repeats the warning.
-Move, Rename, overwrite and every other touch of such an item stay blocked.
+A Delete of a leftover that its location opened but cannot identify is not blocked here (I35 R7.3/R7.6):
+a permanent Delete asks no touch-guard question and its card carries the leftover warning; a Recycle
+shows the ordinary OK/Cancel warning without a receipt for that item, and a by-name escalation repeats
+the warning. Move, Rename, overwrite and every other touch of such an item stay blocked.
 Accepted typed File Operations requests are re-queried on their worker after queue/interlock waiting
 and before I/O. FolderView/Find default Shell Open/Open With, configured external viewer/editor
 launches, and user-menu programs use the same warning and immediately revalidate the exact referenced
@@ -2317,54 +2327,54 @@ enabled:
 
 ## Conflict Layout
 
-### Delete source (I63 B4, revised under I68)
+### Delete source (I63 B4)
 
-An eligible Move regular-file collision (both Managed Move and same-root Native Move, including
-same-disk and eligible same-share SMB moves) offers `Delete source` as a direct primary button after
-Skip. The [File Operations contract](../FileSystem/FileSystem_FileOperations.md#product-invariants)
-defines distinctness, eligible removal routes and the same-root Native Move scope. With
-`Apply to all` checked, `Delete source` repeats for eligible pairs in scope across differences in
-size or date. The direct button keeps the destination and removes the source without copying it or
-renaming over it. Cancel stays rightmost, default and Escape.
+On a Move, a collision of two regular files may offer `Delete source` (see
+`FileSystem_FileOperations.md`, product invariant 13a, for when). It is never the default action and
+never the Escape action. It appears under `More...` when another additional action shares that menu.
+As the only additional action, it appears as a direct button before Cancel. The repeat checkbox applies to it only when the prompt says `Same size and
+date`. The checkbox's localized tooltip and accessible help explicitly state that `Delete source`
+applies to all only when both files have the same size and date; other offered choices keep their
+existing repeat scope.
 
-A completed Move whose items all succeeded through this action (including an all-discard directory
-merge that empties and removes its source folder) reads **Kept destination and removed source**. A
-mixed directory merge (some sources discarded, others skipped or kept) does not claim destination
-publication unless a child was actually relocated, prevents replay of committed or uncertain work,
-and counts confirmed source removals accurately on the mixed-task Result line. When a source is kept
-after a refusal, show the reason. Keep the existing warning treatment for a known refusal.
+A finished Move in which every item ended this way reads `Already there; source removed`, never
+`Moved`. The facts block adds `N already there, source removed` on the Result line.
 
-When the source endpoint has proven Recycle unavailability, offer **Permanently delete** and
-**Cancel** once per task and qualified source endpoint. The question identifies the source location
-and explains that the grant covers the source files chosen for removal there during this Move.
-The existing destination files stay. A per-item refusal without that location evidence offers
-`Permanently delete`, `Keep source` and `Cancel`. In either prompt Cancel ends the task and is
-rightmost, default and Escape. The permanent-delete question has no Apply-to-all checkbox.
+Where the source's location has no Recycle Bin (D-5), the card asks once per task: `This location has
+no Recycle Bin. Delete the source files permanently? The destination already holds them. This answer
+applies to every such source of this task and cannot be undone.`
+(`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`). It is a consent card of the Recycle-refusal class
+with three buttons: `Permanently delete`, `Keep source` (the class's Skip, captioned for a Move) and
+`Cancel`. Cancel is the default and the Escape action and takes the initial focus, as on every
+Recycle-refusal card. The card has no Apply to all box and no `More...` entry. Its answer covers the
+rest of the task. A source deleted permanently counts as `already there, source removed`, with the
+Information note `Already at the destination. The source was deleted permanently because its location
+has no Recycle Bin.` A source kept by `Keep source` is a skipped item with the Information note
+`Already at the destination. The source was kept because its location has no Recycle Bin.` A source
+kept after `Permanently delete` is a skipped item with a Warning that names the reason: it changed
+after the question, it may be the destination file itself under another name, or it could not be
+deleted permanently.
 
-### Bulk policies (I63 B6; extended under I68)
+### Bulk policies (I63 B6)
 
-The card offers the conditional rules whose facts match the current eligible regular-file pair.
-It uses this fixed order and groups the menu with separators between nonempty groups.
+A collision of two regular files may offer two task-wide choices, `Skip all with the same size and
+date` and `Replace all older` (see `FileSystem_FileOperations.md`, product invariant 13b). Each is
+offered only on a prompt whose own pair matches it: the first when the prompt says `Same size and
+date`, the second when the incoming file is `Newer` and `Replace` is offered. Both need the prompt to
+offer Apply to all, and neither uses the Apply to all box: the caption says the scope. They are
+additional actions. One additional action appears directly before Cancel. Two or more appear
+under `More...`. Cancel remains the default and Escape action. A read-only occupant, a link,
+a folder, a type mismatch and the one-hour class never offer them.
 
-- **Replace** offers `Replace all older` (incoming newer) and `Replace all smaller` (incoming larger).
-- **Skip** offers `Skip all with the same size and date`.
-- **Delete source** on eligible Moves offers `Delete source for all with the same size and date`,
-  `Delete source for all older` (source older) and `Delete source for all smaller` (source smaller).
-
-A single additional rule appears directly before Cancel. Two or more appear under `More...`.
-The popup and decision mirror publish the same commands and order. The conditional caption gives
-its scope and the rule applies to the task regardless of the checkbox. The checkbox governs
-direct repeat choices.
-
-If eligible rules disagree on a later item, show its current collision prompt even when a direct
-answer is cached. When their actions agree, the first matching rule in display order gets credit
-once. The two same-size-and-date rules replace one another. The per-policy Issues row records
-accepted applications. The finished-card Result counts terminal outcomes, including successful
-replacement or removal only when confirmed. A Copy whose every item `Skip all with the same size
-and date` skipped retains its facts block. Preset behavior is governed by File Operations invariant 13c.
-
-The new actions, layout and result labels are pending implementation under
-[I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md).
+Choosing one answers the current item and, without another question, every later file of the task
+whose pair matches. Every other pair still asks. The finished card's Result line adds `N already
+there` for the items the first policy skipped (they are also counted as skipped) and `N replaced
+because older` for the items the second policy decided. A Copy whose every item the first policy
+skipped still shows its facts block. The task records one Information note when each policy is set,
+not one per item; the Issues pane shows each policy's applications as one row with a count.
+A task may also start with `Skip`, `Replace older` or `Keep both` preset (see
+`FileSystem_FileOperations.md`, product invariant 13c). No control sets it yet, and a preset decides
+its items without a card.
 
 ### Item comparison (I63 B3)
 
@@ -2610,21 +2620,21 @@ count and/or bytes; unknown facts are omitted rather than estimated. The publish
 | Placeholder hydration | Download and continue | Cancel |
 | EFS encryption cannot be preserved, including when sparse allocation is also lost | Copy without encryption (Copy), Move without encryption (Move), or Copy and keep source on Move | Cancel |
 | Metadata loss on Move | Move anyway / Copy and keep source | Cancel |
-| Per-item Recycle failure (Recycle-capable or location availability uncertain) | Permanently delete / Skip (Keep source on Move) / Permanently delete all remaining (eligible multi-item Delete) / Cancel | Cancel |
-| Proven Recycle unavailable on the source endpoint | Permanently delete / Cancel (once per task and qualified source endpoint) | Cancel |
+| Recycle failure | Delete permanently / Skip / Delete all remaining permanently (multi-item task) / Cancel | Cancel |
+| Recycle failure on a location without file identities (I35 R7.3) | Delete by name / Skip / Delete all remaining by name (multi-item task) / Cancel; the question is "Recycle Bin delete failed. This location can only delete by name." with the by-name consent note | Cancel |
 
-Eligible non-Recycle risks may expose `Apply to all` for the exact task/risk/destination-root scope.
-Recycle uses explicit consent actions. The prompt snapshot includes the deferred-consent marker,
-known item and byte facts, and optional source/destination identity. This distinguishes a consent
-gate from an ordinary conflict without reading path text. Submitting an action outside the immutable
-snapshot is rejected as Cancel. Closing the popup does not authorize or retain a choice.
+Eligible non-Recycle risks may expose `Apply to all` only for the exact task/risk/destination-root
+scope. Recycle never exposes it; its only broader scope is the explicit task-scoped primary action above. The prompt snapshot includes the deferred-consent marker, known
+item/byte facts, and optional source/destination identity so tests and assistive presentation can
+distinguish a consent gate from an ordinary conflict without reading path text. An action not present
+in that immutable snapshot is rejected as Cancel. Closing the popup does not grant consent, persist a
+choice, or make the prompt session-sticky.
 
-One visible acceptance creates one receipt for its full scope. Recycle failures within an eligible
-multi-item Delete may consume the explicit `Permanently delete all remaining` grant. When
-unavailability is proven, a `Permanently delete` answer covers eligible sources of the same task and
-qualified source endpoint. Every later item still requires its own mutation authority and valid
-outcome evidence. A Shell failure by itself cannot select the broader verified-unavailable prompt.
-See [Delete and Recycle](../FileSystem/FileSystem_FileOperations.md#delete-and-recycle).
+For eligible non-Recycle Apply-to-all, one visible acceptance creates one receipt for the complete
+task/risk/destination-root scope. Later matching gates reuse that scoped grant; the UI and receipt log
+do not claim a separate object-specific acceptance. Recycle is exact-item unless the user chooses
+`Delete all remaining permanently`, whose grant later Recycle failures of the same task, profile and
+root consume the same way; each such item is still rebound and deleted through its own exact identity.
 
 When metadata is available from the source/destination `IFileSystemIO`, each stacked comparison
 shows its role, full parent folder and size/modified-time metadata below the single common filename.
@@ -2649,9 +2659,9 @@ destination link offers Replace link and never follows or replaces its target. A
 rendered only for an eligible exact scope. Destination-link scope includes the known link kind
 (file symlink, directory symlink, or junction). An unknown kind is one-shot. Checked Skip records a
 grant for remaining matching conflicts in this task, including conflicts in different parent folders.
-Unchecked Skip applies to the current item. Retry remains one attempt even when the checkbox
-is checked. Recycle escalation and semantic target-conflict retention use their own explicit
-buttons. An eligible per-item `Permanently delete all remaining` appears directly before Cancel.
+Unchecked Skip applies to the current item. Retry remains one attempt even
+when the checkbox is checked. Recycle escalation and semantic target-conflict retention never expose Apply to all;
+Recycle escalation's task-scoped choice is the direct permanent-delete action before Cancel.
 Overwrite, Replace read-only, and Replace link are omitted when the provider cannot return and
 consume an exact no-follow destination receipt; the UI never presents a destructive button that is
 known to end in `ERROR_NOT_SUPPORTED`. Target conflict exposes no mutation action. Replacing a
@@ -3190,10 +3200,10 @@ Inline Rename carries the exact accepted task/prompt generation through its exec
 Batch Rename scheduler callback also carries an unambiguous accepted reference when that callback
 consumes a conflict choice. The callback captures its conditional `RenameIfUnchanged` receipt
 and accepted reference before a coarse engine result is folded across rows; preview/Run alone does
-not create an accepted conflict decision. Recycle escalation keeps the earlier Recycle failure
-as the original problem. Both executor paths store the terminal escalation HRESULT and its
-mutation evidence independently of that problem. Exact per-item carriers also keep the accepted
-prompt generation through the retained object's `DeleteIfUnchanged` result.
+not create an accepted conflict decision. Per-item Recycle escalation carries its exact
+**Delete permanently** choice through the retained bound object's single
+`DeleteIfUnchanged` result. The earlier Recycle failure remains the original problem, not the
+result of the accepted deletion. Bulk Recycle has no equivalent per-item carrier.
 
 Only after first-truth terminal storage succeeds does a carrier publish a separate
 `conflictResult`. The record preserves publication, verification, source disposition, completion,
