@@ -200,11 +200,11 @@
       "path": "Specs/Core/Core_StartupBootstrap.md",
       "status": "VERIFIED_MATCH",
       "contractOwner": "RedSalamander process bootstrap",
-      "implementationAnchors": ["RedSalamander/RedSalamander.cpp", "RedSalamander/StartupMetrics.cpp"],
+      "implementationAnchors": ["RedLauncher/Main.cpp", "RedSalamander/RedSalamander.cpp", "RedSalamander/StartupMetrics.cpp"],
       "testAnchors": ["RedSalamander/SelfTest/Commands/Commands.Tests.Settings.cpp", "Tools/Tests/TestHarnessSourceContracts.Tests.ps1"],
       "siblingSpecs": ["Specs/Testing/Testing_PerformanceValidation.md"],
       "reviewedSections": ["all normative sections"],
-      "reviewerNote": "Compared process initialization order, DPI/COM/runtime setup, command-line selftest entry, settings/bootstrap ownership, startup metrics, failure handling, and shutdown with the executable source and harness contracts.",
+      "reviewerNote": "Compared process initialization order, DPI/COM/runtime setup, command-line selftest entry, settings/bootstrap ownership, startup metrics, failure handling, and shutdown with the executable source and harness contracts. Checked bounded launcher help, redirected output, and exact child exit against the packaged smoke.",
       "discrepancyIds": []
     },
 
@@ -325,11 +325,11 @@
       "path": "Specs/Installer/WingetIntegration.md",
       "status": "VERIFIED_MATCH",
       "contractOwner": "Winget publication tooling",
-      "implementationAnchors": [".github/workflows/publish.yml", ".ci/project.json", "Installer/winget/generate-manifest.ps1", "Installer/winget/WingetValidation.ps1", "winget-manifest.ps1"],
-      "testAnchors": ["Tools/Tests/WingetValidation.Tests.ps1"],
+      "implementationAnchors": [".github/workflows/publish.yml", ".ci/project.json", "RedLauncher/Main.cpp", "Installer/winget/generate-manifest.ps1", "Installer/winget/WingetValidation.ps1", "winget-manifest.ps1"],
+      "testAnchors": ["Tools/Tests/WingetValidation.Tests.ps1", "Tools/Modules/Packaging/PortablePackageSmoke.psm1"],
       "siblingSpecs": ["Specs/Installer/Installer_PortableZip.md"],
       "reviewedSections": ["all normative sections"],
-      "reviewerNote": "Compared archive names, manifest identifiers, URL/hash substitution, architecture, local validation, and the run-ID-based Prepare/Release/Winget adapter with the templates, local entrypoint and project engine pin. The host qualification and publication contract remains centralized in Build_UnifiedCI and the pinned engine.",
+      "reviewerNote": "Compared archive names, manifest identifiers, URL/hash substitution, architecture, local validation, and the run-ID-based Prepare/Release/Winget adapter with the templates, local entrypoint and project engine pin. The declared installed-alias smoke arguments run the same bounded help paths exercised by the package smoke. The host qualification and publication contract remains centralized in Build_UnifiedCI and the pinned engine.",
       "resolution": "SPEC_STALE_RESOLVED",
       "discrepancyIds": []
     },

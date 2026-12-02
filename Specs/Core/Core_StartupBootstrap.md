@@ -19,6 +19,8 @@ order and do not use process-global `SetDllDirectoryW`.
 trusted package directory as the child's current directory. User-supplied or inherited working directories
 therefore cannot affect the initial child working directory or bare-name DLL discovery.
 
+A standalone `--help`, `-h` or `/?` invocation through either packaged launcher waits up to 30 seconds for the child. It returns the child's exit code on completion and a failure on timeout. When the caller redirects help output to a pipe or file, the launcher forwards that output using an explicit child handle list and supplies an empty input device. This keeps WinGet's captured help path independent of desktop console allocation.
+
 ## ETW Startup Metrics
 
 RedSalamander records one-time startup milestone events via `Debug::Perf::Emit()`. Debug and ASan Debug builds emit Info/Perf/Debug ETW diagnostics and write JSONL perf capture to the default path by default. Release builds keep ETW traffic quiet unless launched with `--etw`; Release JSONL perf capture is explicitly enabled with `--perf` for the default path or `--perf=PATH` for a custom path (or by selftest/perf harness configuration). `RedSalamanderMonitor` self diagnostics use the same runtime `--etw`, `--perf`, and `--perf=PATH` switches.

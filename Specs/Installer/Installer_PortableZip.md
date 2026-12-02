@@ -83,6 +83,9 @@ Every ZIP is expanded into a new directory by `Tools/Modules/Packaging/PortableP
 - The extracted profile root and `Plugins\` directory must satisfy the same runtime-dependency manifest as the build output.
 - When the host can execute the target architecture, `RedSalamander.exe --help` must enter the packaged process and
   exit successfully.
+- Both packaged launchers must return success and forward the application's help output with redirected stdout.
+  Run `RedLauncher.exe -h` and `red.exe /?` from outside the extraction directory using the same contained
+  launcher and bounded exit observation.
 - The matching `PluginContractTests.exe` is copied into the extraction for validation only and run with
   `--package-smoke`. That mode loads every built-in plugin and validates enumeration, required exports, schemas,
   filesystem capabilities, and invalid-ID handling. Debug-only selftests and runtime-refresh probes remain part of

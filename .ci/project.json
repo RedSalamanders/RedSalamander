@@ -63,6 +63,18 @@
         "alias": "red"
       }
     ],
+    "smokeTests": [
+      {
+        "command": "RedSalamander",
+        "arguments": ["-h"],
+        "timeoutSeconds": 60
+      },
+      {
+        "command": "red",
+        "arguments": ["/?"],
+        "timeoutSeconds": 60
+      }
+    ],
     "license": "MIT",
     "minimumOSVersion": "10.0.22000.2600",
     "releaseNotes": true,
