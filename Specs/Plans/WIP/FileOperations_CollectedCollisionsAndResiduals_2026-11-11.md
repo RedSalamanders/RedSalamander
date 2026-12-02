@@ -126,9 +126,9 @@ the STOP conditions in section 9.
 
 ### 3.3 Open for the residuals
 
-| ID | Question | Options | Recommendation and cost |
+| ID | Question | Owner | Remaining work |
 |---|---|---|---|
-| R-D1 | `Delete source` is not offered when the source location cannot identify items (a share without file IDs). Offer it there through the by-facts delete of B7? | (a) Offer it. (b) Leave such a source with the ordinary choices. | **(a)**, because D-4 allows level 2 and B7 already removes a Move's own source that way. Cost: the removal is by name, size and date instead of object identity, with B8's probe before it. (b) costs nothing and leaves a Move run again over such a source unable to finish by one choice. |
+| R-D1 | Qualify `Delete source` on identity-less Managed sources | Transferred to [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) | I68 owns proven distinctness and the source-removal authority. Qualification remains open there. |
 
 ### 3.4 Decisions I63 implemented on its recommendation
 
@@ -612,14 +612,8 @@ a thing the I63 text required, the item says "not confirmed in the I63 log".
   the existing reservoirs; B6.3 says a policy skip keeps its facts, so a policy skip that carries none is
   a gap against I63's own contract. Check the contract text first and either fix the code or amend the
   text.
-- [ ] RB5 `Delete source` without item identity. Depends on R-D1. If (a): offer it for a source whose
-  location cannot identify items, through the by-facts delete of B7 with B8's probe before it, and add
-  the variants of the `DiscardSource` tests for an identity-less source. If (b): state the limit in
-  `FileSystem_FileOperations.md` and in `docs/FileOperations.md`.
-- [ ] RB6 `Delete source` limits recorded by the I63 log: non-Local sources and the native-rename Move
-  route are not covered. State both in the spec, or cover them. A Move inside one location that is a
-  native rename onto an existing name is the B1 decision; confirm what the user is offered there and
-  write the test.
+- [ ] RB5 `Delete source` without item identity. Transferred to [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) with R-D1. Completion requires the identity-less source variants and proven distinctness.
+- [ ] RB6 Non-Local and same-disk Native Move `Delete source` scope. Transferred to [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md). It qualifies eligible non-Local Managed routes and implements and tests `Delete source` (with `Apply to all` and conditional `Delete source` rules) on eligible same-disk Native Move regular-file collisions before closing this item.
 - [ ] RB7 *Partly done 2026-11-11: the Issues "Problem" text of the no-Recycle-Bin question row now is
   the question the card asked (`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`), not "Recycle Bin
   delete failed." The question's Cancel now cancels the task at once and is remembered, so no waiting
@@ -892,9 +886,9 @@ delivered change carries one `Changes/` fragment with one top-level bullet; run
 
 Recommended order:
 
-1. **Decisions first.** Ask G-D1 to G-D5 and R-D1 (section 3), and RX1. G-D2 and G-D4 must be answered
-   before any slice G code.
-2. **Residual quick fixes.** RA1, RA3, RB5 (after R-D1), RB7, RB8, RD2, RE1, RE2, RE3, RG2, and the
+1. **Decisions first.** Ask G-D1 to G-D5 (section 3) and RX1. G-D2 and G-D4 must be answered
+   before any slice G code. I68 owns R-D1, RB5 and RB6.
+2. **Residual quick fixes.** RA1, RA3, RB7, RB8, RD2, RE1, RE2, RE3, RG2, and the
    stale-entry fix RF9. Each is small and independent.
 3. **Slice G**, in the order G0, G2 with the answer path (testable with the existing prompt tests), then
    G1, G3, G4, G5, G6.

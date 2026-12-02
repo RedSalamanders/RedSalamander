@@ -1,0 +1,1 @@
+- Record the I67 ecosystem audit plan for Curl rename, guarded writes, crash recovery, tooling, and exact hosted qualification.
