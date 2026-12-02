@@ -1,0 +1,96 @@
+# I67 RedSalamander ecosystem audit remediation
+
+**ACTIVE · planned 1 December 2026 at `02e1f8973`**
+
+The 18 November to 1 December ecosystem audit reviewed native source at `99e863c60`. Main `02e1f8973` contains the I66 closeout and its index. Before coding, run `git log --oneline 02e1f8973..HEAD` and compare the affected paths and product pin with the decision and evidence in each row.
+
+I67 owns the incremental corrections below. Keep I66's delivered contracts and accepted evidence. I64 owns the collected-collisions workflow, I60 owns pre-production and queue work, and I65 owns its earlier audit slices. For a shared path, record the existing owner's issue or checklist entry before landing a fix. Start with **RS-11/12** and direct writes that can lose an existing export. Diagnose **RS-10** and the separate ARM64 regression in parallel.
+
+[File Operations contract](../../FileSystem/FileSystem_FileOperations.md) · [VFS contract](../../Plugins/Plugins_VirtualFileSystem.md) · [I66 closeout](../Done/FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md) · [I64](FileOperations_CollectedCollisionsAndResiduals_2026-11-11.md) · [I60](PreProduction_ReadinessAndSimplification_2026-11-07.md) · [I65](CodeReview_Remediation_2026-11-13.md)
+
+## 1. Rename and provider correctness
+
+### RS-11 Normalize the bound Curl rename path
+
+- [ ] In `CaptureRenameSource`, preserve one canonical plugin path obtained with the existing normalizer. Use it for parent validation, revalidation, and the synthetic path notification for the mutation actually made. Keep the provider's escaping and case rules when deriving the remote path.
+- Verify slash and backslash forms below root produce the same validation parent, mutation endpoints, and watch invalidation. Retain tests for root and case-only rename, including a distinct sibling with different casing. [Curl bound rename](../../../Plugins/FileSystemCurl/FileSystemCurl.CopyMove.cpp#L3129) · [Path helpers](../../../Plugins/FileSystemCurl/FileSystemCurl.Shared.cpp#L1650)
+
+### RS-12 Publish committed rows on batch failure
+
+- [ ] Track an outcome by original request index even when preparation stops or completion runs concurrently. After workers settle, publish the actual committed moves before returning aggregate failure or cancellation. Use the existing mutation receipt to distinguish known publication, apparent success without mutation, failed publication, and unknown outcome. Make unstarted rows explicit according to the batch completion contract.
+- Verify one failed row between two commits, non-continue stop after a commit, and cancellation between preparation and execution. Assert the exact completions, terminal HRESULT, old and new parent cache invalidations, and preserved retry eligibility. Include a move that commits with a cleanup warning. [Curl batch rename](../../../Plugins/FileSystemCurl/FileSystemCurl.CopyMove.cpp#L4440) · [Completion path](../../../Plugins/FileSystemCurl/FileSystemCurl.CopyMove.cpp#L4510)
+
+### RS-07 Preserve case-only Rename behavior
+
+- [ ] Qualify RS-11/12 against the case-only rename introduced for case-sensitive backends. Preserve exact-name behavior for moves that change only casing, and use the case-insensitive provider check in RS-13 where the server can alias spellings. RS-07 and RS-11 share the same implementation slice. [Curl rename path](../../../Plugins/FileSystemCurl/FileSystemCurl.CopyMove.cpp#L3126)
+
+### RS-13 Curl outcomes, hosted retirement, and fixture coverage
+
+- [ ] **Curl names and rollback.** Establish the server's target identity or supported exclusive rename contract before mutating a case-insensitive collision. Refuse an ordinary rename when it cannot honor non-replacement. Return known no-mutation for validation and authorization failures that precede submission. Reserve unknown outcome for cases where the provider may have committed. Retire only attributable rollback artifacts through a supported provider operation, and report any retained name. Qualify or reject parent/child batches before concurrent execution. Exercise a case-sensitive server, a case-insensitive alias, an explicit replacement, and an ambiguous transport result with exact receipts. [Overwrite handling](../../../Plugins/FileSystemCurl/FileSystemCurl.CopyMove.cpp#L1049)
+- [ ] **Hosted desktop retirement.** Give the wrapper one typed native result independent of success-stream diagnostic output. Preserve setup and teardown exceptions, the owned process and window checks, and foreground restoration. Decide whether the retiring surface needs to disappear or its process must exit. Test extra output, a hidden live window, a failed native job, and an unrelated window. [Hosted action boundary](../../../Tools/Modules/Testing/HostedTestDesktop.psm1#L2168)
+- [ ] **Modifier and shuffle witnesses.** Exercise system-key messages and the supported left/right virtual key variants in the test-only AlertOverlay route. Remove the unconditional index-0 shuffle pin after the fixture's order dependency is resolved, or identify the run mode as deliberately ordered. Make the filter witness distinguish the required pane enumeration from any later redundant request. Preserve the seed and per-case admission receipts. [AlertOverlay](../../../RedSalamander/Ui/AlertOverlayWindow.cpp#L1276) · [Commands runner](../../../RedSalamander/SelfTest/Commands/Commands.Tests.Runner.cpp#L649) · [Filter fixture](../../../RedSalamander/SelfTest/Commands/Commands.Tests.ViewCommands.cpp#L28569)
+
+## 2. Guarded writes and recovery
+
+### RS-01 Save the user's quarantine choice before consuming it
+
+- [ ] Read the pending notice without retiring it yet. Persist an accepted plugin-disable selection through the owning settings save protocol. Acknowledge the exact notice only after a successful save or explicit dismissal. Report a save failure in the existing recovery UI and keep that notice available. Follow the host's fatal allocation contract at the boundary.
+- Verify dialog failure, cancel, successful disable plus immediate restart, failed settings save, and a newer crash report arriving before acknowledgment. Keep normal shutdown save coverage. [Quarantine path](../../../RedSalamander/CrashQuarantine.cpp#L96) · [Crash handling](../../Core/Core_CrashHandling.md) · [Settings contract](../../Core/Core_Settings.md)
+
+### RS-02 Capture unexpected selftest faults in owned artifacts
+
+- [ ] Reuse the isolated crash-report installation path so an unexpected fault in the affected ordinary selftest can leave a dump or named failure receipt under its run artifacts. Preserve existing main and worker probes and the product store isolation. Verify stack reserve policy for the threads this code owns, replace prohibited fault-path formatting with a bounded alternative, and check long-path and orphan retention behavior through the crash contract.
+- Require a retained original fault identity, dump or explicit failure to write it, and restart without mutating the user crash folder. Keep the reported hosted exit code separate from a proven fault mechanism. [Crash installation](../../../RedSalamander/RedSalamander.cpp#L7525) · [Crash implementation](../../../RedSalamander/CrashHandler.cpp) · [Selftest contract](../../Testing/Testing_SelfTests.md)
+
+### RS-03 Separate direct truncation from staged-writer cleanup
+
+- [ ] **ViewerPE and Preferences.** Adopt the existing guarded file-output path for ViewerPE exports and Keyboard/Themes exports. Carry the accepted destination into the writer and publish a fully written same-directory stage. Verify overwrite races, cancelled export, short writes, and unchanged previous bytes on failure. [PE writer](../../../Plugins/ViewerPE/ViewerPE.cpp#L258) · [Preferences byte writer](../../../RedSalamander/Preferences.Internal.cpp#L1085)
+- [ ] **Session state.** Stage the recovery INI through an owned sibling and keep the last valid record on interruption. Validate restart after a failed or incomplete write. [Session state](../../../RedSalamander/SessionState.cpp#L157)
+- [ ] **RedConfigure and MTP.** These writers already stage. Make temp creation exclusive and cleanup attributable to the created file, and verify the required durability before publication. Test colliding stages and sibling replacements. Use the internal class's storage policy for background state and the guarded dialog only for user-selected destinations. [RedConfigure stage](../../../RedConfigure/RedConfigureSession.cpp#L322) · [MTP stage](../../../Plugins/FileSystemMtp/FileSystemMtp.Core.cpp#L834)
+
+### RS-04 Honor the dialog and export failure contracts
+
+- [ ] Review allocation in `ShowGuardedSaveDialog` and `ExportFileStream::Create` at each `noexcept` and ABI boundary. Route genuine fatal allocation through the host's existing failure policy. Preserve an HRESULT failure where the factory explicitly promises one. When overwrite observation refuses a destination, expose the existing localized save-error outcome while preserving the original file and keeping the dialog usable.
+- Verify unsupported destination, sharing refusal, successful retry at a valid destination, and allocation handling through the supported failure seam. [Guarded dialog](../../../Common/GuardedSaveDialog.h#L88) · [Image export factory](../../../Plugins/ViewerImgRaw/ViewerImgRaw.Export.cpp#L358)
+
+### RS-05 Decide what Unpack Replace approves
+
+- [ ] Confirm whether the selection approves the specific existing files at acceptance or the set encountered during extraction. The writer currently observes the target in the worker. If approval is version-bound, carry that accepted identity and an absent-target assertion through both stored ZIP and 7z output into guarded commit. If the approval is a job policy, document the boundary and keep the worker's independent commit guard.
+- Verify a destination mutation between policy acceptance and worker admission, a competing creation after observation, and per-item skip or conflict reporting. [Archive request](../../../RedSalamander/FolderWindow.FileSystem.Commands.cpp#L5979) · [Output staging](../../../RedSalamander/FolderWindow.FileSystem.Commands.cpp#L6282)
+
+### RS-06 Make settings replacement and recovery consistent
+
+- [ ] Reconcile what reads and writes accept for reparse points, and preserve the original on refusal. Guard rename and file disposition by the held object, with a classic fallback only where ownership remains established. Use exclusive backup-name allocation, handle exhausted attempts, and reject a malformed destination before staging.
+- [ ] Keep interrupted-save metadata until every surviving backup can be attributed and reported. Exercise guarded settings backup on unsupported rename variants, share denial, a changed target, a reparse target, exhausted backup names, and a restart with a competitor at the destination. [Settings recovery](../../../Common/Common/SettingsStore.cpp#L731) · [Guarded transaction](../../../Common/LocalFileTransaction.h#L579) · [Settings contract](../../Core/Core_Settings.md)
+
+### RS-08 Carry retained recovery paths to the initiating operation
+
+- [ ] Propagate the exact retained path from the archive and ImgRaw, ViewerSpace, ViewerText, ViewerWeb, and settings save routes. Reuse the existing completion or recovery surface. Distinguish published output with cleanup pending from failed publication with the original retained. Keep logging for diagnostics.
+- Verify a failed restore after competing creation and a successful publication with a retained backup. Coordinate RS-06 so settings preserves restart discovery. [Retained-backup requirement](../../Core/Core_SharedHelpers.md) · [Archive completion](../../../RedSalamander/FolderWindow.FileSystem.Commands.cpp#L2968)
+
+## 3. Qualification and engineering follow-ups
+
+### RS-10 Diagnose the provider lookup before changing lifetime rules
+
+- [ ] Preserve the ARM64 traces for initial ZIP enumeration in run `46624194797` and the independent settings-save child exit `0xffffffff` in run `46662284392`. The ZIP failure preceded refresh and an isolated retry passed. Record the provider identity and context generation at navigation admission, lookup, cancellation, unregister, and actual read. Distinguish no provider from an HRESULT returned by the provider.
+- [ ] If the source proves an unregister or context race, fix the admission and cancellation ordering with a matching registered generation and module lifetime. A strong COM reference alone does not grant admission to an unregistered provider. Test refresh with in-flight navigation, ZIP context changes, shutdown or unload, and a subsequent clean enumeration. [Cache](../../../RedSalamander/DirectoryInfoCache.cpp#L1788) · [Refresh boundary](../../../RedSalamander/FolderWindow.FileSystem.cpp#L4248) · [First replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/46624194797) · [Second replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/46662284392)
+
+### RS-09 Validate policy at the owning boundary
+
+- [ ] Compare the TerminalEngine Gate0 evaluated compile profiles and macros to the product defaults. Keep justified harness exceptions explicit and report the actual `build.ps1 -Analyze` target. Wire CI-04 naming coverage to the appropriate compiler-free or native route.
+- [ ] Trace real swap-chain owners for H-19 before changing end-draw-only render targets. Exercise each supported loss code and successful recovery. Measure Pack ancestor-binding cost and retain the existing originals-kept warning for the 4,096-binding refusal. The audit's silent fallback claim is closed. [Build contract](../../Build/Build_Toolchain.md) · [Pack warning](../../../RedSalamander/FolderWindow.FileSystem.Commands.cpp#L13190)
+
+### RS-14 Resolve Ghostty publication evidence and legacy settings ownership
+
+- [ ] Reconcile the security-review result with the vendor's fixed release and the locked source ancestry. Record the authorized advisory disposition for the exact release lock and preserve the publication gate until then. Check whether each `monitor.*` section serves legacy import, round-trip preservation, or a live consumer before retiring it with RedMonitor's settings owner.
+- [ ] Make capabilities and receipts distinguish an already released version from the pending gates of the current candidate. For SQLite interactive coverage, record registered, executed and intentionally skipped cases for the profile. [Ghostty lock](../../../External/TerminalEngine/GhosttyRuntimeLock.v1.json) · [Vendor advisory](https://github.com/ghostty-org/ghostty/security/advisories/GHSA-5hcq-3j4q-4v6p) · [Publication contract](../../Build/Build_UnifiedCI.md)
+
+### RS-15 Retire the stale-checkout action
+
+The audited `-552` snapshot predates the clean main at `02e1f8973`. I66's closeout is merged. Recheck the worktree and remote before implementation and preserve related branches, evidence, and drafts. The snapshot grants no checkout cleanup authority. [Published closeout](https://github.com/RedSalamanders/RedSalamander/pull/461)
+
+## Verification and closeout
+
+- [ ] Use `test.ps1 -Explain` and the affected run during implementation. For changed File Operations or graphics hot paths, add deterministic scenario evidence with independent outcome checks and record the affected-profile receipts. Keep interactive desktop approval and the marked test sandbox contract.
+- [ ] Integrate the shared engine correction through the pin workflow. Check the exact grouped run for `02e1f8973` before using production receipts. A passing named case and a failing aggregate remain separate facts. [Current grouped replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/46736977211) · [Run evidence](../../Testing/Testing_RunEvidence.md)
+- [ ] Stop a slice when its replacement consent, provider identity, resource owner, or test host is unresolved. Record that decision or replay scope in the owner plan. Close only after each in-scope fix and its required evidence are linked, the owning contracts are current, and the WIP and Done indexes are reconciled.

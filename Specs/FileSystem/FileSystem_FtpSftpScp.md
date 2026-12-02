@@ -733,3 +733,9 @@ name refers to when the mutation runs. The host's card states this before the an
 (`IDS_FILEOPS_CONSENT_PERMANENT_DELETE_BY_NAME`). Witness: the last phase of
 `R0fCurl_FakeFtpReadWriteCreateDelete` starts a Permanent Delete with the card left unanswered,
 requires the by-name sentence in the card's consent detail, cancels, and requires the object intact.
+
+[I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) requires each
+protocol to qualify the selected-kind condition and no-follow traversal before adopting the
+revised path consent. If a selected root or discovered child changes kind, keep the replacement.
+The mutation must enforce this condition. A listing followed by an unconditional pathname delete
+does not qualify.
