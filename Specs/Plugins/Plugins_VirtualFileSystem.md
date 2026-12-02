@@ -1357,32 +1357,23 @@ route. A provider may advertise `nativeMove: true` only when this constraint is 
 queried path profile.
 
 Optional `IFileSystemIdentityDelete` (`7c2d9a4e-5b31-4f8e-9a6d-0e3f1b7c8d52`, C10) lets a
-provider without object binding expose a stable identity for the selected object, such as a
-versioned key, ETag or provider item ID. `ResolveDeleteIdentity` is read-only and no-follow.
-`DeleteIfIdentity` checks the pinned identity as part of the delete and returns
-`ERROR_REVISION_MISMATCH` without deletion when the identity differs. It reports per-item
-mutation truth. The host pins and consumes this authority on the S3 and Google Drive routes.
-Use bound `DeleteIfUnchanged` where exact binding is available. The Local corroboration variant
-of `IFileSystemIdentityDelete` serves the legacy route and identity-less Managed Move cleanup
-under File Operations invariant 15.
-
-[I68](../Plans/WIP/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) adds a separately
-qualified pathname route for direct Permanent Delete and Recycle escalation when stable identity
-is unsupported. The host passes the selected kind recorded before consent. The provider MUST
-match it on the no-follow object or directory handle used for deletion or traversal, or impose the
-condition within its native mutation. A missing item, unreadable kind or kind mismatch refuses
-before mutation. A selected link is a leaf. A child discovered by the recursive walk must still
-have its observed kind when the provider removes it or descends into it. The Local walk retains
-the verified root and its directory-frame handles through enumeration and disposition. A pathname `DeleteItem`
-method or unrelated metadata preflight does not by itself establish selected-kind support.
-Qualify the operation and its receipt on each provider path profile before enabling the route.
-A failed or indeterminate exact-authority attempt cannot authorize a pathname fallback.
-
-Location-wide Recycle unavailability requires a qualified provider or location fact for the
-source endpoint. A generic failed Recycle HRESULT describes the operation attempt. It cannot
-establish where Recycle is available or authorize a scoped permanent-delete grant. The
-[File Operations contract](../FileSystem/FileSystem_FileOperations.md#delete-and-recycle) defines
-consent and result handling.
+provider without object binding name the object at a path with a stable identity
+(`FileSystemDeleteIdentity`: an object key with its version or ETag, a provider file id):
+`ResolveDeleteIdentity` is read-only and no-follow; `DeleteIfIdentity` behaves as `DeleteItem`,
+including its per-item receipt, but deletes only while the live identity still equals the one
+resolved earlier and returns `ERROR_REVISION_MISMATCH` with nothing deleted otherwise. S3 and Google
+Drive implement it; the host pins every Permanent Delete root through it while the task prepares.
+A provider with object binding may implement it only for the objects its binding reports as
+unsupported (an object it opens but cannot identify): it then resolves corroboration facts (kind,
+attributes, size and last-write time for a file, creation time, and the 64-bit index with the volume
+serial as corroboration only; for a folder, the digest of its whole no-follow listing, its pinned
+tree), returns `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)` from `ResolveDeleteIdentity` for an object it
+can bind, so a delete by name never replaces exact authority, compares the facts again on the no-follow
+handle that performs the delete, and deletes only the entries of the pinned tree, each after comparing
+its own facts (a stop after a deletion reports the partial-tree receipt). The Local provider does this
+for identity-less locations (I35 R7.3, D-7.3). The host also uses the file form for the source of a
+Managed Move at such a location (I63 B7): it resolves the facts before the copy opens the file and
+deletes after the destination's publication proof.
 
 The pinned-tree scale selftest temporarily sets the actual Local provider to manual Delete concurrency 8,
 verifies the typed route, and restores and verifies the original provider configuration after its workers
@@ -1907,7 +1898,7 @@ for every shipped profile: File Operations copies link payloads literally (`File
 | Local SMB `local-win32-smb` | Same declarations as `local-win32` (`C/M/N/D/K/R/W=true`, Recycle true; Copy/Move import/export `*`) | Same no-follow `FILE_ID_INFO` binding, publication, and proof declarations | Same link, metadata, and walker declarations; `bounded/0` through the shared synchronous-I/O cancel watch that aborts a stuck call with `CancelSynchronousIo` (R0f-SMB) | UNC and mapped-remote paths are admitted with the same strategies as `local-win32`; a share that stops answering ends the blocked call through the cancel watch instead of holding the task. |
 | Dummy `dummy-local` | `C/M/N/K/R/W=true`; Delete/Rename/Recycle false; Copy/Move import/export `*` | No object/revision binding and no conditional publication/delete | Link objects are not representable; metadata unknown; Abort/deadline false; `bounded/0`; native directory model | `FILESYSTEM_MOVE_NATIVE_ONLY` performs the deterministic locked node relocation/merge and rejects unknown modes before work. It is not evidence that another provider with the same operation bits has native authority. Managed destructive Move, Delete, Rename, and Recycle are unavailable. |
 | 7-Zip `7z-archive` | `K=false`; mutations/write false; Read/properties and Copy export true | No object/revision or publication/delete proof | Link proof false; metadata unknown; Abort/deadline false; deterministic `bounded/0`; virtual directories | Read-only Copy source. Move, import, rename, delete, Create Directory, and recovery mutation are unsupported. |
-| Curl `curl-remote-path` (FTP/SFTP/SCP) | `C/M/N/D/K/R/W=true`, Rename true, Recycle false; Copy import/export `*`, no Move bridge | Path identity only (`object: none`, no revision); no bound/conditional delete or conditional publication; committed size through the writer digest | Link proof false; metadata reported lost; every transfer and control command polls the host's operation control through libcurl's progress callback plus the transport timeouts, `providerWatchdog` with deadline (R0f-Curl); the reader implements the operation-control interface so a blocked Read ends on cancel; provider-virtual directories | Same-provider Copy, Move, native Move (one server rename for a file or a directory on one connection; a directory onto an existing directory continues as the host rename merge; another connection is Copy-only), Delete, Rename, Create Directory, and bridge Copy are admitted through the provider-owned watchdog. Mutations act on the path the server lists at commit; the host's exact-authority routes stay unavailable, so overwrite and Permanent Delete act on the name, with C10 consent. The I68 selected-kind mutation and its consent require qualification on each Curl protocol. |
+| Curl `curl-remote-path` (FTP/SFTP/SCP) | `C/M/N/D/K/R/W=true`, Rename true, Recycle false; Copy import/export `*`, no Move bridge | Path identity only (`object: none`, no revision); no bound/conditional delete or conditional publication; committed size through the writer digest | Link proof false; metadata reported lost; every transfer and control command polls the host's operation control through libcurl's progress callback plus the transport timeouts, `providerWatchdog` with deadline (R0f-Curl); the reader implements the operation-control interface so a blocked Read ends on cancel; provider-virtual directories | Same-provider Copy, Move, native Move (one server rename for a file or a directory on one connection; a directory onto an existing directory continues as the host rename merge; another connection is Copy-only), Delete, Rename, Create Directory, and bridge Copy are admitted through the provider-owned watchdog. Mutations act on the path the server lists at commit; the host's exact-authority routes stay unavailable, so overwrite and Permanent Delete act on the name, and the Permanent Delete card says that this location deletes by name (C10). |
 | Curl `imap-mailbox` | `K=false`; Copy/Move/native/Delete/Rename/Recycle/write false; Read/properties true; Copy export only | `imapUid`, no revision or conditional delete/publication | Link proof false; metadata reported lost; Abort/deadline false; `uncontained/0`; provider-virtual directories | Inspection remains available. Every File Operations mutation route is rejected before task creation. |
 | Google Drive `google-drive` | `C/M/N/D/K/R/W=true`, Rename and Recycle true; Copy import/export `*`, no Move bridge | Provider file ID (`object: providerItemId`, `revision: version`); `pathTextStableIdentity: true` with the `[id:...]` decoration for duplicate names; no bound/conditional delete or conditional publication; committed size through the writer digest | Link objects are not representable; metadata reported lost; every transfer polls the host's operation control through libcurl's progress callback plus the connect and hard request timeouts, `providerWatchdog` with deadline (R0f-GDrive); provider-virtual directories | File Operations and Create Directory are admitted through the provider-owned watchdog; a read-only connection profile keeps the same profile id and its route read/export-only. Mutations resolve the file ID at commit; Permanent Delete pins the file ID while the task prepares and deletes only that file (`IFileSystemIdentityDelete`, C10). |
 | Microsoft Drive `microsoft-drive-graph` | `K=true`; Move/native Move/Rename/read/write and Recycle true; same-provider Copy and permanent Delete false; Copy import/export `*`, no Move bridge | Provider item ID + ETag (`object: providerItemId`, `revision: etag`); Recycle resolves and consumes one stable item ID; committed size through the writer digest; no bound/conditional permanent delete or conditional publication | Link objects are not representable; metadata reported lost; operation-control polling around every WinHTTP step plus the resolve/connect/send/receive timeouts, `providerWatchdog` with deadline (R0f-Graph); provider-virtual directories | Move, native Move, Rename, Recycle, Create Directory, and bridge Copy are admitted through the provider-owned watchdog. Delete is Recycle by stable item ID; no permanent-delete route exists. Overwrite resolves the occupant by item ID and ETag before the first write and fails closed on a zero modification time. |
