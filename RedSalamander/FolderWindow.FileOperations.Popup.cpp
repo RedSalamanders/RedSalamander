@@ -4,6 +4,7 @@
 #include "DxUiThemePalette.h"
 #include "FileOperationBandwidth.h"
 #include "FileOperationConfirmation.h"
+#include "FileOperationsConflictBroker.h"
 #include "FileOperationsFooterLayout.h"
 #include "FileSystemPathIdentity.h"
 #include "FluentIcons.h"
@@ -2065,9 +2066,8 @@ struct TerminalAxisBadge final
     if (! task.finished || task.interruptedMoveNotice || TaskCanceledBeforeMutation(task))
         return false;
     const auto counts = VisibleTerminalFactCounts(task);
-    // I63 B6: a Copy whose every item a bulk policy skipped has no other count, and still says how many were there.
     return std::ranges::any_of(counts, [](unsigned long count) noexcept { return count > 0u; }) || TaskHasTerminalAxisBadges(task) ||
-           task.skippedSameSizeAndDateCount > 0u || task.replacedOlderCount > 0u;
+           task.alreadyThereSourceRemovedCount > 0u;
 }
 
 [[nodiscard]] std::wstring BuildTerminalFactsText(const FileOperationsPopupInternal::TaskSnapshot& task)
@@ -2108,18 +2108,6 @@ struct TerminalAxisBadge final
         {
             // I63 B4: a Delete source answer is no copy, so it has no slot among the counts above.
             const std::wstring clause = FormatStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_ALREADY_THERE, task.alreadyThereSourceRemovedCount);
-            clauses                   = clauses.empty() ? clause : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, clauses, clause);
-        }
-        if (axis == 0u && task.skippedSameSizeAndDateCount > 0u)
-        {
-            // I63 B6: items Skip all with the same size and date left alone; they are also among the skipped items.
-            const std::wstring clause = FormatStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_SKIPPED_SAME, task.skippedSameSizeAndDateCount);
-            clauses                   = clauses.empty() ? clause : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, clauses, clause);
-        }
-        if (axis == 0u && task.replacedOlderCount > 0u)
-        {
-            // I63 B6: items Replace all older replaced; they are also among the copied items.
-            const std::wstring clause = FormatStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_REPLACED_OLDER, task.replacedOlderCount);
             clauses                   = clauses.empty() ? clause : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, clauses, clause);
         }
         if (axis == 2u && clauses.empty() && TaskHasVerificationResultBadge(task))
@@ -5616,8 +5604,6 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
         snap.unknownSourceCount               = completed.unknownSourceCount;
         snap.missingSourceCount               = completed.missingSourceCount;
         snap.alreadyThereSourceRemovedCount   = completed.alreadyThereSourceRemovedCount;
-        snap.skippedSameSizeAndDateCount      = completed.skippedSameSizeAndDateCount;
-        snap.replacedOlderCount               = completed.replacedOlderCount;
         snap.verifiedItemCount                = completed.verifiedItemCount;
         snap.verificationProblemItemCount     = completed.verificationProblemItemCount;
         snap.verificationFailedItemCount      = completed.verificationFailedItemCount;
@@ -6478,10 +6464,9 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalFa
     const auto counts = TerminalFactCounts(task);
     auto& prepared    = cached.prepared;
     if (prepared.layout && prepared.taskId == task.taskId && cached.counts == counts &&
-        cached.alreadyThereSourceRemovedCount == task.alreadyThereSourceRemovedCount &&
-        cached.skippedSameSizeAndDateCount == task.skippedSameSizeAndDateCount && cached.replacedOlderCount == task.replacedOlderCount &&
-        cached.verificationState == task.verificationState && cached.startedMutation == task.startedMutation && cached.languageRevision == languageRevision &&
-        prepared.format.get() == _bodyFormat.get() && prepared.widthPx == widthPx)
+        cached.alreadyThereSourceRemovedCount == task.alreadyThereSourceRemovedCount && cached.verificationState == task.verificationState &&
+        cached.startedMutation == task.startedMutation && cached.languageRevision == languageRevision && prepared.format.get() == _bodyFormat.get() &&
+        prepared.widthPx == widthPx)
         return S_OK;
     cached                   = {};
     const uint64_t startedUs = PerfNowUs();
@@ -6510,8 +6495,6 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalFa
         prepared.heightPx                     = heightPx;
         cached.counts                         = counts;
         cached.alreadyThereSourceRemovedCount = task.alreadyThereSourceRemovedCount;
-        cached.skippedSameSizeAndDateCount    = task.skippedSameSizeAndDateCount;
-        cached.replacedOlderCount             = task.replacedOlderCount;
         cached.verificationState              = task.verificationState;
         cached.startedMutation                = task.startedMutation;
         cached.languageRevision               = languageRevision;
@@ -14089,10 +14072,19 @@ void FileOperationsPopupInternal::FileOperationsPopupState::ShowConflictOverflow
     items.reserve(std::min(conflict.overflowActionCount, conflict.overflowActions.size()));
     std::vector<uint32_t> overflowActions;
     overflowActions.reserve(std::min(conflict.overflowActionCount, conflict.overflowActions.size()));
+    ConflictAction previousGroup = ConflictAction::None;
     for (size_t i = 0; i < conflict.overflowActionCount && i < conflict.overflowActions.size(); ++i)
     {
-        DxUi::MenuFlyoutItem item{};
         const ConflictAction action = ConflictActionFromRaw(conflict.overflowActions[i]);
+        const ConflictAction group  = FileOperations::ConflictBroker::ContextualAnswer(action);
+        if (group != ConflictAction::None && previousGroup != ConflictAction::None && group != previousGroup)
+        {
+            DxUi::MenuFlyoutItem divider{};
+            divider.kind = DxUi::MenuItemKind::Separator;
+            items.push_back(std::move(divider));
+        }
+        previousGroup = group;
+        DxUi::MenuFlyoutItem item{};
         item.text      = ConflictActionText(action, static_cast<ConflictBucket>(conflict.bucket), fixture ? fixture->operation : task->GetOperation());
         item.commandId = static_cast<int>(kCmdOverflowBase + static_cast<UINT>(i));
         items.push_back(std::move(item));

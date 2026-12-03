@@ -1678,12 +1678,16 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
             const auto end = actions.begin() + static_cast<std::ptrdiff_t>(std::min(count, actions.size()));
             return std::find(actions.begin(), end, action) != end;
         };
-        const bool hasOtherAction = shown.has_value() && (listed(shown->actions, shown->actionCount, Action::SkipSameSizeAndDate) ||
-                                                          listed(shown->actions, shown->actionCount, Action::ReplaceOlder));
-        const bool promptActions  = shown.has_value() && listed(shown->actions, shown->actionCount, Action::DiscardSource) &&
-                                    listed(shown->overflowActions, shown->overflowActionCount, Action::DiscardSource) == hasOtherAction &&
-                                    listed(shown->primaryActions, shown->primaryActionCount, Action::DiscardSource) != hasOtherAction &&
-                                    shown->defaultAction == Action::Cancel && shown->escapeAction == Action::Cancel;
+        const auto hasDirectDiscard = [&]() noexcept
+        {
+            if (! shown.has_value() || ! listed(shown->actions, shown->actionCount, Action::DiscardSource))
+                return false;
+            const auto end  = shown->primaryActions.begin() + static_cast<std::ptrdiff_t>(shown->primaryActionCount);
+            const auto skip = std::find(shown->primaryActions.begin(), end, Action::Skip);
+            return skip != end && skip + 1 != end && skip[1] == Action::DiscardSource &&
+                   ! listed(shown->overflowActions, shown->overflowActionCount, Action::DiscardSource);
+        };
+        const bool promptActions = hasDirectDiscard() && shown->defaultAction == Action::Cancel && shown->escapeAction == Action::Cancel;
         const bool promptFacts =
             shown.has_value() && shown->sourceMetadata.available && shown->sourceMetadata.sizeKnown && shown->sourceMetadata.sizeBytes == sourceBytes.size() &&
             shown->destinationMetadata.available && shown->destinationMetadata.sizeKnown && shown->destinationMetadata.sizeBytes == destinationBytes.size() &&
@@ -2344,11 +2348,20 @@ struct KeepAwakeSelfTestApi final
     return true;
 }
 
-// I63 B6: the bulk policies at a collision. A Copy of several files onto a folder that already holds each of them. The
-// first collision whose pair matches a policy is answered with it from the prompt. Every later file whose
-// pair matches is then decided without a question, and every other pair still asks. A policy skip leaves the
-// destination's bytes and creates no stage; a policy replacement is an ordinary Replace. Nothing is remembered as an
-// Apply-to-all answer. The three cases: Skip all with the same size and date, Replace all older, and both in one task.
+[[nodiscard]] uint64_t CountTestPolicyApplications(const std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry>& diagnostics,
+                                                   uint64_t taskId,
+                                                   FileOperations::ConflictAction action) noexcept
+{
+    uint64_t count = 0u;
+    for (const auto& entry : diagnostics)
+    {
+        if (entry.taskId == taskId && entry.acceptedDecision.has_value() && entry.acceptedDecision->action == action)
+            count += entry.acceptedDecision->appliedCount;
+    }
+    return count;
+}
+
+// Contextual decisions stay in Issues. The terminal outcomes must match the on-disk files.
 [[nodiscard]] bool RunFileOperationBulkCollisionPoliciesSelfTest(FolderWindow::FileOperationState& fileOperations,
                                                                  const wil::com_ptr<IFileSystem>& localFileSystem,
                                                                  const std::filesystem::path& testRoot) noexcept
@@ -2366,21 +2379,25 @@ struct KeepAwakeSelfTestApi final
     enum class CollisionPair : uint8_t
     {
         SameSizeAndDate,
-        OtherSize,        // same date; the existing file is larger
-        DestinationOlder, // same size; the incoming file is newer
-        DestinationNewer, // same size; the incoming file is older
+        OtherSize,          // same date; the existing file is larger
+        DestinationOlder,   // same size; the incoming file is newer
+        DestinationNewer,   // same size; the incoming file is older
+        DestinationSmaller, // same date; the incoming file is larger
+        DestinationOlderAndSmaller,
     };
     struct Scenario final
     {
-        const wchar_t* name     = L"";
-        bool chooseSkipSame     = false;        // the first matching prompt is answered Skip all with the same size and date
-        bool chooseReplaceOlder = false;        // the first matching prompt is answered Replace all older
-        Action laterOtherAnswer = Action::Skip; // every other prompt after the first one, which is answered Skip
+        const wchar_t* name       = L"";
+        bool chooseSkipSame       = false; // the first matching prompt is answered Skip all with the same size and date
+        bool chooseReplaceOlder   = false;
+        bool chooseReplaceSmaller = false;
+        Action laterOtherAnswer   = Action::Skip; // every other prompt after the first one, which is answered Skip
         std::vector<CollisionPair> pairs;
     };
-    const std::array<Scenario, 3u> scenarios{{
+    const std::array<Scenario, 4u> scenarios{{
         {L"skip-same",
          true,
+         false,
          false,
          Action::Overwrite,
          {CollisionPair::SameSizeAndDate,
@@ -2398,6 +2415,7 @@ struct KeepAwakeSelfTestApi final
         {L"replace-older",
          false,
          true,
+         false,
          Action::Skip,
          {CollisionPair::DestinationOlder,
           CollisionPair::DestinationNewer,
@@ -2410,6 +2428,7 @@ struct KeepAwakeSelfTestApi final
         {L"both",
          true,
          true,
+         false,
          Action::Skip,
          {CollisionPair::SameSizeAndDate,
           CollisionPair::DestinationOlder,
@@ -2418,6 +2437,16 @@ struct KeepAwakeSelfTestApi final
           CollisionPair::DestinationNewer,
           CollisionPair::SameSizeAndDate,
           CollisionPair::DestinationOlder}},
+        {L"matching-replacements",
+         false,
+         true,
+         true,
+         Action::Skip,
+         {CollisionPair::DestinationOlder,
+          CollisionPair::DestinationSmaller,
+          CollisionPair::DestinationOlderAndSmaller,
+          CollisionPair::DestinationSmaller,
+          CollisionPair::DestinationNewer}},
     }};
     constexpr uint64_t kBaseTicks = 133'500'000'000'000'000ull;
     constexpr uint64_t kDayTicks  = 864'000'000'000ull;
@@ -2438,6 +2467,16 @@ struct KeepAwakeSelfTestApi final
     const std::string sourceBytes(64u, 's');
     const std::string sameSizeBytes(64u, 'd');
     const std::string otherSizeBytes(96u, 'd');
+    const std::string smallerBytes(32u, 'd');
+    const auto smaller = [](CollisionPair pair) noexcept
+    { return pair == CollisionPair::DestinationSmaller || pair == CollisionPair::DestinationOlderAndSmaller; };
+    const auto older = [](CollisionPair pair) noexcept { return pair == CollisionPair::DestinationOlder || pair == CollisionPair::DestinationOlderAndSmaller; };
+    const auto originalDestination = [&](CollisionPair pair) noexcept -> const std::string&
+    {
+        if (smaller(pair))
+            return smallerBytes;
+        return pair == CollisionPair::OtherSize ? otherSizeBytes : sameSizeBytes;
+    };
 
     bool passed            = true;
     unsigned int caseIndex = 0u;
@@ -2454,11 +2493,10 @@ struct KeepAwakeSelfTestApi final
             const CollisionPair pair        = scenario.pairs[index];
             const auto source               = sourceFolder / std::format(L"item-{:02}.bin", index);
             const auto destination          = destinationFolder / source.filename();
-            const uint64_t destinationTicks = pair == CollisionPair::DestinationOlder   ? kBaseTicks - kDayTicks
+            const uint64_t destinationTicks = older(pair)                               ? kBaseTicks - kDayTicks
                                               : pair == CollisionPair::DestinationNewer ? kBaseTicks + kDayTicks
                                                                                         : kBaseTicks;
-            if (! WriteFileTextFsIo(io, source, sourceBytes) ||
-                ! WriteFileTextFsIo(io, destination, pair == CollisionPair::OtherSize ? otherSizeBytes : sameSizeBytes) ||
+            if (! WriteFileTextFsIo(io, source, sourceBytes) || ! WriteFileTextFsIo(io, destination, originalDestination(pair)) ||
                 ! setLastWriteTime(source, kBaseTicks) || ! setLastWriteTime(destination, destinationTicks))
                 return false;
             sources.push_back(source);
@@ -2523,26 +2561,34 @@ struct KeepAwakeSelfTestApi final
                 uint64_t answeredGeneration = 0u;
                 bool skipSameChosen         = false;
                 bool replaceOlderChosen     = false;
+                bool replaceSmallerChosen   = false;
                 unsigned int otherAnswers   = 0u;
                 while (! stop.stop_requested())
                 {
                     if (const auto prompt = TryGetConflictPromptCopy(&task);
                         prompt.has_value() && prompt->generation != answeredGeneration && ! prompt->metadataLoading && prompt->buttonsPublishable)
                     {
-                        const bool sameSizeAndDate    = prompt->comparison.date == FileOperations::ConflictDateRelation::Same &&
-                                                        prompt->comparison.size == FileOperations::ConflictSizeRelation::Same;
-                        const bool incomingNewer      = prompt->comparison.date == FileOperations::ConflictDateRelation::Newer;
-                        const bool offersSkipSame     = listed(prompt->actions, prompt->actionCount, Action::SkipSameSizeAndDate);
-                        const bool offersReplaceOlder = listed(prompt->actions, prompt->actionCount, Action::ReplaceOlder);
-                        if (offersSkipSame != sameSizeAndDate || offersReplaceOlder != incomingNewer ||
+                        const bool sameSizeAndDate      = prompt->comparison.date == FileOperations::ConflictDateRelation::Same &&
+                                                          prompt->comparison.size == FileOperations::ConflictSizeRelation::Same;
+                        const bool incomingNewer        = prompt->comparison.date == FileOperations::ConflictDateRelation::Newer;
+                        const bool offersSkipSame       = listed(prompt->actions, prompt->actionCount, Action::SkipSameSizeAndDate);
+                        const bool offersReplaceOlder   = listed(prompt->actions, prompt->actionCount, Action::ReplaceOlder);
+                        const bool offersReplaceSmaller = listed(prompt->actions, prompt->actionCount, Action::ReplaceSmaller);
+                        const bool incomingLarger       = prompt->comparison.size == FileOperations::ConflictSizeRelation::Larger;
+                        const bool more                 = incomingNewer && incomingLarger;
+                        if (offersSkipSame != sameSizeAndDate || offersReplaceOlder != incomingNewer || offersReplaceSmaller != incomingLarger ||
                             listed(prompt->primaryActions, prompt->primaryActionCount, Action::SkipSameSizeAndDate) != offersSkipSame ||
-                            listed(prompt->primaryActions, prompt->primaryActionCount, Action::ReplaceOlder) != offersReplaceOlder ||
-                            prompt->overflowActionCount != 0u || prompt->defaultAction != Action::Cancel || prompt->escapeAction != Action::Cancel)
+                            listed(prompt->primaryActions, prompt->primaryActionCount, Action::ReplaceOlder) != (offersReplaceOlder && ! more) ||
+                            listed(prompt->primaryActions, prompt->primaryActionCount, Action::ReplaceSmaller) != (offersReplaceSmaller && ! more) ||
+                            prompt->overflowActionCount != (more ? 2u : 0u) || prompt->defaultAction != Action::Cancel ||
+                            prompt->escapeAction != Action::Cancel)
                             offersMatchPairs.store(false, std::memory_order_release);
                         const bool takeSkipSame = offersSkipSame && scenario.chooseSkipSame && ! skipSameChosen;
-                        const bool takeReplace  = ! takeSkipSame && offersReplaceOlder && scenario.chooseReplaceOlder && ! replaceOlderChosen;
+                        const bool takeOlder    = offersReplaceOlder && scenario.chooseReplaceOlder && ! replaceOlderChosen;
+                        const bool takeSmaller  = offersReplaceSmaller && scenario.chooseReplaceSmaller && ! replaceSmallerChosen && ! takeOlder;
                         const Action answer     = takeSkipSame         ? Action::SkipSameSizeAndDate
-                                                  : takeReplace        ? Action::ReplaceOlder
+                                                  : takeOlder          ? Action::ReplaceOlder
+                                                  : takeSmaller        ? Action::ReplaceSmaller
                                                   : otherAnswers == 0u ? Action::Skip
                                                                        : scenario.laterOtherAnswer;
                         // An answer the prompt does not offer is a failure, answered Cancel so the case cannot hang.
@@ -2555,8 +2601,10 @@ struct KeepAwakeSelfTestApi final
                             answered.fetch_add(1u, std::memory_order_acq_rel);
                             if (takeSkipSame)
                                 skipSameChosen = true;
-                            else if (takeReplace)
+                            else if (takeOlder)
                                 replaceOlderChosen = true;
+                            else if (takeSmaller)
+                                replaceSmallerChosen = true;
                             else
                                 ++otherAnswers;
                         }
@@ -2571,15 +2619,17 @@ struct KeepAwakeSelfTestApi final
         const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
 
         // What each pair must have become, in item order.
-        size_t expectedPrompts      = 0u;
-        size_t expectedSkipSame     = 0u;
-        size_t expectedReplaceOlder = 0u;
-        size_t expectedReplaced     = 0u;
-        size_t expectedSkipped      = 0u;
-        size_t otherPrompts         = 0u;
-        bool skipSameSeen           = false;
-        bool replaceOlderSeen       = false;
-        bool bytesMatch             = true;
+        size_t expectedPrompts        = 0u;
+        size_t expectedSkipSame       = 0u;
+        size_t expectedReplaceOlder   = 0u;
+        size_t expectedReplaceSmaller = 0u;
+        size_t expectedReplaced       = 0u;
+        size_t expectedSkipped        = 0u;
+        size_t otherPrompts           = 0u;
+        bool skipSameSeen             = false;
+        bool replaceOlderSeen         = false;
+        bool replaceSmallerSeen       = false;
+        bool bytesMatch               = true;
         for (size_t index = 0u; index < scenario.pairs.size(); ++index)
         {
             const CollisionPair pair = scenario.pairs[index];
@@ -2593,13 +2643,23 @@ struct KeepAwakeSelfTestApi final
                     ++expectedPrompts;
                 }
             }
-            else if (pair == CollisionPair::DestinationOlder && scenario.chooseReplaceOlder)
+            else if (older(pair) && scenario.chooseReplaceOlder)
             {
                 ++expectedReplaceOlder;
                 replaced = true;
                 if (! replaceOlderSeen)
                 {
                     replaceOlderSeen = true;
+                    ++expectedPrompts;
+                }
+            }
+            else if (smaller(pair) && scenario.chooseReplaceSmaller)
+            {
+                ++expectedReplaceSmaller;
+                replaced = true;
+                if (! replaceSmallerSeen)
+                {
+                    replaceSmallerSeen = true;
                     ++expectedPrompts;
                 }
             }
@@ -2615,10 +2675,10 @@ struct KeepAwakeSelfTestApi final
                 ++expectedSkipped;
             std::string actualSource;
             std::string actualDestination;
-            const std::string& destinationBefore = pair == CollisionPair::OtherSize ? otherSizeBytes : sameSizeBytes;
-            bytesMatch                           = bytesMatch && ReadFileTextFsIo(io, sources[index], actualSource) && actualSource == sourceBytes &&
-                                                   ReadFileTextFsIo(io, destinationFolder / sources[index].filename(), actualDestination) &&
-                                                   actualDestination == (replaced ? sourceBytes : destinationBefore);
+            const auto& destinationBefore = originalDestination(pair);
+            bytesMatch                    = bytesMatch && ReadFileTextFsIo(io, sources[index], actualSource) && actualSource == sourceBytes &&
+                                            ReadFileTextFsIo(io, destinationFolder / sources[index].filename(), actualDestination) &&
+                                            actualDestination == (replaced ? sourceBytes : destinationBefore);
         }
         size_t destinationEntries = 0u;
         size_t leftoverEntries    = 0u;
@@ -2633,38 +2693,46 @@ struct KeepAwakeSelfTestApi final
         const size_t cachedDecisions =
             static_cast<size_t>(std::ranges::count_if(task._conflictArbiter.decisionCache, [](const auto& entry) noexcept { return entry.has_value(); }));
         const bool grants  = (task._conflictArbiter.skipSameSizeAndDateGrantGeneration != 0u) == scenario.chooseSkipSame &&
-                             (task._conflictArbiter.replaceOlderGrantGeneration != 0u) == scenario.chooseReplaceOlder;
+                             (task._conflictArbiter.replaceOlderGrantGeneration != 0u) == scenario.chooseReplaceOlder &&
+                             (task._conflictArbiter.replaceSmallerGrantGeneration != 0u) == scenario.chooseReplaceSmaller;
         const bool prompts = answered.load(std::memory_order_acquire) == expectedPrompts && task._perf.conflictPromptCount == expectedPrompts;
-        const bool counts  = task._skippedSameSizeAndDateCount.load(std::memory_order_acquire) == expectedSkipSame &&
-                             task._replacedOlderCount.load(std::memory_order_acquire) == expectedReplaceOlder &&
-                             summary.skippedSameSizeAndDateCount == expectedSkipSame && summary.replacedOlderCount == expectedReplaceOlder &&
+        fileOperations.DebugFlushDiagnosticsForSelfTest();
+        std::vector<State::TaskDiagnosticEntry> diagnostics;
+        fileOperations.CollectDiagnostics(diagnostics);
+        const uint64_t skipDecisions    = CountTestPolicyApplications(diagnostics, task._taskId, Action::SkipSameSizeAndDate);
+        const uint64_t olderDecisions   = CountTestPolicyApplications(diagnostics, task._taskId, Action::ReplaceOlder);
+        const uint64_t smallerDecisions = CountTestPolicyApplications(diagnostics, task._taskId, Action::ReplaceSmaller);
+        const bool counts  = skipDecisions == expectedSkipSame && olderDecisions == expectedReplaceOlder && smallerDecisions == expectedReplaceSmaller &&
                              summary.skippedItemCount == expectedSkipped && summary.publishedItemCount == expectedReplaced && summary.failedItemCount == 0u;
         const bool matches = prompts && offersMatchPairs.load(std::memory_order_acquire) && counts && grants && cachedDecisions == 0u && bytesMatch &&
                              destinationEntries == scenario.pairs.size() && leftoverEntries == 0u && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        AppendLog(std::format(L"Bulk collision policies {}: execute=0x{:08X} final=0x{:08X} prompts={}/{} answered={} offers={} skippedSame={}/{} "
-                              L"replacedOlder={}/{} skipped={}/{} published={}/{} failed={} cached={} grants={} bytes={} entries={} leftovers={} passed={}",
-                              scenario.name,
-                              static_cast<unsigned long>(executeHr),
-                              static_cast<unsigned long>(finalHr),
-                              static_cast<uint64_t>(task._perf.conflictPromptCount),
-                              expectedPrompts,
-                              answered.load(std::memory_order_acquire),
-                              offersMatchPairs.load(std::memory_order_acquire),
-                              summary.skippedSameSizeAndDateCount,
-                              expectedSkipSame,
-                              summary.replacedOlderCount,
-                              expectedReplaceOlder,
-                              summary.skippedItemCount,
-                              expectedSkipped,
-                              summary.publishedItemCount,
-                              expectedReplaced,
-                              summary.failedItemCount,
-                              cachedDecisions,
-                              grants,
-                              bytesMatch,
-                              destinationEntries,
-                              leftoverEntries,
-                              matches));
+        AppendLog(std::format(
+            L"Bulk collision policies {}: execute=0x{:08X} final=0x{:08X} prompts={}/{} answered={} offers={} skippedSame={}/{} "
+            L"replacedOlder={}/{} replacedSmaller={}/{} skipped={}/{} published={}/{} failed={} cached={} grants={} bytes={} entries={} leftovers={} passed={}",
+            scenario.name,
+            static_cast<unsigned long>(executeHr),
+            static_cast<unsigned long>(finalHr),
+            static_cast<uint64_t>(task._perf.conflictPromptCount),
+            expectedPrompts,
+            answered.load(std::memory_order_acquire),
+            offersMatchPairs.load(std::memory_order_acquire),
+            skipDecisions,
+            expectedSkipSame,
+            olderDecisions,
+            expectedReplaceOlder,
+            smallerDecisions,
+            expectedReplaceSmaller,
+            summary.skippedItemCount,
+            expectedSkipped,
+            summary.publishedItemCount,
+            expectedReplaced,
+            summary.failedItemCount,
+            cachedDecisions,
+            grants,
+            bytesMatch,
+            destinationEntries,
+            leftoverEntries,
+            matches));
         passed = matches && passed;
     }
     return passed;
@@ -2718,12 +2786,14 @@ struct KeepAwakeSelfTestApi final
     };
     struct Scenario final
     {
-        const wchar_t* name   = L"";
-        Shape shape           = Shape::DeletePermanently;
-        bool knownUnavailable = false;
+        const wchar_t* name    = L"";
+        Shape shape            = Shape::DeletePermanently;
+        bool knownUnavailable  = false;
+        bool useContextualRule = false;
     };
     static constexpr std::array kScenarios{
         Scenario{L"delete-permanently", Shape::DeletePermanently},
+        Scenario{L"delete-permanently-with-contextual-rule", Shape::DeletePermanently, true, true},
         Scenario{L"keep-oversized-source", Shape::KeepOversizedSources},
         Scenario{L"source-changed", Shape::SourceChanged},
         Scenario{L"destination-is-source", Shape::DestinationIsSource},
@@ -2789,7 +2859,7 @@ struct KeepAwakeSelfTestApi final
         const RedSalamander::TestSupport::ScopedEnvironmentVariable recycleUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_PATH",
                                                                                        replacement(! scenario.knownUnavailable && ! oversized, sourcePaths));
         const RedSalamander::TestSupport::ScopedEnvironmentVariable knownUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_CAPABILITY_UNAVAILABLE_PATH",
-                                                                                     replacement(scenario.knownUnavailable, sources.front().native()));
+                                                                                     replacement(scenario.knownUnavailable, sourcePaths));
         const RedSalamander::TestSupport::ScopedEnvironmentVariable oversizedItems(L"REDSALAMANDER_FILEOPS_RECYCLE_OVERSIZED_PATH",
                                                                                    replacement(oversized, sourcePaths));
         FileOperations::QualifiedEndpoint endpoint{
@@ -2859,8 +2929,8 @@ struct KeepAwakeSelfTestApi final
                         prompt.has_value() && prompt->generation != answeredGeneration && ! prompt->metadataLoading && prompt->buttonsPublishable)
                     {
                         const bool question = prompt->deferredConsent;
-                        Action answer       = Action::DiscardSource;
-                        bool applyToAll     = twoFiles;
+                        Action answer       = scenario.useContextualRule ? Action::DiscardSourceSameSizeAndDate : Action::DiscardSource;
+                        bool applyToAll     = twoFiles && ! scenario.useContextualRule;
                         if (question)
                         {
                             const auto expectedBucket =
@@ -3212,8 +3282,13 @@ struct KeepAwakeSelfTestApi final
                                  (scenario.preset == Preset::ReplaceOlder);
         const bool prompts = skipOffered.load(std::memory_order_acquire) && answered.load(std::memory_order_acquire) == expectedPrompts &&
                              task._perf.conflictPromptCount == expectedPrompts;
+        fileOperations.DebugFlushDiagnosticsForSelfTest();
+        std::vector<State::TaskDiagnosticEntry> accepted;
+        fileOperations.CollectDiagnostics(accepted);
+        const uint64_t replacedOlder = CountTestPolicyApplications(accepted, task._taskId, Action::ReplaceOlder);
         const bool counts  = summary.skippedItemCount == expectedSkipped && summary.publishedItemCount == expectedReplaced + expectedKeptBoth &&
-                             summary.failedItemCount == 0u && summary.skippedSameSizeAndDateCount == 0u && summary.replacedOlderCount == expectedReplaced;
+                             summary.failedItemCount == 0u && CountTestPolicyApplications(accepted, task._taskId, Action::SkipSameSizeAndDate) == 0u &&
+                             replacedOlder == expectedReplaced;
         const bool entries = destinationEntries == kPairs.size() + expectedKeptBoth && keptBothEntries == expectedKeptBoth && leftoverEntries == 0u;
         const bool facts   = scenario.preset != Preset::Ask || factRecords >= kPairs.size();
         const bool matches = seeded && prompts && counts && entries && facts && bytesMatch && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -3229,7 +3304,7 @@ struct KeepAwakeSelfTestApi final
                               expectedSkipped,
                               summary.publishedItemCount,
                               expectedReplaced + expectedKeptBoth,
-                              summary.replacedOlderCount,
+                              replacedOlder,
                               summary.failedItemCount,
                               destinationEntries,
                               keptBothEntries,

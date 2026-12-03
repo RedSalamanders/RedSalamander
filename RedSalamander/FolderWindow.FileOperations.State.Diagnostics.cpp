@@ -604,6 +604,8 @@ std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, Co
         case ConflictAction::DiscardSource: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE);
         case ConflictAction::SkipSameSizeAndDate: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_SKIP_SAME_SIZE_AND_DATE);
         case ConflictAction::ReplaceOlder: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_OLDER);
+        case ConflictAction::ReplaceSmaller: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER);
+        case ConflictAction::DiscardSourceSameSizeAndDate: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE);
         case ConflictAction::Skip:
             // I63 D-5: on a Move, the Recycle-refusal question is about the source; skipping it keeps the source.
             return LoadStringResource(nullptr,
@@ -1885,10 +1887,6 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
     summary.alreadyThereSourceRemovedCount           = static_cast<unsigned long>(
         std::min<uint64_t>(task._alreadyThereSourceRemovedCount.load(std::memory_order_acquire), std::numeric_limits<unsigned long>::max()));
     // I63 B6: the items the bulk policies decided. Skipped ones are also ordinary skips in skippedItemCount.
-    summary.skippedSameSizeAndDateCount = static_cast<unsigned long>(
-        std::min<uint64_t>(task._skippedSameSizeAndDateCount.load(std::memory_order_acquire), std::numeric_limits<unsigned long>::max()));
-    summary.replacedOlderCount =
-        static_cast<unsigned long>(std::min<uint64_t>(task._replacedOlderCount.load(std::memory_order_acquire), std::numeric_limits<unsigned long>::max()));
 
     bool anySkipped              = false;
     bool anyCompleted            = false;

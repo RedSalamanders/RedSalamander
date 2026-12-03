@@ -122,31 +122,21 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     content comparison, and no result says the files are identical. A remembered `Delete source`
     shares its repeat key with the other answers of that collision class: the latest answer given
     for all replaces the earlier one.
-13b. **Bulk policies** (I63 B6). A regular-file collision prompt may offer two task-wide policies,
-    `Skip all with the same size and date` and `Replace all older`. Each is offered only when the
-    prompt's own pair matches it (the engine's comparison says the same size and date, or the
-    incoming file is newer by more than the two-second timestamp tolerance) and only where the
-    prompt offers Apply to all; `Replace all older` also needs `Replace` to be offered for that pair.
-    Choosing one answers the current item and records the policy on the task under its conflict
-    lock, next to the Apply-to-all answers. A policy is never cleared during its task, with one
-    exception: `Skip all with the same size and date` and a remembered `Delete source` for all (13a)
-    cover the same pairs, and the one given last replaces the other. At every later collision the
-    engine reads both items' facts, as it does for any collision, and a policy decides the item
-    without asking only when the collision is a plain regular-file collision (not a read-only
-    occupant, a link, a folder, a type mismatch, the one-hour class or a pair whose facts are
-    unknown) and its pair matches. Policies are consulted before the remembered Apply-to-all
-    answers: for a matching pair the policy wins, and an Apply-to-all answer given later covers only
-    the pairs no policy matches. The two policies cover disjoint pairs and both may be active in one
-    task. A policy skip is the typed user skip of the `Skip` button: both files stay, a Move keeps
-    its source, no content is opened and no stage is created. A policy replacement takes exactly the
-    route of a single `Replace`, including, where the destination cannot identify files, the
-    occupant facts read for that item. Both collision routes, the bridge's file pre-flight and an
-    issue raised by a provider, reach the one decision point where policies are applied. The task
-    records one Information note when each policy is first set and counts the items each policy
-    decided; the card's Result line says `N already there` and `N replaced because older`, and the
-    skipped items are also ordinary skips in every other count. Equal size and date are not a
-    content comparison. A policy set before the task starts is 13c. Not in this version: a
-    task-wide `Delete source` beyond 13a and item-scoped policy receipts for I18.
+13b. **Contextual collision rules** (I68 D-2). A regular-file collision can offer task-wide
+    rules for its observed pair. Replace all older applies when the incoming file is newer.
+    Replace all smaller applies when it is larger. Skip all with the same size and date applies
+    when both observations match. An eligible Move also offers Delete source for all with the
+    same size and date. The rule requires its ordinary item action and the facts the rule compares.
+    Read-only occupants, links, folders, type mismatches and the equal-size one-hour DST class
+    are outside the rules. Timestamps within two seconds count as the same date.
+    The two same-size-and-date rules replace one another. Direct repeat choices retain their
+    own eligibility and cache. The arbiter evaluates every eligible active rule before the
+    checkbox cache. Agreeing rules apply once and credit the first match in display order.
+    If eligible grants disagree, the pair requires a visible decision that bypasses the checkbox
+    cache and retains unrelated rules. A one-item answer or a direct checkbox answer leaves
+    the contextual rules active. A replacement keeps the item's current destination authority.
+    A skip keeps both files. A source-only removal uses 13a. Issues counts accepted rule
+    applications. The finished card uses confirmed publication, skip and source receipts.
 13c. **Preset collision policy** (I63 B6.5, D-13). A task may carry one immutable value, fixed at
     admission (`OperationAdmission::presetCollisionPolicy`), for what it does when a regular file
     already exists at the destination: `Ask` (the default), `Skip`, `Replace older` or `Keep both`.

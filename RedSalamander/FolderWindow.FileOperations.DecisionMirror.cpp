@@ -7,6 +7,7 @@
 // never a nested message loop. The main window also shows a pending-decision segment in the pane status
 // bars and flashes the popup's taskbar button once when decisions start to wait.
 
+#include "FileOperationsConflictBroker.h"
 #include "FolderWindow.FileOperationsInternal.h"
 
 #include "DxUiThemePalette.h"
@@ -980,8 +981,17 @@ struct FolderWindow::FileOperationState::DecisionMirror final
         std::vector<ConflictAction> actions;
         items.reserve(shownOverflowActionCount);
         actions.reserve(shownOverflowActionCount);
+        ConflictAction previousGroup = ConflictAction::None;
         for (size_t index = 0u; index < shownOverflowActionCount; ++index)
         {
+            const ConflictAction group = FileOperations::ConflictBroker::ContextualAnswer(shownOverflowActions[index]);
+            if (group != ConflictAction::None && previousGroup != ConflictAction::None && group != previousGroup)
+            {
+                DxUi::MenuFlyoutItem divider{};
+                divider.kind = DxUi::MenuItemKind::Separator;
+                items.push_back(std::move(divider));
+            }
+            previousGroup = group;
             DxUi::MenuFlyoutItem item{};
             item.text      = FileOperations::FormatConflictActionLabel(shownOverflowActions[index], shownBucket, shownOperation);
             item.commandId = kCommandBase + static_cast<int>(index);

@@ -17,6 +17,19 @@ struct Decision final
     uint64_t generation         = 0u;
 };
 
+[[nodiscard]] constexpr Task::ConflictAction ContextualAnswer(Task::ConflictAction action) noexcept
+{
+    using Action = Task::ConflictAction;
+    switch (action)
+    {
+        case Action::ReplaceOlder:
+        case Action::ReplaceSmaller: return Action::Overwrite;
+        case Action::SkipSameSizeAndDate: return Action::Skip;
+        case Action::DiscardSourceSameSizeAndDate: return Action::DiscardSource;
+        default: return Action::None;
+    }
+}
+
 void ResetLocked(Task::ConflictArbiter& arbiter) noexcept;
 bool TryAcceptLocked(
     Task::ConflictArbiter& arbiter, uint64_t generation, Task::ConflictAction action, std::optional<bool> applyToAll, Placement placement) noexcept;

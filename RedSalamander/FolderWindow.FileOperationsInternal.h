@@ -781,12 +781,11 @@ enum class ConflictAction : uint8_t
     // nothing is copied and the source goes to the Recycle Bin (I63 B4). Offered only by the bridge's
     // file pre-flight, and carried back to it through PerItemCallbackCookie::discardSourceRequested.
     DiscardSource,
-    // I63 B6: the two task-wide bulk policies chosen at a regular-file collision. Each is offered only on a
-    // prompt whose own pair matches it and is never stored in the Apply-to-all cache: WaitForConflictDecision
-    // records the grant on the arbiter and hands its caller Skip or Overwrite for the current item, and
-    // BeginConflictPrompt applies the grant to every later matching pair before the cache is consulted.
+    // Contextual task-wide rules map to item actions and preserve the direct repeat cache.
     SkipSameSizeAndDate,
     ReplaceOlder,
+    ReplaceSmaller,
+    DiscardSourceSameSizeAndDate,
 };
 
 enum class ConflictItemKind : uint8_t
@@ -1454,8 +1453,6 @@ struct FolderWindow::FileOperationState
         unsigned long unknownSourceCount               = 0;
         unsigned long missingSourceCount               = 0;
         unsigned long alreadyThereSourceRemovedCount   = 0; // Delete source answers: the destination kept its file, the source went to the Recycle Bin
-        unsigned long skippedSameSizeAndDateCount      = 0; // I63 B6: skipped by "Skip all with the same size and date" (also counted as skipped)
-        unsigned long replacedOlderCount               = 0; // I63 B6: replaced by "Replace all older" (also counted as published when the copy succeeded)
         unsigned long verifiedItemCount                = 0;
         unsigned long verificationFailedItemCount      = 0;
         unsigned long verificationUnavailableItemCount = 0;
@@ -1820,8 +1817,10 @@ struct FolderWindow::FileOperationState
             bool cachedAggregatesFinal = false; // taken by RecordCompletedTask; later folds are ignored
             // I63 B6: the task-wide bulk policies, each the prompt generation that set it (0 = not set). Read and
             // written only under this mutex. BeginConflictPrompt consults them before the Apply-to-all cache.
-            uint64_t skipSameSizeAndDateGrantGeneration = 0u;
-            uint64_t replaceOlderGrantGeneration        = 0u;
+            uint64_t skipSameSizeAndDateGrantGeneration    = 0u;
+            uint64_t replaceOlderGrantGeneration           = 0u;
+            uint64_t replaceSmallerGrantGeneration         = 0u;
+            uint64_t discardSameSizeAndDateGrantGeneration = 0u;
             // I63 B6.5 (D-13): the task's preset collision policy, written once before the first collision
             // (SeedPresetCollisionPolicy) and never changed. A preset Replace older is also replaceOlderGrantGeneration
             // set to kPresetPolicyGeneration, a generation no prompt has. Read only under this mutex.
@@ -2721,8 +2720,6 @@ struct FolderWindow::FileOperationState
         // I63 B6: collisions a bulk policy decided, counted when the policy decides the item (the prompt that set it
         // included): skipped as already there with the same size and date, and replaced because the existing file
         // was older.
-        std::atomic<uint64_t> _skippedSameSizeAndDateCount{0};
-        std::atomic<uint64_t> _replacedOlderCount{0};
 
 #ifdef ENABLE_TESTS
         unsigned int _dbgConfiguredMaxConcurrency      = 1;
