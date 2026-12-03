@@ -1633,7 +1633,8 @@ Card, footer and prompt wording follow these rules (I35, 2026-10-11);
   file, on a location that cannot prove which object a name refers to gets a plain-language reason, an
   `Open location in File Explorer` action and a corroborated delete by name behind one explicit consent: the
   `Permanent delete by name` card (`Delete by name`, Cancel the default and the Escape action), or the
-  Recycle escalation's `Delete by name` question. Its words follow P5: the card and the notes say the
+  per-item Recycle escalation's `Delete by name` question, or the endpoint-scoped `Permanently delete`
+  question with the by-name note when Recycle is known unavailable. The words follow P5: the card and the notes say the
   location `cannot prove which object a name refers to`, never the engine word *identity*. An item that
   cannot even be opened is never offered a delete by name: when another program took it after the card's
   answer, the item's own question offers Retry; a root another program already held when the task
@@ -1792,9 +1793,10 @@ Issues record with its canonical bucket, qualified source/destination, selected 
 grant, and typed axes; a skip the user chose is an Information note, so its row is shown only with
 informational notes on (see "User-facing policy", P1 and P2). An eligible checkbox can authorize
 Skip for the same typed scope.
-Recycle escalation never gains the Apply-to-all checkbox. Its `Delete all remaining permanently`
+Recycle escalation never gains the Apply-to-all checkbox. The optional per-item `Delete all remaining permanently`
 action is recorded as Delete permanently plus its explicit task grant, and each later item that
-consumes it is recorded with the cached-scope origin.
+consumes it is recorded with the cached-scope origin. The known-unavailable question describes its
+source location and task scope in the question text. It offers `Permanently delete` and `Cancel`.
 
 ### Interrupted Move restart card
 
@@ -2340,20 +2342,16 @@ existing repeat scope.
 A finished Move in which every item ended this way reads `Already there; source removed`, never
 `Moved`. The facts block adds `N already there, source removed` on the Result line.
 
-Where the source's location has no Recycle Bin (D-5), the card asks once per task: `This location has
-no Recycle Bin. Delete the source files permanently? The destination already holds them. This answer
-applies to every such source of this task and cannot be undone.`
-(`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`). It is a consent card of the Recycle-refusal class
-with three buttons: `Permanently delete`, `Keep source` (the class's Skip, captioned for a Move) and
-`Cancel`. Cancel is the default and the Escape action and takes the initial focus, as on every
-Recycle-refusal card. The card has no Apply to all box and no `More...` entry. Its answer covers the
-rest of the task. A source deleted permanently counts as `already there, source removed`, with the
-Information note `Already at the destination. The source was deleted permanently because its location
-has no Recycle Bin.` A source kept by `Keep source` is a skipped item with the Information note
-`Already at the destination. The source was kept because its location has no Recycle Bin.` A source
-kept after `Permanently delete` is a skipped item with a Warning that names the reason: it changed
-after the question, it may be the destination file itself under another name, or it could not be
-deleted permanently.
+When Recycle is known unavailable, the card and mirror explain that the destination already holds
+the files and ask about eligible sources from this location for the rest of the task
+(`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`). The two actions are `Permanently delete` and
+`Cancel`. A generic refusal or an item-specific size or path-length refusal uses an item question
+with `Permanently delete`, `Keep source` and `Cancel`. Cancel is rightmost, takes initial focus
+and stays the default and Escape action. Both questions use direct actions. A source deleted
+permanently counts as `already there, source removed` and has an Information note. `Keep source`
+records a skipped item with an Information note that Recycle could not remove it. A source kept
+after `Permanently delete` is a skipped item with a Warning for the changed source, potential
+source/destination alias or failed removal.
 
 ### Bulk policies (I63 B6)
 
@@ -2620,8 +2618,9 @@ count and/or bytes; unknown facts are omitted rather than estimated. The publish
 | Placeholder hydration | Download and continue | Cancel |
 | EFS encryption cannot be preserved, including when sparse allocation is also lost | Copy without encryption (Copy), Move without encryption (Move), or Copy and keep source on Move | Cancel |
 | Metadata loss on Move | Move anyway / Copy and keep source | Cancel |
-| Recycle failure | Delete permanently / Skip / Delete all remaining permanently (multi-item task) / Cancel | Cancel |
-| Recycle failure on a location without file identities (I35 R7.3) | Delete by name / Skip / Delete all remaining by name (multi-item task) / Cancel; the question is "Recycle Bin delete failed. This location can only delete by name." with the by-name consent note | Cancel |
+| Recycle unavailable at a qualified source | Permanently delete / Cancel. The question names the location and explains the scope for the rest of the task. | Cancel |
+| Item-specific or unknown Recycle failure | Permanently delete / Skip (Keep source on Move) / Delete all remaining permanently (eligible multi-item Delete) / Cancel | Cancel |
+| Item-specific or unknown Recycle failure on a location without file identities (I35 R7.3) | Delete by name / Skip / Delete all remaining by name (multi-item task) / Cancel. The question is "Recycle Bin delete failed. This location can only delete by name." with the by-name consent note. | Cancel |
 
 Eligible non-Recycle risks may expose `Apply to all` only for the exact task/risk/destination-root
 scope. Recycle never exposes it; its only broader scope is the explicit task-scoped primary action above. The prompt snapshot includes the deferred-consent marker, known
@@ -2661,7 +2660,8 @@ rendered only for an eligible exact scope. Destination-link scope includes the k
 grant for remaining matching conflicts in this task, including conflicts in different parent folders.
 Unchecked Skip applies to the current item. Retry remains one attempt even
 when the checkbox is checked. Recycle escalation and semantic target-conflict retention never expose Apply to all;
-Recycle escalation's task-scoped choice is the direct permanent-delete action before Cancel.
+The optional repeat action for per-item Recycle failure appears before Cancel. Verified source
+unavailability has its own two-action prompt and shows its scope in the question.
 Overwrite, Replace read-only, and Replace link are omitted when the provider cannot return and
 consume an exact no-follow destination receipt; the UI never presents a destructive button that is
 known to end in `ERROR_NOT_SUPPORTED`. Target conflict exposes no mutation action. Replacing a

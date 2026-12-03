@@ -2560,19 +2560,14 @@ struct KeepAwakeSelfTestApi final
 }
 
 // I63 D-5: Delete source where the source's location has no Recycle Bin. The Local provider's self-test seam
-// REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_DIRECTORY refuses, before any change, every Recycle of an item directly inside
-// one folder, as a location without a Recycle Bin does. The task then asks one question on the card and keeps the answer
-// for the rest of the task. Four cases: Permanently delete over two files (asked once; both sources gone, both
-// destinations untouched); Keep source over two files (asked once; everything stays); a source rewritten while the
-// question is open (kept); a destination replaced, while the question is open, by a second name of the source itself, a
-// hard link (kept: the source is never deleted).
+// Qualified unavailability grants the source endpoint once. Oversized files ask independently.
+// Each permanent delete still checks its source and its distinctness from the destination.
 [[nodiscard]] bool RunFileOperationDiscardSourceWithoutRecycleBinSelfTest(FolderWindow::FileOperationState& fileOperations,
                                                                           const wil::com_ptr<IFileSystem>& localFileSystem,
                                                                           const std::filesystem::path& testRoot) noexcept
 {
-    using State                                              = FolderWindow::FileOperationState;
-    using Action                                             = State::Task::ConflictAction;
-    constexpr std::wstring_view kRecycleUnavailableDirectory = L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_DIRECTORY";
+    using State  = FolderWindow::FileOperationState;
+    using Action = State::Task::ConflictAction;
     wil::com_ptr<IFileSystemIO> io;
     const auto root = testRoot / L"discard-source-no-recycle-bin";
     if (! localFileSystem || ! localFileSystem.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
@@ -2583,14 +2578,18 @@ struct KeepAwakeSelfTestApi final
     {
         FileOperations::ConflictPromptTextFacts questionFacts{};
         questionFacts.operation = FILESYSTEM_MOVE;
-        questionFacts.bucket    = static_cast<uint8_t>(FileOperations::ConflictClass::RecycleFailed);
-        questionFacts.status    = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-        const bool words =
-            FileOperations::BuildConflictPromptQuestion(questionFacts) == LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN) &&
-            FileOperations::FormatConflictActionLabel(Action::Skip, FileOperations::ConflictClass::RecycleFailed, FILESYSTEM_MOVE) ==
-                LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BTN_KEEP_SOURCE) &&
-            FileOperations::FormatConflictActionLabel(Action::Skip, FileOperations::ConflictClass::RecycleFailed, FILESYSTEM_DELETE) ==
-                LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_SKIP);
+        questionFacts.bucket    = static_cast<uint8_t>(FileOperations::ConflictClass::RecycleUnavailable);
+        questionFacts.status    = COPYENGINE_E_RECYCLE_BIN_NOT_FOUND;
+        const bool knownWords =
+            FileOperations::BuildConflictPromptQuestion(questionFacts) == LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN);
+        questionFacts.bucket = static_cast<uint8_t>(FileOperations::ConflictClass::RecycleFailed);
+        questionFacts.status = COPYENGINE_E_RECYCLE_SIZE_TOO_BIG;
+        const bool words     = knownWords &&
+                               FileOperations::BuildConflictPromptQuestion(questionFacts) == LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_RECYCLE_BIN) &&
+                               FileOperations::FormatConflictActionLabel(Action::Skip, FileOperations::ConflictClass::RecycleFailed, FILESYSTEM_MOVE) ==
+                                   LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BTN_KEEP_SOURCE) &&
+                               FileOperations::FormatConflictActionLabel(Action::Skip, FileOperations::ConflictClass::RecycleFailed, FILESYSTEM_DELETE) ==
+                                   LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_SKIP);
         if (! words)
         {
             AppendLog(L"Delete source without a Recycle Bin: the question's words or its Keep source button are wrong.");
@@ -2600,11 +2599,11 @@ struct KeepAwakeSelfTestApi final
 
     enum class Shape : uint8_t
     {
-        DeletePermanently,   // two files, answered Permanently delete
-        KeepSources,         // two files, answered Keep source
-        SourceChanged,       // the source is rewritten while the question is open
-        DestinationIsSource, // the destination becomes a second name of the source while the question is open
-        CancelQuestion,      // the question is answered Cancel: the task is canceled and every source stays
+        DeletePermanently,    // two files, answered Permanently delete
+        KeepOversizedSources, // two files, each answered Keep source
+        SourceChanged,        // the source is rewritten while the question is open
+        DestinationIsSource,  // the destination becomes a second name of the source while the question is open
+        CancelQuestion,       // the question is answered Cancel: the task is canceled and every source stays
     };
     struct Scenario final
     {
@@ -2614,7 +2613,7 @@ struct KeepAwakeSelfTestApi final
     };
     static constexpr std::array kScenarios{
         Scenario{L"delete-permanently", Shape::DeletePermanently},
-        Scenario{L"keep-source", Shape::KeepSources},
+        Scenario{L"keep-oversized-source", Shape::KeepOversizedSources},
         Scenario{L"source-changed", Shape::SourceChanged},
         Scenario{L"destination-is-source", Shape::DestinationIsSource},
         Scenario{L"cancel-question", Shape::CancelQuestion},
@@ -2648,9 +2647,10 @@ struct KeepAwakeSelfTestApi final
     unsigned int caseIndex = 0u;
     for (const Scenario& scenario : kScenarios)
     {
-        const bool twoFiles     = scenario.shape == Shape::DeletePermanently || scenario.shape == Shape::KeepSources || scenario.shape == Shape::CancelQuestion;
-        const auto caseRoot     = root / std::format(L"case-{}", caseIndex++);
-        const auto sourceFolder = caseRoot / L"source";
+        const bool oversized         = scenario.shape == Shape::KeepOversizedSources;
+        const bool twoFiles          = scenario.shape == Shape::DeletePermanently || oversized || scenario.shape == Shape::CancelQuestion;
+        const auto caseRoot          = root / std::format(L"case-{}", caseIndex++);
+        const auto sourceFolder      = caseRoot / L"source";
         const auto destinationFolder = caseRoot / L"destination";
         if (! RecreateEmptyDirectory(sourceFolder) || ! RecreateEmptyDirectory(destinationFolder))
             return false;
@@ -2674,10 +2674,13 @@ struct KeepAwakeSelfTestApi final
                 return value;
             return std::nullopt;
         };
-        const RedSalamander::TestSupport::ScopedEnvironmentVariable recycleUnavailable(kRecycleUnavailableDirectory,
-                                                                                       replacement(! scenario.knownUnavailable, sourceFolder.native()));
+        const std::wstring sourcePaths = twoFiles ? std::format(L"{}|{}", sources.front().native(), sources.back().native()) : sources.front().native();
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable recycleUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_PATH",
+                                                                                       replacement(! scenario.knownUnavailable && ! oversized, sourcePaths));
         const RedSalamander::TestSupport::ScopedEnvironmentVariable knownUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_CAPABILITY_UNAVAILABLE_PATH",
                                                                                      replacement(scenario.knownUnavailable, sources.front().native()));
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable oversizedItems(L"REDSALAMANDER_FILEOPS_RECYCLE_OVERSIZED_PATH",
+                                                                                   replacement(oversized, sourcePaths));
         FileOperations::QualifiedEndpoint endpoint{
             .pluginId               = L"builtin/file-system",
             .instanceId             = L"host/default",
@@ -2704,7 +2707,7 @@ struct KeepAwakeSelfTestApi final
         task._sourcePluginId        = endpoint.pluginId;
         task._sourcePluginShortId   = L"file";
         task._sourceInstanceContext = endpoint.instanceId;
-        task._perItemMaxConcurrency = 1u;
+        task._perItemMaxConcurrency = twoFiles ? 2u : 1u;
         for (const auto& source : sources)
         {
             task._sourcePaths.push_back(source);
@@ -2744,17 +2747,20 @@ struct KeepAwakeSelfTestApi final
                     if (const auto prompt = TryGetConflictPromptCopy(&task);
                         prompt.has_value() && prompt->generation != answeredGeneration && ! prompt->metadataLoading && prompt->buttonsPublishable)
                     {
-                        const bool question = prompt->deferredConsent && prompt->bucket == FileOperations::ConflictClass::RecycleFailed;
+                        const bool question = prompt->deferredConsent;
                         Action answer       = Action::DiscardSource;
                         bool applyToAll     = twoFiles;
                         if (question)
                         {
-                            // Permanently delete, Keep source and Cancel; Cancel is the default and the Escape action, and
-                            // there is no task-wide button and no Apply to all box: the one answer already covers the task.
-                            if (! listed(prompt->actions, prompt->actionCount, Action::PermanentDelete) ||
-                                ! listed(prompt->actions, prompt->actionCount, Action::Skip) ||
-                                ! listed(prompt->actions, prompt->actionCount, Action::Cancel) ||
-                                listed(prompt->actions, prompt->actionCount, Action::PermanentDeleteAll) || prompt->applyToAllEligible ||
+                            const auto expectedBucket =
+                                oversized ? FileOperations::ConflictClass::RecycleFailed : FileOperations::ConflictClass::RecycleUnavailable;
+                            const HRESULT expectedStatus = oversized                   ? COPYENGINE_E_RECYCLE_SIZE_TOO_BIG
+                                                           : scenario.knownUnavailable ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)
+                                                                                       : COPYENGINE_E_RECYCLE_BIN_NOT_FOUND;
+                            if (prompt->bucket != expectedBucket || prompt->status != expectedStatus || prompt->actionCount != (oversized ? 3u : 2u) ||
+                                ! listed(prompt->actions, prompt->actionCount, Action::PermanentDelete) ||
+                                listed(prompt->actions, prompt->actionCount, Action::Skip) != oversized || prompt->applyToAllEligible ||
+                                prompt->primaryActions[prompt->primaryActionCount == 0u ? 0u : prompt->primaryActionCount - 1u] != Action::Cancel ||
                                 prompt->defaultAction != Action::Cancel || prompt->escapeAction != Action::Cancel)
                                 questionShape.store(false, std::memory_order_release);
                             if (scenario.shape == Shape::SourceChanged && ! intervened.load(std::memory_order_acquire))
@@ -2776,9 +2782,7 @@ struct KeepAwakeSelfTestApi final
                                                      Common::Testing::CreateSandboxedHardLink(firstDestination, sources.front(), linkError),
                                                  std::memory_order_release);
                             }
-                            answer     = scenario.shape == Shape::KeepSources      ? Action::Skip
-                                         : scenario.shape == Shape::CancelQuestion ? Action::Cancel
-                                                                                   : Action::PermanentDelete;
+                            answer     = oversized ? Action::Skip : scenario.shape == Shape::CancelQuestion ? Action::Cancel : Action::PermanentDelete;
                             applyToAll = false;
                         }
                         if (! listed(prompt->actions, prompt->actionCount, answer))
@@ -2801,10 +2805,10 @@ struct KeepAwakeSelfTestApi final
         const HRESULT finalHr = task.FinalizeTypedItemResults(executeHr);
         task._resultHr.store(finalHr, std::memory_order_release);
         const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
-        Action remembered  = Action::None;
+        size_t grantCount  = 0u;
         {
             const std::scoped_lock lock(task._conflictArbiter.mutex);
-            remembered = task._conflictArbiter.sourceNoRecycleBinAnswer;
+            grantCount = task._conflictArbiter.recycleUnavailableGrants.size();
         }
 
         bool outcome = false;
@@ -2818,48 +2822,47 @@ struct KeepAwakeSelfTestApi final
                     std::error_code error;
                     all = all && ! std::filesystem::exists(source, error) && ! error && holds(destinationFolder / source.filename(), destinationBytes);
                 }
-                outcome = all && remembered == Action::PermanentDelete && summary.alreadyThereSourceRemovedCount == 2u && summary.removedSourceCount == 2u &&
+                outcome = all && grantCount == 1u && summary.alreadyThereSourceRemovedCount == 2u && summary.removedSourceCount == 2u &&
                           summary.publishedItemCount == 0u && summary.failedItemCount == 0u && finalHr == S_OK;
                 break;
             }
-            case Shape::KeepSources:
+            case Shape::KeepOversizedSources:
             {
                 bool all = true;
                 for (const auto& source : sources)
                     all = all && holds(source, sourceBytes) && holds(destinationFolder / source.filename(), destinationBytes);
-                outcome = all && remembered == Action::Skip && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u &&
+                outcome = all && grantCount == 0u && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u &&
                           summary.failedItemCount == 0u && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 break;
             }
             case Shape::SourceChanged:
                 outcome = intervened.load(std::memory_order_acquire) && holds(sources.front(), changedBytes) && holds(firstDestination, destinationBytes) &&
-                          remembered == Action::PermanentDelete && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u &&
+                          grantCount == 1u && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u &&
                           summary.failedItemCount == 0u && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 break;
             case Shape::DestinationIsSource:
                 outcome = intervened.load(std::memory_order_acquire) && holds(sources.front(), sourceBytes) && holds(firstDestination, sourceBytes) &&
-                          remembered == Action::PermanentDelete && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u &&
+                          grantCount == 1u && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u &&
                           summary.failedItemCount == 0u && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 break;
             case Shape::CancelQuestion:
             {
-                // Cancel is the task's answer: it is remembered, the task itself is canceled (not only this item), the
-                // second file never asks again, and nothing is removed.
+                // Cancel stops the task and releases any sibling waiting for the answer.
                 bool all = true;
                 for (const auto& source : sources)
                     all = all && holds(source, sourceBytes) && holds(destinationFolder / source.filename(), destinationBytes);
-                outcome = all && remembered == Action::Cancel && task._cancelled.load(std::memory_order_acquire) &&
-                          executeHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u;
+                outcome = all && grantCount == 0u && task.CancelRequestedDurable() && executeHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+                          summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u;
                 break;
             }
         }
-        // One collision decision (the second file takes the remembered Delete source) and one question per task.
+        const unsigned int expectedQuestions = oversized ? 2u : 1u;
         const bool prompts = answersOffered.load(std::memory_order_acquire) && questionShape.load(std::memory_order_acquire) &&
-                             questionAnswers.load(std::memory_order_acquire) == 1u && collisionAnswers.load(std::memory_order_acquire) == 1u &&
-                             task._perf.consentPromptCount == 1u && task._perf.conflictPromptCount == 1u;
+                             questionAnswers.load(std::memory_order_acquire) == expectedQuestions && collisionAnswers.load(std::memory_order_acquire) == 1u &&
+                             task._perf.consentPromptCount == expectedQuestions && task._perf.conflictPromptCount == 1u;
         const bool matches = prompts && outcome;
         AppendLog(std::format(L"Delete source without a Recycle Bin {}: execute=0x{:08X} final=0x{:08X} collisions={} questions={} consents={} offered={} "
-                              L"questionShape={} intervened={} remembered={} alreadyThere={} removed={} retained={} skipped={} failed={} passed={}",
+                              L"questionShape={} intervened={} grants={} alreadyThere={} removed={} retained={} skipped={} failed={} passed={}",
                               scenario.name,
                               static_cast<unsigned long>(executeHr),
                               static_cast<unsigned long>(finalHr),
@@ -2869,7 +2872,7 @@ struct KeepAwakeSelfTestApi final
                               answersOffered.load(std::memory_order_acquire),
                               questionShape.load(std::memory_order_acquire),
                               intervened.load(std::memory_order_acquire),
-                              static_cast<unsigned int>(remembered),
+                              grantCount,
                               summary.alreadyThereSourceRemovedCount,
                               summary.removedSourceCount,
                               summary.retainedSourceCount,

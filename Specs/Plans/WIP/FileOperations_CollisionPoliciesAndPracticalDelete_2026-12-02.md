@@ -120,6 +120,27 @@ asserts the result in the diagnostic log, and restores the original setting.
 
 ### D-4 Recycle availability and consent scope
 
+**Implemented, 3 December 2026.** The Local provider publishes the Windows File Explorer
+`NoRecycleFiles` policy for SMB Delete admission. A guarded attempt preserves the Shell's
+explicit `COPYENGINE_E_RECYCLE_BIN_NOT_FOUND` with the item's non-commit receipt. The host
+uses the source endpoint's plugin, instance, profile and root for the resulting two-action
+grant in Delete and Move. Item-specific errors and generic guard refusals retain per-item
+escalation. The existing bound and corroborated-by-name checks own each later mutation.
+
+A read-only `SHQueryRecycleBinW` check returned `ERROR_PATH_NOT_FOUND` on the registered SMB
+root and `S_OK` on the marked Local root. The inconclusive SMB result leaves admission on the
+guarded route. The registered host has no enabled `NoRecycleFiles` policy.
+The focused witness uses the real share and substitutes the explicit policy signal and the
+late Shell status at the test boundary, without changing Windows policy. Redirected Recycle
+and a genuinely oversized Shell item still need live qualification. The oversized control
+uses `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG`. The Czech, French, Japanese and Slovak strings pass
+the resource contracts and await language review.
+
+Focused x64 Release checks passed on the registered share. Both Delete executors asked separately
+for Local and SMB, then reused the SMB grant for the second file. Move coverage exercised parallel
+grant reuse, separate oversized-item decisions and cancellation.
+[D-4 validation evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-03_204731_i68_d4_smb_recycle_consent/README.md).
+
 - First qualify a signal from the Local filesystem provider or a verified location fact
   for Recycle unavailability on the source endpoint. A drive class or generic
   `ERROR_NOT_SUPPORTED` alone cannot distinguish a bin-less location from an oversized
@@ -245,11 +266,10 @@ applications in Issues, and count confirmed terminal outcomes once on the finish
 1. **D-6 independently.** Implemented shared status and receipt storage in
    `executeRecycleEscalation`. The focused x64 Release run above covers the per-item and
    BulkItems executors.
-2. **SMB Delete.** Address the reported user-facing failure next. The scope depends on the
-   provider investigation. Reproduce the drift, qualify the D-4 signal and prove the D-5
-   operation's kind check through the Local delete traversal. Cover both Delete executors
-   and the actual provider consent and receipt. Resolve D-5 before enabling any broader
-   path authorization. Retain the current fallbacks for unqualified providers.
+2. **SMB Delete.** D-4 defines the explicit provider signals and implements initial and
+   late consent. D-5 remains open. Reproduce the reported drift and qualify the chosen D-5
+   operation's kind check through the Local delete traversal before enabling broader path
+   authorization. Cover both Delete executors and the actual provider consent and receipt.
 3. **Move and collision policy.** The largest slice spans provider proof, two Native paths,
    policy evaluation and presentation. Qualify D-1's proof and provider matrix. Add the Native
    handoff and independent receipt reduction in [State.cpp](../../../RedSalamander/FolderWindow.FileOperations.State.cpp)
