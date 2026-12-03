@@ -8537,10 +8537,8 @@ bool FileSystemInternal::LocalDeleteManifestEntryMatches(const LocalDeleteManife
     return listed.sizeBytes == liveSize && listed.lastWrite == DeleteCorroborationTicks(live.ftLastWriteTime);
 }
 
-HRESULT FileSystemInternal::ResolveLocalDeleteCorroboration(HANDLE file,
-                                                            const wchar_t* path,
-                                                            FileSystemDeleteIdentity& identity,
-                                                            const LocalDeleteManifest* manifest) noexcept
+HRESULT FileSystemInternal::ResolveLocalDeleteCorroboration(
+    HANDLE file, const wchar_t* path, FileSystemDeleteIdentity& identity, const LocalDeleteManifest* manifest, BY_HANDLE_FILE_INFORMATION* observed) noexcept
 {
     identity.isDirectory = FALSE;
     identity.identity[0] = L'\0';
@@ -8615,6 +8613,8 @@ HRESULT FileSystemInternal::ResolveLocalDeleteCorroboration(HANDLE file,
     std::copy(text.begin(), text.end(), std::begin(identity.identity));
     identity.identity[text.size()] = L'\0';
     identity.isDirectory           = directory ? TRUE : FALSE;
+    if (observed != nullptr)
+        *observed = information;
     return S_OK;
 }
 

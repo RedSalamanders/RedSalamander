@@ -1575,11 +1575,10 @@ struct QueuedByNameDelete final
         AppendLog(std::format(L"NAS delete by name: {}", reason));
         return false;
     };
-    const std::wstring smbRootText = GetEnvVarTrimmed(L"REDSALAMANDER_SELFTEST_SMB_ROOT");
-    if (smbRootText.empty())
+    const auto smbRoot = ResolveSmbSelfTestRootForSelfTest(skipped);
+    if (! smbRoot.has_value())
     {
-        skipped = L"path.smb.primary is not configured (REDSALAMANDER_SELFTEST_SMB_ROOT).";
-        AppendLog(L"NAS delete by name: skipped (path.smb.primary is not configured).");
+        AppendLog(std::format(L"NAS delete by name unavailable: {}.", skipped));
         return true;
     }
     auto* folder     = TryGetFolderWindow(state.mainWindow);
@@ -1590,10 +1589,10 @@ struct QueuedByNameDelete final
     if (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! blocker.Start())
         return reject(L"no-activation guard unavailable");
 
-    const std::filesystem::path child =
-        std::filesystem::path(smbRootText) / std::format(L"identity-less-{}-{:X}", GetCurrentProcessId(), static_cast<unsigned long long>(GetTickCount64()));
-    if (! RecreateEmptyDirectory(child))
-        return reject(std::format(L"per-run child '{}' unavailable", child.native()));
+    const std::filesystem::path child = std::filesystem::path(smbRoot.value()) /
+                                        std::format(L"identity-less-{}-{:X}", GetCurrentProcessId(), static_cast<unsigned long long>(GetTickCount64()));
+    if (CreateDirectoryW(child.c_str(), nullptr) == FALSE)
+        return reject(L"could not create the exclusive SMB fixture child");
     const auto removeChild = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(child)); });
     IdentityLessCaseScope scope(state, operations);
     const std::filesystem::path victim = child / L"nas-by-name.bin";
@@ -1619,10 +1618,13 @@ struct QueuedByNameDelete final
                                   static_cast<unsigned long>(resolveHr),
                                   facts));
 
-    const auto deleteTask = scope.StartDelete({victim}, false);
+    const auto fileStarted = std::chrono::steady_clock::now();
+    const auto deleteTask  = scope.StartDelete({victim}, false);
     if (! deleteTask.has_value())
         return reject(L"the NAS Delete was not admitted");
-    const auto card = scope.WaitForQuestion(deleteTask.value(), L"NAS by-name card");
+    const auto card                = scope.WaitForQuestion(deleteTask.value(), L"NAS by-name card");
+    const uint64_t fileAdmissionUs = Debug::Perf::ElapsedUs(fileStarted);
+    const auto fileAsked           = std::chrono::steady_clock::now();
     if (! card.has_value() || ! IsByNameCard(card.value()) || ! scope.Answer(deleteTask.value(), card.value(), IdentityLessAction::PermanentDelete))
         return reject(std::format(L"the NAS Delete did not ask its by-name consent: {}", DescribeIdentityLessPrompt(card)));
     const CompletedTaskInfo* ended = scope.WaitForEnd(deleteTask.value(), L"NAS Delete by name");
@@ -1633,7 +1635,7 @@ struct QueuedByNameDelete final
                                   ended != nullptr ? static_cast<unsigned long>(ended->hr) : 0ul,
                                   std::filesystem::exists(victim),
                                   summary.has_value() ? DescribeIdentityLessIssues(summary.value()) : std::wstring(L"<no summary>")));
-    AppendLog(std::format(L"NAS delete by name: '{}' deleted by name; corroboration '{}'.", victim.native(), facts));
+    Debug::Perf::EmitDurationUs(L"FileOps.SelfTest.NasDeleteConsent", L"regular-file", Debug::Perf::ElapsedUs(fileAsked), fileAdmissionUs, 1u, ended->hr);
 
     // Round 2 (pinned tree): a small folder on the share pins its whole listing (digest and counts: two files,
     // one folder, no link); its entries are then compared, one by one, on the share's own handles and the
@@ -1649,10 +1651,13 @@ struct QueuedByNameDelete final
     if (treeResolveHr != S_OK || treeFacts.isDirectory == FALSE || treeText.find(L"|m=") == std::wstring::npos ||
         treeText.find(L"|n=2.1.0") == std::wstring::npos)
         return reject(std::format(L"the NAS folder did not pin its listing: resolve=0x{:08X} facts='{}'", static_cast<unsigned long>(treeResolveHr), treeText));
-    const auto treeTask = scope.StartDelete({tree}, false);
+    const auto treeStarted = std::chrono::steady_clock::now();
+    const auto treeTask    = scope.StartDelete({tree}, false);
     if (! treeTask.has_value())
         return reject(L"the NAS folder Delete was not admitted");
-    const auto treeCard = scope.WaitForQuestion(treeTask.value(), L"NAS folder by-name card");
+    const auto treeCard            = scope.WaitForQuestion(treeTask.value(), L"NAS folder by-name card");
+    const uint64_t treeAdmissionUs = Debug::Perf::ElapsedUs(treeStarted);
+    const auto treeAsked           = std::chrono::steady_clock::now();
     if (! treeCard.has_value() || ! IsByNameCard(treeCard.value()) || ! scope.Answer(treeTask.value(), treeCard.value(), IdentityLessAction::PermanentDelete))
         return reject(std::format(L"the NAS folder Delete did not ask its by-name consent: {}", DescribeIdentityLessPrompt(treeCard)));
     const CompletedTaskInfo* treeEnded = scope.CancelQuestionsUntilEnd(treeTask.value(), L"NAS folder Delete by name");
@@ -1662,7 +1667,119 @@ struct QueuedByNameDelete final
                                   treeEnded != nullptr ? static_cast<unsigned long>(treeEnded->hr) : 0ul,
                                   std::filesystem::exists(tree),
                                   treeSummary.has_value() ? DescribeIdentityLessIssues(treeSummary.value()) : std::wstring(L"<no summary>")));
-    AppendLog(std::format(L"NAS delete by name: folder '{}' deleted by name; corroboration '{}'.", tree.native(), treeText));
+    Debug::Perf::EmitDurationUs(L"FileOps.SelfTest.NasDeleteConsent", L"pinned-tree", Debug::Perf::ElapsedUs(treeAsked), treeAdmissionUs, 4u, treeEnded->hr);
+
+    // Report field names and the measured refusal. These are the provider's actual corroboration values.
+    const auto changedFields = [](const FileSystemDeleteIdentity& before, const FileSystemDeleteIdentity& after)
+    {
+        const auto value = [](std::wstring_view record, std::wstring_view field) noexcept -> std::wstring_view
+        {
+            const size_t key = record.find(field);
+            if (key == std::wstring_view::npos)
+                return {};
+            const size_t start = key + field.size();
+            return record.substr(start, record.find(L'|', start) - start);
+        };
+        const std::wstring_view first(before.identity);
+        const std::wstring_view second(after.identity);
+        constexpr std::array fields{
+            std::pair{L"|k=", L"kind"},
+            std::pair{L"|a=", L"attributes"},
+            std::pair{L"|s=", L"size"},
+            std::pair{L"|w=", L"last-write"},
+            std::pair{L"|c=", L"creation"},
+            std::pair{L"|v=", L"volume-serial"},
+            std::pair{L"|i=", L"file-index"},
+            std::pair{L"|m=", L"manifest"},
+            std::pair{L"|n=", L"membership"},
+        };
+        std::wstring result;
+        for (const auto& [key, name] : fields)
+        {
+            if (value(first, key) != value(second, key))
+            {
+                if (! result.empty())
+                    result.append(L",");
+                result.append(name);
+            }
+        }
+        return result;
+    };
+    const auto expectRefusal =
+        [&](std::wstring_view test, const std::filesystem::path& path, const auto& change, const auto& survived, std::wstring_view requiredChange) noexcept
+    {
+        FileSystemDeleteIdentity before{};
+        before.sizeBytes = sizeof(before);
+        if (identityDelete->ResolveDeleteIdentity(path.c_str(), nullptr, &before) != S_OK)
+            return reject(L"could not collect the expected facts for the refusal control");
+        const auto id = scope.StartDelete({path}, false);
+        if (! id.has_value())
+            return reject(L"the changed-object Delete was not admitted");
+        const auto question = scope.WaitForQuestion(id.value(), test);
+        if (! question.has_value() || ! IsByNameCard(question.value()) || ! change())
+            return reject(L"the fixture could not change while Permanent Delete consent waited");
+        FileSystemDeleteIdentity after{};
+        after.sizeBytes = sizeof(after);
+        if (identityDelete->ResolveDeleteIdentity(path.c_str(), nullptr, &after) != S_OK ||
+            ! scope.Answer(id.value(), question.value(), IdentityLessAction::PermanentDelete))
+            return reject(L"could not resolve the changed facts or answer the owned question");
+        const auto fields                  = changedFields(before, after);
+        const auto* completion             = scope.WaitForEnd(id.value(), test);
+        constexpr HRESULT revisionMismatch = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        const auto assessed                = FindIdentityLessSummary(operations, id.value());
+        const bool kept                    = survived();
+        const bool refused =
+            completion && completion->hr == revisionMismatch && assessed.has_value() &&
+            CountIdentityLessIssues(assessed.value(), L"delete.confirmation.identityChanged", IdentityLessSeverity::Error, revisionMismatch) == 1u &&
+            assessed->removedSourceCount == 0u && kept && fields.find(requiredChange) != std::wstring::npos;
+        AppendLog(std::format(L"NAS {} changed fields={} status=0x{:08X} survived={} refused={}.",
+                              test,
+                              fields,
+                              static_cast<unsigned long>(completion ? completion->hr : E_PENDING),
+                              kept,
+                              refused));
+        return refused;
+    };
+
+    const auto touched = child / L"metadata-drift.bin";
+    if (! WriteFilledTestFile(touched, 2048u, 0x43u) || ! expectRefusal(L"metadata-drift", touched, [&]() noexcept {
+        return ShiftIdentityLessLastWrite(touched);
+    }, [&]() noexcept { return FileSizeEquals(touched, 2048u); }, L"last-write"))
+        return false;
+
+    const auto replace = child / L"path-reuse.bin";
+    const auto old     = child / L"path-reuse-original.bin";
+    const auto newer   = child / L"path-reuse-replacement.bin";
+    if (! WriteFilledTestFile(replace, 4096u, 0x51u) || ! WriteFilledTestFile(newer, 4096u, 0x52u) ||
+        ! expectRefusal(L"same-kind-path-reuse", replace, [&]() noexcept {
+        return MoveFileExW(replace.c_str(), old.c_str(), 0u) != FALSE && MoveFileExW(newer.c_str(), replace.c_str(), 0u) != FALSE;
+    }, [&]() noexcept { return FileSizeEquals(replace, 4096u) && FileSizeEquals(old, 4096u); }, L"file-index"))
+        return false;
+
+    const auto grown    = child / L"changed-membership";
+    const auto existing = grown / L"existing.bin";
+    const auto pending  = grown / L".rs_tmp_added.bin";
+    if (CreateDirectoryW(grown.c_str(), nullptr) == FALSE || ! WriteFilledTestFile(existing, 2048u, 0x61u) ||
+        ! expectRefusal(L"membership-growth", grown, [&]() noexcept { return WriteFilledTestFile(pending, 1024u, 0x62u); }, [&]() noexcept {
+        return FileSizeEquals(existing, 2048u) && FileSizeEquals(pending, 1024u);
+    }, L"manifest"))
+        return false;
+
+    const auto changedKind  = child / L"changed-kind";
+    const auto originalFile = child / L"changed-kind-original";
+    const auto contents     = changedKind / L"keep.bin";
+    if (! WriteFilledTestFile(changedKind, 1024u, 0x71u) ||
+        ! expectRefusal(L"file-becomes-folder",
+                        changedKind,
+                        [&]() noexcept
+    {
+        return MoveFileExW(changedKind.c_str(), originalFile.c_str(), 0u) != FALSE && CreateDirectoryW(changedKind.c_str(), nullptr) != FALSE &&
+               WriteFilledTestFile(contents, 1024u, 0x72u);
+    },
+                        [&]() noexcept { return FileSizeEquals(originalFile, 1024u) && FileSizeEquals(contents, 1024u); },
+                        L"kind"))
+        return false;
+
     Debug::Perf::Emit(L"FileOps.SelfTest.NasDeleteByName", L"bind=unsupported;index-corroborated;deleted=by-name;tree=pinned", 0u, 2u, 0u, S_OK);
     return true;
 }
@@ -2281,13 +2398,19 @@ struct QueuedByNameDelete final
     if (! IdentityLessCaseScope::MakeIdentityLess(location))
         return reject(L"the identity-less injection could not be configured");
 
-    for (const unsigned int variantIndex : {0u, 1u, 2u})
+    for (const unsigned int variantIndex : {0u, 1u, 2u, 3u})
     {
         const bool missing               = variantIndex == 1u;
         const bool readonlyChange        = variantIndex == 2u;
-        const std::wstring_view variant  = missing ? L"missing" : readonlyChange ? L"readonly-changed" : L"changed";
+        const bool changedKind           = variantIndex == 3u;
+        const std::wstring_view variant  = missing          ? L"missing"
+                                           : readonlyChange ? L"readonly-changed"
+                                           : changedKind    ? L"listed-file-becomes-folder"
+                                                            : L"changed";
         const std::filesystem::path tree = root / variant;
         const std::filesystem::path file = tree / L"Sub" / L"b.bin";
+        const auto parkedFile            = root / L"listed-file-original.bin";
+        const auto nestedPayload         = file / L"keep.bin";
         if (! RecreateEmptyDirectory(tree / L"Sub") || ! WriteFilledTestFile(file, 2048u, 0xA1u) || ! ArmIdentityLessByNamePause(location / variant))
             return reject(std::format(L"{}: fixture or provider pause unavailable", variant));
         const auto deletion = scope.StartDelete({location / variant}, false);
@@ -2302,6 +2425,8 @@ struct QueuedByNameDelete final
         if (paused)
             changed = missing          ? std::filesystem::remove(file, ec)
                       : readonlyChange ? SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY) != FALSE
+                      : changedKind    ? MoveFileExW(file.c_str(), parkedFile.c_str(), 0u) != FALSE && CreateDirectoryW(file.c_str(), nullptr) != FALSE &&
+                                             WriteFilledTestFile(nestedPayload, 1024u, 0xA3u)
                                        : WriteFilledTestFile(file, 999u, 0xA2u);
         const auto restoreReadonly = wil::scope_exit([&]() noexcept
         {
@@ -2316,7 +2441,9 @@ struct QueuedByNameDelete final
         const size_t refusals              = CountLiveIdentityLessDiagnostics(
             operations, deletion.value(), L"delete.permanent.byName", HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), L"nothing was deleted");
         const bool kept =
-            std::filesystem::is_directory(tree / L"Sub") && (missing ? ! std::filesystem::exists(file) : FileSizeEquals(file, readonlyChange ? 2048u : 999u));
+            std::filesystem::is_directory(tree / L"Sub") && (missing       ? ! std::filesystem::exists(file)
+                                                             : changedKind ? FileSizeEquals(parkedFile, 2048u) && FileSizeEquals(nestedPayload, 1024u)
+                                                                           : FileSizeEquals(file, readonlyChange ? 2048u : 999u));
         const std::wstring observed = std::format(L"{}: deleteHr=0x{:08X} refusals={} kept={} receipt=[{}]",
                                                   variant,
                                                   deleteEnd != nullptr ? static_cast<unsigned long>(deleteEnd->hr) : 0ul,
@@ -2327,6 +2454,30 @@ struct QueuedByNameDelete final
         if (deleteEnd == nullptr || SUCCEEDED(deleteEnd->hr) || refusals == 0u || ! kept || ! IsKeptReceipt(receipt))
             return reject(std::format(L"a listed entry that changed after the listing did not stop the delete with nothing deleted: {}", observed));
     }
+
+    // Keep an ordinary selected folder's kind after consent, even when its old name is now a junction.
+    const auto selected      = root / L"selected-folder";
+    const auto parked        = root / L"selected-original";
+    const auto outwardTarget = root / L"separate-target";
+    if (! IdentityLessCaseScope::MakeIdentityLess(root) || ! RecreateEmptyDirectory(selected) || ! RecreateEmptyDirectory(outwardTarget) ||
+        ! WriteFilledTestFile(selected / L"before.bin", 512u, 0xD1u) || ! WriteFilledTestFile(outwardTarget / L"keep.bin", 512u, 0xD2u))
+        return reject(L"selected-folder junction control could not seed its fixtures");
+    const auto junctionDelete = scope.StartDelete({selected}, false);
+    if (! junctionDelete)
+        return reject(L"selected-folder junction control was not admitted");
+    const auto junctionQuestion = scope.WaitForQuestion(junctionDelete.value(), L"selected-folder junction control");
+    if (! junctionQuestion || ! IsByNameCard(junctionQuestion.value()) || MoveFileExW(selected.c_str(), parked.c_str(), 0u) == FALSE ||
+        ! TryCreateJunction(selected, outwardTarget) || ! scope.Answer(junctionDelete.value(), junctionQuestion.value(), IdentityLessAction::PermanentDelete))
+        return reject(L"could not replace the selected folder with the owned junction before the answer");
+    const auto* junctionRefused    = scope.WaitForEnd(junctionDelete.value(), L"changed selected folder");
+    const DWORD junctionAttributes = GetFileAttributesW(selected.c_str());
+    if (! junctionRefused || junctionRefused->hr != HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) || junctionAttributes == INVALID_FILE_ATTRIBUTES ||
+        (junctionAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u || ! FileSizeEquals(parked / L"before.bin", 512u) ||
+        ! FileSizeEquals(outwardTarget / L"keep.bin", 512u) || RemoveDirectoryW(selected.c_str()) == FALSE)
+        return reject(L"the replaced selected folder did not retain both the junction and the original data");
+    AppendLog(L"Identity-less selected folder changed to a junction and Permanent Delete refused it with 0x8007051A.");
+    if (! IdentityLessCaseScope::MakeIdentityLess(location))
+        return reject(L"the remaining changed-entry controls could not restore their identity-less scope");
 
     // The listed child's exact DELETE handle needs WRITE_ATTRIBUTES only for a
     // readonly clear/rollback. Restore the original DACL on any surviving object

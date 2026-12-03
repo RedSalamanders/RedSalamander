@@ -11412,17 +11412,20 @@ HRESULT DeleteRootByNameInternal(OperationContext& context,
 
     // The item itself first: its own facts, without its tree.
     FileSystemDeleteIdentity live{};
-    live.sizeBytes          = sizeof(live);
-    HRESULT corroborationHr = FileSystemInternal::ResolveLocalDeleteCorroboration(snapshot.handle.get(), providerPath, live);
+    live.sizeBytes = sizeof(live);
+    BY_HANDLE_FILE_INFORMATION information{};
+    HRESULT corroborationHr = E_PENDING;
+    {
+        Debug::Perf::Scope perf(L"FileOps.Local.DeleteByNameRootFacts");
+        perf.SetDetail(pinnedFolder ? L"tree" : L"leaf");
+        corroborationHr = FileSystemInternal::ResolveLocalDeleteCorroboration(snapshot.handle.get(), providerPath, live, nullptr, &information);
+        perf.SetValue0(corroborationHr == S_OK ? 1u : 0u);
+        perf.SetHr(corroborationHr);
+    }
     if (FAILED(corroborationHr) || live.isDirectory != expected.isDirectory ||
         std::wstring_view(live.identity) != expectedText.substr(0u, treeFacts == std::wstring_view::npos ? expectedText.size() : treeFacts))
     {
         return refuse(corroborationHr, 0u);
-    }
-    BY_HANDLE_FILE_INFORMATION information{};
-    if (! ::GetFileInformationByHandle(snapshot.handle.get(), &information))
-    {
-        return HRESULT_FROM_WIN32(::GetLastError());
     }
     snapshot.attributes = information.dwFileAttributes;
     if (! IsDirectory(snapshot.attributes))
