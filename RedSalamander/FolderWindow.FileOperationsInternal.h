@@ -1817,12 +1817,28 @@ struct FolderWindow::FileOperationState
             bool cachedAggregatesFinal = false; // taken by RecordCompletedTask; later folds are ignored
             // I63 B6: the task-wide bulk policies, each the prompt generation that set it (0 = not set). Read and
             // written only under this mutex. BeginConflictPrompt consults them before the Apply-to-all cache.
-            uint64_t skipSameSizeAndDateGrantGeneration    = 0u;
-            uint64_t replaceOlderGrantGeneration           = 0u;
-            uint64_t replaceSmallerGrantGeneration         = 0u;
-            uint64_t discardSameSizeAndDateGrantGeneration = 0u;
+            enum class Policy : size_t
+            {
+                ReplaceOlder,
+                ReplaceSmaller,
+                SkipSameSizeAndDate,
+                DiscardSameSizeAndDate,
+                Count,
+            };
+            std::array<uint64_t, static_cast<size_t>(Policy::Count)> policyGenerations{};
+
+            [[nodiscard]] uint64_t PolicyGeneration(Policy policy) const noexcept
+            {
+                return policyGenerations[static_cast<size_t>(policy)];
+            }
+
+            [[nodiscard]] uint64_t& PolicyGeneration(Policy policy) noexcept
+            {
+                return policyGenerations[static_cast<size_t>(policy)];
+            }
+
             // I63 B6.5 (D-13): the task's preset collision policy, written once before the first collision
-            // (SeedPresetCollisionPolicy) and never changed. A preset Replace older is also replaceOlderGrantGeneration
+            // (SeedPresetCollisionPolicy) and never changed. The preset Replace older also sets its policy generation
             // set to kPresetPolicyGeneration, a generation no prompt has. Read only under this mutex.
             static constexpr uint64_t kPresetPolicyGeneration  = ~uint64_t{0};
             FileOperations::PresetCollisionPolicy presetPolicy = FileOperations::PresetCollisionPolicy::Ask;

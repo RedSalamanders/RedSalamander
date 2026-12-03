@@ -5402,17 +5402,16 @@ void NormalizeDiskFullSkipScope(Task::ConflictDecisionScope& scope) noexcept
 struct ContextualCollisionRule final
 {
     ConflictAction action;
-    uint64_t Task::ConflictArbiter::* grant;
+    Task::ConflictArbiter::Policy policy;
     std::wstring_view category;
 };
 
 constexpr std::array kContextualCollisionRules{
-    ContextualCollisionRule{ConflictAction::ReplaceOlder, &Task::ConflictArbiter::replaceOlderGrantGeneration, L"conflict.policy.replaceOlder"},
-    ContextualCollisionRule{ConflictAction::ReplaceSmaller, &Task::ConflictArbiter::replaceSmallerGrantGeneration, L"conflict.policy.replaceSmaller"},
+    ContextualCollisionRule{ConflictAction::ReplaceOlder, Task::ConflictArbiter::Policy::ReplaceOlder, L"conflict.policy.replaceOlder"},
+    ContextualCollisionRule{ConflictAction::ReplaceSmaller, Task::ConflictArbiter::Policy::ReplaceSmaller, L"conflict.policy.replaceSmaller"},
+    ContextualCollisionRule{ConflictAction::SkipSameSizeAndDate, Task::ConflictArbiter::Policy::SkipSameSizeAndDate, L"conflict.policy.skipSameSizeAndDate"},
     ContextualCollisionRule{
-        ConflictAction::SkipSameSizeAndDate, &Task::ConflictArbiter::skipSameSizeAndDateGrantGeneration, L"conflict.policy.skipSameSizeAndDate"},
-    ContextualCollisionRule{
-        ConflictAction::DiscardSourceSameSizeAndDate, &Task::ConflictArbiter::discardSameSizeAndDateGrantGeneration, L"conflict.policy.discardSameSizeAndDate"},
+        ConflictAction::DiscardSourceSameSizeAndDate, Task::ConflictArbiter::Policy::DiscardSameSizeAndDate, L"conflict.policy.discardSameSizeAndDate"},
 };
 
 [[nodiscard]] constexpr bool MatchesContextualCollision(ConflictAction action, FileOperations::ConflictItemComparison comparison) noexcept
@@ -5421,14 +5420,12 @@ constexpr std::array kContextualCollisionRules{
     using Size = FileOperations::ConflictSizeRelation;
     if (comparison.date == Date::OneHourApart)
         return false;
-    switch (action)
-    {
-        case ConflictAction::ReplaceOlder: return comparison.date == Date::Newer;
-        case ConflictAction::ReplaceSmaller: return comparison.size == Size::Larger;
-        case ConflictAction::SkipSameSizeAndDate:
-        case ConflictAction::DiscardSourceSameSizeAndDate: return comparison.date == Date::Same && comparison.size == Size::Same;
-        default: return false;
-    }
+    if (action == ConflictAction::ReplaceOlder)
+        return comparison.date == Date::Newer;
+    if (action == ConflictAction::ReplaceSmaller)
+        return comparison.size == Size::Larger;
+    return (action == ConflictAction::SkipSameSizeAndDate || action == ConflictAction::DiscardSourceSameSizeAndDate) && comparison.date == Date::Same &&
+           comparison.size == Size::Same;
 }
 
 struct ConflictActionPolicy
@@ -6106,7 +6103,7 @@ struct MatchedConflictRule final
     {
         for (const auto& rule : kContextualCollisionRules)
         {
-            const uint64_t generation = arbiter.*rule.grant;
+            const uint64_t generation = arbiter.PolicyGeneration(rule.policy);
             if (generation != 0u && IsCachedActionOffered(offered, bucket, ConflictPolicyItemAction(rule.action)) &&
                 MatchesContextualCollision(rule.action, comparison))
                 match.Add(rule.action, generation);
@@ -6121,10 +6118,10 @@ struct MatchedConflictRule final
     if (rule == kContextualCollisionRules.end())
         return false;
     if (policy == ConflictAction::SkipSameSizeAndDate)
-        arbiter.discardSameSizeAndDateGrantGeneration = 0u;
+        arbiter.PolicyGeneration(Task::ConflictArbiter::Policy::DiscardSameSizeAndDate) = 0u;
     if (policy == ConflictAction::DiscardSourceSameSizeAndDate)
-        arbiter.skipSameSizeAndDateGrantGeneration = 0u;
-    uint64_t& activeGeneration = arbiter.*rule->grant;
+        arbiter.PolicyGeneration(Task::ConflictArbiter::Policy::SkipSameSizeAndDate) = 0u;
+    uint64_t& activeGeneration = arbiter.PolicyGeneration(rule->policy);
     if (activeGeneration != 0u)
         return false;
     activeGeneration = originatingGeneration != 0u ? originatingGeneration : 1u;
@@ -9166,7 +9163,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
             return false;
         }
         // Inject simultaneously active opposing rules to exercise the arbiter's visible-answer path.
-        b6Arbiter.discardSameSizeAndDateGrantGeneration = 9u;
+        b6Arbiter.PolicyGeneration(Task::ConflictArbiter::Policy::DiscardSameSizeAndDate) = 9u;
         const auto offered =
             BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true, b6Same);
         const auto opposing = LoadConflictPolicyGrantLocked(b6Arbiter, ConflictBucket::RegularFileExists, b6Scope, b6Same, offered);

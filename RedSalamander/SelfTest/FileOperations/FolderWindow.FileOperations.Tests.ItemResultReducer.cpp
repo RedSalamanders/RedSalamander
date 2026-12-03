@@ -2356,7 +2356,7 @@ struct KeepAwakeSelfTestApi final
     for (const auto& entry : diagnostics)
     {
         if (entry.taskId == taskId && entry.acceptedDecision.has_value() && entry.acceptedDecision->action == action)
-            count += entry.acceptedDecision->appliedCount;
+            count += entry.acceptedDecision->origin == FileOperations::ConflictDecisionOrigin::User ? 1u : entry.acceptedDecision->appliedCount;
     }
     return count;
 }
@@ -2522,6 +2522,7 @@ struct KeepAwakeSelfTestApi final
         const auto plans                        = std::make_shared<const FileOperations::FileOperationPlanGroup>(
             FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
         State::Task task(fileOperations);
+        task._taskId                = 0x7E57'B600'0000'0000ull + caseIndex;
         task._operation             = FILESYSTEM_COPY;
         task._executionMode         = State::ExecutionMode::PerItem;
         task._fileSystem            = localFileSystem;
@@ -2692,13 +2693,12 @@ struct KeepAwakeSelfTestApi final
         }
         const size_t cachedDecisions =
             static_cast<size_t>(std::ranges::count_if(task._conflictArbiter.decisionCache, [](const auto& entry) noexcept { return entry.has_value(); }));
-        const bool grants  = (task._conflictArbiter.skipSameSizeAndDateGrantGeneration != 0u) == scenario.chooseSkipSame &&
-                             (task._conflictArbiter.replaceOlderGrantGeneration != 0u) == scenario.chooseReplaceOlder &&
-                             (task._conflictArbiter.replaceSmallerGrantGeneration != 0u) == scenario.chooseReplaceSmaller;
-        const bool prompts = answered.load(std::memory_order_acquire) == expectedPrompts && task._perf.conflictPromptCount == expectedPrompts;
-        fileOperations.DebugFlushDiagnosticsForSelfTest();
-        std::vector<State::TaskDiagnosticEntry> diagnostics;
-        fileOperations.CollectDiagnostics(diagnostics);
+        const bool grants =
+            (task._conflictArbiter.PolicyGeneration(State::Task::ConflictArbiter::Policy::SkipSameSizeAndDate) != 0u) == scenario.chooseSkipSame &&
+            (task._conflictArbiter.PolicyGeneration(State::Task::ConflictArbiter::Policy::ReplaceOlder) != 0u) == scenario.chooseReplaceOlder &&
+            (task._conflictArbiter.PolicyGeneration(State::Task::ConflictArbiter::Policy::ReplaceSmaller) != 0u) == scenario.chooseReplaceSmaller;
+        const bool prompts              = answered.load(std::memory_order_acquire) == expectedPrompts && task._perf.conflictPromptCount == expectedPrompts;
+        const auto& diagnostics         = summary.issueDiagnostics;
         const uint64_t skipDecisions    = CountTestPolicyApplications(diagnostics, task._taskId, Action::SkipSameSizeAndDate);
         const uint64_t olderDecisions   = CountTestPolicyApplications(diagnostics, task._taskId, Action::ReplaceOlder);
         const uint64_t smallerDecisions = CountTestPolicyApplications(diagnostics, task._taskId, Action::ReplaceSmaller);
@@ -2793,7 +2793,7 @@ struct KeepAwakeSelfTestApi final
     };
     static constexpr std::array kScenarios{
         Scenario{L"delete-permanently", Shape::DeletePermanently},
-        Scenario{L"delete-permanently-with-contextual-rule", Shape::DeletePermanently, true, true},
+        Scenario{L"delete-permanently-with-contextual-rule", Shape::DeletePermanently, false, true},
         Scenario{L"keep-oversized-source", Shape::KeepOversizedSources},
         Scenario{L"source-changed", Shape::SourceChanged},
         Scenario{L"destination-is-source", Shape::DestinationIsSource},
@@ -2859,7 +2859,7 @@ struct KeepAwakeSelfTestApi final
         const RedSalamander::TestSupport::ScopedEnvironmentVariable recycleUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_PATH",
                                                                                        replacement(! scenario.knownUnavailable && ! oversized, sourcePaths));
         const RedSalamander::TestSupport::ScopedEnvironmentVariable knownUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_CAPABILITY_UNAVAILABLE_PATH",
-                                                                                     replacement(scenario.knownUnavailable, sourcePaths));
+                                                                                     replacement(scenario.knownUnavailable, sources.front().native()));
         const RedSalamander::TestSupport::ScopedEnvironmentVariable oversizedItems(L"REDSALAMANDER_FILEOPS_RECYCLE_OVERSIZED_PATH",
                                                                                    replacement(oversized, sourcePaths));
         FileOperations::QualifiedEndpoint endpoint{
@@ -3168,6 +3168,7 @@ struct KeepAwakeSelfTestApi final
         const auto plans                        = std::make_shared<const FileOperations::FileOperationPlanGroup>(
             FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
         State::Task task(fileOperations);
+        task._taskId                = 0x7E57'B605'0000'0000ull + caseIndex;
         task._operation             = FILESYSTEM_COPY;
         task._executionMode         = State::ExecutionMode::PerItem;
         task._fileSystem            = localFileSystem;
@@ -3277,14 +3278,12 @@ struct KeepAwakeSelfTestApi final
                 observed.source.lastWriteTime == static_cast<__int64>(kBaseTicks))
                 ++factRecords;
         }
-        const bool seeded  = task._conflictArbiter.presetPolicy == scenario.preset &&
-                             (task._conflictArbiter.replaceOlderGrantGeneration == State::Task::ConflictArbiter::kPresetPolicyGeneration) ==
-                                 (scenario.preset == Preset::ReplaceOlder);
-        const bool prompts = skipOffered.load(std::memory_order_acquire) && answered.load(std::memory_order_acquire) == expectedPrompts &&
-                             task._perf.conflictPromptCount == expectedPrompts;
-        fileOperations.DebugFlushDiagnosticsForSelfTest();
-        std::vector<State::TaskDiagnosticEntry> accepted;
-        fileOperations.CollectDiagnostics(accepted);
+        const bool seeded            = task._conflictArbiter.presetPolicy == scenario.preset &&
+                                       (task._conflictArbiter.PolicyGeneration(State::Task::ConflictArbiter::Policy::ReplaceOlder) ==
+                                        State::Task::ConflictArbiter::kPresetPolicyGeneration) == (scenario.preset == Preset::ReplaceOlder);
+        const bool prompts           = skipOffered.load(std::memory_order_acquire) && answered.load(std::memory_order_acquire) == expectedPrompts &&
+                                       task._perf.conflictPromptCount == expectedPrompts;
+        const auto& accepted         = summary.issueDiagnostics;
         const uint64_t replacedOlder = CountTestPolicyApplications(accepted, task._taskId, Action::ReplaceOlder);
         const bool counts  = summary.skippedItemCount == expectedSkipped && summary.publishedItemCount == expectedReplaced + expectedKeptBoth &&
                              summary.failedItemCount == 0u && CountTestPolicyApplications(accepted, task._taskId, Action::SkipSameSizeAndDate) == 0u &&
