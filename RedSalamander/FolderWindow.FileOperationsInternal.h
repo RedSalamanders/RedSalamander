@@ -1666,6 +1666,25 @@ struct FolderWindow::FileOperationState
             bool publicationPending = false; // folded since the last publication; a user prompt publishes it
         };
 
+        struct MoveCollisionFacts final
+        {
+            std::optional<FileOperations::ProviderIdentitySnapshot> identity;
+            std::wstring corroboration;
+            uint64_t sizeBytes                                             = 0u;
+            int64_t lastWriteTime                                          = 0;
+            [[nodiscard]] bool operator==(const MoveCollisionFacts&) const = default;
+        };
+
+        struct AcceptedMoveSourceRemoval final
+        {
+            std::wstring sourcePath;
+            std::wstring destinationPath;
+            MoveCollisionFacts source;
+            MoveCollisionFacts destination;
+            bool nativeReceiptSeen = false;
+            bool nativeNonCommit   = false;
+        };
+
         struct PerItemCallbackCookie
         {
             explicit PerItemCallbackCookie(size_t sourceIndex = 0u) noexcept : itemIndex(sourceIndex)
@@ -1690,11 +1709,12 @@ struct FolderWindow::FileOperationState
             // identify it, and can publish over the occupant the user is shown (I63 B2). The issue
             // callback then offers Replace without a bound destination.
             bool expectedOccupantReplaceOffered = false;
-            // Set by the bridge for one file collision prompt of a Managed Move whose source it may
-            // remove (I63 B4). The issue callback then offers Delete source and, when it is chosen, sets
-            // discardSourceRequested and answers Skip; the bridge reads and clears both after the call.
-            bool discardSourceOffered   = false;
-            bool discardSourceRequested = false;
+            // A bridge collision borrows the observed pair during its callback. A Native issue owns
+            // its accepted pair until the matching known non-commit returns to the host.
+            bool discardSourceRequested                                          = false;
+            const AcceptedMoveSourceRemoval* offeredMoveSourceRemoval            = nullptr;
+            const FileOperations::QualifiedEndpoint* nativeMoveCollisionEndpoint = nullptr;
+            std::unique_ptr<AcceptedMoveSourceRemoval> nativeSourceRemoval;
             std::atomic<bool> explicitSkipObserved{false};
             // Observational refusal only. The host must still obtain a fresh explicit
             // one-root/subtree DeleteReadOnly confirmation and retain exact authority.

@@ -70,6 +70,14 @@ namespace FolderWindowFileOperationsStateInternal
 {
 using Task = FolderWindow::FileOperationState::Task;
 
+[[nodiscard]] std::unique_ptr<Task::AcceptedMoveSourceRemoval> CaptureMoveSourceRemoval(Task& task,
+                                                                                        IFileSystem& source,
+                                                                                        IFileSystem& destination,
+                                                                                        const FileOperations::QualifiedEndpoint& sourceEndpoint,
+                                                                                        const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                                                                                        const std::wstring& sourcePath,
+                                                                                        const std::wstring& destinationPath) noexcept;
+
 // Pair a predicate-state publication with the mutex used by its condition-variable wait.
 // Call only after publishing the state and without already holding this mutex.
 template <typename Mutex> void SynchronizeWaiterMutexBeforeNotify(Mutex& mutex) noexcept
@@ -1179,11 +1187,9 @@ void MaybeCreateNativeMoveDestinationDirectoryRaceForSelfTest(const std::wstring
     }
 }
 
-void MaybeInjectBridgeCreateDirectoryRaceForSelfTest(IFileSystemIO& destinationIo, const std::wstring& destinationPath) noexcept
+void MaybeInjectDestinationFileRaceForSelfTest(IFileSystemIO& destinationIo, const std::wstring& destinationPath, const wchar_t* racePathEnv) noexcept
 {
-    constexpr const wchar_t* kRacePathEnv = L"REDSALAMANDER_FILEOPS_BRIDGE_CREATE_DIRECTORY_RACE_PATH";
-
-    const std::optional<std::wstring> configured = TryReadEnvironmentVariableForSelfTest(kRacePathEnv);
+    const std::optional<std::wstring> configured = TryReadEnvironmentVariableForSelfTest(racePathEnv);
     if (! configured.has_value())
     {
         return;
@@ -1194,7 +1200,13 @@ void MaybeInjectBridgeCreateDirectoryRaceForSelfTest(IFileSystemIO& destinationI
         return;
     }
 
-    static_cast<void>(SetEnvironmentVariableW(kRacePathEnv, nullptr));
+    const std::filesystem::path path(destinationPath);
+    const auto root = Common::Testing::GetDedicatedExternalTestSandboxBase(path, Common::Testing::kTestSandboxDirectoryName);
+    std::error_code error;
+    if (! root || ! Common::Testing::HasValidTestSandboxMarker(root.value()) ||
+        ! Common::Testing::IsExistingTestSandboxPathReparseFree(path.parent_path(), error) || error)
+        return;
+    static_cast<void>(SetEnvironmentVariableW(racePathEnv, nullptr));
 
     wil::com_ptr_nothrow<IFileWriter> writer;
     const HRESULT hrWriter = destinationIo.CreateFileWriter(destinationPath.c_str(), FILESYSTEM_FLAG_NONE, writer.addressof());
@@ -6472,12 +6484,13 @@ struct ConflictPromptBeginResult
                                                             bool allowRetry,
                                                             unsigned int attemptCount,
                                                             bool ignoreCachedDecision,
-                                                            bool allowDestructiveReplacement               = false,
-                                                            const DeferredConsentPromptFacts* consentFacts = nullptr,
-                                                            bool exactExecutionPaths                       = false,
-                                                            bool allowReadOnlyDelete                       = false,
-                                                            bool allowDiscardSource                        = false,
-                                                            bool allowCorroboratedRenameKeepBoth           = false) noexcept
+                                                            bool allowDestructiveReplacement                            = false,
+                                                            const DeferredConsentPromptFacts* consentFacts              = nullptr,
+                                                            bool exactExecutionPaths                                    = false,
+                                                            bool allowReadOnlyDelete                                    = false,
+                                                            bool allowDiscardSource                                     = false,
+                                                            bool allowCorroboratedRenameKeepBoth                        = false,
+                                                            const Task::AcceptedMoveSourceRemoval* offeredSourceRemoval = nullptr) noexcept
 {
     const auto selectedAdmission = task.LoadSelectedAdmission();
     // Exact paths are supplied only by an executor holding this mutation's bound authority.
@@ -6551,6 +6564,16 @@ struct ConflictPromptBeginResult
     }
     const bool sameSizeAndDate =
         itemComparison.date == FileOperations::ConflictDateRelation::Same && itemComparison.size == FileOperations::ConflictSizeRelation::Same;
+    if (allowDiscardSource && offeredSourceRemoval)
+    {
+        const auto agreesWithDisplay = [](const Task::MoveCollisionFacts& facts, const Task::ConflictPromptState::ItemMetadata& displayed) noexcept
+        {
+            return displayed.available && ! displayed.isDirectory && ! displayed.isLink && (! displayed.sizeKnown || displayed.sizeBytes == facts.sizeBytes) &&
+                   (displayed.lastWriteTime == 0 || displayed.lastWriteTime == facts.lastWriteTime);
+        };
+        allowDiscardSource =
+            agreesWithDisplay(offeredSourceRemoval->source, sourceMetadata) && agreesWithDisplay(offeredSourceRemoval->destination, destinationMetadata);
+    }
     const bool allowKeepBoth                  = allowCorroboratedRenameKeepBoth || IsKeepBothActionEligible(task, perItemCookie, bucket, promptDestinationPath);
     Task::ConflictDecisionScope decisionScope = BuildConflictDecisionScope(task, perItemCookie, bucket, sourceMetadata, destinationMetadata);
     if (allowKeepBoth && perItemCookie != nullptr)
@@ -10359,7 +10382,17 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemItem
                 _sourceItemResultBuilders.resize(_sourcePaths.size());
             }
             SourceItemResultBuilder& builder = _sourceItemResultBuilders[sourceIndex];
-            builder.status                   = status;
+            if (perItemCookie != nullptr && perItemCookie->nativeSourceRemoval && operationType == FILESYSTEM_MOVE)
+            {
+                auto& removal             = *perItemCookie->nativeSourceRemoval;
+                removal.nativeNonCommit   = ! removal.nativeReceiptSeen && itemIndex == 0u && status == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) &&
+                                            mutationSnapshot && mutationSnapshot->outcomeKnown == TRUE && mutationSnapshot->mutationCommitted == FALSE &&
+                                            mutationSnapshot->originalStillPresent == TRUE && sourcePath && destinationPath &&
+                                            NavigationLocation::EqualsNoCase(sourcePath, removal.sourcePath) &&
+                                            NavigationLocation::EqualsNoCase(destinationPath, removal.destinationPath);
+                removal.nativeReceiptSeen = true;
+            }
+            builder.status = status;
             if (mutationResult != nullptr)
             {
                 logRetainedCleanupDebt = ! builder.mutation.has_value() && mutationResult->outcomeKnown == TRUE && mutationResult->mutationCommitted == TRUE &&
@@ -10617,8 +10650,16 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
     // Replace link stays bound-only: a link needs exact identity. Files on an identity-less route
     // are replaced conditionally through the writer contract instead.
     const bool allowDestructiveReplacement = static_cast<bool>(exactDestination) || (atomicReplaceEligible && bucket != ConflictBucket::DestinationLink);
-    // I63 B4: only the bridge's file pre-flight of a Managed Move sets this flag, for the duration of this call.
-    const bool allowDiscardSource               = perItemCookie != nullptr && perItemCookie->discardSourceOffered;
+    std::unique_ptr<AcceptedMoveSourceRemoval> nativeRemoval;
+    if (perItemCookie && perItemCookie->nativeMoveCollisionEndpoint && operationType == FILESYSTEM_MOVE &&
+        (bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists))
+    {
+        const auto& endpoint = *perItemCookie->nativeMoveCollisionEndpoint;
+        nativeRemoval =
+            CaptureMoveSourceRemoval(*this, *_fileSystem, *_fileSystem, endpoint, endpoint, std::wstring(sourceText), std::wstring(destinationText));
+    }
+    const auto* removal                         = nativeRemoval ? nativeRemoval.get() : perItemCookie ? perItemCookie->offeredMoveSourceRemoval : nullptr;
+    const bool allowDiscardSource               = removal != nullptr;
     const ConflictPromptBeginResult promptBegin = BeginConflictPrompt(*this,
                                                                       perItemCookie,
                                                                       bucket,
@@ -10632,7 +10673,9 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
                                                                       nullptr,
                                                                       false,
                                                                       false,
-                                                                      allowDiscardSource);
+                                                                      allowDiscardSource,
+                                                                      false,
+                                                                      removal);
     bucket                                      = promptBegin.bucket;
     const size_t resolvedBucketIndex            = static_cast<size_t>(bucket);
     ConflictAction decision                     = promptBegin.action;
@@ -10694,12 +10737,14 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
             *action = FileSystemIssueAction::Cancel;
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         case ConflictAction::DiscardSource:
-            // The provider ABI has no such action: the decision travels to the bridge on the cookie and the
-            // nominal answer is Skip. It is not a skip: _observedSkipAction and explicitSkipObserved stay unset.
-            if (perItemCookie != nullptr && perItemCookie->discardSourceOffered)
+            // Return a known non-commit to a Native caller before consuming the removal on the host.
+            if (perItemCookie != nullptr && removal != nullptr)
             {
-                perItemCookie->discardSourceRequested = true;
-                *action                               = FileSystemIssueAction::Skip;
+                if (nativeRemoval)
+                    perItemCookie->nativeSourceRemoval = std::move(nativeRemoval);
+                else
+                    perItemCookie->discardSourceRequested = true;
+                *action = FileSystemIssueAction::Skip;
                 return S_OK;
             }
             *action = FileSystemIssueAction::Cancel;
@@ -17032,6 +17077,86 @@ enum class QualifiedItemFailurePhase : uint8_t
     return ProbeSameRootConflictSharing(osSource, osDestination, task);
 }
 
+[[nodiscard]] bool ReadMoveCollisionFacts(IFileSystem& fileSystem,
+                                          const FileOperations::QualifiedEndpoint& endpoint,
+                                          const std::wstring& path,
+                                          Task::MoveCollisionFacts& facts) noexcept
+{
+    constexpr auto flags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
+    auto bound           = FileOperations::BindObjectAuthority(&fileSystem, path, endpoint.profileId, flags);
+    if (bound.state == FileOperations::ObjectBindingState::Bound && bound.authority.kind == FILESYSTEM_BOUND_REGULAR_FILE)
+    {
+        FileSystemBasicInformation basic{};
+        basic.sizeBytes = sizeof(basic);
+        if (bound.authority.boundObject->GetBasicInformation(&basic) != S_OK)
+            return false;
+        facts.identity      = std::move(bound.authority.identity);
+        facts.sizeBytes     = bound.authority.committedSizeBytes;
+        facts.lastWriteTime = basic.lastWriteTime;
+        return true;
+    }
+    if (bound.state != FileOperations::ObjectBindingState::Unsupported)
+        return false;
+
+    // Keep this no-follow regular object stable only while the Local provider samples its
+    // corroboration. The exact facts will be checked again after the user answers.
+    const std::wstring extended = Common::Paths::ToExtendedWin32Path(path);
+    const wil::unique_hfile held(CreateFileW(extended.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (! held || ! IsRegularConflictProbeFile(held.get()))
+        return false;
+    BY_HANDLE_FILE_INFORMATION observed{};
+    if (! GetFileInformationByHandle(held.get(), &observed))
+        return false;
+    wil::com_ptr_nothrow<IFileSystemIdentityDelete> probe;
+    if (fileSystem.QueryInterface(IID_PPV_ARGS(probe.put())) != S_OK || ! probe)
+        return false;
+    FileSystemDeleteIdentity identity{};
+    identity.sizeBytes = sizeof(identity);
+    if (probe->ResolveDeleteIdentity(path.c_str(), nullptr, &identity) != S_OK || identity.isDirectory != FALSE || ! IsRegularConflictProbeFile(held.get()))
+        return false;
+    const size_t length = ::wcsnlen(identity.identity, std::size(identity.identity));
+    if (length == 0u || length == std::size(identity.identity))
+        return false;
+    facts.corroboration.assign(identity.identity, length);
+    facts.sizeBytes = (static_cast<uint64_t>(observed.nFileSizeHigh) << 32u) | static_cast<uint64_t>(observed.nFileSizeLow);
+    facts.lastWriteTime =
+        static_cast<int64_t>((static_cast<uint64_t>(observed.ftLastWriteTime.dwHighDateTime) << 32u) | observed.ftLastWriteTime.dwLowDateTime);
+    return true;
+}
+
+std::unique_ptr<Task::AcceptedMoveSourceRemoval> CaptureMoveSourceRemoval(Task& task,
+                                                                          IFileSystem& source,
+                                                                          IFileSystem& destination,
+                                                                          const FileOperations::QualifiedEndpoint& sourceEndpoint,
+                                                                          const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                                                                          const std::wstring& sourcePath,
+                                                                          const std::wstring& destinationPath) noexcept
+{
+    if (! FileOperations::IsLocalFileSystemEndpoint(sourceEndpoint) || ! FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint))
+        return {};
+    Debug::Perf::Scope timing(L"FileOps.Conflict.MoveSourceRemovalFacts");
+    timing.SetHr(S_FALSE);
+    wil::com_ptr_nothrow<IFileSystemObjectBinding> sourceBinding;
+    wil::com_ptr_nothrow<IFileSystemObjectBinding> destinationBinding;
+    if (source.QueryInterface(IID_PPV_ARGS(sourceBinding.put())) != S_OK || destination.QueryInterface(IID_PPV_ARGS(destinationBinding.put())) != S_OK ||
+        ! ProveDestructiveFileDistinctness(
+            sourceEndpoint, destinationEndpoint, sourceBinding.get(), destinationBinding.get(), sourcePath, destinationPath, true, task))
+        return {};
+    const auto route = FileSystemRouteContract::Query(&source, sourcePath, FILESYSTEM_DELETE, sourceEndpoint.pluginId);
+    if (route.state != FileSystemRouteContract::QueryState::Available || (! route.snapshot.deleteOperation && ! route.snapshot.recycleOperation))
+        return {};
+    Task::MoveCollisionFacts sourceFacts;
+    Task::MoveCollisionFacts destinationFacts;
+    if (! ReadMoveCollisionFacts(source, sourceEndpoint, sourcePath, sourceFacts) ||
+        ! ReadMoveCollisionFacts(destination, destinationEndpoint, destinationPath, destinationFacts))
+        return {};
+    timing.SetValue0(sourceFacts.identity.has_value() ? 1u : 0u);
+    timing.SetValue1(destinationFacts.identity.has_value() ? 1u : 0u);
+    timing.SetHr(S_OK);
+    return std::make_unique<Task::AcceptedMoveSourceRemoval>(
+        Task::AcceptedMoveSourceRemoval{sourcePath, destinationPath, std::move(sourceFacts), std::move(destinationFacts)});
+}
+
 struct CrossFileSystemBridge
 {
     enum MutationAttemptFlag : uint32_t
@@ -17114,6 +17239,7 @@ struct CrossFileSystemBridge
     bool rootDirectoryReparseSkipped            = false;
     bool unsupportedReparseEncountered          = false;
     std::atomic<bool> anyDestinationPublished{false};
+    std::atomic<bool> sourceOnlyRemovalCommitted{false};
     std::atomic<bool> destinationPublicationUnknown{false};
     // Set once a created folder could not be bound again by its path (a destination without FileIdInfo, such as the
     // Samba NAS of I35): this item's remaining created folders record the destination-keeps-no-timestamps note at once.
@@ -18657,9 +18783,9 @@ struct CrossFileSystemBridge
                                                      bool& replaceLinkGranted,
                                                      bool& keepBothRequested,
                                                      wil::com_ptr<IFileSystemBoundObject>& expectedDestination,
-                                                     bool expectedOccupantReplace = false,
-                                                     bool discardSourceOffer      = false,
-                                                     bool* discardSourceRequested = nullptr) noexcept
+                                                     bool expectedOccupantReplace                                = false,
+                                                     const Task::AcceptedMoveSourceRemoval* offeredSourceRemoval = nullptr,
+                                                     bool* discardSourceRequested                                = nullptr) noexcept
     {
         keepBothRequested        = false;
         bool discardSourceChosen = false;
@@ -18679,7 +18805,7 @@ struct CrossFileSystemBridge
             {
                 perItemCookie->keepBothRequested              = false;
                 perItemCookie->expectedOccupantReplaceOffered = expectedOccupantReplace;
-                perItemCookie->discardSourceOffered           = discardSourceOffer;
+                perItemCookie->offeredMoveSourceRemoval       = offeredSourceRemoval;
                 perItemCookie->discardSourceRequested         = false;
             }
             issueOptions.sizeBytes = sizeof(FileSystemOptions);
@@ -18692,7 +18818,7 @@ struct CrossFileSystemBridge
             if (perItemCookie != nullptr)
             {
                 perItemCookie->expectedOccupantReplaceOffered = false;
-                perItemCookie->discardSourceOffered           = false;
+                perItemCookie->offeredMoveSourceRemoval       = nullptr;
             }
             if (perItemCookie != nullptr && perItemCookie->keepBothRequested)
             {
@@ -18927,39 +19053,52 @@ struct CrossFileSystemBridge
             sourceEndpoint, destinationEndpoint, sourceBinding.get(), destinationBinding.get(), sourcePath, destinationPath, sourceMayBeUnbound, task);
     }
 
-    // Delete source keeps the existing destination. A known unavailable Recycle route goes straight to consent.
-    // A guarded attempt may reach that consent only after a receipt proves the original is still present.
-    // Returns S_OK when the source is gone and S_FALSE when it was kept, which the callers treat as a skip.
-    [[nodiscard]] HRESULT RemoveSourceAlreadyAtDestination(const std::wstring& sourcePath, const std::wstring& destinationPath) noexcept
+    [[nodiscard]] bool RevalidateMoveSourceRemoval(const Task::AcceptedMoveSourceRemoval& removal) noexcept
     {
-        if (CancelRequested())
-        {
-            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        }
-        const auto route = FileSystemRouteContract::Query(&sourceFs, sourcePath, FILESYSTEM_DELETE, task._sourcePluginId);
-        if (route.state != FileSystemRouteContract::QueryState::Available)
-            return FAILED(route.status) ? route.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-        if (! FileOperations::QualifiedEndpointsReferToSameRoot(sourceEndpoint, destinationEndpoint) &&
-            ! SourceAndDestinationAreDistinctFiles(sourcePath, destinationPath))
-        {
-            const HRESULT status = HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
-            task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
-                               status,
-                               L"bridge.move.discardSource.distinctnessChanged",
-                               FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_SAME_FILE},
-                               sourcePath,
-                               destinationPath);
-            RecordSkippedDestinationCollision(
-                sourcePath, destinationPath, status, L"bridge.conflict.skip", L"The source was kept after distinctness could no longer be proved.");
-            return S_FALSE;
-        }
-        constexpr HRESULT noRecycle = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-        if (! route.snapshot.recycleOperation)
-            return route.snapshot.deleteOperation ? RemoveSourceAfterRecycleRefusal(sourcePath, destinationPath, noRecycle, &route.snapshot) : noRecycle;
+        Task::MoveCollisionFacts sourceFacts;
+        Task::MoveCollisionFacts destinationFacts;
+        return ReadMoveCollisionFacts(sourceFs, sourceEndpoint, removal.sourcePath, sourceFacts) && sourceFacts == removal.source &&
+               ReadMoveCollisionFacts(destinationFs, destinationEndpoint, removal.destinationPath, destinationFacts) &&
+               destinationFacts == removal.destination && SourceAndDestinationAreDistinctFiles(removal.sourcePath, removal.destinationPath, true);
+    }
 
+    [[nodiscard]] HRESULT KeepChangedMoveCollision(const Task::AcceptedMoveSourceRemoval& removal) noexcept
+    {
+        const HRESULT status = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
+                           status,
+                           L"bridge.move.discardSource.distinctnessChanged",
+                           FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_CHANGED},
+                           removal.sourcePath,
+                           removal.destinationPath);
+        RecordSkippedDestinationCollision(
+            removal.sourcePath, removal.destinationPath, status, L"bridge.conflict.skip", L"The source was kept after a collision item changed.");
+        return S_FALSE;
+    }
+
+    struct NestedSourceDeleteReceipt final
+    {
+        HRESULT operationStatus = E_UNEXPECTED;
+        HRESULT receiptStatus   = E_PENDING;
+        std::optional<FileSystemItemMutationResult> receipt;
+    };
+
+    template <typename Delete> [[nodiscard]] NestedSourceDeleteReceipt InvokeNestedSourceDelete(Delete&& execute) noexcept
+    {
+        NestedSourceDeleteReceipt result;
+#ifdef ENABLE_TESTS
+        if (ConsumeBridgeCounterForSelfTest(g_fileOpsManagedCleanupUnknownOutcomeCount, g_fileOpsManagedCleanupUnknownOutcomeAttempts))
+        {
+            mutationAttemptFlags.fetch_or(kSourceDeleteAttemptedFlag, std::memory_order_acq_rel);
+            result.operationStatus = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+            result.receiptStatus   = result.operationStatus;
+            result.receipt         = FileSystemItemMutationResult{sizeof(FileSystemItemMutationResult), FALSE, FALSE, FALSE};
+            return result;
+        }
+#endif
         auto* const item = static_cast<Task::PerItemCallbackCookie*>(cookie);
         if (! item)
-            return E_UNEXPECTED;
+            return result;
         {
             std::scoped_lock lock(task._sourceItemStatusMutex);
             item->moveSourceRecycleStatus.reset();
@@ -18968,15 +19107,44 @@ struct CrossFileSystemBridge
         }
         mutationAttemptFlags.fetch_or(kSourceDeleteAttemptedFlag, std::memory_order_acq_rel);
         FileSystemOptions deleteOptions = options;
-        const HRESULT deleteHr          = sourceFs.DeleteItem(sourcePath.c_str(), FILESYSTEM_FLAG_USE_RECYCLE_BIN, &deleteOptions, &task, cookie);
-        std::optional<FileSystemItemMutationResult> receipt;
-        HRESULT receiptStatus = E_PENDING;
+        result.operationStatus          = execute(deleteOptions);
         {
             std::scoped_lock lock(task._sourceItemStatusMutex);
             item->captureMoveSourceRecycleResult = false;
-            receiptStatus                        = std::exchange(item->moveSourceRecycleStatus, std::nullopt).value_or(E_PENDING);
-            receipt                              = std::exchange(item->moveSourceRecycleResult, std::nullopt);
+            result.receiptStatus                 = std::exchange(item->moveSourceRecycleStatus, std::nullopt).value_or(E_PENDING);
+            result.receipt                       = std::exchange(item->moveSourceRecycleResult, std::nullopt);
         }
+        return result;
+    }
+
+    void RecordCollisionSourceRemoved() noexcept
+    {
+        sourceOnlyRemovalCommitted.store(true, std::memory_order_release);
+        task._alreadyThereSourceRemovedCount.fetch_add(1u, std::memory_order_acq_rel);
+    }
+
+    // Consume this exact accepted pair once. Only a known Recycle non-commit may escalate.
+    [[nodiscard]] HRESULT RemoveSourceAlreadyAtDestination(const Task::AcceptedMoveSourceRemoval& removal) noexcept
+    {
+        if (CancelRequested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        const auto& sourcePath      = removal.sourcePath;
+        const auto& destinationPath = removal.destinationPath;
+        const auto route            = FileSystemRouteContract::Query(&sourceFs, sourcePath, FILESYSTEM_DELETE, task._sourcePluginId);
+        if (route.state != FileSystemRouteContract::QueryState::Available)
+            return FAILED(route.status) ? route.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        const auto guard = task.GuardLiveOutputBeforeInvalidation(sourcePath, FileOperations::MutationInterlockAccess::WriteSource);
+        if (guard == Task::LiveOutputGuardDisposition::Cancel || CancelRequested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (guard == Task::LiveOutputGuardDisposition::Skip || ! RevalidateMoveSourceRemoval(removal))
+            return KeepChangedMoveCollision(removal);
+
+        constexpr HRESULT noRecycle = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        if (! route.snapshot.recycleOperation)
+            return route.snapshot.deleteOperation ? RemoveSourceAfterRecycleRefusal(removal, noRecycle, &route.snapshot) : noRecycle;
+
+        const auto [deleteHr, receiptStatus, receipt] = InvokeNestedSourceDelete([&](FileSystemOptions& deleteOptions) noexcept
+        { return sourceFs.DeleteItem(sourcePath.c_str(), FILESYSTEM_FLAG_USE_RECYCLE_BIN, &deleteOptions, &task, cookie); });
         const bool removed  = receipt && receipt->outcomeKnown == TRUE && receipt->mutationCommitted == TRUE && receipt->originalStillPresent == FALSE;
         const bool retained = receipt && receipt->outcomeKnown == TRUE && receipt->mutationCommitted == FALSE && receipt->originalStillPresent == TRUE;
         if (! removed && ! retained)
@@ -18995,52 +19163,49 @@ struct CrossFileSystemBridge
         if (retained && (flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) == 0)
         {
             if (IsVerifiedRecycleBinMissing(route.snapshot.providerId, receiptStatus))
-                return RemoveSourceAfterRecycleRefusal(sourcePath, destinationPath, receiptStatus, &route.snapshot);
+                return RemoveSourceAfterRecycleRefusal(removal, receiptStatus, &route.snapshot);
             if (receiptStatus == noRecycle || receiptStatus == COPYENGINE_E_RECYCLE_SIZE_TOO_BIG || receiptStatus == COPYENGINE_E_RECYCLE_PATH_TOO_LONG)
-                return RemoveSourceAfterRecycleRefusal(sourcePath, destinationPath, receiptStatus, nullptr);
-        }
-        if (removed && (receiptStatus == COPYENGINE_E_RECYCLE_FORCE_NUKE || deleteHr == COPYENGINE_E_RECYCLE_FORCE_NUKE))
-        {
-            // Windows destroyed the source instead of recycling it: it is gone, and the card must not say it can be restored.
-            task._alreadyThereSourceRemovedCount.fetch_add(1u, std::memory_order_acq_rel);
-            task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
-                               deleteHr,
-                               L"delete.recycle.destroyed",
-                               FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RECYCLE_DESTROYED},
-                               sourcePath,
-                               destinationPath);
-            return S_OK;
+                return RemoveSourceAfterRecycleRefusal(removal, receiptStatus, nullptr);
         }
         if (removed)
         {
-            task._alreadyThereSourceRemovedCount.fetch_add(1u, std::memory_order_acq_rel);
-            task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Info,
-                               deleteHr,
-                               L"bridge.move.discardSource",
-                               L"The destination already holds the file; the source was moved to the Recycle Bin on request.",
-                               sourcePath,
-                               destinationPath);
+            RecordCollisionSourceRemoved();
+            if (receiptStatus == COPYENGINE_E_RECYCLE_FORCE_NUKE || deleteHr == COPYENGINE_E_RECYCLE_FORCE_NUKE)
+                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
+                                   deleteHr,
+                                   L"delete.recycle.destroyed",
+                                   FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RECYCLE_DESTROYED},
+                                   sourcePath,
+                                   destinationPath);
+            else
+                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Info,
+                                   deleteHr,
+                                   L"bridge.move.discardSource",
+                                   L"The destination already holds the file; the source was moved to the Recycle Bin on request.",
+                                   sourcePath,
+                                   destinationPath);
             return S_OK;
         }
         const HRESULT retainedHr = FAILED(receiptStatus) ? receiptStatus : (FAILED(deleteHr) ? deleteHr : E_UNEXPECTED);
         NoteFailure(QualifiedItemFailurePhase::SourceCleanup, retainedHr);
-        task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+        task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
                            retainedHr,
-                           L"bridge.move.discardSourceFailed",
+                           L"bridge.move.discardSource.recycleRefused",
                            L"The source could not be moved to the Recycle Bin after the destination was found to hold the file.",
                            sourcePath,
                            destinationPath);
         return retainedHr;
     }
 
-    // Bind before consent and again with delete access afterward. Removal requires the same source, its unchanged
-    // metadata, and a fresh proof that it is distinct from the existing destination.
-    [[nodiscard]] HRESULT RemoveSourceAfterRecycleRefusal(const std::wstring& sourcePath,
-                                                          const std::wstring& destinationPath,
+    // Both names are revalidated after the second question. A bound source is deleted through its
+    // checked handle; a corroborated source is compared on the handle used by the provider's delete.
+    [[nodiscard]] HRESULT RemoveSourceAfterRecycleRefusal(const Task::AcceptedMoveSourceRemoval& removal,
                                                           HRESULT refusal,
                                                           const FileSystemRouteContract::Snapshot* unavailableRoute) noexcept
     {
-        // The item ends as a skip does (both files stay, the task is Partial) and the note says why the source is there.
+        const auto& sourcePath      = removal.sourcePath;
+        const auto& destinationPath = removal.destinationPath;
+        // A kept source reduces as an explicit skip with both names still present.
         const auto keep = [&](HRESULT status, UINT messageId, FileOperationState::DiagnosticSeverity severity, std::wstring_view category) noexcept -> HRESULT
         {
             task.LogDiagnostic(severity, status, category, FileOperationState::LocalizedDiagnosticText{messageId}, sourcePath, destinationPath);
@@ -19056,18 +19221,8 @@ struct CrossFileSystemBridge
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
 
-        // The object the question is about: bound for reading only, so nothing is held while the user decides.
-        constexpr FileSystemBindFlags readFlags    = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
-        FileOperations::ObjectBindingResult before = FileOperations::BindObjectAuthority(&sourceFs, sourcePath, sourcePathProfileId, readFlags);
-        FileSystemBasicInformation beforeBasic{};
-        beforeBasic.sizeBytes  = sizeof(beforeBasic);
-        const bool beforeBound = before.state == FileOperations::ObjectBindingState::Bound && before.authority.kind == FILESYSTEM_BOUND_REGULAR_FILE &&
-                                 before.authority.boundObject && SUCCEEDED(before.authority.boundObject->GetBasicInformation(&beforeBasic));
-        before.authority.boundObject.reset();
-        if (! beforeBound)
-        {
-            return keep(refusal, IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN, kWarning, kNoRecycleBinCategory);
-        }
+        if (! RevalidateMoveSourceRemoval(removal))
+            return KeepChangedMoveCollision(removal);
 
         const auto* perItemCookie = static_cast<const Task::PerItemCallbackCookie*>(cookie);
         DeferredConsentRequest request{};
@@ -19105,53 +19260,69 @@ struct CrossFileSystemBridge
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
 
-        // Bound with delete access: from here the handle refuses writers, renames and other deletes of this object.
-        constexpr FileSystemBindFlags deleteFlags =
-            static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_DELETE);
-        FileOperations::ObjectBindingResult current = FileOperations::BindObjectAuthority(&sourceFs, sourcePath, sourcePathProfileId, deleteFlags);
-        FileSystemBasicInformation currentBasic{};
-        currentBasic.sizeBytes = sizeof(currentBasic);
-        if (current.state != FileOperations::ObjectBindingState::Bound || current.authority.kind != FILESYSTEM_BOUND_REGULAR_FILE ||
-            ! current.authority.boundObject || FAILED(current.authority.boundObject->GetBasicInformation(&currentBasic)))
-        {
-            return keep(FAILED(current.status) ? current.status : HRESULT_FROM_WIN32(ERROR_FILE_INVALID),
-                        IDS_FILEOPS_NOTE_DISCARD_SOURCE_NOT_DELETED,
-                        kWarning,
-                        kKeptCategory);
-        }
-        const bool unchanged = ! current.authority.identity.objectId.empty() && current.authority.identity.objectId == before.authority.identity.objectId &&
-                               current.authority.identity.pathProfileId == before.authority.identity.pathProfileId &&
-                               current.authority.committedSizeBytes == before.authority.committedSizeBytes &&
-                               currentBasic.lastWriteTime == beforeBasic.lastWriteTime;
-        if (! unchanged)
-        {
-            return keep(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), IDS_FILEOPS_NOTE_DISCARD_SOURCE_CHANGED, kWarning, kKeptCategory);
-        }
-        if (! SourceAndDestinationAreDistinctFiles(sourcePath, destinationPath))
-        {
-            return keep(HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), IDS_FILEOPS_NOTE_DISCARD_SOURCE_SAME_FILE, kWarning, kKeptCategory);
-        }
-        if (CancelRequested())
-        {
+        const auto guard = task.GuardLiveOutputBeforeInvalidation(sourcePath, FileOperations::MutationInterlockAccess::WriteSource);
+        if (guard == Task::LiveOutputGuardDisposition::Cancel || CancelRequested())
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        }
+        if (guard == Task::LiveOutputGuardDisposition::Skip || ! RevalidateMoveSourceRemoval(removal))
+            return KeepChangedMoveCollision(removal);
 
-        mutationAttemptFlags.fetch_or(kSourceDeleteAttemptedFlag, std::memory_order_acq_rel);
-        FileSystemConditionalMutationResult result{};
-        result.sizeBytes                = sizeof(result);
-        FileSystemOptions deleteOptions = options;
-        const HRESULT deleteHr          = current.authority.boundObject->DeleteIfUnchanged(FILESYSTEM_FLAG_NONE, &deleteOptions, &result);
-        const FileOperations::ManagedCleanupAttemptDisposition disposition = FileOperations::ClassifyManagedCleanupMutation({
-            .status               = deleteHr,
-            .outcomeKnown         = result.outcomeKnown != FALSE,
-            .mutationCommitted    = result.mutationCommitted != FALSE,
-            .originalStillPresent = result.originalStillPresent != FALSE,
-        });
-        const bool removed                                                 = disposition == FileOperations::ManagedCleanupAttemptDisposition::Removed;
+        HRESULT deleteHr = E_UNEXPECTED;
+        FileOperations::ManagedCleanupAttemptDisposition disposition{};
+        if (removal.source.identity)
+        {
+            constexpr auto deleteFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_DELETE);
+            auto current               = FileOperations::BindObjectAuthority(&sourceFs, sourcePath, sourcePathProfileId, deleteFlags);
+            FileSystemBasicInformation basic{};
+            basic.sizeBytes = sizeof(basic);
+            if (current.state != FileOperations::ObjectBindingState::Bound || current.authority.kind != FILESYSTEM_BOUND_REGULAR_FILE ||
+                current.authority.identity != removal.source.identity.value() || current.authority.committedSizeBytes != removal.source.sizeBytes ||
+                current.authority.boundObject->GetBasicInformation(&basic) != S_OK || basic.lastWriteTime != removal.source.lastWriteTime)
+                return KeepChangedMoveCollision(removal);
+            Task::MoveCollisionFacts destinationFacts;
+            if (! ReadMoveCollisionFacts(destinationFs, destinationEndpoint, destinationPath, destinationFacts) || destinationFacts != removal.destination ||
+                ! SourceAndDestinationAreDistinctFiles(sourcePath, destinationPath, true))
+                return KeepChangedMoveCollision(removal);
+            if (CancelRequested())
+                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+
+            mutationAttemptFlags.fetch_or(kSourceDeleteAttemptedFlag, std::memory_order_acq_rel);
+            FileSystemConditionalMutationResult result{};
+            result.sizeBytes                = sizeof(result);
+            FileSystemOptions deleteOptions = options;
+            deleteHr                        = current.authority.boundObject->DeleteIfUnchanged(FILESYSTEM_FLAG_NONE, &deleteOptions, &result);
+            disposition                     = FileOperations::ClassifyManagedCleanupMutation({
+                .status               = deleteHr,
+                .outcomeKnown         = result.sizeBytes == sizeof(result) && result.outcomeKnown == TRUE,
+                .mutationCommitted    = result.mutationCommitted == TRUE,
+                .originalStillPresent = result.originalStillPresent == TRUE,
+            });
+        }
+        else
+        {
+            wil::com_ptr_nothrow<IFileSystemIdentityDelete> identityDelete;
+            if (sourceFs.QueryInterface(IID_PPV_ARGS(identityDelete.put())) != S_OK || ! identityDelete)
+                return KeepChangedMoveCollision(removal);
+            FileSystemDeleteIdentity identity{};
+            identity.sizeBytes = sizeof(identity);
+            if (removal.source.corroboration.empty() || removal.source.corroboration.size() >= std::size(identity.identity))
+                return KeepChangedMoveCollision(removal);
+            std::ranges::copy(removal.source.corroboration, identity.identity);
+            const auto response = InvokeNestedSourceDelete([&](FileSystemOptions& deleteOptions) noexcept
+            { return identityDelete->DeleteIfIdentity(sourcePath.c_str(), &identity, FILESYSTEM_FLAG_NONE, &deleteOptions, &task, cookie); });
+            deleteHr            = response.operationStatus;
+            const auto& receipt = response.receipt;
+            disposition         = FileOperations::ClassifyManagedCleanupMutation({
+                .status               = deleteHr,
+                .outcomeKnown         = deleteHr == response.receiptStatus && receipt && receipt->outcomeKnown == TRUE,
+                .mutationCommitted    = receipt && receipt->mutationCommitted == TRUE,
+                .originalStillPresent = receipt && receipt->originalStillPresent == TRUE,
+            });
+        }
+        const bool removed = disposition == FileOperations::ManagedCleanupAttemptDisposition::Removed;
         Debug::Perf::Emit(L"FileOps.Move.SourceDeletedPermanently", L"", 0u, removed ? 1u : 0u, 0u, deleteHr);
         if (removed)
         {
-            task._alreadyThereSourceRemovedCount.fetch_add(1u, std::memory_order_acq_rel);
+            RecordCollisionSourceRemoved();
             task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Info,
                                deleteHr,
                                L"bridge.move.discardSource.permanent",
@@ -19301,7 +19472,7 @@ struct CrossFileSystemBridge
 #ifdef ENABLE_TESTS
             // FIR-3 reviewed call-site exception: the injected race must occur after the absent-path
             // probe and before CreateDirectory; an interface decorator cannot identify that transition.
-            MaybeInjectBridgeCreateDirectoryRaceForSelfTest(destinationIo, destinationPath);
+            MaybeInjectDestinationFileRaceForSelfTest(destinationIo, destinationPath, L"REDSALAMANDER_FILEOPS_BRIDGE_CREATE_DIRECTORY_RACE_PATH");
 #endif
 
             wil::com_ptr<IFileSystemBoundObject> publishedDirectory;
@@ -20070,14 +20241,12 @@ struct CrossFileSystemBridge
                                                              bool& replaceLinkGranted,
                                                              wil::com_ptr<IFileSystemBoundObject>& expectedDestination,
                                                              std::optional<FileSystemBasicInformation>& replaceExpectation,
-                                                             std::optional<FileSystemExpectedOccupant>* expectedOccupant = nullptr,
-                                                             bool* discardSourceRequested                                = nullptr) noexcept
+                                                             std::optional<FileSystemExpectedOccupant>* expectedOccupant     = nullptr,
+                                                             std::unique_ptr<Task::AcceptedMoveSourceRemoval>* sourceRemoval = nullptr) noexcept
     {
         replaceExpectation.reset();
-        if (discardSourceRequested != nullptr)
-        {
-            *discardSourceRequested = false;
-        }
+        if (sourceRemoval)
+            sourceRemoval->reset();
         if (expectedOccupant != nullptr)
         {
             expectedOccupant->reset();
@@ -20186,12 +20355,10 @@ struct CrossFileSystemBridge
             }
         }
 
-        // I63 B4: Delete source is offered when this Move may remove its source (Managed Move), the source is on the
-        // Local file system (the one provider whose Delete is known to use the Recycle Bin or to refuse before any
-        // change), and the destination is a regular file that is provably not the source under another name.
-        const bool offerDiscardSource = discardSourceRequested != nullptr && sourceCleanupPermitted && task._operation == FILESYSTEM_MOVE && ! linkCollision &&
-                                        NavigationLocation::EqualsNoCase(task._sourcePluginId, L"builtin/file-system") &&
-                                        SourceAndDestinationAreDistinctFiles(sourcePath, destinationPath);
+        std::unique_ptr<Task::AcceptedMoveSourceRemoval> removal;
+        if (sourceRemoval && sourceCleanupPermitted && task._operation == FILESYSTEM_MOVE && ! linkCollision)
+            removal = CaptureMoveSourceRemoval(task, sourceFs, destinationFs, sourceEndpoint, destinationEndpoint, sourcePath, destinationPath);
+        bool discardRequested = false;
         // Raise a PER-FILE conflict instead of failing the whole bridge transfer. The
         // host serializes prompts and caches apply-to-all answers (Fairstream 1C/1D).
         bool keepBothRequested        = false;
@@ -20206,8 +20373,10 @@ struct CrossFileSystemBridge
                                                                    keepBothRequested,
                                                                    expectedDestination,
                                                                    occupantForReplace.has_value(),
-                                                                   offerDiscardSource,
-                                                                   discardSourceRequested);
+                                                                   removal.get(),
+                                                                   &discardRequested);
+        if (discardRequested)
+            *sourceRemoval = std::move(removal);
         if (! keepBothRequested)
         {
             if (SUCCEEDED(promptHr) && promptHr != S_FALSE && overwriteGranted && ! expectedDestination)
@@ -20618,7 +20787,7 @@ struct CrossFileSystemBridge
         // The occupant the user agreed to replace where the location cannot identify it (I63 B2).
         std::optional<FileSystemExpectedOccupant> expectedOccupant;
         // The user answered Delete source: the destination keeps its file, nothing is bound, staged or copied (I63 B4).
-        bool discardSourceRequested = false;
+        std::unique_ptr<Task::AcceptedMoveSourceRemoval> sourceRemoval;
 
         // Source authority, metadata, cleanup record, reader, and sizes.
         FileOperations::BoundObjectAuthority sourceMetadataAuthority{};
@@ -20753,7 +20922,7 @@ struct CrossFileSystemBridge
                                                                         txn.expectedDestination,
                                                                         txn.replaceExpectation,
                                                                         &txn.expectedOccupant,
-                                                                        &txn.discardSourceRequested);
+                                                                        &txn.sourceRemoval);
         if (FAILED(hrDestPolicy))
         {
             return hrDestPolicy;
@@ -22122,12 +22291,8 @@ struct CrossFileSystemBridge
         {
             return hr;
         }
-        if (txn.discardSourceRequested)
-        {
-            // I63 B4: the destination keeps its file. No source binding, stage, permit or byte is involved; the
-            // source is removed (or kept, where its location has no Recycle Bin) and the file counts as done.
-            return RemoveSourceAlreadyAtDestination(txn.sourcePath, txn.destinationPath);
-        }
+        if (txn.sourceRemoval)
+            return RemoveSourceAlreadyAtDestination(*txn.sourceRemoval);
         hr = BindSource(txn, adoptFileSizeAsTotalWhenUnknown);
         if (FAILED(hr))
         {
@@ -22667,7 +22832,17 @@ struct CrossFileSystemBridge
                 return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             }
             moveOptions.bandwidthLimitBytesPerSecond = bandwidthLimitBytesPerSecond.load(std::memory_order_acquire);
-            const HRESULT hr                         = sourceFs.MoveItem(sourcePath.c_str(), destinationPath.c_str(), moveFlags, &moveOptions, &task, cookie);
+            auto* const item                         = static_cast<Task::PerItemCallbackCookie*>(cookie);
+            if (item && ! isDirectory && ! isReparse && FileOperations::IsLocalFileSystemEndpoint(sourceEndpoint) &&
+                FileOperations::QualifiedEndpointsReferToSameRoot(sourceEndpoint, destinationEndpoint))
+                item->nativeMoveCollisionEndpoint = &sourceEndpoint;
+            const HRESULT hr = sourceFs.MoveItem(sourcePath.c_str(), destinationPath.c_str(), moveFlags, &moveOptions, &task, cookie);
+            if (item)
+            {
+                item->nativeMoveCollisionEndpoint = nullptr;
+                if (auto removal = std::move(item->nativeSourceRemoval); removal && removal->nativeNonCommit && hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY))
+                    return RemoveSourceAlreadyAtDestination(*removal);
+            }
             if (SUCCEEDED(hr))
             {
                 anyDestinationPublished.store(true, std::memory_order_release);
@@ -24912,6 +25087,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                               std::optional<FileOperations::PublicationState> partialPublication,
                                               bool managedSourceRetained,
                                               bool cleanupIndeterminate,
+                                              bool sourceCleanupIndeterminate,
                                               FileOperations::OwnedStageDisposition ownedStageDisposition,
                                               FileOperations::VerificationState verification,
                                               const FileOperations::ProviderIdentitySnapshot* retainedSourceIdentity,
@@ -24982,8 +25158,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         if (cleanupIndeterminate)
         {
             result.publication       = partialPublication.value_or(FileOperations::PublicationState::Unknown);
-            result.sourceDisposition = result.publication == FileOperations::PublicationState::Published && _operation == FILESYSTEM_MOVE &&
-                                               strategy != FileOperations::OperationStrategy::CopyOnly && ! managedSourceRetained
+            result.sourceDisposition = (sourceCleanupIndeterminate || result.publication == FileOperations::PublicationState::Published) &&
+                                               _operation == FILESYSTEM_MOVE && strategy != FileOperations::OperationStrategy::CopyOnly &&
+                                               ! managedSourceRetained
                                            ? FileOperations::SourceDisposition::Unknown
                                            : FileOperations::SourceDisposition::Retained;
             result.completion        = FileOperations::ItemCompletion::Indeterminate;
@@ -24999,6 +25176,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             // mutation committed (for example, a directory Copy that skipped one child).
             // The reducer keeps publication/source truth independent from completion.
             applyProviderReduction(receiptState, status, skipped, partiallySkipped);
+            if (partialPublication.has_value())
+                result.publication = partialPublication.value();
         }
         else if (partialPublication.has_value() && FAILED(status) && ! IsCancellationOutcome(status) && ! skipped && ! partiallySkipped &&
                  (partialPublication.value() == FileOperations::PublicationState::Unknown ||
@@ -27487,6 +27666,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                 {
 #ifdef ENABLE_TESTS
                     MaybeCreateNativeMoveDestinationDirectoryRaceForSelfTest(destinationItemText);
+                    if (fileSystemIo)
+                        MaybeInjectDestinationFileRaceForSelfTest(
+                            *fileSystemIo.get(), destinationItemText, L"REDSALAMANDER_FILEOPS_NATIVE_MOVE_FILE_COLLISION_PATH");
 #endif
                     FileSystemOptions options{};
                     InitializeFileSystemOptions(options, static_cast<void*>(&cookie));
@@ -27501,24 +27683,34 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                     // ends up owning this root closes it once, the merge walk at its true end and
                     // every other outcome through the per-item scope guard.
                     cookie.deferDiscoveryClosure.store(true, std::memory_order_release);
-                    const auto resumeDiscoveryClosure =
-                        wil::scope_exit([&]() noexcept { cookie.deferDiscoveryClosure.store(false, std::memory_order_release); });
+                    if (FileOperations::IsLocalFileSystemEndpoint(transferPlan->sourceEndpoint) &&
+                        FileOperations::QualifiedEndpointsReferToSameRoot(transferPlan->sourceEndpoint, transferPlan->destinationEndpoint))
+                        cookie.nativeMoveCollisionEndpoint = &transferPlan->sourceEndpoint;
+                    const auto resumeDiscoveryClosure = wil::scope_exit([&]() noexcept
+                    {
+                        cookie.deferDiscoveryClosure.store(false, std::memory_order_release);
+                        cookie.nativeMoveCollisionEndpoint = nullptr;
+                    });
                     return _fileSystem->MoveItem(sourceText.c_str(), destinationItemText.c_str(), itemFlags, &options, this, static_cast<void*>(&cookie));
                 });
-                result.verification = FileOperations::VerificationState::NotApplicable;
-                const bool directoryMergeNonCommit =
-                    result.hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) || result.hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
-                if (! directoryMergeNonCommit || ! fileSystemIo ||
-                    ! IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transferPlan->sourceEndpoint.profileId, sourceText) ||
-                    ! IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transferPlan->destinationEndpoint.profileId, destinationItemText))
+                result.verification              = FileOperations::VerificationState::NotApplicable;
+                auto sourceRemoval               = std::move(cookie.nativeSourceRemoval);
+                const bool acceptedSourceRemoval = sourceRemoval && sourceRemoval->nativeNonCommit && result.hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+                if (! fileSystemIo)
+                    return result;
+                const bool directoryMerge =
+                    (result.hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) || result.hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)) &&
+                    IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transferPlan->sourceEndpoint.profileId, sourceText) &&
+                    IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transferPlan->destinationEndpoint.profileId, destinationItemText);
+                if (! acceptedSourceRemoval && ! directoryMerge)
                 {
                     return result;
                 }
 
-                // The provider refused the one-mutation rename because a regular directory already
-                // occupies the destination. The same item continues as a rename merge: every child
-                // relocates through the provider's Native rename and nothing is copied.
-                Debug::Perf::EmitCounter(L"fileops.execute.native_directory_race_requalified_after_noncommit");
+                // Continue the selected root only after the provider's collision or the proved
+                // non-commit attached to the accepted source-only removal.
+                if (directoryMerge)
+                    Debug::Perf::EmitCounter(L"fileops.execute.native_directory_race_requalified_after_noncommit");
                 result.hr = RunWithCircuitBreaker(breaker,
                                                   getSourceCircuitBreakerConnectionId(index),
                                                   destinationCircuitBreakerConnectionId,
@@ -27537,7 +27729,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                       0u,
                                                       sourceText.c_str(),
                                                       destinationItemText.c_str(),
-                                                      FILE_ATTRIBUTE_DIRECTORY,
+                                                      directoryMerge ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL,
                                                       ReparsePointPolicy::Preserve,
                                                       transferPlan->sourceEndpoint,
                                                       transferPlan->destinationEndpoint,
@@ -27546,9 +27738,10 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                       false,
                                                       false,
                                                       false,
-                                                      true);
+                                                      directoryMerge);
                     executionPhase                     = FileOperationItemResultReducer::ExecutionPhase::MutationPossible;
-                    const HRESULT mergeHr              = mergeBridge.RenameMergeDirectory(sourceText, destinationItemText);
+                    const HRESULT mergeHr              = acceptedSourceRemoval ? mergeBridge.RemoveSourceAlreadyAtDestination(*sourceRemoval)
+                                                                               : mergeBridge.RenameMergeDirectory(sourceText, destinationItemText);
                     const bool anyChildRelocated       = mergeBridge.anyDestinationPublished.load(std::memory_order_acquire);
                     result.managedSourceRetained       = mergeBridge.managedSourceRetained.load(std::memory_order_acquire);
                     result.managedCleanupIndeterminate = mergeBridge.managedCleanupIndeterminate.load(std::memory_order_acquire);
@@ -27566,13 +27759,16 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                     // emptied directory was removed. Removing that root is the Move's own mutation, so
                     // an empty (or all-empty-subfolder) source merged onto an existing folder commits
                     // even though no child relocated.
-                    const bool rootSourceRemoved = mergeBridge.rootSourceRemoved.load(std::memory_order_acquire);
-                    storeSourceMutationTruth(index,
-                                             mergeHr,
-                                             FileSystemItemMutationResult{.sizeBytes            = sizeof(FileSystemItemMutationResult),
-                                                                          .outcomeKnown         = TRUE,
-                                                                          .mutationCommitted    = anyChildRelocated || rootSourceRemoved ? TRUE : FALSE,
-                                                                          .originalStillPresent = rootSourceRemoved ? FALSE : TRUE});
+                    const bool sourceOnlyRemoval = mergeBridge.sourceOnlyRemovalCommitted.load(std::memory_order_acquire);
+                    const bool rootSourceRemoved =
+                        mergeBridge.rootSourceRemoved.load(std::memory_order_acquire) || (acceptedSourceRemoval && sourceOnlyRemoval);
+                    storeSourceMutationTruth(
+                        index,
+                        mergeHr,
+                        FileSystemItemMutationResult{.sizeBytes            = sizeof(FileSystemItemMutationResult),
+                                                     .outcomeKnown         = result.managedCleanupIndeterminate ? FALSE : TRUE,
+                                                     .mutationCommitted    = anyChildRelocated || rootSourceRemoved || sourceOnlyRemoval ? TRUE : FALSE,
+                                                     .originalStillPresent = rootSourceRemoved ? FALSE : TRUE});
                     return mergeHr;
                 });
                 return result;
@@ -27791,6 +27987,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                     auto finalExecutionPhase                            = FileOperationItemResultReducer::ExecutionPhase::Preparing;
                     bool finalManagedSourceRetained                     = false;
                     bool finalCleanupIndeterminate                      = false;
+                    bool finalSourceCleanupIndeterminate                = false;
                     bool finalSourceMissingBeforeMutation               = false;
                     FileOperations::VerificationState finalVerification = FileOperations::VerificationState::NotRequested;
                     bool finalSelectedRootVerificationNotApplicable     = false;
@@ -27978,13 +28175,14 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                             cookie.readonlyDeleteBlocked.store(false, std::memory_order_release);
                             const QualifiedItemMutationResult mutationResult = executeQualifiedItemMutation(
                                 index, transferPlan, itemStrategy, sourceText, destinationItemText, itemFlags, isDirectoryShell, cookie, finalExecutionPhase);
-                            HRESULT itemHr                = mutationResult.hr;
-                            bool readOnlyDeleteWasPartial = false;
-                            bridgeUnsupportedReparse      = mutationResult.bridgeUnsupportedReparse;
-                            finalDestinationPath          = destinationItemText;
-                            finalManagedSourceRetained    = mutationResult.managedSourceRetained;
-                            finalCleanupIndeterminate     = mutationResult.managedCleanupIndeterminate || mutationResult.ownedStageCleanupIndeterminate;
-                            finalVerification             = mutationResult.verification;
+                            HRESULT itemHr                             = mutationResult.hr;
+                            bool readOnlyDeleteWasPartial              = false;
+                            bridgeUnsupportedReparse                   = mutationResult.bridgeUnsupportedReparse;
+                            finalDestinationPath                       = destinationItemText;
+                            finalManagedSourceRetained                 = mutationResult.managedSourceRetained;
+                            finalSourceCleanupIndeterminate            = mutationResult.managedCleanupIndeterminate;
+                            finalCleanupIndeterminate                  = finalSourceCleanupIndeterminate || mutationResult.ownedStageCleanupIndeterminate;
+                            finalVerification                          = mutationResult.verification;
                             finalSelectedRootVerificationNotApplicable = mutationResult.verificationNotApplicableForSelectedRoot;
                             finalPartialPublication                    = mutationResult.bridgePublication;
                             finalFailurePhase                          = mutationResult.failurePhase;
@@ -28599,6 +28797,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                              finalPartialPublication,
                                              finalManagedSourceRetained,
                                              finalCleanupIndeterminate,
+                                             finalSourceCleanupIndeterminate,
                                              finalOwnedStageDisposition,
                                              finalVerification,
                                              finalRetainedSourceIdentity ? &finalRetainedSourceIdentity.value() : nullptr,

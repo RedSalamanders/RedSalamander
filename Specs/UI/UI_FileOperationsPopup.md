@@ -2329,15 +2329,12 @@ enabled:
 
 ## Conflict Layout
 
-### Delete source (I63 B4)
+### Delete source (I68 D-3)
 
-On a Move, a collision of two regular files may offer `Delete source` (see
-`FileSystem_FileOperations.md`, product invariant 13a, for when). It is never the default action and
-never the Escape action. It appears under `More...` when another additional action shares that menu.
-As the only additional action, it appears as a direct button before Cancel. The repeat checkbox applies to it only when the prompt says `Same size and
-date`. The checkbox's localized tooltip and accessible help explicitly state that `Delete source`
-applies to all only when both files have the same size and date; other offered choices keep their
-existing repeat scope.
+An eligible Managed or same-root Native Move collision of two regular files offers Delete source
+directly after Skip. Cancel stays the default and Escape action. The checkbox's localized tooltip
+and accessible help describe the same-size-and-date repeat limit for Delete source. The contextual
+rule has its own explicit wording.
 
 A finished Move in which every item ended this way reads `Already there; source removed`, never
 `Moved`. The facts block adds `N already there, source removed` on the Result line.
@@ -2350,8 +2347,7 @@ with `Permanently delete`, `Keep source` and `Cancel`. Cancel is rightmost, take
 and stays the default and Escape action. Both questions use direct actions. A source deleted
 permanently counts as `already there, source removed` and has an Information note. `Keep source`
 records a skipped item with an Information note that Recycle could not remove it. A source kept
-after `Permanently delete` is a skipped item with a Warning for the changed source, potential
-source/destination alias or failed removal.
+after `Permanently delete` is a skipped item with a Warning when either file could not be verified or the provider refused removal.
 
 ### Contextual collision rules (I68 D-2)
 

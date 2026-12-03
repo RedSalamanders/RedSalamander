@@ -1,6 +1,6 @@
 # I68 File Operations collision policies and practical permanent delete
 
-**ACTIVE · reviewed 2 December 2026 on main at `7e0f0a146` · D-3 decision open · D-5 expected facts and selected membership**
+**ACTIVE · reviewed 2 December 2026 on main at `7e0f0a146` · both owner decisions recorded · qualification in progress**
 
 This plan records proposed behavior, sequencing and acceptance. The domain specs describe the
 shipped behavior. Change each owning contract alongside the implementation and tests for that
@@ -52,26 +52,15 @@ git status --short --branch
   start-confirmation preferences and metadata policy. Coordinate shared File Operations files
   with I60, I64 and I67. Preserve `_queueOrderKey` as the ordering key.
 
-## 3. Open owner decisions
+## 3. Owner decisions
 
 ### D-3 Scope of repeating Delete source
 
-**OPEN.** [I63 D-5](../Done/FileOperations_UxFidelityAndPaneActivation_2026-11-10.md) and the
-shipped contract limit recurring `Delete source` consent to regular-file pairs with the same
-size and date. I63 D-16 rejects byte comparison. The following extensions need a recorded
-owner choice and its allowed scope.
-
-| Option | Effect and cost |
-|---|---|
-| Keep the shipped repeat limit | Same-size-and-date pairs can repeat. Different or unknown facts require a decision for each pair. The direct button still works for an eligible single collision. |
-| Approve named older or smaller rules | The corresponding comparison and explicit task-wide choice can authorize a different pair. Keep the existing checkbox scope unless separately approved under this decision. |
-| Approve unconditional checkbox repeat | Apply to all can remove later eligible sources regardless of size or date. Record whether unknown comparison facts are covered and give the checkbox scope clear wording. |
-
-For a same-size-and-date first pair on a bin-less source, the broader checkbox and one
-permanent-delete consent could together remove a later newer or larger source without copying
-it. A qualified distinct destination and a successful identity check do not establish that it
-contains the desired version. Until the owner decides, use the shipped repeat limit and leave
-older, smaller and unrestricted source-deletion grants disabled.
+**Resolved 4 December 2026.** Continue with the shipped repeat limit in I63 D-5. Direct
+Delete source can answer one eligible pair. Repeating consent covers same-size-and-date pairs,
+including the task-wide choice of that name. Each later pair still needs applicable facts and a
+qualified removal route. Older, smaller and unrestricted source-deletion grants are outside this
+scope. The engine compares metadata within its two-second timestamp tolerance.
 
 ### D-5 Scope of consent on a path without stable identity
 
@@ -211,7 +200,7 @@ consent and provider execution.
 The host proof is implemented for Managed Move and the existing post-replacement identityless
 cleanup. The cross-root native proof reads the NT volume device from each opened regular file.
 Mixed Local/SMB, different SMB roots and non-Local pairs without an independent qualification
-withhold destructive source removal. Native collision handoff remains in D-3.
+withhold destructive source removal. D-3 uses the same proof at Native collisions.
 
 [D-1 validation evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-03_233900_i68_d1_distinctness/README.md)
 records the x64 Release baseline and candidate cases, real disjoint volumes, same-share SMB
@@ -262,6 +251,11 @@ without clearing the separately scoped direct grant. Keep accepted
 applications in Issues, and count confirmed terminal outcomes once on the finished card.
 
 ### D-3 Move collision and source-removal handoff
+
+The Native selected-root and merge paths carry the accepted pair through the known non-commit
+receipt and use the same removal code as Managed Move. A changed pair is kept through the existing
+skip result. A new task has to collect new consent.
+
 
 - Place the direct `Delete source` action after Skip on eligible Managed and same-root
   Native file collisions. Include eligible same-share SMB and both selected-root and

@@ -14820,6 +14820,82 @@ enum class SmbRecycleWitness : uint8_t
     if (! runMove(remoteNativeSource, localManagedSource, remoteDestination, L"smb-native-and-local-managed"))
         return false;
 
+    // Exercise checked source-only removal with the actual same-share provider. The fixture
+    // supplies explicit Recycle unavailability, then uses the real permanent-delete route.
+    const auto collisionSource      = remoteFixture / L"source-only.txt";
+    const auto collisionDestination = remoteDestination / collisionSource.filename();
+    if (! SelfTest::WriteTextFile(collisionSource, managedBytes) || ! SelfTest::WriteTextFile(collisionDestination, nativeBytes))
+        return reject(L"could not write the same-share collision fixture");
+    {
+        using Task = FolderWindow::FileOperationState::Task;
+        using Mode = FolderWindow::FileOperationState::ExecutionMode;
+        using Pane = FolderWindow::Pane;
+        RedSalamander::TestSupport::ScopedEnvironmentVariable noRecycle(L"REDSALAMANDER_FILEOPS_RECYCLE_CAPABILITY_UNAVAILABLE_PATH",
+                                                                        std::wstring_view(collisionSource.native()));
+        uint64_t id             = 0u;
+        const auto retire       = wil::scope_exit([&]() noexcept
+        {
+            if (id != 0u && CancelOutstandingSelfTestOperations(operations))
+            {
+                operations->DismissCompletedTask(id);
+                operations->DebugRemoveDiagnosticsForTask(id);
+                state.completedTasks.erase(id);
+            }
+        });
+        const HRESULT admission = operations->AdmitOperation(FILESYSTEM_MOVE,
+                                                             Pane::Left,
+                                                             Pane::Right,
+                                                             state.fsLocal,
+                                                             {collisionSource},
+                                                             remoteDestination,
+                                                             FILESYSTEM_FLAG_NONE,
+                                                             false,
+                                                             0u,
+                                                             Mode::PerItem,
+                                                             false,
+                                                             state.fsLocal,
+                                                             &id);
+        if (admission != S_OK || id == 0u)
+            return reject(L"same-share collision did not admit its Native Move");
+        uint64_t lastGeneration  = 0u;
+        unsigned int collisions  = 0u;
+        unsigned int escalations = 0u;
+        bool expected            = true;
+        const auto ended         = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            auto* const task = operations->FindTask(id);
+            const auto card  = TryGetConflictPromptCopy(task);
+            if (task && card && card->generation != lastGeneration && ! card->metadataLoading && card->buttonsPublishable)
+            {
+                const bool escalation = card->deferredConsent;
+                const auto action     = escalation ? Task::ConflictAction::PermanentDelete : Task::ConflictAction::DiscardSource;
+                const bool answerable = PromptHasAction(card.value(), action) && (! escalation || card->bucket == Task::ConflictBucket::RecycleUnavailable);
+                expected              = expected && answerable;
+                if (task->SubmitConflictDecision(card->generation, answerable ? action : Task::ConflictAction::Cancel, false))
+                {
+                    lastGeneration = card->generation;
+                    if (escalation)
+                        ++escalations;
+                    else
+                        ++collisions;
+                }
+            }
+            return state.completedTasks.contains(id) && ! operations->HasActiveOperations();
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"same-share checked source-only removal"});
+        if (! ended.conditionMet || ! expected || collisions != 1u || escalations != 1u)
+            return reject(L"same-share collision or Recycle consent did not offer the expected action");
+        const auto& outcome = state.completedTasks.at(id);
+        const auto* item = outcome.sourceItemResults.size() == 1u && outcome.sourceItemResults.front() ? &outcome.sourceItemResults.front().value() : nullptr;
+        if (outcome.hr != S_OK || ! item || item->strategy != FileOperations::OperationStrategy::Native ||
+            item->publication != FileOperations::PublicationState::NotPublished || item->sourceDisposition != FileOperations::SourceDisposition::Removed ||
+            ! isAbsent(collisionSource) || ! hasExpectedFile(collisionDestination, nativeBytes) || ! DeleteFileW(collisionDestination.c_str()) ||
+            ! isAbsent(collisionDestination))
+            return reject(L"same-share source-only removal did not preserve its destination and typed receipt");
+        AppendLog(L"SMB Native collision removed its corroborated or exactly bound source after explicit consent.");
+    }
+
     const auto remoteNativeOutput  = remoteDestination / remoteNativeSource.filename();
     const auto remoteManagedOutput = remoteDestination / localManagedSource.filename();
     if (! isOrdinaryDirectory(remoteRoot) || ! isOrdinaryDirectory(remoteFixture) || ! isOrdinaryDirectory(remoteDestination) ||
@@ -18809,6 +18885,11 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             if (! RunFileOperationLocalAncestryProbeSelfTest(state) || ! RunFileOperationNativeVolumeDistinctnessSelfTest(state))
             {
                 Fail(L"Local directory ancestry, destructive distinctness or same-path folder contracts failed.");
+                return true;
+            }
+            if (! RunFileOperationNativeMoveSourceOnlySelfTest(state))
+            {
+                Fail(L"Native collision source-only removal or merge receipt failed; inspect the Native source-only Move trace.");
                 return true;
             }
             if (! RunFileOperationKeepAwakeSelfTest(*state.fileOps))

@@ -573,6 +573,182 @@
     return passed;
 }
 
+[[nodiscard]] bool RunFileOperationNativeMoveSourceOnlySelfTest(SelfTestState& state) noexcept
+{
+    using Task   = FolderWindow::FileOperationState::Task;
+    using Action = Task::ConflictAction;
+    using Pane   = FolderWindow::Pane;
+    using Mode   = FolderWindow::FileOperationState::ExecutionMode;
+    enum class Shape : uint8_t
+    {
+        Root,
+        AllDiscard,
+        DiscardAndSkip,
+        DiscardAndRename,
+        ChangedRoot,
+        LateOccupant,
+        RenameAndUnknown
+    };
+    const auto root = state.tempRoot / L"native-source-only";
+    wil::com_ptr<IFileSystemIO> io;
+    if (! state.fsLocal.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
+        return false;
+    const auto cleanup                 = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const std::string sourceBytes      = "Source document";
+    const std::string destinationBytes = "Stored document";
+    const std::string changedBytes     = "Changed after collision consent was requested";
+    const auto hasBytes                = [&](const std::filesystem::path& path, const std::string& expected) noexcept
+    {
+        std::string actual;
+        return ReadFileTextFsIo(io, path, actual) && actual == expected;
+    };
+
+    size_t index = 0u;
+    for (const Shape shape :
+         {Shape::Root, Shape::AllDiscard, Shape::DiscardAndSkip, Shape::DiscardAndRename, Shape::ChangedRoot, Shape::LateOccupant, Shape::RenameAndUnknown})
+    {
+        const auto caseRoot     = root / std::to_wstring(index++);
+        const auto destParent   = caseRoot / L"outgoing";
+        const bool unknown      = shape == Shape::RenameAndUnknown;
+        const bool merge        = unknown || shape == Shape::AllDiscard || shape == Shape::DiscardAndSkip || shape == Shape::DiscardAndRename;
+        const auto leafName     = merge ? L"album" : L"alpha.txt";
+        const auto selected     = caseRoot / L"incoming" / leafName;
+        const auto target       = destParent / leafName;
+        const auto first        = merge ? selected / L"alpha.txt" : selected;
+        const auto firstTarget  = merge ? target / L"alpha.txt" : target;
+        const auto second       = selected / L"beta.txt";
+        const auto secondTarget = target / L"beta.txt";
+        if (! RecreateEmptyDirectory(first.parent_path()) || ! RecreateEmptyDirectory(firstTarget.parent_path()) ||
+            ! WriteFileTextFsIo(io, first, sourceBytes) ||
+            (shape != Shape::LateOccupant && ! unknown && ! WriteFileTextFsIo(io, firstTarget, destinationBytes)))
+            return false;
+        if (merge &&
+            (! WriteFileTextFsIo(io, second, sourceBytes) || (shape != Shape::DiscardAndRename && ! WriteFileTextFsIo(io, secondTarget, destinationBytes))))
+            return false;
+
+        const auto matchLastWrite = [](const std::filesystem::path& source, const std::filesystem::path& dest) noexcept
+        {
+            std::error_code error;
+            const auto time = std::filesystem::last_write_time(source, error);
+            if (error)
+                return false;
+            std::filesystem::last_write_time(dest, time, error);
+            return ! error;
+        };
+        if ((shape == Shape::AllDiscard || shape == Shape::ChangedRoot) && ! matchLastWrite(first, firstTarget))
+            return false;
+        if (shape == Shape::AllDiscard && ! matchLastWrite(second, secondTarget))
+            return false;
+        uint64_t id = 0u;
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable lateOccupant(
+            L"REDSALAMANDER_FILEOPS_NATIVE_MOVE_FILE_COLLISION_PATH",
+            shape == Shape::LateOccupant ? std::optional<std::wstring_view>(target.native()) : std::nullopt);
+        const auto restoreUnknownReceipt = wil::scope_exit([&]() noexcept
+        {
+            if (unknown)
+                SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(0u);
+        });
+        const auto retire                = wil::scope_exit([&]() noexcept
+        {
+            if (id != 0u && CancelOutstandingSelfTestOperations(state.fileOps))
+            {
+                state.fileOps->DismissCompletedTask(id);
+                state.fileOps->DebugRemoveDiagnosticsForTask(id);
+                state.completedTasks.erase(id);
+            }
+        });
+        const HRESULT start              = state.fileOps->AdmitOperation(FILESYSTEM_MOVE,
+                                                                         Pane::Left,
+                                                                         Pane::Right,
+                                                                         state.fsLocal,
+                                                                         {selected},
+                                                                         destParent,
+                                                                         FILESYSTEM_FLAG_NONE,
+                                                                         false,
+                                                                         0u,
+                                                                         Mode::PerItem,
+                                                                         false,
+                                                                         state.fsLocal,
+                                                                         &id);
+        if (start != S_OK || id == 0u)
+            return false;
+
+        uint64_t lastGeneration = 0u;
+        size_t prompts          = 0u;
+        bool expectedQuestions  = true;
+        bool changed            = false;
+        const auto done         = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            auto* const task  = state.fileOps->FindTask(id);
+            const auto prompt = TryGetConflictPromptCopy(task);
+            if (task && prompt && prompt->generation != lastGeneration && ! prompt->metadataLoading && prompt->buttonsPublishable)
+            {
+                const bool shouldSkip    = shape == Shape::DiscardAndSkip && std::filesystem::path(prompt->sourcePath).filename() == L"beta.txt";
+                const Action anticipated = shape == Shape::AllDiscard ? Action::DiscardSourceSameSizeAndDate : Action::DiscardSource;
+                const bool offered       = PromptHasAction(prompt.value(), anticipated);
+                expectedQuestions        = expectedQuestions && offered;
+                if (shape == Shape::ChangedRoot && ! changed)
+                    changed = WriteFileTextFsIo(io, first, changedBytes);
+                if (unknown)
+                {
+                    expectedQuestions = expectedQuestions && hasBytes(firstTarget, sourceBytes);
+                    SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(1u);
+                }
+                if (task->SubmitConflictDecision(
+                        prompt->generation, offered ? (shouldSkip ? Action::Skip : anticipated) : Action::Cancel, shape == Shape::ChangedRoot))
+                {
+                    lastGeneration = prompt->generation;
+                    ++prompts;
+                }
+            }
+            return state.completedTasks.contains(id) && ! state.fileOps->HasActiveOperations();
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(15)), .operationName = L"Native Move source-only collision"});
+        if (! done.conditionMet)
+            return false;
+
+        const auto& ended    = state.completedTasks.at(id);
+        const auto* item     = ended.sourceItemResults.size() == 1u && ended.sourceItemResults.front() ? &ended.sourceItemResults.front().value() : nullptr;
+        const bool retained  = unknown || shape == Shape::DiscardAndSkip || shape == Shape::ChangedRoot;
+        const bool published = unknown || shape == Shape::DiscardAndRename;
+        const unsigned long discardCount = unknown || shape == Shape::ChangedRoot ? 0u : shape == Shape::AllDiscard ? 2u : 1u;
+        const size_t expectedPrompts     = shape == Shape::DiscardAndSkip ? 2u : 1u;
+        std::error_code error;
+        const bool sourceMatches = std::filesystem::exists(selected, error) == retained && ! error &&
+                                   ((! unknown && shape != Shape::DiscardAndSkip) || hasBytes(second, sourceBytes)) &&
+                                   (shape != Shape::ChangedRoot || (changed && hasBytes(first, changedBytes)));
+        const bool targetMatches = hasBytes(firstTarget,
+                                            unknown                        ? sourceBytes
+                                            : shape == Shape::LateOccupant ? std::string{}
+                                                                           : destinationBytes) &&
+                                   (! merge || hasBytes(secondTarget, shape == Shape::DiscardAndRename ? sourceBytes : destinationBytes));
+        std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> cards;
+        state.fileOps->CollectCompletedTasks(cards);
+        const auto card          = std::ranges::find(cards, id, &FolderWindow::FileOperationState::CompletedTaskSummary::taskId);
+        const std::wstring purge = PurgeExpectedRecycledTestItems(discardCount);
+        const bool typed =
+            item && item->strategy == FileOperations::OperationStrategy::Native &&
+            item->publication == (published ? FileOperations::PublicationState::Published : FileOperations::PublicationState::NotPublished) &&
+            (unknown ? item->completion == FileOperations::ItemCompletion::Indeterminate && TakeFileOpsManagedCleanupUnknownOutcomeAttemptsForSelfTest() == 1u
+                     : item->sourceDisposition == (retained ? FileOperations::SourceDisposition::Retained : FileOperations::SourceDisposition::Removed)) &&
+            card != cards.end() && card->alreadyThereSourceRemovedCount == discardCount && ended.bridgeStageCreateCount == 0u;
+        const bool passed = expectedQuestions && prompts == expectedPrompts && sourceMatches && targetMatches && typed && purge.empty();
+        AppendLog(std::format(L"Native source-only Move shape {} status=0x{:08X} prompts={} eligible={} source={} destination={} typed={} purge={}.",
+                              static_cast<unsigned int>(shape),
+                              static_cast<unsigned long>(ended.hr),
+                              prompts,
+                              expectedQuestions,
+                              sourceMatches,
+                              targetMatches,
+                              typed,
+                              purge));
+        if (! passed)
+            return false;
+    }
+    return true;
+}
+
 [[nodiscard]] bool RunFileOperationSharedTransferSelfTests(SelfTestState& state, std::wstring& failure) noexcept
 {
     using State = FolderWindow::FileOperationState;

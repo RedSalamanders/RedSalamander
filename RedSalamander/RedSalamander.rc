@@ -1743,7 +1743,7 @@ BEGIN
     IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN "Recycle is unavailable at this source location. The destination already holds the files. Permanently delete eligible sources from this location for the rest of this task? This cannot be undone."
     IDS_FILEOPS_CONFLICT_RECYCLE_UNAVAILABLE "Recycle is unavailable at this source location. Permanently delete eligible items from this location for the rest of this task? This cannot be undone."
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_DELETED_PERMANENTLY "Already at the destination. The source was permanently deleted after it could not be recycled."
-    IDS_FILEOPS_NOTE_DISCARD_SOURCE_CHANGED "Already at the destination. The source was kept because it changed after the question."
+    IDS_FILEOPS_NOTE_DISCARD_SOURCE_CHANGED "The source was kept because the two files could no longer be verified after the question."
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_SAME_FILE "Already at the destination. The source was kept because it may be the destination file itself under another name."
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_NOT_DELETED "Already at the destination. The source was kept because it could not be deleted permanently."
     IDS_FILEOPS_WAITING_EXCLUSIVE_TRANSFER "Waiting for an operation that must run separately."

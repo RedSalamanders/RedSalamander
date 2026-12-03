@@ -74,15 +74,13 @@ guard keeps a deferred owner reset from admitting work through a stale window.
 13. Copy captures the File Operations link policy at admission. An inherited setting uses the source provider’s existing policy. An explicit Copy confirmation choice overrides the captured default. A Move never applies the Copy link policy. Every
     Move relocates every link object literally, by native rename on one endpoint or by literal
     publication across endpoints.
-13a. **Delete source** (I63 B4). A Managed Move that meets an existing regular file may be answered
-    `Delete source`: the existing destination is kept untouched. The source typically goes to
-    the Recycle Bin. The action stages and copies no content. The item's result is *already there, source removed*; it
-    is not a skip, and the task is not Partial for it. The action is host-executed and the provider
-    issue ABI is unchanged. It is offered only by the bridge's file pre-flight, and only when all of
-    these hold: the task is a Move whose source the bridge may remove (Managed); the source is on the
-    Local provider, the one provider whose Delete either uses the Recycle Bin or refuses before any
-    change; the destination is a regular file, not a link or a folder; and the destination is
-    provably another file than the source. A positive same-object comparison vetoes source removal.
+13a. **Delete source** (I68 D-3). An eligible Managed Move or same-root Native Move can remove
+    the selected regular source while preserving the existing regular destination. The action
+    applies to selected roots and regular-file merge children. A Copy-only Move preserves its
+    source. The host requires a qualified Local removal route and positive evidence that the files
+    are distinct. A same-object comparison vetoes source removal. Native executes the accepted
+    source-only action only after the matching rename receipt proves non-commit. The provider issue
+    ABI is unchanged.
     Within one qualified Local root (plugin, instance, profile and root), two bound regular files can
     prove distinctness by identity. When the destination reports that binding is unsupported, the
     controlled sharing probe holds the no-follow destination file with no sharing, checks that a
@@ -96,32 +94,26 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     or shared, including different SMB roots, Local/SMB pairs in either direction and overlapping
     exports. The bridge also withholds the action for other providers without a qualified proof and
     removal route. Replace, Keep both, Skip and Cancel follow their separate capabilities.
-    The removal uses the provider's by-name Recycle route, with a fresh distinctness check before an
-    authorized cross-root removal. When the
-    qualified source route reports Recycle unavailable, the task uses the endpoint-scoped
-    `Permanently delete` / `Cancel` consent described under [Delete and Recycle](#delete-and-recycle).
-    A guarded Recycle with a proved non-commit can use the same consent if the Local provider
-    reports the Shell's explicit missing-bin result. A generic guarded refusal or an item-specific
-    capacity or path-length refusal uses `Permanently delete`, `Keep source` and `Cancel` for that
-    item. `Keep source` records a skipped item and an Information note. `Permanently delete` uses
-    the strongest authority the source's location
-    gives. The source is bound before the question and bound again, with delete access, after it.
-    The second object must have the first one's identity, size and last-write time. The destination
-    must still be provably another file than the source, by the proof above, made again because
-    time has passed. The delete consumes that bound object, whose handle refuses writers, renames and
-    other deletes from the second bind on. A source that changed, that may be the destination itself
-    under another name, that is read-only, or that the provider does not delete is kept: the item
-    ends as a skip with a Warning that says why, never as an Error that ends the task. A delete whose
-    outcome is unknown is an Error and is not retried. A source the location cannot bind is kept
-    without the question. Cost of the safeguard: two binds and two metadata reads per such source,
-    plus the proof's binds and any required native-volume or sharing probes. A
-    permanent delete removes only the object the user agreed to remove. Apply to
-    all covers this action only for a collision whose two files have the same size and date by the
-    engine's comparison; for any other pair the answer covers that item alone, and a remembered
-    answer is reused only for later pairs with the same size and date. Equal size and date are not a
-    content comparison, and no result says the files are identical. A remembered `Delete source`
-    shares its repeat key with the other answers of that collision class: the latest answer given
-    for all replaces the earlier one.
+    The host observes both files before the collision question and revalidates the pair before
+    removal. It compares available exact identities and revisions or provider corroboration of
+    regular files. It also checks size, last-write time and distinctness. A changed, missing,
+    redirected or unverified file keeps the source. A later decision for the changed pair requires
+    new consent. These probes are scoped to collisions.
+    The host uses the Local by-name Recycle route first when available. When Recycle is known
+    unavailable, it requests endpoint-scoped Permanently delete or Cancel. A known non-commit with
+    a generic refusal or item-specific capacity or length refusal uses the item-specific question
+    with Keep source. Both questions use the same accepted pair. The host revalidates both files
+    after the escalation. An exact source is removed on its revalidated bound delete handle.
+    A corroborated regular source uses the existing provider conditional Delete, which checks its
+    accepted facts on the deleting handle. The live-output interlock still controls source mutation.
+    A failed or unverified comparison keeps the source. A missing or indeterminate receipt ends the
+    attempt without replay. Apply to all covers Delete source only for eligible later colliding
+    regular-file pairs whose size and date match. Size and date compare metadata.
+    Native merge records child renames and source-only removals independently. Existing destination
+    files stay unchanged after source-only removal. All-discard through guarded empty-root cleanup
+    records NotPublished and Removed. A skipped child retains its source root and any confirmed
+    sibling effects. A committed child rename retains definite publication even when a separate
+    source-only removal is indeterminate.
 13b. **Contextual collision rules** (I68 D-2). A regular-file collision can offer task-wide
     rules for its observed pair. Replace all older applies when the incoming file is newer.
     Replace all smaller applies when it is larger. Skip all with the same size and date applies
