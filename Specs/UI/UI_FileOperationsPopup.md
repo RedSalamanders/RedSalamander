@@ -2353,26 +2353,28 @@ records a skipped item with an Information note that Recycle could not remove it
 after `Permanently delete` is a skipped item with a Warning for the changed source, potential
 source/destination alias or failed removal.
 
-### Bulk policies (I63 B6)
+### Contextual collision rules (I68 D-2)
 
-A collision of two regular files may offer two task-wide choices, `Skip all with the same size and
-date` and `Replace all older` (see `FileSystem_FileOperations.md`, product invariant 13b). Each is
-offered only on a prompt whose own pair matches it: the first when the prompt says `Same size and
-date`, the second when the incoming file is `Newer` and `Replace` is offered. Both need the prompt to
-offer Apply to all, and neither uses the Apply to all box: the caption says the scope. They are
-additional actions. One additional action appears directly before Cancel. Two or more appear
-under `More...`. Cancel remains the default and Escape action. A read-only occupant, a link,
-a folder, a type mismatch and the one-hour class never offer them.
+Delete source follows Skip when offered. Additional task-wide rules follow the ordinary
+actions in a regular-file collision. One extra action appears directly before Cancel.
+Two or more go under More..., grouped in this order.
 
-Choosing one answers the current item and, without another question, every later file of the task
-whose pair matches. Every other pair still asks. The finished card's Result line adds `N already
-there` for the items the first policy skipped (they are also counted as skipped) and `N replaced
-because older` for the items the second policy decided. A Copy whose every item the first policy
-skipped still shows its facts block. The task records one Information note when each policy is set,
-not one per item; the Issues pane shows each policy's applications as one row with a count.
-A task may also start with `Skip`, `Replace older` or `Keep both` preset (see
-`FileSystem_FileOperations.md`, product invariant 13c). No control sets it yet, and a preset decides
-its items without a card.
+1. Replace all older and Replace all smaller.
+2. Skip all with the same size and date.
+3. Delete source for all with the same size and date on an eligible Move.
+
+The engine offers a rule when the displayed pair matches its comparison and the matching
+ordinary action is available. The rule has task scope independent of the checkbox. Cancel
+remains rightmost, the default and the Escape action. The decision mirror uses the same
+actions, group order, generation and confirmation rules as the popup.
+
+Agreeing rules apply once. A disagreement opens a fresh question even when a direct
+checkbox choice is remembered. The Issues pane counts accepted applications by their
+originating rule. The finished card counts completed or skipped work and confirmed source
+removal from terminal outcomes.
+
+A task can start with Skip, Replace older or Keep both preset. The File Operations
+domain specification defines preset and contextual eligibility.
 
 ### Item comparison (I63 B3)
 

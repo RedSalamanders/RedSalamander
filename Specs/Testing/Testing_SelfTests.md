@@ -474,7 +474,9 @@ Copy pair plus Move pair, exact bound/conditional Delete, exclusive/conditional 
 both binding interfaces selects Managed; a missing destructive fact selects Copy-only; and a
 missing Copy pair rejects. Executable Local cases cover exact regular-file and nested-directory
 Managed cleanup plus a pre-existing external writer that forces a successful Copy-only/source-kept
-downgrade before source deletion can be armed.
+downgrade before source deletion can be armed. Source-contract tests require the bridge to receive
+both qualified endpoints and the Managed-only cleanup permission. The cross-root native probe
+uses those endpoint tuples to separate same-root proof from the native-device check.
 Every complete provider document also contains Boolean `operations.createDirectory` and positive
 `names.maxComponentUtf16`. File Operations provider-matrix coverage queries the concrete parent and
 candidate with `FILESYSTEM_CREATE_DIRECTORY`, proves Local and Dummy admission, rejects read-only

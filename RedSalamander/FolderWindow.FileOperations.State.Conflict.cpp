@@ -39,7 +39,7 @@ void FolderWindow::FileOperationState::Task::SeedPresetCollisionPolicy(FileOpera
     std::scoped_lock lock(_conflictArbiter.mutex);
     _conflictArbiter.presetPolicy = policy;
     if (policy == FileOperations::PresetCollisionPolicy::ReplaceOlder)
-        _conflictArbiter.replaceOlderGrantGeneration = ConflictArbiter::kPresetPolicyGeneration;
+        _conflictArbiter.PolicyGeneration(ConflictArbiter::Policy::ReplaceOlder) = ConflictArbiter::kPresetPolicyGeneration;
 }
 
 #ifdef ENABLE_TESTS

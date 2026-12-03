@@ -228,6 +228,15 @@ and measure the additional identity or sharing probes on eligible collisions.
 
 ### D-2 Contextual rules
 
+The host broker evaluates the four listed same-facts or replacement rules. Direct Delete source
+stays after Skip. Both prompt surfaces use the same action placements and group boundaries.
+Issues counts accepted rule applications. The finished card uses terminal outcomes. The two
+new labels have satellite text for Czech, French, Japanese and Slovak pending human review.
+
+[D-2 validation evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_004747_i68_d2_contextual_policies/README.md) records the focused
+x64 Release runs, Issues and terminal counts, source contracts and remaining desktop and
+profile qualification.
+
 In display order, the Replace group offers `Replace all older` (incoming newer) and `Replace
 all smaller` (incoming larger). Skip offers `Skip all with the same size and date`. The Move
 group offers `Delete source for all with the same size and date`. The proposed `Delete

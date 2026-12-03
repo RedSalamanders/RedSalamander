@@ -5399,6 +5399,35 @@ void NormalizeDiskFullSkipScope(Task::ConflictDecisionScope& scope) noexcept
 
 [[nodiscard]] bool IsCacheableConflictDecision(ConflictAction action) noexcept;
 
+struct ContextualCollisionRule final
+{
+    ConflictAction action;
+    Task::ConflictArbiter::Policy policy;
+    std::wstring_view category;
+};
+
+constexpr std::array kContextualCollisionRules{
+    ContextualCollisionRule{ConflictAction::ReplaceOlder, Task::ConflictArbiter::Policy::ReplaceOlder, L"conflict.policy.replaceOlder"},
+    ContextualCollisionRule{ConflictAction::ReplaceSmaller, Task::ConflictArbiter::Policy::ReplaceSmaller, L"conflict.policy.replaceSmaller"},
+    ContextualCollisionRule{ConflictAction::SkipSameSizeAndDate, Task::ConflictArbiter::Policy::SkipSameSizeAndDate, L"conflict.policy.skipSameSizeAndDate"},
+    ContextualCollisionRule{
+        ConflictAction::DiscardSourceSameSizeAndDate, Task::ConflictArbiter::Policy::DiscardSameSizeAndDate, L"conflict.policy.discardSameSizeAndDate"},
+};
+
+[[nodiscard]] constexpr bool MatchesContextualCollision(ConflictAction action, FileOperations::ConflictItemComparison comparison) noexcept
+{
+    using Date = FileOperations::ConflictDateRelation;
+    using Size = FileOperations::ConflictSizeRelation;
+    if (comparison.date == Date::OneHourApart)
+        return false;
+    if (action == ConflictAction::ReplaceOlder)
+        return comparison.date == Date::Newer;
+    if (action == ConflictAction::ReplaceSmaller)
+        return comparison.size == Size::Larger;
+    return (action == ConflictAction::SkipSameSizeAndDate || action == ConflictAction::DiscardSourceSameSizeAndDate) && comparison.date == Date::Same &&
+           comparison.size == Size::Same;
+}
+
 struct ConflictActionPolicy
 {
     std::array<ConflictAction, Task::ConflictPromptState::kMaxActions> actions{};
@@ -5543,6 +5572,7 @@ struct ConflictActionPolicy
         // Name collisions keep their eligible choices direct and in the approved order.
         // Every prompt keeps Cancel last while preserving safe default/Escape semantics.
         AddPrimaryIfAvailable(ConflictAction::Skip);
+        AddPrimaryIfAvailable(ConflictAction::DiscardSource);
         // Keep Cancel rightmost without changing the safe default or Escape action.
         const auto primaryEnd = primaryActions.begin() + static_cast<std::ptrdiff_t>(primaryActionCount);
         const auto cancel     = std::ranges::find(primaryActions.begin(), primaryEnd, ConflictAction::Cancel);
@@ -5630,7 +5660,8 @@ struct ConflictActionPolicy
                                                              bool allowReadOnlyDelete                          = false,
                                                              FileSystemOperation operation                     = FILESYSTEM_COPY,
                                                              bool allowDiscardSource                           = false,
-                                                             FileOperations::ConflictItemComparison comparison = {}) noexcept
+                                                             FileOperations::ConflictItemComparison comparison = {},
+                                                             std::optional<bool> contextualRulesEligible       = std::nullopt) noexcept
 {
     ConflictActionPolicy policy{};
 
@@ -5697,11 +5728,6 @@ struct ConflictActionPolicy
             {
                 policy.Add(ConflictAction::KeepBoth);
             }
-            if (allowDiscardSource)
-            {
-                // I63 B4: only the bridge's file pre-flight of a Move that may remove its source offers it.
-                policy.Add(ConflictAction::DiscardSource);
-            }
             break;
         case ConflictBucket::ReadOnlyRegularFileExists:
             if (allowDestructiveReplacement)
@@ -5711,10 +5737,6 @@ struct ConflictActionPolicy
             if (allowKeepBoth)
             {
                 policy.Add(ConflictAction::KeepBoth);
-            }
-            if (allowDiscardSource)
-            {
-                policy.Add(ConflictAction::DiscardSource);
             }
             break;
         case ConflictBucket::TypeMismatch:
@@ -5801,19 +5823,16 @@ struct ConflictActionPolicy
 
     if (! IsDeferredConsentBucket(bucket) || bucket == ConflictBucket::RecycleFailed)
         policy.Add(ConflictAction::Skip);
-    // I63 B6: the two task-wide bulk policies. Each is offered only on a plain regular-file collision whose own pair
-    // matches it, so choosing it never has to say what it does to a pair it does not cover, and only where Apply to
-    // all is offered (the task can meet another such collision). Replace all older also needs Replace for this pair.
-    // A lone additional action gets its own button. Cancel stays the default and Escape action.
-    if (bucket == ConflictBucket::RegularFileExists && applyToAllEligible)
+    if (allowDiscardSource && operation == FILESYSTEM_MOVE &&
+        (bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists))
+        policy.Add(ConflictAction::DiscardSource);
+
+    if (bucket == ConflictBucket::RegularFileExists && contextualRulesEligible.value_or(applyToAllEligible))
     {
-        if (comparison.date == FileOperations::ConflictDateRelation::Same && comparison.size == FileOperations::ConflictSizeRelation::Same)
+        for (const auto& rule : kContextualCollisionRules)
         {
-            policy.Add(ConflictAction::SkipSameSizeAndDate);
-        }
-        if (allowDestructiveReplacement && comparison.date == FileOperations::ConflictDateRelation::Newer)
-        {
-            policy.Add(ConflictAction::ReplaceOlder);
+            if (policy.Contains(FileOperations::ConflictBroker::ContextualAnswer(rule.action)) && MatchesContextualCollision(rule.action, comparison))
+                policy.Add(rule.action);
         }
     }
     policy.Add(ConflictAction::Cancel);
@@ -5825,9 +5844,7 @@ struct ConflictActionPolicy
 {
     return action != ConflictAction::Retry && action != ConflictAction::Cancel && action != ConflictAction::None && action != ConflictAction::SkipAll &&
            action != ConflictAction::RunConcurrently && action != ConflictAction::QueueUntilOtherTaskFinishes &&
-           action != ConflictAction::InvalidateLiveOutput &&
-           // I63 B6: a bulk policy is a grant of its own (ConflictArbiter), never an Apply-to-all answer.
-           action != ConflictAction::SkipSameSizeAndDate && action != ConflictAction::ReplaceOlder;
+           action != ConflictAction::InvalidateLiveOutput && FileOperations::ConflictBroker::ContextualAnswer(action) == ConflictAction::None;
 }
 
 [[nodiscard]] bool IsCachedConflictDecisionEligible(const Task& task,
@@ -6013,12 +6030,6 @@ struct ConflictActionPolicy
                 entry.reset();
     }
     *reusable = Task::CachedConflictDecision{scope, action, originatingPromptGeneration};
-    if (action == ConflictAction::DiscardSource && scope.bucket == ConflictBucket::RegularFileExists)
-    {
-        // I63 B6: a Delete source for all covers the class Skip all with the same size and date covers; the one
-        // given last wins.
-        arbiter.skipSameSizeAndDateGrantGeneration = 0u;
-    }
     return true;
 }
 
@@ -6043,87 +6054,78 @@ struct ConflictActionPolicy
     return nullptr;
 }
 
-// I63 B6: the bulk policy, if any, that decides this collision without a prompt. A policy covers only a plain
-// regular-file collision (not a read-only occupant, a link, a folder or a type mismatch) that could take an
-// Apply-to-all answer and whose facts were read and match: the same size and date for Skip all with the same size
-// and date, an incoming file newer by more than the timestamp tolerance for Replace all older. The one-hour class
-// and unknown facts never match. The two classes are disjoint. Returns None when no policy applies.
-[[nodiscard]] ConflictAction LoadConflictPolicyGrantLocked(const Task::ConflictArbiter& arbiter,
-                                                           ConflictBucket bucket,
-                                                           const Task::ConflictDecisionScope& scope,
-                                                           FileOperations::ConflictItemComparison comparison,
-                                                           uint64_t& originatingGeneration) noexcept
+// The caller supplies the currently offered actions. A rule cannot grant an unavailable item action.
+[[nodiscard]] constexpr ConflictAction ConflictPolicyItemAction(ConflictAction action) noexcept
 {
-    originatingGeneration    = 0u;
+    const ConflictAction contextual = FileOperations::ConflictBroker::ContextualAnswer(action);
+    return contextual == ConflictAction::None ? action : contextual;
+}
+
+struct MatchedConflictRule final
+{
+    ConflictAction rule = ConflictAction::None;
+    uint64_t generation = 0u;
+    bool disagreement   = false;
+
+    void Add(ConflictAction action, uint64_t origin) noexcept
+    {
+        if (rule == ConflictAction::None)
+        {
+            rule       = action;
+            generation = origin;
+        }
+        else if (ConflictPolicyItemAction(rule) != ConflictPolicyItemAction(action))
+        {
+            disagreement = true;
+        }
+    }
+};
+
+[[nodiscard]] MatchedConflictRule LoadConflictPolicyGrantLocked(const Task::ConflictArbiter& arbiter,
+                                                                ConflictBucket bucket,
+                                                                const Task::ConflictDecisionScope& scope,
+                                                                FileOperations::ConflictItemComparison comparison,
+                                                                const ConflictActionPolicy& offered) noexcept
+{
+    MatchedConflictRule match;
     const bool fileCollision = bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists;
     if (! fileCollision || ! scope.applyToAllEligible)
-    {
-        return ConflictAction::None;
-    }
-    // I63 B6.5 (D-13): a preset Skip or Keep both decides every file collision this scope covers, a read-only occupant
-    // included. A preset Replace older is the Replace all older grant set from the start (below).
+        return match;
+
     if (arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::Skip || arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::KeepBoth)
     {
-        originatingGeneration = Task::ConflictArbiter::kPresetPolicyGeneration;
-        return arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::Skip ? ConflictAction::Skip : ConflictAction::KeepBoth;
+        const ConflictAction action = arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::Skip ? ConflictAction::Skip : ConflictAction::KeepBoth;
+        if (IsCachedActionOffered(offered, bucket, action))
+            match.Add(action, Task::ConflictArbiter::kPresetPolicyGeneration);
     }
-    if (bucket != ConflictBucket::RegularFileExists)
+
+    if (bucket == ConflictBucket::RegularFileExists)
     {
-        return ConflictAction::None;
+        for (const auto& rule : kContextualCollisionRules)
+        {
+            const uint64_t generation = arbiter.PolicyGeneration(rule.policy);
+            if (generation != 0u && IsCachedActionOffered(offered, bucket, ConflictPolicyItemAction(rule.action)) &&
+                MatchesContextualCollision(rule.action, comparison))
+                match.Add(rule.action, generation);
+        }
     }
-    if (arbiter.skipSameSizeAndDateGrantGeneration != 0u && comparison.date == FileOperations::ConflictDateRelation::Same &&
-        comparison.size == FileOperations::ConflictSizeRelation::Same)
-    {
-        originatingGeneration = arbiter.skipSameSizeAndDateGrantGeneration;
-        return ConflictAction::SkipSameSizeAndDate;
-    }
-    if (arbiter.replaceOlderGrantGeneration != 0u && comparison.date == FileOperations::ConflictDateRelation::Newer)
-    {
-        originatingGeneration = arbiter.replaceOlderGrantGeneration;
-        return ConflictAction::ReplaceOlder;
-    }
-    return ConflictAction::None;
+    return match;
 }
 
-// I63 B6: the answer a bulk policy gives for one item. The policy itself is never executed: its item is skipped or
-// replaced exactly as a single Skip or Replace would be.
-[[nodiscard]] constexpr ConflictAction ConflictPolicyItemAction(ConflictAction policy) noexcept
-{
-    return policy == ConflictAction::SkipSameSizeAndDate ? ConflictAction::Skip : policy == ConflictAction::ReplaceOlder ? ConflictAction::Overwrite : policy;
-}
-
-// I63 B6: records a bulk policy chosen at a prompt. Each policy is set once per task and stays set; returns true only
-// when this call set it. Skip all with the same size and date and a remembered Delete source for all cover the same
-// class (plain file collisions with the same size and date): the one given last wins, so this clears that answer.
 [[nodiscard]] bool GrantConflictPolicyLocked(Task::ConflictArbiter& arbiter, ConflictAction policy, uint64_t originatingGeneration) noexcept
 {
-    const uint64_t generation = originatingGeneration != 0u ? originatingGeneration : 1u;
+    const auto rule = std::ranges::find(kContextualCollisionRules, policy, &ContextualCollisionRule::action);
+    if (rule == kContextualCollisionRules.end())
+        return false;
     if (policy == ConflictAction::SkipSameSizeAndDate)
-    {
-        for (std::optional<Task::CachedConflictDecision>& entry : arbiter.decisionCache)
-        {
-            if (entry.has_value() && entry->action == ConflictAction::DiscardSource && entry->scope.bucket == ConflictBucket::RegularFileExists)
-            {
-                entry.reset();
-            }
-        }
-        if (arbiter.skipSameSizeAndDateGrantGeneration != 0u)
-        {
-            return false;
-        }
-        arbiter.skipSameSizeAndDateGrantGeneration = generation;
-        return true;
-    }
-    if (policy == ConflictAction::ReplaceOlder)
-    {
-        if (arbiter.replaceOlderGrantGeneration != 0u)
-        {
-            return false;
-        }
-        arbiter.replaceOlderGrantGeneration = generation;
-        return true;
-    }
-    return false;
+        arbiter.PolicyGeneration(Task::ConflictArbiter::Policy::DiscardSameSizeAndDate) = 0u;
+    if (policy == ConflictAction::DiscardSourceSameSizeAndDate)
+        arbiter.PolicyGeneration(Task::ConflictArbiter::Policy::SkipSameSizeAndDate) = 0u;
+    uint64_t& activeGeneration = arbiter.PolicyGeneration(rule->policy);
+    if (activeGeneration != 0u)
+        return false;
+    activeGeneration = originatingGeneration != 0u ? originatingGeneration : 1u;
+    return true;
 }
 
 // Q2: whether this task already holds the task-scoped "Delete all remaining permanently" grant for
@@ -6597,30 +6599,18 @@ struct ConflictPromptBeginResult
                                                                         allowReadOnlyDelete,
                                                                         task._operation,
                                                                         allowDiscardSource,
-                                                                        itemComparison);
+                                                                        itemComparison,
+                                                                        decisionScope.applyToAllEligible);
 
     if (! ignoreCachedDecision)
     {
-        // I63 B6: a bulk policy chosen earlier in this task decides a matching plain file collision before any
-        // remembered Apply-to-all answer, so for such a pair the policy wins. The item is answered through the same
-        // route as a single Skip or Replace, with its own facts (a Replace at a destination without identities hands
-        // over this item's own occupant, read by its caller before this call). Only the item's answer must still be
-        // offered here: a route that cannot replace this pair falls through to the remembered answers or a prompt.
-        uint64_t policyGeneration        = 0u;
-        const ConflictAction policyGrant = LoadConflictPolicyGrantLocked(task._conflictArbiter, bucket, decisionScope, itemComparison, policyGeneration);
-        if (policyGrant != ConflictAction::None && IsCachedActionOffered(actionPolicy, bucket, ConflictPolicyItemAction(policyGrant)))
+        const auto match                 = LoadConflictPolicyGrantLocked(task._conflictArbiter, bucket, decisionScope, itemComparison, actionPolicy);
+        const ConflictAction policyGrant = match.rule;
+        if (! match.disagreement && policyGrant != ConflictAction::None)
         {
-            if (policyGrant == ConflictAction::SkipSameSizeAndDate)
-            {
-                task._skippedSameSizeAndDateCount.fetch_add(1u, std::memory_order_acq_rel);
-            }
-            else if (policyGrant == ConflictAction::ReplaceOlder)
-            {
-                task._replacedOlderCount.fetch_add(1u, std::memory_order_acq_rel);
-            }
             // One Issues row per policy with a count (Q10), joined to the prompt that set it; no note per item.
             auto accepted = MakeAcceptedConflictDiagnosticLocked(
-                task, policyGrant, true, decisionScope, FileOperations::ConflictDecisionOrigin::CachedScope, policyGeneration);
+                task, policyGrant, true, decisionScope, FileOperations::ConflictDecisionOrigin::CachedScope, match.generation);
             std::optional<FolderWindow::FileOperationState::TaskDiagnosticEntry> aggregatePublication;
             const std::optional<uint64_t> aggregateGeneration = NoteCachedConflictApplicationLocked(task, accepted, aggregatePublication);
             const FileOperations::ConflictObservationReference observation{task._taskId,
@@ -6636,8 +6626,9 @@ struct ConflictPromptBeginResult
             }
             return {ConflictPolicyItemAction(policyGrant), false, true, bucket, decisionScope, observation, true};
         }
-        if (const Task::CachedConflictDecision* cachedDecision =
-                LoadEligibleConflictDecisionFromCacheLocked(task, perItemCookie, decisionScope, promptDestinationPath, sameSizeAndDate);
+        if (const auto* cachedDecision =
+                match.disagreement ? nullptr
+                                   : LoadEligibleConflictDecisionFromCacheLocked(task, perItemCookie, decisionScope, promptDestinationPath, sameSizeAndDate);
             cachedDecision != nullptr && IsCachedActionOffered(actionPolicy, bucket, cachedDecision->action))
         {
             const ConflictAction action = cachedDecision->action;
@@ -6874,24 +6865,14 @@ struct ConflictPromptBeginResult
                 accepted = MakeAcceptedConflictDiagnosticLocked(
                     task, action, applyToAll, decisionScope, FileOperations::ConflictDecisionOrigin::User, originatingGeneration);
             }
-            if (action == ConflictAction::SkipSameSizeAndDate || action == ConflictAction::ReplaceOlder)
+            if (FileOperations::ConflictBroker::ContextualAnswer(action) != ConflictAction::None)
             {
-                // I63 B6: the bulk policy is recorded on the task, and the current item, which matches it (the
-                // policy is offered only then), is answered as a single Skip or Replace.
                 chosenPolicy      = action;
                 chosenPolicyIsNew = GrantConflictPolicyLocked(task._conflictArbiter, action, originatingGeneration);
                 if (chosenPolicyIsNew)
                 {
                     chosenPolicySourcePath      = task._conflictArbiter.prompt.sourcePath;
                     chosenPolicyDestinationPath = task._conflictArbiter.prompt.destinationPath;
-                }
-                if (action == ConflictAction::SkipSameSizeAndDate)
-                {
-                    task._skippedSameSizeAndDateCount.fetch_add(1u, std::memory_order_acq_rel);
-                }
-                else
-                {
-                    task._replacedOlderCount.fetch_add(1u, std::memory_order_acq_rel);
                 }
                 action = ConflictPolicyItemAction(action);
             }
@@ -6916,17 +6897,14 @@ struct ConflictPromptBeginResult
     }
     if (chosenPolicyIsNew)
     {
-        // I63 B6: one Information note per task when a policy is first set, not one per item.
-        const bool skipPolicy = chosenPolicy == ConflictAction::SkipSameSizeAndDate;
-        task.LogDiagnostic(FolderWindow::FileOperationState::DiagnosticSeverity::Info,
-                           S_OK,
-                           skipPolicy ? L"conflict.policy.skipSameSizeAndDate" : L"conflict.policy.replaceOlder",
-                           skipPolicy ? L"Skip all with the same size and date: later files of this task already at the destination with the same size "
-                                        L"and date are skipped without asking."
-                                      : L"Replace all older: later files of this task whose existing destination file is older are replaced without "
-                                        L"asking.",
-                           chosenPolicySourcePath,
-                           chosenPolicyDestinationPath);
+        const auto rule = std::ranges::find(kContextualCollisionRules, chosenPolicy, &ContextualCollisionRule::action);
+        if (rule != kContextualCollisionRules.end())
+            task.LogDiagnostic(FolderWindow::FileOperationState::DiagnosticSeverity::Info,
+                               S_OK,
+                               rule->category,
+                               FileOperations::FormatConflictActionLabel(chosenPolicy, ConflictBucket::RegularFileExists, task._operation),
+                               chosenPolicySourcePath,
+                               chosenPolicyDestinationPath);
     }
 
     if (observation != nullptr && originatingGeneration != 0u && ! repeatStorageFailed)
@@ -7122,7 +7100,9 @@ struct DeferredConsentResult
         case ConflictAction::PermanentDelete:
         case ConflictAction::PermanentDeleteAll:
         case ConflictAction::DiscardSource:
-        case ConflictAction::ReplaceOlder: return true;
+        case ConflictAction::ReplaceOlder:
+        case ConflictAction::ReplaceSmaller:
+        case ConflictAction::DiscardSourceSameSizeAndDate: return true;
         case ConflictAction::KeepBoth:
         case ConflictAction::Proceed:
         case ConflictAction::RetainSource:
@@ -9004,48 +8984,45 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
             }
         }
     }
-    // I63 B4: Delete source exists only on a file collision of a Move, only when the caller offers it, is never the
-    // default or Escape action, and sits under More while two or more actions wait there; a single one is published
-    // as a direct action immediately before Cancel.
+    // I68 D-2: Delete source is direct after Skip when the caller qualifies the Move collision.
+    // Retry, if present, follows it. Cancel remains rightmost and the safe default and Escape action.
     for (size_t bucketIndex = 0u; bucketIndex < static_cast<size_t>(ConflictBucket::Count); ++bucketIndex)
     {
         for (unsigned int flags = 0u; flags < 64u; ++flags)
         {
-            const auto bucket        = static_cast<ConflictBucket>(bucketIndex);
-            const auto withheld      = BuildConflictActionPolicy(bucket,
-                                                                 (flags & 1u) != 0u,
-                                                                 (flags & 2u) != 0u,
-                                                                 (flags & 4u) != 0u,
-                                                                 (flags & 8u) != 0u,
-                                                                 (flags & 16u) != 0u,
-                                                                 (flags & 32u) != 0u,
-                                                                 false,
-                                                                 FILESYSTEM_MOVE,
-                                                                 false);
-            const auto offered       = BuildConflictActionPolicy(bucket,
-                                                                 (flags & 1u) != 0u,
-                                                                 (flags & 2u) != 0u,
-                                                                 (flags & 4u) != 0u,
-                                                                 (flags & 8u) != 0u,
-                                                                 (flags & 16u) != 0u,
-                                                                 (flags & 32u) != 0u,
-                                                                 false,
-                                                                 FILESYSTEM_MOVE,
-                                                                 true);
-            const bool fileCollision = bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists;
-            const auto primaryEnd    = offered.primaryActions.begin() + static_cast<std::ptrdiff_t>(offered.primaryActionCount);
-            const auto overflowEnd   = offered.overflowActions.begin() + static_cast<std::ptrdiff_t>(offered.overflowActionCount);
-            const bool inPrimary     = std::find(offered.primaryActions.begin(), primaryEnd, ConflictAction::DiscardSource) != primaryEnd;
-            const bool inOverflow    = std::find(offered.overflowActions.begin(), overflowEnd, ConflictAction::DiscardSource) != overflowEnd;
+            const auto bucket         = static_cast<ConflictBucket>(bucketIndex);
+            const auto withheld       = BuildConflictActionPolicy(bucket,
+                                                                  (flags & 1u) != 0u,
+                                                                  (flags & 2u) != 0u,
+                                                                  (flags & 4u) != 0u,
+                                                                  (flags & 8u) != 0u,
+                                                                  (flags & 16u) != 0u,
+                                                                  (flags & 32u) != 0u,
+                                                                  false,
+                                                                  FILESYSTEM_MOVE,
+                                                                  false);
+            const auto offered        = BuildConflictActionPolicy(bucket,
+                                                                  (flags & 1u) != 0u,
+                                                                  (flags & 2u) != 0u,
+                                                                  (flags & 4u) != 0u,
+                                                                  (flags & 8u) != 0u,
+                                                                  (flags & 16u) != 0u,
+                                                                  (flags & 32u) != 0u,
+                                                                  false,
+                                                                  FILESYSTEM_MOVE,
+                                                                  true);
+            const bool fileCollision  = bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists;
+            const auto primaryEnd     = offered.primaryActions.begin() + static_cast<std::ptrdiff_t>(offered.primaryActionCount);
+            const auto discard        = std::find(offered.primaryActions.begin(), primaryEnd, ConflictAction::DiscardSource);
+            const auto skip           = std::find(offered.primaryActions.begin(), primaryEnd, ConflictAction::Skip);
+            const bool properlyPlaced = discard != primaryEnd && skip != primaryEnd && std::next(skip) == discard &&
+                                        offered.primaryActions[offered.primaryActionCount - 1u] == ConflictAction::Cancel && offered.overflowActionCount == 0u;
             if (withheld.Contains(ConflictAction::DiscardSource) || offered.Contains(ConflictAction::DiscardSource) != fileCollision ||
                 offered.actionCount != withheld.actionCount + (fileCollision ? 1u : 0u) || offered.defaultAction != withheld.defaultAction ||
-                offered.escapeAction != ConflictAction::Cancel || offered.defaultAction == ConflictAction::DiscardSource || (inPrimary && inOverflow) ||
-                (fileCollision && ! inPrimary && ! inOverflow) || (! fileCollision && (inPrimary || inOverflow)) ||
-                (inPrimary && (offered.overflowActionCount != 0u || offered.primaryActionCount < 2u ||
-                               offered.primaryActions[offered.primaryActionCount - 2u] != ConflictAction::DiscardSource ||
-                               offered.primaryActions[offered.primaryActionCount - 1u] != ConflictAction::Cancel)) ||
-                (inOverflow && offered.overflowActionCount < 2u))
+                offered.escapeAction != ConflictAction::Cancel || offered.defaultAction == ConflictAction::DiscardSource ||
+                (fileCollision && ! properlyPlaced) || (! fileCollision && discard != primaryEnd))
             {
+                Debug::Perf::Emit(L"FileOps.SelfTest.RepeatPolicyMatrixFailure", L"direct Delete source placement", 0u, bucketIndex, flags, E_FAIL);
                 return false;
             }
         }
@@ -9071,45 +9048,45 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                 {
                     for (const FileOperations::ConflictItemComparison& comparison : comparisons)
                     {
-                        const auto bucket                 = static_cast<ConflictBucket>(bucketIndex);
-                        const auto policy                 = BuildConflictActionPolicy(bucket,
-                                                                                      (flags & 1u) != 0u,
-                                                                                      (flags & 2u) != 0u,
-                                                                                      (flags & 4u) != 0u,
-                                                                                      (flags & 8u) != 0u,
-                                                                                      (flags & 16u) != 0u,
-                                                                                      (flags & 32u) != 0u,
-                                                                                      false,
-                                                                                      FILESYSTEM_MOVE,
-                                                                                      discard,
-                                                                                      comparison);
-                        const bool plainFile              = bucket == ConflictBucket::RegularFileExists && (flags & 4u) != 0u;
-                        const bool expectSkipSame         = plainFile && comparison.date == FileOperations::ConflictDateRelation::Same &&
-                                                            comparison.size == FileOperations::ConflictSizeRelation::Same;
-                        const bool expectReplace          = plainFile && (flags & 8u) != 0u && comparison.date == FileOperations::ConflictDateRelation::Newer;
-                        const auto primaryEnd             = policy.primaryActions.begin() + static_cast<std::ptrdiff_t>(policy.primaryActionCount);
-                        const auto overflowEnd            = policy.overflowActions.begin() + static_cast<std::ptrdiff_t>(policy.overflowActionCount);
-                        const auto placedWithOtherChoices = [&](ConflictAction action) noexcept
+                        const auto bucket               = static_cast<ConflictBucket>(bucketIndex);
+                        const auto policy               = BuildConflictActionPolicy(bucket,
+                                                                                    (flags & 1u) != 0u,
+                                                                                    (flags & 2u) != 0u,
+                                                                                    (flags & 4u) != 0u,
+                                                                                    (flags & 8u) != 0u,
+                                                                                    (flags & 16u) != 0u,
+                                                                                    (flags & 32u) != 0u,
+                                                                                    false,
+                                                                                    FILESYSTEM_MOVE,
+                                                                                    discard,
+                                                                                    comparison);
+                        const bool plainFile            = bucket == ConflictBucket::RegularFileExists && (flags & 4u) != 0u;
+                        const bool expectSkipSame       = plainFile && comparison.date == FileOperations::ConflictDateRelation::Same &&
+                                                          comparison.size == FileOperations::ConflictSizeRelation::Same;
+                        const bool expectReplace        = plainFile && (flags & 8u) != 0u && comparison.date == FileOperations::ConflictDateRelation::Newer;
+                        const bool expectReplaceSmaller = plainFile && (flags & 8u) != 0u && comparison.size == FileOperations::ConflictSizeRelation::Larger &&
+                                                          comparison.date != FileOperations::ConflictDateRelation::OneHourApart;
+                        const bool expectDiscardSame    = expectSkipSame && discard;
+                        const auto primaryEnd           = policy.primaryActions.begin() + static_cast<std::ptrdiff_t>(policy.primaryActionCount);
+                        const auto overflowEnd          = policy.overflowActions.begin() + static_cast<std::ptrdiff_t>(policy.overflowActionCount);
+                        const size_t extras             = static_cast<size_t>(expectSkipSame) + static_cast<size_t>(expectReplace) +
+                                                          static_cast<size_t>(expectReplaceSmaller) + static_cast<size_t>(expectDiscardSame) +
+                                                          static_cast<size_t>((flags & 1u) != 0u);
+                        const auto placed               = [&](ConflictAction action) noexcept
                         {
-                            // The permission matrix can explicitly offer Retry on a collision as an additional action.
-                            const size_t otherActions = static_cast<size_t>(discard) + static_cast<size_t>((flags & 1u) != 0u);
-                            if (otherActions != 0u)
-                            {
-                                return policy.overflowActionCount == 1u + otherActions &&
-                                       std::find(policy.overflowActions.begin(), overflowEnd, action) != overflowEnd &&
+                            if (extras > 1u)
+                                return policy.overflowActionCount == extras && std::find(policy.overflowActions.begin(), overflowEnd, action) != overflowEnd &&
                                        std::find(policy.primaryActions.begin(), primaryEnd, action) == primaryEnd;
-                            }
                             return policy.overflowActionCount == 0u && policy.primaryActionCount >= 2u &&
                                    policy.primaryActions[policy.primaryActionCount - 2u] == action &&
                                    policy.primaryActions[policy.primaryActionCount - 1u] == ConflictAction::Cancel;
                         };
-                        if (policy.Contains(ConflictAction::SkipSameSizeAndDate) != expectSkipSame ||
-                            policy.Contains(ConflictAction::ReplaceOlder) != expectReplace ||
-                            (expectSkipSame && ! placedWithOtherChoices(ConflictAction::SkipSameSizeAndDate)) ||
-                            (expectReplace && ! placedWithOtherChoices(ConflictAction::ReplaceOlder)) ||
-                            policy.defaultAction == ConflictAction::SkipSameSizeAndDate || policy.defaultAction == ConflictAction::ReplaceOlder ||
-                            policy.escapeAction != ConflictAction::Cancel || ! policy.Contains(ConflictAction::Cancel) ||
-                            policy.primaryActionCount + policy.overflowActionCount != policy.actionCount)
+                        const auto correct = [&](ConflictAction action, bool expected) noexcept
+                        { return policy.Contains(action) == expected && (! expected || placed(action)) && policy.defaultAction != action; };
+                        if (! correct(ConflictAction::SkipSameSizeAndDate, expectSkipSame) || ! correct(ConflictAction::ReplaceOlder, expectReplace) ||
+                            ! correct(ConflictAction::ReplaceSmaller, expectReplaceSmaller) ||
+                            ! correct(ConflictAction::DiscardSourceSameSizeAndDate, expectDiscardSame) || policy.escapeAction != ConflictAction::Cancel ||
+                            ! policy.Contains(ConflictAction::Cancel) || policy.primaryActionCount + policy.overflowActionCount != policy.actionCount)
                         {
                             Debug::Perf::Emit(L"FileOps.SelfTest.RepeatPolicyMatrixFailure", L"named collision action", 0u, bucketIndex, flags, E_FAIL);
                             return false;
@@ -9119,8 +9096,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
             }
         }
 
-        // The grants: disjoint classes, plain file collisions only, set once, never an Apply-to-all answer, and the
-        // later of Skip all with the same size and date and a Delete source for all replaces the other.
+        // The two same-size-and-date rules replace one another. Direct repeat consent remains separately scoped.
         Task::ConflictArbiter b6Arbiter;
         Task::ConflictDecisionScope b6Scope{};
         b6Scope.bucket                         = ConflictBucket::RegularFileExists;
@@ -9142,12 +9118,18 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
         const auto loadGrant  = [&](ConflictBucket candidateBucket,
                                     const Task::ConflictDecisionScope& candidateScope,
                                     FileOperations::ConflictItemComparison candidateComparison) noexcept
-        { return LoadConflictPolicyGrantLocked(b6Arbiter, candidateBucket, candidateScope, candidateComparison, b6Generation); };
+        {
+            const auto offered =
+                BuildConflictActionPolicy(candidateBucket, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true, candidateComparison);
+            const auto match = LoadConflictPolicyGrantLocked(b6Arbiter, candidateBucket, candidateScope, candidateComparison, offered);
+            b6Generation     = match.generation;
+            return match.rule;
+        };
         const auto anyCached = [&]() noexcept
         { return std::ranges::any_of(b6Arbiter.decisionCache, [](const auto& entry) noexcept { return entry.has_value(); }); };
         if (loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Same) != ConflictAction::None ||
             ! StoreConflictDecisionInCacheLocked(b6Arbiter, b6Scope, ConflictAction::DiscardSource, 3u) || ! anyCached() ||
-            ! GrantConflictPolicyLocked(b6Arbiter, ConflictAction::SkipSameSizeAndDate, 4u) || anyCached() ||
+            ! GrantConflictPolicyLocked(b6Arbiter, ConflictAction::SkipSameSizeAndDate, 4u) || ! anyCached() ||
             GrantConflictPolicyLocked(b6Arbiter, ConflictAction::SkipSameSizeAndDate, 9u) ||
             loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Same) != ConflictAction::SkipSameSizeAndDate || b6Generation != 4u ||
             loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Newer) != ConflictAction::None ||
@@ -9162,8 +9144,12 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
             loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Newer) != ConflictAction::ReplaceOlder || b6Generation != 5u ||
             loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Same) != ConflictAction::SkipSameSizeAndDate ||
             loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Older) != ConflictAction::None ||
-            ! StoreConflictDecisionInCacheLocked(b6Arbiter, b6Scope, ConflictAction::DiscardSource, 6u) ||
-            loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Same) != ConflictAction::None ||
+            ! GrantConflictPolicyLocked(b6Arbiter, ConflictAction::ReplaceSmaller, 6u) ||
+            loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Newer) != ConflictAction::ReplaceOlder || b6Generation != 5u ||
+            ! GrantConflictPolicyLocked(b6Arbiter, ConflictAction::DiscardSourceSameSizeAndDate, 7u) ||
+            loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Same) != ConflictAction::DiscardSourceSameSizeAndDate || ! anyCached() ||
+            ! GrantConflictPolicyLocked(b6Arbiter, ConflictAction::SkipSameSizeAndDate, 8u) ||
+            loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Same) != ConflictAction::SkipSameSizeAndDate || ! anyCached() ||
             loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Newer) != ConflictAction::ReplaceOlder ||
             GrantConflictPolicyLocked(b6Arbiter, ConflictAction::Skip, 7u) || IsCacheableConflictDecision(ConflictAction::SkipSameSizeAndDate) ||
             IsCacheableConflictDecision(ConflictAction::ReplaceOlder) ||
@@ -9173,6 +9159,13 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
         {
             return false;
         }
+        // Inject simultaneously active opposing rules to exercise the arbiter's visible-answer path.
+        b6Arbiter.PolicyGeneration(Task::ConflictArbiter::Policy::DiscardSameSizeAndDate) = 9u;
+        const auto offered =
+            BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true, b6Same);
+        const auto opposing = LoadConflictPolicyGrantLocked(b6Arbiter, ConflictBucket::RegularFileExists, b6Scope, b6Same, offered);
+        if (! opposing.disagreement || ! anyCached())
+            return false;
     }
     const auto matchesActions = [](const auto& actual, size_t actualCount, std::initializer_list<ConflictAction> expected) noexcept
     {
@@ -9222,8 +9215,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
         BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, false, true, false, true, false, FILESYSTEM_MOVE, true);
     const ConflictActionPolicy discardReadOnly =
         BuildConflictActionPolicy(ConflictBucket::ReadOnlyRegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true);
-    // I63 B6 pinned layouts: a Copy collision with the same size and date, one whose incoming file is newer, and a Move
-    // collision with the same size and date where Delete source also waits under More.
+    // Pin the Copy layouts for a matching pair and for concurrent replacement policies, and the Move layout with direct Delete source.
     const ConflictActionPolicy skipSameMore =
         BuildConflictActionPolicy(ConflictBucket::RegularFileExists,
                                   false,
@@ -9390,20 +9382,20 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                          ConflictAction::QueueUntilOtherTaskFinishes) &&
            // A lone Delete source gets its own button. Two specialized choices use More.
            matchesPolicy(discardMore,
-                         {ConflictAction::Overwrite, ConflictAction::KeepBoth, ConflictAction::DiscardSource, ConflictAction::Skip, ConflictAction::Cancel},
+                         {ConflictAction::Overwrite, ConflictAction::KeepBoth, ConflictAction::Skip, ConflictAction::DiscardSource, ConflictAction::Cancel},
                          {ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::DiscardSource, ConflictAction::Cancel},
                          {},
                          true,
                          false) &&
            matchesPolicy(discardDirect,
-                         {ConflictAction::Overwrite, ConflictAction::KeepBoth, ConflictAction::DiscardSource, ConflictAction::Skip, ConflictAction::Cancel},
+                         {ConflictAction::Overwrite, ConflictAction::KeepBoth, ConflictAction::Skip, ConflictAction::DiscardSource, ConflictAction::Cancel},
                          {ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::DiscardSource, ConflictAction::Cancel},
                          {},
                          false,
                          false) &&
            matchesPolicy(
                discardReadOnly,
-               {ConflictAction::ReplaceReadOnly, ConflictAction::KeepBoth, ConflictAction::DiscardSource, ConflictAction::Skip, ConflictAction::Cancel},
+               {ConflictAction::ReplaceReadOnly, ConflictAction::KeepBoth, ConflictAction::Skip, ConflictAction::DiscardSource, ConflictAction::Cancel},
                {ConflictAction::KeepBoth, ConflictAction::ReplaceReadOnly, ConflictAction::Skip, ConflictAction::DiscardSource, ConflictAction::Cancel},
                {},
                true,
@@ -9416,20 +9408,26 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                true,
                false) &&
            matchesPolicy(replaceOlderMore,
-                         {ConflictAction::Overwrite, ConflictAction::KeepBoth, ConflictAction::Skip, ConflictAction::ReplaceOlder, ConflictAction::Cancel},
-                         {ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::ReplaceOlder, ConflictAction::Cancel},
-                         {},
+                         {ConflictAction::Overwrite,
+                          ConflictAction::KeepBoth,
+                          ConflictAction::Skip,
+                          ConflictAction::ReplaceOlder,
+                          ConflictAction::ReplaceSmaller,
+                          ConflictAction::Cancel},
+                         {ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::Cancel},
+                         {ConflictAction::ReplaceOlder, ConflictAction::ReplaceSmaller},
                          true,
                          false) &&
            matchesPolicy(skipSameMove,
                          {ConflictAction::Overwrite,
                           ConflictAction::KeepBoth,
-                          ConflictAction::DiscardSource,
                           ConflictAction::Skip,
+                          ConflictAction::DiscardSource,
                           ConflictAction::SkipSameSizeAndDate,
+                          ConflictAction::DiscardSourceSameSizeAndDate,
                           ConflictAction::Cancel},
-                         {ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::Cancel},
-                         {ConflictAction::DiscardSource, ConflictAction::SkipSameSizeAndDate},
+                         {ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::DiscardSource, ConflictAction::Cancel},
+                         {ConflictAction::SkipSameSizeAndDate, ConflictAction::DiscardSourceSameSizeAndDate},
                          true,
                          false) &&
            accessRetry.UsesSkipOnlyRepeatLabel() && ! regularAllowed.UsesSkipOnlyRepeatLabel() && ! diskFull.UsesSkipOnlyRepeatLabel() &&
@@ -10749,6 +10747,8 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
         // BeginConflictPrompt); the policy value itself is never an item's answer.
         case ConflictAction::SkipSameSizeAndDate:
         case ConflictAction::ReplaceOlder:
+        case ConflictAction::ReplaceSmaller:
+        case ConflictAction::DiscardSourceSameSizeAndDate:
         case ConflictAction::None:
         default: *action = FileSystemIssueAction::Cancel; return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
