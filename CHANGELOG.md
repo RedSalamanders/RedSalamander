@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Advance the shared CI engine pin and workflow callers to d8ace293, which archives the completed ecosystem audit.
 - Restore the shipped File Operations, Recycle, and identity-less delete contracts in the specs.
   Keep the proposed behavior and qualification in I68, with broader Delete source repeat and
   same-kind pathname consent awaiting owner decisions.
