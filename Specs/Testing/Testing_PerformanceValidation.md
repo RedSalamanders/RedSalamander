@@ -1625,19 +1625,21 @@ Related documents:
 
 ### Local cross-root destructive distinctness
 
-The early private controls in `FileOps_ReviewRemediationContracts` protect Managed regular-file
-collision admission across differing qualified Local roots. They run the production guard, admission
-and prompt with the existing test-only reported-identity namespace seam. The same-entry and distinct-file
-controls must both withhold Delete source while preserving ordinary collision actions; both answer
-Cancel and verify unchanged bytes. Comparable positive identity remains an independent refusal control.
-`FileOps.SelfTest.LocalCrossRootDistinctness` records diagnostic execution plus responder-drain duration,
-prompt count (`value0`) and whether Delete source was offered (`value1`); setup, byte verification and
-JSONL emission are outside its span. The expected offered count is zero, not a wall-time budget.
-`FileOps.Conflict.LocalDistinctnessUnproved` counts actual helper refusals, including a third early
-identityless-overwrite control, which must publish the new bytes and retain its source with a completed
-typed result. All three controls precede queued-admission prerequisite skips in that exact case.
-Archive these treatment/correctness observations with source/receipt/profile identity; they establish
-neither a historical speedup nor physical NAS/export identity or cross-system sharing qualification.
+`FileOps_ReviewRemediationContracts` exercises the production distinctness guard before queued-admission
+prerequisite skips. Cross-view controls on one native volume withhold Delete source, preserve ordinary
+actions and verify unchanged bytes after Cancel. An identityless replacement publishes and keeps its
+source. When the registered alternate volume is available, a normal Managed Move on the two native
+volumes offers Delete source and verifies its removal and destination receipts.
+`FileOps.SelfTest.LocalCrossRootDistinctness` records per-control duration, prompt count (`value0`)
+and whether Delete source was offered (`value1`). The native-volume acceptance witness spans admission
+through verification and cleanup. It is an outcome check without a wall-time budget.
+`FileOps.Conflict.NativeVolumeDistinctness` records each cross-root native probe's duration, number of
+opened handles, number of recognized device names and proof status. `FileOps.Conflict.LocalDistinctnessUnproved`
+counts cross-root negative native probes, including the identityless-cleanup guard. The separate
+`FileOps.Conflict.SameFileProbeDuration` measures same-root sharing probes including bounded retries.
+Archive these observations with source, receipt and profile identity. `FileOps_SmbMixedMove`
+qualifies one registered same-share SMB proof and its refusal controls. Cross-export identity
+qualification requires positive evidence for the actual pair.
 
 ### Queue head selector component comparison (`queue_head_selector_v1`)
 

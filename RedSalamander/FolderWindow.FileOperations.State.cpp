@@ -53,6 +53,11 @@
 #include <yyjson.h>
 #pragma warning(pop)
 
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027 28182)
+#include <wil/filesystem.h>
+#pragma warning(pop)
+
 #ifdef ENABLE_TESTS
 #include "Common.Tests.SandboxPath.h"
 #include <semaphore>
@@ -16862,6 +16867,171 @@ enum class QualifiedItemFailurePhase : uint8_t
            (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u;
 }
 
+[[nodiscard]] bool IsRegularConflictProbeFile(HANDLE file) noexcept
+{
+    FILE_ATTRIBUTE_TAG_INFO facts{};
+    return GetFileInformationByHandleEx(file, FileAttributeTagInfo, &facts, sizeof(facts)) != FALSE &&
+           (facts.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u;
+}
+
+[[nodiscard]] std::wstring_view GetNativeConflictVolume(HANDLE file, wil::unique_cotaskmem_string& finalPath) noexcept
+{
+    if (! IsRegularConflictProbeFile(file) ||
+        wil::GetFinalPathNameByHandleW(file, finalPath, wil::VolumePrefix::NtObjectName, wil::PathOptions::Opened) != S_OK || ! finalPath)
+        return {};
+
+    // Use the device object behind the open file. Mount spellings and even a volume's GUID aliases can differ.
+    constexpr std::wstring_view prefix = LR"(\Device\HarddiskVolume)";
+    const std::wstring_view path(finalPath.get());
+    if (! path.starts_with(prefix))
+        return {};
+    const size_t separator = path.find(L'\\', prefix.size());
+    if (separator == std::wstring_view::npos || separator == prefix.size())
+        return {};
+    const std::wstring_view number = path.substr(prefix.size(), separator - prefix.size());
+    return number.find_first_not_of(L"0123456789") == std::wstring_view::npos ? path.substr(0u, separator) : std::wstring_view{};
+}
+
+[[nodiscard]] bool ProbeDistinctNativeConflictVolumes(const std::wstring& source, const std::wstring& destination) noexcept
+{
+    Debug::Perf::Scope perf(L"FileOps.Conflict.NativeVolumeDistinctness");
+    constexpr DWORD shareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const wil::unique_hfile sourceFile(
+        CreateFileW(source.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    const wil::unique_hfile destinationFile(
+        CreateFileW(destination.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    perf.SetValue0((sourceFile ? 1u : 0u) + (destinationFile ? 1u : 0u));
+    if (! sourceFile || ! destinationFile)
+    {
+        perf.SetHr(S_FALSE);
+        return false;
+    }
+
+    wil::unique_cotaskmem_string sourcePath;
+    wil::unique_cotaskmem_string destinationPath;
+    const auto sourceVolume      = GetNativeConflictVolume(sourceFile.get(), sourcePath);
+    const auto destinationVolume = GetNativeConflictVolume(destinationFile.get(), destinationPath);
+    perf.SetValue1((sourceVolume.empty() ? 0u : 1u) + (destinationVolume.empty() ? 0u : 1u));
+    const bool distinct = ! sourceVolume.empty() && ! destinationVolume.empty() && sourceVolume != destinationVolume;
+    perf.SetHr(distinct ? S_OK : S_FALSE);
+    return distinct;
+}
+
+[[nodiscard]] bool ProbeSameRootConflictSharing(const std::wstring& extendedSourcePath, const std::wstring& extendedDestinationPath, const Task& task) noexcept
+{
+    Debug::Perf::Scope perf(L"FileOps.Conflict.SameFileProbeDuration");
+    perf.SetHr(S_FALSE);
+    constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    // A reader that has the destination open for a moment (a scanner on a file just published, an icon read)
+    // refuses the hold. That is tried again a few times before the answer is doubt.
+    constexpr unsigned int kHoldAttempts = 5u;
+    constexpr DWORD kHoldRetryDelayMs    = 25u;
+    wil::unique_hfile heldDestination;
+    for (unsigned int attempt = 1u;; ++attempt)
+    {
+        heldDestination.reset(CreateFileW(extendedDestinationPath.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (heldDestination || GetLastError() != ERROR_SHARING_VIOLATION || attempt >= kHoldAttempts || task._cancelled.load(std::memory_order_acquire) ||
+            task._stopToken.stop_requested())
+        {
+            break;
+        }
+        Sleep(kHoldRetryDelayMs);
+    }
+    if (! heldDestination || ! IsRegularConflictProbeFile(heldDestination.get()))
+    {
+        return false;
+    }
+    // Control: the location must refuse a second open of the name that is held. One that admits it does not
+    // enforce sharing, so the source's open below would succeed for one file as for two.
+    {
+        const wil::unique_hfile control(
+            CreateFileW(extendedDestinationPath.c_str(), GENERIC_READ, kShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        bool sharingEnforced = ! control && GetLastError() == ERROR_SHARING_VIOLATION;
+#ifdef ENABLE_TESTS
+        sharingEnforced = sharingEnforced && ! g_fileOpsSameFileProbeSharingUnenforcedForSelfTest.load(std::memory_order_acquire);
+#endif
+        if (! sharingEnforced)
+        {
+            Debug::Perf::Emit(L"FileOps.Conflict.SameFileProbeUnenforced", L"", 0u, 1u, 0u, S_OK);
+            return false;
+        }
+    }
+    const wil::unique_hfile sourceByName(
+        CreateFileW(extendedSourcePath.c_str(), GENERIC_READ, kShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    const bool distinct = sourceByName && IsRegularConflictProbeFile(sourceByName.get());
+    Debug::Perf::Emit(L"FileOps.Conflict.SameFileProbe", L"", 0u, distinct ? 1u : 0u, 0u, S_OK);
+    perf.SetHr(distinct ? S_OK : S_FALSE);
+    return distinct;
+}
+
+// A negative provider ID comparison and sharing coherence apply only inside a single qualified Local root.
+// The independent cross-root proof accepts two native device objects and never infers anything from endpoint IDs.
+[[nodiscard]] bool ProveDestructiveFileDistinctness(const FileOperations::QualifiedEndpoint& sourceEndpoint,
+                                                    const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                                                    IFileSystemObjectBinding* sourceBinding,
+                                                    IFileSystemObjectBinding* destinationBinding,
+                                                    const std::wstring& sourcePath,
+                                                    const std::wstring& destinationPath,
+                                                    bool sourceMayBeUnbound,
+                                                    const Task& task) noexcept
+{
+    if (! sourceBinding || ! destinationBinding || ! FileOperations::IsLocalFileSystemEndpoint(sourceEndpoint) ||
+        ! FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint) || NavigationLocation::EqualsNoCase(sourcePath, destinationPath))
+        return false;
+
+    const bool sameRoot           = FileOperations::QualifiedEndpointsReferToSameRoot(sourceEndpoint, destinationEndpoint);
+    constexpr auto bindFlags      = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
+    constexpr HRESULT unsupported = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    wil::com_ptr<IFileSystemBoundObject> source;
+    const HRESULT sourceHr = sourceBinding->BindObject(sourcePath.c_str(), bindFlags, source.put());
+    if ((sourceHr != S_OK || ! source) && (! sourceMayBeUnbound || sourceHr != unsupported || source))
+        return false;
+
+    wil::com_ptr<IFileSystemBoundObject> destination;
+    const HRESULT destinationHr = destinationBinding->BindObject(destinationPath.c_str(), bindFlags, destination.put());
+    if ((destinationHr != S_OK || ! destination) && (destinationHr != unsupported || destination))
+        return false;
+
+    const auto boundRegular = [](IFileSystemBoundObject* object) noexcept
+    {
+        FileSystemBoundObjectSnapshot snapshot{};
+        snapshot.sizeBytes = sizeof(snapshot);
+        return object->GetSnapshot(&snapshot) == S_OK && snapshot.sizeBytes == sizeof(snapshot) && snapshot.kind == FILESYSTEM_BOUND_REGULAR_FILE;
+    };
+    if ((source && ! boundRegular(source.get())) || (destination && ! boundRegular(destination.get())))
+        return false;
+
+    if (source && destination)
+    {
+        BOOL same                = TRUE;
+        const HRESULT comparison = source->IsSameObject(destination.get(), &same);
+        if (comparison == S_OK && same != FALSE)
+            return false;
+        if (sameRoot)
+        {
+            if (comparison == S_OK)
+                return true;
+            if (comparison != unsupported)
+                return false;
+        }
+    }
+
+    if (! Common::Paths::IsSupportedLocalFileOperationPath(sourcePath) || ! Common::Paths::IsSupportedLocalFileOperationPath(destinationPath))
+        return false;
+    const std::wstring osSource      = Common::Paths::ToExtendedWin32Path(sourcePath);
+    const std::wstring osDestination = Common::Paths::ToExtendedWin32Path(destinationPath);
+    if (! sameRoot)
+    {
+        const bool distinct = ProbeDistinctNativeConflictVolumes(osSource, osDestination);
+        if (! distinct)
+            Debug::Perf::EmitCounter(L"FileOps.Conflict.LocalDistinctnessUnproved");
+        return distinct;
+    }
+    source.reset();
+    destination.reset();
+    return ProbeSameRootConflictSharing(osSource, osDestination, task);
+}
+
 struct CrossFileSystemBridge
 {
     enum MutationAttemptFlag : uint32_t
@@ -16974,9 +17144,8 @@ struct CrossFileSystemBridge
     std::wstring rootDestinationPath;
     FileSystemPathIdentity sourcePathIdentity;
     FileSystemPathIdentity destinationPathIdentity;
-    // Local cross-root IDs can be valid in separate namespaces. A negative comparison
-    // cannot authorize deleting a file that may be the destination under another view.
-    const bool localCrossRootDistinctnessUnproved;
+    const FileOperations::QualifiedEndpoint& sourceEndpoint;
+    const FileOperations::QualifiedEndpoint& destinationEndpoint;
 
     std::mutex traversalBudgetMutex;
     uint64_t traversalRetainedEntries       = 0;
@@ -17262,13 +17431,8 @@ struct CrossFileSystemBridge
                           const wchar_t* rootDestinationPathIn,
                           DWORD sourceRootAttributesHintIn,
                           ReparsePointPolicy reparsePointPolicyIn,
-                          std::wstring_view sourceInstanceIdIn,
-                          std::wstring_view sourcePathProfileIdIn,
-                          std::wstring_view destinationPathProfileIdIn,
-                          std::wstring_view destinationRootIdIn,
-                          const FileSystemPathIdentity& sourcePathIdentityIn,
-                          const FileSystemPathIdentity& destinationPathIdentityIn,
-                          bool localCrossRootDistinctnessUnprovedIn,
+                          const FileOperations::QualifiedEndpoint& sourceEndpointIn,
+                          const FileOperations::QualifiedEndpoint& destinationEndpointIn,
                           bool sourceCleanupPermittedIn,
                           bool verificationRequestedIn,
                           bool verificationHostReadbackIn,
@@ -17290,15 +17454,16 @@ struct CrossFileSystemBridge
           reparsePointPolicy(reparsePointPolicyIn),
           renameMerge(renameMergeIn),
           totalBytes(totalBytesIn),
-          sourceInstanceId(sourceInstanceIdIn),
-          sourcePathProfileId(sourcePathProfileIdIn),
-          destinationPathProfileId(destinationPathProfileIdIn),
-          destinationRootId(destinationRootIdIn),
+          sourceInstanceId(sourceEndpointIn.instanceId),
+          sourcePathProfileId(sourceEndpointIn.profileId),
+          destinationPathProfileId(destinationEndpointIn.profileId),
+          destinationRootId(destinationEndpointIn.rootId),
           rootSourcePath(rootSourcePathIn ? rootSourcePathIn : L""),
           rootDestinationPath(rootDestinationPathIn ? rootDestinationPathIn : L""),
-          sourcePathIdentity(sourcePathIdentityIn),
-          destinationPathIdentity(destinationPathIdentityIn),
-          localCrossRootDistinctnessUnproved(localCrossRootDistinctnessUnprovedIn),
+          sourcePathIdentity(sourceEndpointIn.pathIdentity.value()),
+          destinationPathIdentity(destinationEndpointIn.pathIdentity.value()),
+          sourceEndpoint(sourceEndpointIn),
+          destinationEndpoint(destinationEndpointIn),
           sourceCleanupPermitted(sourceCleanupPermittedIn),
           verificationRequested(verificationRequestedIn),
           verificationHostReadback(verificationHostReadbackIn),
@@ -18754,107 +18919,12 @@ struct CrossFileSystemBridge
         return deleteHr;
     }
 
-    // I63 B4, B8: Delete source is offered only when the existing destination is provably another file than the
-    // source. Two bound objects answer by identity within the admitted qualification. Differing qualified Local
-    // roots can report different namespaces for the same file: neither negative IDs nor the same-view sharing
-    // control below proves cross-view distinctness, so those pairs withhold destructive cleanup. Where an
-    // eligible destination's location opens the file and cannot identify it, the location is asked another
-    // way: the destination is held denying all sharing and the
-    // source's own name is then opened for reading. A sharing refusal means one file reached by two names;
-    // success means two files. That holds only where the location enforces sharing, so it is measured first: a
-    // second open of the held destination must be refused. Both handles must be regular files. Any doubt withholds
-    // the action. The cost is two binds, and three opens at a destination without identity, per collision of a
-    // Move that may remove its source. Other providers retain their own identity/sharing contracts;
-    // this Local qualification does not assert cross-system sharing coherence.
-    // I63 B7: with sourceMayBeUnbound, a source its location opens and cannot identify is asked the same way.
     [[nodiscard]] bool SourceAndDestinationAreDistinctFiles(const std::wstring& sourcePath,
                                                             const std::wstring& destinationPath,
                                                             bool sourceMayBeUnbound = false) noexcept
     {
-        if (! sourceBinding || ! destinationBinding || NavigationLocation::EqualsNoCase(sourcePath, destinationPath))
-        {
-            return false;
-        }
-        constexpr FileSystemBindFlags bindFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
-        wil::com_ptr<IFileSystemBoundObject> source;
-        const HRESULT sourceHr   = sourceBinding->BindObject(sourcePath.c_str(), bindFlags, source.put());
-        const bool sourceUnbound = sourceMayBeUnbound && sourceHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-        if (! sourceUnbound && (FAILED(sourceHr) || ! source))
-        {
-            return false;
-        }
-        wil::com_ptr<IFileSystemBoundObject> destination;
-        const HRESULT destinationHr = destinationBinding->BindObject(destinationPath.c_str(), bindFlags, destination.put());
-        const bool destinationBound = SUCCEEDED(destinationHr) && destination;
-        if (source && destinationBound)
-        {
-            BOOL same = TRUE;
-            if (FAILED(source->IsSameObject(destination.get(), &same)) || same != FALSE)
-                return false;
-            if (! localCrossRootDistinctnessUnproved)
-                return true;
-        }
-        if (localCrossRootDistinctnessUnproved)
-        {
-            Debug::Perf::EmitCounter(L"FileOps.Conflict.LocalDistinctnessUnproved");
-            return false;
-        }
-        if ((! destinationBound && destinationHr != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)) ||
-            ! NavigationLocation::LooksLikeWindowsAbsolutePath(sourcePath) || ! NavigationLocation::LooksLikeWindowsAbsolutePath(destinationPath))
-        {
-            return false;
-        }
-        source.reset();
-        destination.reset();
-        const std::wstring extendedSourcePath      = Common::Paths::ToExtendedWin32Path(sourcePath);
-        const std::wstring extendedDestinationPath = Common::Paths::ToExtendedWin32Path(destinationPath);
-        constexpr DWORD kShareAll                  = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-        const auto isRegularFile                   = [](HANDLE file) noexcept
-        {
-            // A link's handle holds the link and not what it names, and a folder is not this question's subject.
-            BY_HANDLE_FILE_INFORMATION facts{};
-            return GetFileInformationByHandle(file, &facts) != FALSE &&
-                   (facts.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u;
-        };
-        // A reader that has the destination open for a moment (a scanner on a file just published, an icon read)
-        // refuses the hold. That is tried again a few times before the answer is doubt.
-        constexpr unsigned int kHoldAttempts = 5u;
-        constexpr DWORD kHoldRetryDelayMs    = 25u;
-        wil::unique_hfile heldDestination;
-        for (unsigned int attempt = 1u;; ++attempt)
-        {
-            heldDestination.reset(
-                CreateFileW(extendedDestinationPath.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-            if (heldDestination || GetLastError() != ERROR_SHARING_VIOLATION || attempt >= kHoldAttempts || CancelRequested())
-            {
-                break;
-            }
-            Sleep(kHoldRetryDelayMs);
-        }
-        if (! heldDestination || ! isRegularFile(heldDestination.get()))
-        {
-            return false;
-        }
-        // Control: the location must refuse a second open of the name that is held. One that admits it does not
-        // enforce sharing, so the source's open below would succeed for one file as for two.
-        {
-            const wil::unique_hfile control(
-                CreateFileW(extendedDestinationPath.c_str(), GENERIC_READ, kShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-            bool sharingEnforced = ! control && GetLastError() == ERROR_SHARING_VIOLATION;
-#ifdef ENABLE_TESTS
-            sharingEnforced = sharingEnforced && ! g_fileOpsSameFileProbeSharingUnenforcedForSelfTest.load(std::memory_order_acquire);
-#endif
-            if (! sharingEnforced)
-            {
-                Debug::Perf::Emit(L"FileOps.Conflict.SameFileProbeUnenforced", L"", 0u, 1u, 0u, S_OK);
-                return false;
-            }
-        }
-        const wil::unique_hfile sourceByName(
-            CreateFileW(extendedSourcePath.c_str(), GENERIC_READ, kShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-        const bool distinct = sourceByName.is_valid() && isRegularFile(sourceByName.get());
-        Debug::Perf::Emit(L"FileOps.Conflict.SameFileProbe", L"", 0u, distinct ? 1u : 0u, 0u, S_OK);
-        return distinct;
+        return ProveDestructiveFileDistinctness(
+            sourceEndpoint, destinationEndpoint, sourceBinding.get(), destinationBinding.get(), sourcePath, destinationPath, sourceMayBeUnbound, task);
     }
 
     // Delete source keeps the existing destination. A known unavailable Recycle route goes straight to consent.
@@ -18869,6 +18939,20 @@ struct CrossFileSystemBridge
         const auto route = FileSystemRouteContract::Query(&sourceFs, sourcePath, FILESYSTEM_DELETE, task._sourcePluginId);
         if (route.state != FileSystemRouteContract::QueryState::Available)
             return FAILED(route.status) ? route.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        if (! FileOperations::QualifiedEndpointsReferToSameRoot(sourceEndpoint, destinationEndpoint) &&
+            ! SourceAndDestinationAreDistinctFiles(sourcePath, destinationPath))
+        {
+            const HRESULT status = HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+            task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
+                               status,
+                               L"bridge.move.discardSource.distinctnessChanged",
+                               FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_SAME_FILE},
+                               sourcePath,
+                               destinationPath);
+            RecordSkippedDestinationCollision(
+                sourcePath, destinationPath, status, L"bridge.conflict.skip", L"The source was kept after distinctness could no longer be proved.");
+            return S_FALSE;
+        }
         constexpr HRESULT noRecycle = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         if (! route.snapshot.recycleOperation)
             return route.snapshot.deleteOperation ? RemoveSourceAfterRecycleRefusal(sourcePath, destinationPath, noRecycle, &route.snapshot) : noRecycle;
@@ -18998,11 +19082,11 @@ struct CrossFileSystemBridge
         DeferredConsentResult consent;
         if (unavailableRoute != nullptr)
         {
-            const FileOperations::QualifiedEndpoint sourceEndpoint{.pluginId   = unavailableRoute->providerId,
-                                                                   .instanceId = std::wstring(sourceInstanceId),
-                                                                   .profileId  = unavailableRoute->pathProfileId,
-                                                                   .rootId     = unavailableRoute->rootId};
-            consent = RequestRecycleUnavailableConsent(task, request, sourceEndpoint);
+            const FileOperations::QualifiedEndpoint recycleEndpoint{.pluginId   = unavailableRoute->providerId,
+                                                                    .instanceId = std::wstring(sourceInstanceId),
+                                                                    .profileId  = unavailableRoute->pathProfileId,
+                                                                    .rootId     = unavailableRoute->rootId};
+            consent = RequestRecycleUnavailableConsent(task, request, recycleEndpoint);
         }
         else
         {
@@ -24413,6 +24497,18 @@ struct CrossFileSystemBridge
 };
 } // namespace FolderWindowFileOperationsStateInternal
 
+#ifdef ENABLE_TESTS
+bool DebugProveLocalCollisionDistinctnessForSelfTest(const FileOperations::QualifiedEndpoint& sourceEndpoint,
+                                                     const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                                                     IFileSystemObjectBinding& binding,
+                                                     const std::wstring& source,
+                                                     const std::wstring& destination,
+                                                     const FolderWindow::FileOperationState::Task& task) noexcept
+{
+    return ProveDestructiveFileDistinctness(sourceEndpoint, destinationEndpoint, &binding, &binding, source, destination, true, task);
+}
+#endif
+
 HRESULT FolderWindow::FileOperationState::Task::ExecuteCreateDirectory(const FileOperations::CreateDirectoryAdmission& plan) noexcept
 {
     if (! _createDirectoryRequest || ! _state)
@@ -27257,10 +27353,6 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
             const bool copyOnlyMove = _operation == FILESYSTEM_MOVE && transferPlan != nullptr && itemStrategy == FileOperations::OperationStrategy::CopyOnly;
             const bool managedMove  = _operation == FILESYSTEM_MOVE && transferPlan != nullptr && itemStrategy == FileOperations::OperationStrategy::Managed;
-            const bool localCrossRootDistinctnessUnproved =
-                transferPlan != nullptr && FileOperations::IsLocalFileSystemEndpoint(transferPlan->sourceEndpoint) &&
-                FileOperations::IsLocalFileSystemEndpoint(transferPlan->destinationEndpoint) &&
-                ! FileOperations::QualifiedEndpointsReferToSameRoot(transferPlan->sourceEndpoint, transferPlan->destinationEndpoint);
             if (_operation == FILESYSTEM_COPY || copyOnlyMove || managedMove)
             {
                 if (transferPlan == nullptr)
@@ -27291,13 +27383,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                      destinationItemText.c_str(),
                                                      (index < _sourcePathAttributesHint.size()) ? _sourcePathAttributesHint[index] : 0,
                                                      reparsePointPolicy,
-                                                     transferPlan->sourceEndpoint.instanceId,
-                                                     transferPlan->sourceEndpoint.profileId,
-                                                     transferPlan->destinationEndpoint.profileId,
-                                                     transferPlan->destinationEndpoint.rootId,
-                                                     transferPlan->sourceEndpoint.pathIdentity.value(),
-                                                     transferPlan->destinationEndpoint.pathIdentity.value(),
-                                                     localCrossRootDistinctnessUnproved,
+                                                     transferPlan->sourceEndpoint,
+                                                     transferPlan->destinationEndpoint,
                                                      managedMove,
                                                      transferPlan->options.verifyAfterCopy,
                                                      transferPlan->destinationEndpoint.verificationHostReadback,
@@ -27452,13 +27539,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                       destinationItemText.c_str(),
                                                       FILE_ATTRIBUTE_DIRECTORY,
                                                       ReparsePointPolicy::Preserve,
-                                                      transferPlan->sourceEndpoint.instanceId,
-                                                      transferPlan->sourceEndpoint.profileId,
-                                                      transferPlan->destinationEndpoint.profileId,
-                                                      transferPlan->destinationEndpoint.rootId,
-                                                      transferPlan->sourceEndpoint.pathIdentity.value(),
-                                                      transferPlan->destinationEndpoint.pathIdentity.value(),
-                                                      localCrossRootDistinctnessUnproved,
+                                                      transferPlan->sourceEndpoint,
+                                                      transferPlan->destinationEndpoint,
                                                       true,
                                                       false,
                                                       false,

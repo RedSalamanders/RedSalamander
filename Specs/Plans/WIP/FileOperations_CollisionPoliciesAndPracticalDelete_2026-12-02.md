@@ -203,10 +203,20 @@ manifests or use different corroboration.
 
 ### D-1 Destructive distinctness
 
+The host proof is implemented for Managed Move and the existing post-replacement identityless
+cleanup. The cross-root native proof reads the NT volume device from each opened regular file.
+Mixed Local/SMB, different SMB roots and non-Local pairs without an independent qualification
+withhold destructive source removal. Native collision handoff remains in D-3.
+
+[D-1 validation evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-03_233900_i68_d1_distinctness/README.md)
+records the x64 Release baseline and candidate cases, real disjoint volumes, same-share SMB
+sharing and the negative controls. Physical cross-export qualification still requires an owned
+pair and independent evidence.
+
 | Pair | Required proof and outcome |
 |---|---|
 | Same qualified Local root, including eligible same-share SMB | Withhold for identical paths, hard links and known aliases. Compare bound identities in the same qualified domain. If identity is Unsupported, use the controlled same-root sharing probe with its second-open negative control and withhold when sharing is unenforced or inconclusive. |
-| Distinct native volumes | Verify volume identity on the two opened files, for example their native volume GUIDs via `GetFinalPathNameByHandleW`. Treat drive letters, lexical root fallbacks, `subst` and mount spellings as addresses. |
+| Distinct native volumes | Verify the two opened regular files resolve to distinct native volume devices via `GetFinalPathNameByHandleW`. Treat drive letters, lexical root fallbacks, `subst` and mount spellings as addresses. |
 | Differing SMB roots, Local to SMB, or SMB to Local | Require a qualified shared identity domain or independent proof of distinctness. Qualify actual supported pairs and record withheld combinations. |
 | Non-Local Managed source | Require admitted Managed Move, a qualified removal route, and comparable identity or other positive distinctness evidence. Copy-only keeps its source. |
 

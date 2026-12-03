@@ -14685,6 +14685,47 @@ enum class SmbRecycleWitness : uint8_t
         return attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u &&
                ReadFileTextFsIo(io, path, actual) && actual == expected;
     };
+    const auto peer = remoteFixture / L"collision-peer.txt";
+    if (! SelfTest::WriteTextFile(peer, nativeBytes))
+        return reject(L"could not write the SMB distinctness peer");
+    FileOperations::QualifiedEndpoint smbEndpoint;
+    FileOperations::QualifiedEndpoint localEndpoint;
+    if (! FileOperations::TryQualifyEndpointForSelfTest(
+            state.fsLocal, remoteSource.native(), FILESYSTEM_MOVE, L"builtin/file-system", L"host/default", smbEndpoint) ||
+        ! FileOperations::TryQualifyEndpointForSelfTest(
+            state.fsLocal, localSource.native(), FILESYSTEM_MOVE, L"builtin/file-system", L"host/default", localEndpoint))
+        return reject(L"could not qualify the collision endpoints");
+    {
+        const FolderWindow::FileOperationState::Task proofTask(*operations);
+        const auto prove = [&](const FileOperations::QualifiedEndpoint& sourceEndpoint,
+                               const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                               const std::filesystem::path& source,
+                               const std::filesystem::path& destination) noexcept
+        {
+            return DebugProveLocalCollisionDistinctnessForSelfTest(
+                sourceEndpoint, destinationEndpoint, *binding.get(), source.native(), destination.native(), proofTask);
+        };
+        bool passed    = prove(smbEndpoint, smbEndpoint, remoteSource, peer) && ! prove(smbEndpoint, smbEndpoint, remoteSource, remoteSource) &&
+                         ! prove(smbEndpoint, localEndpoint, remoteSource, localSource) && ! prove(localEndpoint, smbEndpoint, localSource, remoteSource);
+        auto otherView = smbEndpoint;
+        otherView.rootId += L"-unrelated-test-view";
+        passed            = ! prove(smbEndpoint, otherView, remoteSource, peer) && passed;
+        auto nonLocal     = localEndpoint;
+        nonLocal.pluginId = L"selftest/other-provider";
+        passed            = ! prove(nonLocal, smbEndpoint, localSource, remoteSource) && passed;
+        if (sourceLacksExactIdentity)
+        {
+            SetFileOpsSameFileProbeSharingUnenforcedForSelfTest(true);
+            const auto restore = wil::scope_exit([]() noexcept { SetFileOpsSameFileProbeSharingUnenforcedForSelfTest(false); });
+            passed             = ! prove(smbEndpoint, smbEndpoint, remoteSource, peer) && passed;
+        }
+        if (! passed || ! hasExpectedFile(peer, nativeBytes) || ! hasExpectedFile(remoteSource, managedBytes) || ! DeleteFileW(peer.c_str()) ||
+            ! isAbsent(peer))
+            return reject(L"SMB collision proof, withheld routes or peer retirement failed");
+        AppendLog(std::format(L"SMB collision proof passed with {}. Mixed Local/SMB and unqualified views withheld.",
+                              sourceLacksExactIdentity ? L"the controlled sharing probe" : L"comparable bound identities"));
+    }
+
     const auto runMove = [&](const std::filesystem::path& nativeSource,
                              const std::filesystem::path& managedSource,
                              const std::filesystem::path& destination,
@@ -18764,9 +18805,9 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             }
             // Owned filesystem/API and task controls under the activation guard.
             // This case requires no foreground input or documentation capture.
-            if (! RunFileOperationLocalAncestryProbeSelfTest(state))
+            if (! RunFileOperationLocalAncestryProbeSelfTest(state) || ! RunFileOperationNativeVolumeDistinctnessSelfTest(state))
             {
-                Fail(L"Local directory ancestry, bound cross-view or same-path folder contracts failed.");
+                Fail(L"Local directory ancestry, destructive distinctness or same-path folder contracts failed.");
                 return true;
             }
             if (! RunFileOperationKeepAwakeSelfTest(*state.fileOps))

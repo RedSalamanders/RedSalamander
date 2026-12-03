@@ -462,6 +462,117 @@
     return passed;
 }
 
+[[nodiscard]] bool RunFileOperationNativeVolumeDistinctnessSelfTest(SelfTestState& state) noexcept
+{
+    using Task   = FolderWindow::FileOperationState::Task;
+    using Action = Task::ConflictAction;
+    if (GetEnvVarTrimmed(kAlternateTestRootEnvVar).empty())
+    {
+        AppendLog(L"Cross-volume Delete source witness unavailable without the configured alternate test root.");
+        return true;
+    }
+
+    std::wstring unavailable;
+    const auto alternate = TryCreateAlternateWritableVolumeSelfTestRoot(state.tempRoot, unavailable);
+    if (! alternate.has_value())
+    {
+        AppendLog(std::format(L"Cross-volume Delete source witness unavailable: {}.", unavailable));
+        return true;
+    }
+    const auto primary                          = state.tempRoot / L"collision-native-volumes";
+    bool fixtureRemoved                         = false;
+    const auto cleanup                          = wil::scope_exit([&]() noexcept
+    {
+        if (! fixtureRemoved)
+        {
+            static_cast<void>(SelfTest::RemoveAll(primary));
+            static_cast<void>(SelfTest::RemoveAll(alternate.value()));
+            PruneEmptyAlternateVolumeSandboxParents(alternate.value());
+        }
+    });
+    const auto source                           = primary / L"harbor.txt";
+    const auto destination                      = alternate.value() / source.filename();
+    constexpr std::string_view sourceBytes      = "Source on the first volume.";
+    constexpr std::string_view destinationBytes = "Existing document on the second volume.";
+    if (! RecreateEmptyDirectory(primary) || ! SelfTest::WriteTextFile(source, sourceBytes) || ! SelfTest::WriteTextFile(destination, destinationBytes))
+        return false;
+
+    using Pane              = FolderWindow::Pane;
+    using Mode              = FolderWindow::FileOperationState::ExecutionMode;
+    uint64_t taskId         = 0u;
+    const auto retire       = wil::scope_exit([&]() noexcept
+    {
+        if (taskId != 0u && CancelOutstandingSelfTestOperations(state.fileOps))
+        {
+            state.fileOps->DismissCompletedTask(taskId);
+            state.fileOps->DebugRemoveDiagnosticsForTask(taskId);
+            state.completedTasks.erase(taskId);
+        }
+    });
+    const auto started      = std::chrono::steady_clock::now();
+    const HRESULT admission = state.fileOps->AdmitOperation(FILESYSTEM_MOVE,
+                                                            Pane::Left,
+                                                            Pane::Right,
+                                                            state.fsLocal,
+                                                            {source},
+                                                            alternate.value(),
+                                                            FILESYSTEM_FLAG_NONE,
+                                                            false,
+                                                            0u,
+                                                            Mode::PerItem,
+                                                            false,
+                                                            state.fsLocal,
+                                                            &taskId);
+    if (admission != S_OK || taskId == 0u)
+        return false;
+    std::optional<Task::ConflictPromptState> decision;
+    const auto pending = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        decision = TryGetConflictPromptCopy(state.fileOps->FindTask(taskId));
+        return (decision.has_value() && decision->buttonsPublishable && ! decision->metadataLoading) || state.completedTasks.contains(taskId);
+    },
+        {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"cross-volume Delete source question"});
+    auto* const task   = state.fileOps->FindTask(taskId);
+    const bool offered = pending.conditionMet && task && decision.has_value() && PromptHasAction(decision.value(), Action::DiscardSource);
+    if (! offered || ! task->SubmitConflictDecision(decision->generation, Action::DiscardSource, false))
+    {
+        AppendLog(L"Cross-volume Delete source was absent or the answer was not accepted.");
+        return false;
+    }
+    const auto finished = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+        return state.completedTasks.contains(taskId) && ! state.fileOps->HasActiveOperations();
+    }, {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"cross-volume Delete source completion"});
+    if (! finished.conditionMet)
+        return false;
+
+    const auto& summary = state.completedTasks.at(taskId);
+    const auto* item =
+        summary.sourceItemResults.size() == 1u && summary.sourceItemResults.front().has_value() ? &summary.sourceItemResults.front().value() : nullptr;
+    std::error_code error;
+    std::string bytes;
+    wil::com_ptr<IFileSystemIO> io;
+    const bool bothObserved  = ! std::filesystem::exists(source, error) && ! error && state.fsLocal.try_query_to(io.put()) &&
+                               ReadFileTextFsIo(io, destination, bytes) && bytes == destinationBytes;
+    const std::wstring purge = PurgeExpectedRecycledTestItems(1u);
+    std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> completedCards;
+    state.fileOps->CollectCompletedTasks(completedCards);
+    const auto card    = std::ranges::find(completedCards, taskId, &FolderWindow::FileOperationState::CompletedTaskSummary::taskId);
+    const bool outcome = summary.hr == S_OK && card != completedCards.end() && card->alreadyThereSourceRemovedCount == 1u &&
+                         summary.bridgeStageCreateCount == 0u && item && item->strategy == FileOperations::OperationStrategy::Managed &&
+                         item->publication == FileOperations::PublicationState::NotPublished &&
+                         item->sourceDisposition == FileOperations::SourceDisposition::Removed && item->completion == FileOperations::ItemCompletion::Completed;
+    fixtureRemoved     = SelfTest::RemoveAll(primary) && SelfTest::RemoveAll(alternate.value());
+    if (fixtureRemoved)
+        PruneEmptyAlternateVolumeSandboxParents(alternate.value());
+    const bool passed = bothObserved && outcome && purge.empty() && fixtureRemoved;
+    Debug::Perf::EmitDurationUs(
+        L"FileOps.SelfTest.LocalCrossRootDistinctness", L"distinct-native-devices", Debug::Perf::ElapsedUs(started), 1u, 1u, passed ? S_OK : E_FAIL);
+    AppendLog(std::format(
+        L"Cross-volume Delete source: bytes and source absence={} typed outcome={} purge={} cleanup={}", bothObserved, outcome, purge, fixtureRemoved));
+    return passed;
+}
+
 [[nodiscard]] bool RunFileOperationSharedTransferSelfTests(SelfTestState& state, std::wstring& failure) noexcept
 {
     using State = FolderWindow::FileOperationState;
