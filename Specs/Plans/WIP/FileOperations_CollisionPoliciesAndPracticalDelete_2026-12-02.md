@@ -94,6 +94,10 @@ added `.rs_tmp_` entry changed last-write, the manifest and membership. A file-t
 replacement changed kind and the associated root and tree facts. Every affected item
 survived. The original report did not record its differing fields.
 
+[D-5 validation evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_005058_i68_d5_corroborated_smb_delete/README.md) records the live
+baseline, candidate timings and matched samples, type changes, archive interlock and
+SMB Recycle regression.
+
 ## 4. Proposed behavior
 
 ### D-6 Recycle escalation result
