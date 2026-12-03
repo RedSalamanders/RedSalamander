@@ -3700,6 +3700,7 @@ void SetFileOpsBatchRenameReceiptFaultForSelfTest(FileOpsBatchRenameReceiptFault
 enum class FileOpsRecycleDeleteReceiptFaultForSelfTest : uint8_t
 {
     None,
+    Unreported,
     ShortPrefix,
     InvalidBoolean,
     CommittedOriginalRetained,

@@ -2007,10 +2007,11 @@ hold:
 
 The fresh delete-bound authority remains alive through the prompt. It denies concurrent write/delete
 sharing and `DeleteIfUnchanged` mutates that retained object directly, so the host does not reopen the
-pathname after consent. A source replacement before the fresh bind fails before the prompt; an
-indeterminate Recycle result, unavailable binding, identity mismatch, cancellation, or unknown delete
-outcome keeps the source and never retries permanent deletion. Default is Cancel; Skip keeps the item
-(this item only); Cancel ends the task. There is no Apply-to-all checkbox and no Skip All. The old
+pathname after consent. A source replacement before the fresh bind fails before the prompt. An
+indeterminate Recycle result, unavailable binding, identity mismatch, or cancellation stops the
+attempt. An unknown delete outcome leaves the source disposition `Unknown` and prevents another
+destructive attempt. Cancel is the default and ends the task. Skip keeps only the current item.
+There is no Apply-to-all checkbox and no Skip All. The old
 behavior of clearing the Recycle flag and retrying provider pathname deletion is prohibited.
 
 On a volume without a Recycle Bin every item of a large Delete fails the same way, so a task with
@@ -2048,11 +2049,13 @@ task-scoped grant for shows no prompt, so the host does not walk it for counts. 
 item and its committed size. A child the recursive delete cannot remove leaves the folder present: the escalation is a known
 non-commit of the selected folder and the item fails without another prompt.
 
-When the exact permanent-delete escalation succeeds, that result replaces the earlier Recycle failure
-for item completion and diagnostics. The final item is successful; the stale Recycle HRESULT is retained
-only as historical prompt context and cannot make the completed escalation appear Failed. A skipped or
-canceled escalation similarly reports its explicit terminal action without weakening the original
-known-noncommit/source-retained mutation truth.
+The per-item and BulkItems executors record the escalation's terminal HRESULT with its mutation
+evidence. A refusal, Skip or Cancel before the permanent-delete call retains the valid Recycle
+non-commit and reports the terminal status of that decision or refusal. After the call, the
+permanent-delete receipt determines whether the source was removed, retained after partial work,
+or left with an unknown disposition. Missing, malformed or contradictory receipts yield
+`ERROR_IO_INCOMPLETE` and indeterminate completion. The initial Recycle HRESULT remains the
+diagnostic reason for the escalation.
 
 ### Identity-less locations: delete by name (I35 R7.3, D-7.3)
 
@@ -4073,6 +4076,10 @@ The File Operations selftest and provider-contract matrix cover:
 - a Recycle the provider reports as destroyed (`COPYENGINE_E_RECYCLE_FORCE_NUKE`, committed removal)
   fails with `delete.recycle.destroyed` in both the per-item and BulkItems executors, without a
   permanent-delete prompt (`Phase10_RecycleDestroyedIsNeverRecycled`);
+- a refused Recycle in either executor reports the new bind refusal or Cancel status with a
+  retained source. A confirmed permanent deletion reports its own removal. With an unreported,
+  malformed or contradictory receipt, the same attempted deletion reports an indeterminate
+  source and never replays (`FileOps_ReviewRemediationContracts`);
 - a non-empty folder whose Recycle fails with a known non-commit escalates to one consent that
   reports the whole tree's item and byte counts, and an accepted Delete permanently removes the
   tree recursively and completes the folder as removed (`Phase10_RecycleEscalationDirectoryTree`);

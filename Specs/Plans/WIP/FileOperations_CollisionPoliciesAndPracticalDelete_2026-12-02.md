@@ -102,6 +102,22 @@ attempt's receipt. Missing, malformed or contradictory receipts stay indetermina
 Preserve partial or indeterminate results and their retry restrictions. Keep the first
 Recycle HRESULT as the diagnostic reason for escalation. Apply this to both executors.
 
+**Implemented locally on 3 December 2026.** The base was `b2704790b` with CI engine `d8ace293`.
+Both executors publish the terminal HRESULT and its receipt together. A permanent-delete
+attempt replaces the Recycle receipt. The per-item failure trace also uses the terminal status.
+
+The test-enabled x64 Release build passed with zero warnings and zero errors.
+`test.ps1 -Suite FileOps -CaseFilter FileOps_ReviewRemediationContracts -Configuration Release -Platform x64 -BaseRef HEAD`
+passed all 12 D-6 scenarios in the per-item and BulkItems executors. The containing run
+reported 3 passed and 0 failed or skipped. The focused run is
+`20261203T181723Z-37712-59cc3eee5960457ba24a40cd0fdb26e9`. Wider qualification follows section 7.
+
+The first build refusal is archived as `20261203T175154Z-57508-a7bd9bc647604b369e3e5e973f5b0cfd`.
+Earlier assertion failures are retained as `20261203T175949Z-8944-a48bface94244a43b1756439c4edf1b7`
+and `20261203T180813Z-19200-1b2815bc2d2b40f38d7dc66b0e0061c7`. The Cancel case had already
+matched the HRESULT and receipt. The fixture now enables technical Info for the test,
+asserts the result in the diagnostic log, and restores the original setting.
+
 ### D-4 Recycle availability and consent scope
 
 - First qualify a signal from the Local filesystem provider or a verified location fact
@@ -226,9 +242,9 @@ applications in Issues, and count confirmed terminal outcomes once on the finish
 
 ## 5. Implementation order
 
-1. **D-6 independently.** Fix status and receipt storage first. Trace each early return in
-   `executeRecycleEscalation` through `storeSourceMutationTruth` and the reducer. Qualify
-   per-item and bulk paths so a corrected HRESULT preserves any committed or uncertain work.
+1. **D-6 independently.** Implemented shared status and receipt storage in
+   `executeRecycleEscalation`. The focused x64 Release run above covers the per-item and
+   BulkItems executors.
 2. **SMB Delete.** Address the reported user-facing failure next. The scope depends on the
    provider investigation. Reproduce the drift, qualify the D-4 signal and prove the D-5
    operation's kind check through the Local delete traversal. Cover both Delete executors
