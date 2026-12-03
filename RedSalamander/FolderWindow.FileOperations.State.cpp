@@ -8984,48 +8984,45 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
             }
         }
     }
-    // I63 B4: Delete source exists only on a file collision of a Move, only when the caller offers it, is never the
-    // default or Escape action, and sits under More while two or more actions wait there; a single one is published
-    // as a direct action immediately before Cancel.
+    // I68 D-2: Delete source is direct after Skip when the caller qualifies the Move collision.
+    // Retry, if present, follows it. Cancel remains rightmost and the safe default and Escape action.
     for (size_t bucketIndex = 0u; bucketIndex < static_cast<size_t>(ConflictBucket::Count); ++bucketIndex)
     {
         for (unsigned int flags = 0u; flags < 64u; ++flags)
         {
-            const auto bucket        = static_cast<ConflictBucket>(bucketIndex);
-            const auto withheld      = BuildConflictActionPolicy(bucket,
-                                                                 (flags & 1u) != 0u,
-                                                                 (flags & 2u) != 0u,
-                                                                 (flags & 4u) != 0u,
-                                                                 (flags & 8u) != 0u,
-                                                                 (flags & 16u) != 0u,
-                                                                 (flags & 32u) != 0u,
-                                                                 false,
-                                                                 FILESYSTEM_MOVE,
-                                                                 false);
-            const auto offered       = BuildConflictActionPolicy(bucket,
-                                                                 (flags & 1u) != 0u,
-                                                                 (flags & 2u) != 0u,
-                                                                 (flags & 4u) != 0u,
-                                                                 (flags & 8u) != 0u,
-                                                                 (flags & 16u) != 0u,
-                                                                 (flags & 32u) != 0u,
-                                                                 false,
-                                                                 FILESYSTEM_MOVE,
-                                                                 true);
-            const bool fileCollision = bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists;
-            const auto primaryEnd    = offered.primaryActions.begin() + static_cast<std::ptrdiff_t>(offered.primaryActionCount);
-            const auto overflowEnd   = offered.overflowActions.begin() + static_cast<std::ptrdiff_t>(offered.overflowActionCount);
-            const bool inPrimary     = std::find(offered.primaryActions.begin(), primaryEnd, ConflictAction::DiscardSource) != primaryEnd;
-            const bool inOverflow    = std::find(offered.overflowActions.begin(), overflowEnd, ConflictAction::DiscardSource) != overflowEnd;
+            const auto bucket         = static_cast<ConflictBucket>(bucketIndex);
+            const auto withheld       = BuildConflictActionPolicy(bucket,
+                                                                  (flags & 1u) != 0u,
+                                                                  (flags & 2u) != 0u,
+                                                                  (flags & 4u) != 0u,
+                                                                  (flags & 8u) != 0u,
+                                                                  (flags & 16u) != 0u,
+                                                                  (flags & 32u) != 0u,
+                                                                  false,
+                                                                  FILESYSTEM_MOVE,
+                                                                  false);
+            const auto offered        = BuildConflictActionPolicy(bucket,
+                                                                  (flags & 1u) != 0u,
+                                                                  (flags & 2u) != 0u,
+                                                                  (flags & 4u) != 0u,
+                                                                  (flags & 8u) != 0u,
+                                                                  (flags & 16u) != 0u,
+                                                                  (flags & 32u) != 0u,
+                                                                  false,
+                                                                  FILESYSTEM_MOVE,
+                                                                  true);
+            const bool fileCollision  = bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists;
+            const auto primaryEnd     = offered.primaryActions.begin() + static_cast<std::ptrdiff_t>(offered.primaryActionCount);
+            const auto discard        = std::find(offered.primaryActions.begin(), primaryEnd, ConflictAction::DiscardSource);
+            const auto skip           = std::find(offered.primaryActions.begin(), primaryEnd, ConflictAction::Skip);
+            const bool properlyPlaced = discard != primaryEnd && skip != primaryEnd && std::next(skip) == discard &&
+                                        offered.primaryActions[offered.primaryActionCount - 1u] == ConflictAction::Cancel && offered.overflowActionCount == 0u;
             if (withheld.Contains(ConflictAction::DiscardSource) || offered.Contains(ConflictAction::DiscardSource) != fileCollision ||
                 offered.actionCount != withheld.actionCount + (fileCollision ? 1u : 0u) || offered.defaultAction != withheld.defaultAction ||
-                offered.escapeAction != ConflictAction::Cancel || offered.defaultAction == ConflictAction::DiscardSource || (inPrimary && inOverflow) ||
-                (fileCollision && ! inPrimary && ! inOverflow) || (! fileCollision && (inPrimary || inOverflow)) ||
-                (inPrimary && (offered.overflowActionCount != 0u || offered.primaryActionCount < 2u ||
-                               offered.primaryActions[offered.primaryActionCount - 2u] != ConflictAction::DiscardSource ||
-                               offered.primaryActions[offered.primaryActionCount - 1u] != ConflictAction::Cancel)) ||
-                (inOverflow && offered.overflowActionCount < 2u))
+                offered.escapeAction != ConflictAction::Cancel || offered.defaultAction == ConflictAction::DiscardSource ||
+                (fileCollision && ! properlyPlaced) || (! fileCollision && discard != primaryEnd))
             {
+                Debug::Perf::Emit(L"FileOps.SelfTest.RepeatPolicyMatrixFailure", L"direct Delete source placement", 0u, bucketIndex, flags, E_FAIL);
                 return false;
             }
         }
@@ -9218,8 +9215,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
         BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, false, true, false, true, false, FILESYSTEM_MOVE, true);
     const ConflictActionPolicy discardReadOnly =
         BuildConflictActionPolicy(ConflictBucket::ReadOnlyRegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true);
-    // I63 B6 pinned layouts: a Copy collision with the same size and date, one whose incoming file is newer, and a Move
-    // collision with the same size and date where Delete source also waits under More.
+    // Pin the Copy layouts for a matching pair and for concurrent replacement policies, and the Move layout with direct Delete source.
     const ConflictActionPolicy skipSameMore =
         BuildConflictActionPolicy(ConflictBucket::RegularFileExists,
                                   false,
