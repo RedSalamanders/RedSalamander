@@ -689,7 +689,10 @@
                 const bool offered       = PromptHasAction(prompt.value(), anticipated);
                 expectedQuestions        = expectedQuestions && offered;
                 if (shape == Shape::ChangedRoot && ! changed)
-                    changed = WriteFileTextFsIo(io, first, changedBytes);
+                {
+                    changed           = WriteFileTextFsIo(io, first, changedBytes, true);
+                    expectedQuestions = expectedQuestions && changed && hasBytes(first, changedBytes);
+                }
                 if (unknown)
                 {
                     expectedQuestions = expectedQuestions && hasBytes(firstTarget, sourceBytes);
