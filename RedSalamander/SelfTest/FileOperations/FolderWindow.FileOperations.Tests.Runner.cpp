@@ -9812,6 +9812,196 @@ using TickResult = std::optional<bool>;
     return desktop.Finish() || reject(L"owned-window no-activation witness failed");
 }
 
+[[nodiscard]] bool RunFileOpsRecycleEscalationResultChecks(SelfTestState& state, std::wstring& failureReason) noexcept
+{
+    using Mode        = FolderWindow::FileOperationState::ExecutionMode;
+    using Task        = FolderWindow::FileOperationState::Task;
+    using Action      = Task::ConflictAction;
+    using Fault       = FileOpsRecycleDeleteReceiptFaultForSelfTest;
+    using Disposition = FileOperations::SourceDisposition;
+    const auto reject = [&](std::wstring message) noexcept
+    {
+        failureReason = std::move(message);
+        return false;
+    };
+    auto* const operations = state.fileOps;
+    if (! operations || ! state.fsLocal || operations->HasActiveOperations() ||
+        ! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+        return reject(L"An idle Local File Operations harness with activation blocked is required.");
+
+    const auto root = state.tempRoot / L"recycle-escalation-results";
+    if (! RecreateEmptyDirectory(root))
+        return reject(L"Could not prepare the owned Recycle escalation fixtures.");
+    const auto removeRoot     = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const bool autoDismiss    = operations->GetAutoDismissSuccess();
+    const bool autoAccept     = HostGetAutoAcceptPrompts();
+    const bool logInfo        = EnsureFileOperationsSettingsForSelfTest().diagnosticsInfoEnabled;
+    const auto promptOverride = HostGetTestPromptResultOverride();
+    const auto restore        = wil::scope_exit([&]() noexcept
+    {
+        EnsureFileOperationsSettingsForSelfTest().diagnosticsInfoEnabled = logInfo;
+        HostSetAutoAcceptPrompts(autoAccept);
+        if (promptOverride == HOST_PROMPT_RESULT_NONE)
+            HostClearTestPromptResultOverride();
+        else
+            HostSetTestPromptResultOverride(promptOverride);
+        operations->SetAutoDismissSuccess(autoDismiss);
+        static_cast<void>(operations->DebugFlushPendingSettingsSaveForSelfTest(5'000u));
+    });
+    operations->SetAutoDismissSuccess(false);
+    // Cancel emits a technical Info record. Enable it explicitly in every build profile.
+    EnsureFileOperationsSettingsForSelfTest().diagnosticsInfoEnabled = true;
+    HostSetAutoAcceptPrompts(false);
+    HostClearTestPromptResultOverride();
+
+    constexpr HRESULT incomplete = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+    struct Scenario
+    {
+        std::wstring_view name;
+        Action answer;
+        Fault fault;
+        HRESULT status;
+        Disposition source;
+    };
+    constexpr std::array cases{
+        Scenario{L"changed before bind", Action::None, Fault::None, HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), Disposition::Retained},
+        Scenario{L"cancel", Action::Cancel, Fault::None, HRESULT_FROM_WIN32(ERROR_CANCELLED), Disposition::Retained},
+        Scenario{L"committed delete", Action::PermanentDelete, Fault::None, S_OK, Disposition::Removed},
+        Scenario{L"unreported receipt", Action::PermanentDelete, Fault::Unreported, incomplete, Disposition::Unknown},
+        Scenario{L"malformed receipt", Action::PermanentDelete, Fault::ShortPrefix, incomplete, Disposition::Unknown},
+        Scenario{L"contradictory receipt", Action::PermanentDelete, Fault::CommittedOriginalRetained, incomplete, Disposition::Unknown},
+    };
+    for (const Mode mode : {Mode::PerItem, Mode::BulkItems})
+    {
+        const auto modeName = mode == Mode::PerItem ? L"PerItem" : L"BulkItems";
+        for (const auto& test : cases)
+        {
+            const auto label    = std::format(L"{} {}", modeName, test.name);
+            const auto source   = root / std::format(L"{}.bin", label);
+            const auto original = root / std::format(L"{} original.bin", label);
+            if (! WriteTestFile(source, 1'024u))
+                return reject(std::format(L"{} fixture could not be written.", label));
+            const RedSalamander::TestSupport::ScopedEnvironmentVariable refuseRecycle(L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_PATH", source.native());
+            uint64_t taskId      = 0u;
+            const auto cleanTask = wil::scope_exit([&]() noexcept
+            {
+                ReleaseFileOpsRecycleEscalationBeforeBindPauseForSelfTest();
+                SetFileOpsRecycleEscalationBeforeBindPauseForSelfTest(false);
+                if (operations->HasActiveOperations())
+                    static_cast<void>(CancelOutstandingSelfTestOperations(operations));
+                if (std::wstring leak = SelfTest::PurgeRecycledTestItems(); ! leak.empty())
+                    AppendLog(std::move(leak));
+                SetFileOpsRecycleDeleteReceiptFaultForSelfTest(Fault::None);
+                if (taskId != 0u)
+                {
+                    operations->DismissCompletedTask(taskId);
+                    operations->DebugRemoveDiagnosticsForTask(taskId);
+                    state.completedTasks.erase(taskId);
+                }
+            });
+            static_cast<void>(TakeFileOpsBulkDeleteProviderCallsForSelfTest());
+            const bool replaceBeforeBind = test.answer == Action::None;
+            SetFileOpsRecycleEscalationBeforeBindPauseForSelfTest(replaceBeforeBind);
+            const auto admitted = StartFileOperationAndGetId(operations,
+                                                             FILESYSTEM_DELETE,
+                                                             FolderWindow::Pane::Left,
+                                                             std::nullopt,
+                                                             state.fsLocal,
+                                                             {source},
+                                                             {},
+                                                             FILESYSTEM_FLAG_USE_RECYCLE_BIN,
+                                                             false,
+                                                             0u,
+                                                             mode,
+                                                             false);
+            if (! admitted.has_value())
+                return reject(std::format(L"{} was not admitted.", label));
+            taskId = admitted.value();
+
+            std::optional<Task::ConflictPromptState> prompt;
+            const auto ready = RedSalamander::TestSupport::PumpMessagesUntil(
+                [&]() noexcept
+            {
+                prompt = TryGetConflictPromptCopy(operations->FindTask(taskId));
+                return prompt.has_value() || (replaceBeforeBind && HasFileOpsRecycleEscalationBeforeBindPauseEnteredForSelfTest()) ||
+                       state.completedTasks.contains(taskId);
+            },
+                {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"Recycle escalation decision boundary"});
+            if (! ready.conditionMet)
+                return reject(std::format(L"{} did not reach escalation.", label));
+            if (replaceBeforeBind)
+            {
+                if (prompt.has_value() || ! HasFileOpsRecycleEscalationBeforeBindPauseEnteredForSelfTest() ||
+                    ! MoveFileExW(source.c_str(), original.c_str(), MOVEFILE_REPLACE_EXISTING) || ! WriteTestFile(source, 2'048u))
+                    return reject(std::format(L"{} could not replace the source at the bind boundary.", label));
+                ReleaseFileOpsRecycleEscalationBeforeBindPauseForSelfTest();
+                SetFileOpsRecycleEscalationBeforeBindPauseForSelfTest(false);
+            }
+            else
+            {
+                auto* const task = operations->FindTask(taskId);
+                if (! task || ! prompt.has_value() || prompt->bucket != Task::ConflictBucket::RecycleFailed || prompt->sourcePath != source.native())
+                    return reject(std::format(L"{} did not present the exact Recycle escalation.", label));
+                SetFileOpsRecycleDeleteReceiptFaultForSelfTest(test.fault);
+                if (! task->SubmitConflictDecision(prompt->generation, test.answer, false))
+                    return reject(std::format(L"{} did not accept the requested decision.", label));
+            }
+
+            const auto done = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+                return state.completedTasks.contains(taskId) && ! operations->HasActiveOperations();
+            }, {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"Recycle escalation completion"});
+            if (! done.conditionMet)
+                return reject(std::format(L"{} did not complete without another decision.", label));
+            if (const std::wstring purge = PurgeExpectedRecycledTestItems(0u); ! purge.empty())
+                return reject(std::format(L"{}: {}", label, purge));
+
+            const auto& completed    = state.completedTasks.at(taskId);
+            const uint64_t bulkCalls = TakeFileOpsBulkDeleteProviderCallsForSelfTest();
+            std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> summaries;
+            operations->CollectCompletedTasks(summaries);
+            const auto summary  = std::ranges::find_if(summaries, [taskId](const auto& item) noexcept { return item.taskId == taskId; });
+            const auto receipt  = TakeFileOpsItemReceiptForSelfTest(taskId, 0u);
+            const bool retained = test.source == Disposition::Retained;
+            const bool removed  = test.source == Disposition::Removed;
+            const bool unknown  = test.source == Disposition::Unknown;
+            const bool exactReceipt =
+                receipt.has_value() && receipt->outcomeKnown == (unknown ? FALSE : TRUE) &&
+                (unknown || (receipt->mutationCommitted == (removed ? TRUE : FALSE) && receipt->originalStillPresent == (retained ? TRUE : FALSE)));
+            if (completed.hr != test.status || summary == summaries.end() || summary->resultHr != test.status || ! exactReceipt ||
+                summary->retainedSourceCount != (retained ? 1u : 0u) || summary->removedSourceCount != (removed ? 1u : 0u) ||
+                summary->unknownSourceCount != (unknown ? 1u : 0u) || summary->indeterminateItemCount != (unknown ? 1u : 0u) ||
+                bulkCalls != (mode == Mode::BulkItems ? 1u : 0u))
+                return reject(std::format(L"{} returned 0x{:08X}, expected 0x{:08X}, with {} bulk calls and receipt match={}.",
+                                          label,
+                                          static_cast<uint32_t>(completed.hr),
+                                          static_cast<uint32_t>(test.status),
+                                          bulkCalls,
+                                          exactReceipt));
+
+            if (FAILED(test.status))
+            {
+                // Cancel is informational. The diagnostic log also includes results that do not project into Issues.
+                std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry> diagnostics;
+                operations->CollectDiagnostics(diagnostics);
+                if (! std::ranges::any_of(diagnostics, [&](const auto& entry) noexcept {
+                    return entry.taskId == taskId && entry.category == L"task.result" && entry.status == test.status;
+                }))
+                    return reject(std::format(L"{} lost the terminal HRESULT in task.result.", label));
+            }
+
+            std::error_code fileError;
+            const bool filesMatch = replaceBeforeBind ? FileSizeEquals(source, 2'048u) && FileSizeEquals(original, 1'024u)
+                                    : retained        ? FileSizeEquals(source, 1'024u)
+                                                      : ! std::filesystem::exists(source, fileError) && ! fileError;
+            if (! filesMatch)
+                return reject(std::format(L"{} changed the wrong source files.", label));
+            AppendLog(std::format(L"{} Recycle escalation terminal result passed.", label));
+        }
+    }
+
+    return true;
+}
+
 [[nodiscard]] bool RunFileOpsRecycleIngressChecks(SelfTestState& state, std::wstring& failureReason) noexcept
 {
     const auto reject = [&](std::wstring message) noexcept
@@ -18530,6 +18720,12 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             if (! RunFileOpsRecycleIngressChecks(state, recycleIngressFailure))
             {
                 Fail(std::format(L"Local Recycle ingress: {}", recycleIngressFailure));
+                return true;
+            }
+            std::wstring recycleEscalationFailure;
+            if (! RunFileOpsRecycleEscalationResultChecks(state, recycleEscalationFailure))
+            {
+                Fail(std::format(L"Recycle escalation result: {}", recycleEscalationFailure));
                 return true;
             }
             std::wstring leftoverConsentFailure;

@@ -25018,6 +25018,29 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         static_cast<void>(StoreTypedItemResult(std::move(result)));
     };
 
+    constexpr HRESULT incompleteRecycleOutcome = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+    constexpr FileSystemItemMutationResult unknownRecycleMutation{sizeof(FileSystemItemMutationResult), FALSE, FALSE, FALSE};
+    const auto classifyRecycleDeleteReceipt = [](HRESULT status, const FileSystemItemMutationResult& mutation) noexcept
+    {
+        using Disposition = FileOperations::ManagedCleanupAttemptDisposition;
+        using FileSystemRouteContract::MutationClassification;
+        const auto classification = FileSystemRouteContract::ClassifyFailedMutation(true, status, &mutation);
+        if (classification == MutationClassification::ContractViolation)
+        {
+            return Disposition::ProviderContractViolation;
+        }
+        if (classification == MutationClassification::Indeterminate || OwnedStageDispositionIsIndeterminate(GetOwnedStageDisposition(mutation)))
+        {
+            return Disposition::Indeterminate;
+        }
+        return FileOperations::ClassifyManagedCleanupMutation({
+            .status               = status,
+            .outcomeKnown         = mutation.outcomeKnown == TRUE,
+            .mutationCommitted    = mutation.mutationCommitted == TRUE,
+            .originalStillPresent = mutation.originalStillPresent == TRUE,
+        });
+    };
+
     // I35 R7.3 (D-7.3): a Recycle the location refused, of a root it opens but cannot identify,
     // escalates to a delete by name. The facts Preparing pinned are resolved again before the question
     // and after the answer and must match both times; the provider compares them once more on the
@@ -25030,7 +25053,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                            std::wstring_view sourcePath,
                                            const FileOperations::DeletePlan& deletePlan,
                                            const FileOperations::MutationInterlockScope& byNameScope,
-                                           const std::optional<FileSystemItemMutationResult>& recycleMutation,
+                                           std::optional<FileSystemItemMutationResult>& mutation,
                                            std::optional<FileOperations::ConflictObservationReference>& exactDeleteObservation) noexcept -> HRESULT
     {
         wil::com_ptr_nothrow<IFileSystemIdentityDelete> identityDelete;
@@ -25193,7 +25216,6 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         }
         if (consent.action == ConflictAction::Skip)
         {
-            storeSourceMutationTruth(sourceIndex, S_FALSE, recycleMutation);
             return S_FALSE;
         }
         if (consent.action != ConflictAction::PermanentDelete)
@@ -25219,9 +25241,6 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         {
             const std::atomic<bool>* cancelled = nullptr;
             const std::stop_token* stopToken   = nullptr;
-            bool reported                      = false;
-            bool malformed                     = false;
-            HRESULT status                     = E_PENDING;
             std::optional<FileSystemItemMutationResult> mutation;
             // The call's last progress counts: every listed entry and the item itself, and those deleted.
             unsigned long totalItems     = 0ul;
@@ -25248,15 +25267,12 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                               unsigned long,
                                                               const wchar_t*,
                                                               const wchar_t*,
-                                                              HRESULT itemStatus,
+                                                              HRESULT,
                                                               const FileSystemItemMutationResult* itemMutation,
                                                               FileSystemOptions*,
                                                               void*) noexcept override
             {
-                reported  = true;
-                status    = itemStatus;
-                mutation  = FileSystemRouteContract::SnapshotItemMutationResult(itemMutation);
-                malformed = itemMutation != nullptr && ! mutation.has_value();
+                mutation = FileSystemRouteContract::SnapshotItemMutationResult(itemMutation);
                 return S_OK;
             }
             HRESULT STDMETHODCALLTYPE FileSystemShouldCancel(BOOL* pCancel, void*) noexcept override
@@ -25309,42 +25325,22 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         const uint32_t reportsBefore = escalationCookie.objectDiscoveryReports.load(std::memory_order_acquire);
         const HRESULT deleteHr       = identityDelete->DeleteIfIdentity(byNamePath.c_str(), &pinned, escalationFlags, &deleteOptions, &receipt, nullptr);
         const bool checkPassed       = escalationCookie.objectDiscoveryReports.load(std::memory_order_acquire) != reportsBefore;
+        mutation                     = receipt.mutation.value_or(unknownRecycleMutation);
+        const auto& deleteMutation   = mutation.value();
 
         // I35 R7.3 (pinned tree): part of the listed tree was deleted and the folder remains, the reducer's
         // partial-tree shape (the item fails with its source retained); it is reported as such, never as
         // a contract violation.
-        if (FAILED(deleteHr) && receipt.reported && receipt.mutation.has_value() && ! receipt.malformed &&
-            FileSystemRouteContract::IsValidItemMutationResultPrefix(receipt.mutation.value()) && receipt.mutation->outcomeKnown == TRUE &&
-            receipt.mutation->mutationCommitted == TRUE && receipt.mutation->originalStillPresent == TRUE)
+        if (escalatesFolderTree && FAILED(deleteHr) && deleteMutation.outcomeKnown == TRUE && deleteMutation.mutationCommitted == TRUE &&
+            deleteMutation.originalStillPresent == TRUE)
         {
-            storeSourceMutationTruth(sourceIndex, deleteHr, receipt.mutation.value());
             return refuse(deleteHr, true, true, receipt.completedItems, receipt.totalItems > 0ul ? receipt.totalItems - 1ul : 0ul);
         }
 
-        // A missing or malformed receipt proves nothing, except that a changed item is by contract a
-        // definitive non-commit; every other unproven outcome stays indeterminate.
-        FileSystemItemMutationResult finalMutation{sizeof(FileSystemItemMutationResult), FALSE, FALSE, FALSE};
-        FileOperations::ManagedCleanupAttemptDisposition disposition = FileOperations::ManagedCleanupAttemptDisposition::ProviderContractViolation;
-        if (receipt.reported && receipt.mutation.has_value() && ! receipt.malformed &&
-            FileSystemRouteContract::IsValidItemMutationResultPrefix(receipt.mutation.value()))
-        {
-            finalMutation = receipt.mutation.value();
-            disposition   = FileOperations::ClassifyManagedCleanupMutation({
-                .status               = deleteHr,
-                .outcomeKnown         = finalMutation.outcomeKnown == TRUE,
-                .mutationCommitted    = finalMutation.mutationCommitted == TRUE,
-                .originalStillPresent = finalMutation.originalStillPresent == TRUE,
-            });
-        }
-        else if (deleteHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
-        {
-            finalMutation = FileSystemItemMutationResult{sizeof(FileSystemItemMutationResult), TRUE, FALSE, TRUE};
-            disposition   = FileOperations::ManagedCleanupAttemptDisposition::Retained;
-        }
-        switch (disposition)
+        // After the provider call, the former Recycle receipt cannot prove what this delete did.
+        switch (classifyRecycleDeleteReceipt(deleteHr, deleteMutation))
         {
             case FileOperations::ManagedCleanupAttemptDisposition::Removed:
-                storeSourceMutationTruth(sourceIndex, S_OK, finalMutation);
                 // A Recycle the user escalated is the outcome they chose (I35 R5.6), here by name.
                 RecordDiagnostic(DiagnosticSeverity::Info,
                                  recycleStatus,
@@ -25355,24 +25351,20 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                  sourcePath,
                                  {});
                 return S_OK;
-            case FileOperations::ManagedCleanupAttemptDisposition::Retained:
-                storeSourceMutationTruth(sourceIndex, FAILED(deleteHr) ? deleteHr : E_UNEXPECTED, finalMutation);
-                return refuse(FAILED(deleteHr) ? deleteHr : E_UNEXPECTED, checkPassed);
-            case FileOperations::ManagedCleanupAttemptDisposition::Indeterminate:
-                storeSourceMutationTruth(sourceIndex, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), finalMutation);
-                return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+            case FileOperations::ManagedCleanupAttemptDisposition::Retained: return refuse(deleteHr, checkPassed);
+            case FileOperations::ManagedCleanupAttemptDisposition::Indeterminate: return incompleteRecycleOutcome;
             case FileOperations::ManagedCleanupAttemptDisposition::ProviderContractViolation:
-                finalMutation = FileSystemItemMutationResult{sizeof(FileSystemItemMutationResult), FALSE, FALSE, FALSE};
-                storeSourceMutationTruth(sourceIndex, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), finalMutation);
-                return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+                mutation = unknownRecycleMutation;
+                return incompleteRecycleOutcome;
         }
         return E_UNEXPECTED;
     };
 
-    const auto executeRecycleEscalation = [&](size_t sourceIndex,
+    const auto resolveRecycleEscalation = [&](size_t sourceIndex,
                                               PerItemCallbackCookie* perItemCookie,
                                               HRESULT recycleStatus,
                                               std::wstring_view sourcePath,
+                                              std::optional<FileSystemItemMutationResult>& mutation,
                                               std::optional<FileOperations::ConflictObservationReference>& exactDeleteObservation) noexcept -> HRESULT
     {
         if (_operation != FILESYSTEM_DELETE || sourceIndex >= deletePlanBySourceIndex.size() || sourcePath.empty())
@@ -25380,54 +25372,48 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             return E_UNEXPECTED;
         }
 
-        std::optional<FileSystemItemMutationResult> recycleMutation;
-        {
-            std::scoped_lock lock(_sourceItemStatusMutex);
-            if (sourceIndex < _sourceItemResultBuilders.size())
-            {
-                recycleMutation = _sourceItemResultBuilders[sourceIndex].mutation;
-            }
-        }
-        if (! recycleMutation.has_value() || ! IsValidItemMutationResultPrefix(recycleMutation.value()))
+        if (! mutation.has_value() || ! IsValidItemMutationResultPrefix(mutation.value()))
         {
             LogDiagnostic(DiagnosticSeverity::Error,
-                          HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE),
+                          incompleteRecycleOutcome,
                           L"delete.recycle.indeterminate",
                           L"Recycle failed without valid per-item mutation truth; permanent deletion was not offered.",
                           sourcePath);
-            return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+            mutation = unknownRecycleMutation;
+            return incompleteRecycleOutcome;
         }
-        if (recycleMutation->outcomeKnown == FALSE)
+        if (mutation->outcomeKnown == FALSE)
         {
             LogDiagnostic(DiagnosticSeverity::Error,
-                          HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE),
+                          incompleteRecycleOutcome,
                           L"delete.recycle.indeterminate",
                           L"Recycle outcome is indeterminate; permanent deletion was not offered.",
                           sourcePath);
-            return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+            return incompleteRecycleOutcome;
         }
-        if (recycleMutation->mutationCommitted == TRUE && recycleMutation->originalStillPresent == FALSE)
+        if (mutation->mutationCommitted == TRUE && mutation->originalStillPresent == FALSE)
         {
             if (recycleStatus == COPYENGINE_E_RECYCLE_FORCE_NUKE)
             {
                 // The provider removed the item without a Recycle Bin item: it was destroyed, not
                 // recycled. Keep the failure and never count it as a completed Recycle.
-                storeSourceMutationTruth(sourceIndex, recycleStatus, recycleMutation);
                 LogDiagnostic(
                     DiagnosticSeverity::Error, recycleStatus, L"delete.recycle.destroyed", LocalizedDiagnosticText{IDS_FILEOPS_RECYCLE_DESTROYED}, sourcePath);
                 return recycleStatus;
             }
-            storeSourceMutationTruth(sourceIndex, S_OK, recycleMutation);
             return S_OK;
         }
-        if (recycleMutation->mutationCommitted != FALSE || recycleMutation->originalStillPresent != TRUE)
+        if (mutation->mutationCommitted != FALSE || mutation->originalStillPresent != TRUE ||
+            FileSystemRouteContract::ClassifyFailedMutation(true, recycleStatus, &mutation.value()) ==
+                FileSystemRouteContract::MutationClassification::ContractViolation)
         {
             LogDiagnostic(DiagnosticSeverity::Error,
                           E_UNEXPECTED,
                           L"delete.recycle.contractViolation",
                           L"Recycle provider returned contradictory mutation truth; permanent deletion was not offered.",
                           sourcePath);
-            return E_UNEXPECTED;
+            mutation = unknownRecycleMutation;
+            return incompleteRecycleOutcome;
         }
         if ((_flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) != 0)
         {
@@ -25497,7 +25483,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         // A permanent delete by name never invalidates another task's live output: it waits or skips.
         switch (GuardLiveOutputBeforeInvalidation(sourcePath, FileOperations::MutationInterlockAccess::WriteSource, ! escalateByName))
         {
-            case LiveOutputGuardDisposition::Skip: storeSourceMutationTruth(sourceIndex, S_FALSE, recycleMutation); return S_FALSE;
+            case LiveOutputGuardDisposition::Skip: return S_FALSE;
             case LiveOutputGuardDisposition::Cancel: return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             case LiveOutputGuardDisposition::RetryCurrentMutation:
             case LiveOutputGuardDisposition::Proceed: break;
@@ -25505,8 +25491,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
         if (escalateByName)
         {
-            return escalateRecycleByName(
-                sourceIndex, perItemCookie, recycleStatus, sourcePath, deletePlan, *byNameScope, recycleMutation, exactDeleteObservation);
+            return escalateRecycleByName(sourceIndex, perItemCookie, recycleStatus, sourcePath, deletePlan, *byNameScope, mutation, exactDeleteObservation);
         }
         if (retainedScope == scopes.end())
         {
@@ -25689,7 +25674,6 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         }
         if (consent.action == ConflictAction::Skip)
         {
-            storeSourceMutationTruth(sourceIndex, S_FALSE, recycleMutation);
             return S_FALSE;
         }
         if (consent.action != ConflictAction::PermanentDelete)
@@ -25727,6 +25711,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             const auto fault = g_fileOpsRecycleDeleteReceiptFault.exchange(FileOpsRecycleDeleteReceiptFaultForSelfTest::None, std::memory_order_acq_rel);
             switch (fault)
             {
+                case FileOpsRecycleDeleteReceiptFaultForSelfTest::Unreported:
+                    mutationResult = FileSystemConditionalMutationResult{sizeof(FileSystemConditionalMutationResult), FALSE, TRUE, FALSE};
+                    break;
                 case FileOpsRecycleDeleteReceiptFaultForSelfTest::ShortPrefix: mutationResult.sizeBytes = 0u; break;
                 case FileOpsRecycleDeleteReceiptFaultForSelfTest::InvalidBoolean: mutationResult.outcomeKnown = 2; break;
                 case FileOpsRecycleDeleteReceiptFaultForSelfTest::CommittedOriginalRetained: mutationResult.originalStillPresent = TRUE; break;
@@ -25736,35 +25723,18 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 #endif
         // Conditional receipts use a different ABI layout. Validate the advertised
         // prefix and exact BOOL values before reducing them to native booleans.
-        FileSystemItemMutationResult finalMutation{sizeof(FileSystemItemMutationResult),
-                                                   mutationResult.outcomeKnown,
-                                                   mutationResult.mutationCommitted,
-                                                   mutationResult.originalStillPresent,
-                                                   FileSystemOwnedStageDisposition::NotApplicable};
-        const bool validMutation =
-            mutationResult.sizeBytes == sizeof(mutationResult) && FileSystemRouteContract::IsValidItemMutationResultPrefix(finalMutation);
-        const FileOperations::ManagedCleanupAttemptDisposition disposition = validMutation
-                                                                                 ? FileOperations::ClassifyManagedCleanupMutation({
-                                                                                       .status               = deleteHr,
-                                                                                       .outcomeKnown         = mutationResult.outcomeKnown == TRUE,
-                                                                                       .mutationCommitted    = mutationResult.mutationCommitted == TRUE,
-                                                                                       .originalStillPresent = mutationResult.originalStillPresent == TRUE,
-                                                                                   })
-                                                                                 : FileOperations::ManagedCleanupAttemptDisposition::ProviderContractViolation;
-        if (disposition == FileOperations::ManagedCleanupAttemptDisposition::ProviderContractViolation)
-        {
-            // A malformed receipt proves neither removal nor retention. Preserve an
-            // indeterminate terminal fact and never offer another destructive attempt.
-            finalMutation.outcomeKnown         = FALSE;
-            finalMutation.mutationCommitted    = FALSE;
-            finalMutation.originalStillPresent = FALSE;
-            storeSourceMutationTruth(sourceIndex, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), finalMutation);
-            return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
-        }
+        const FileSystemItemMutationResult finalMutation{sizeof(FileSystemItemMutationResult),
+                                                         mutationResult.outcomeKnown,
+                                                         mutationResult.mutationCommitted,
+                                                         mutationResult.originalStillPresent,
+                                                         FileSystemOwnedStageDisposition::NotApplicable};
+        const auto disposition = mutationResult.sizeBytes == sizeof(mutationResult)
+                                     ? classifyRecycleDeleteReceipt(deleteHr, finalMutation)
+                                     : FileOperations::ManagedCleanupAttemptDisposition::ProviderContractViolation;
+        mutation               = finalMutation;
         switch (disposition)
         {
             case FileOperations::ManagedCleanupAttemptDisposition::Removed:
-                storeSourceMutationTruth(sourceIndex, S_OK, finalMutation);
                 // I35 R5.6: a Recycle the user escalated to permanent deletion is the outcome they chose.
                 RecordDiagnostic(DiagnosticSeverity::Info,
                                  recycleStatus,
@@ -25775,17 +25745,34 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                  sourcePath,
                                  {});
                 return S_OK;
-            case FileOperations::ManagedCleanupAttemptDisposition::Retained:
-                storeSourceMutationTruth(sourceIndex, deleteHr, finalMutation);
-                return FAILED(deleteHr) ? deleteHr : E_UNEXPECTED;
-            case FileOperations::ManagedCleanupAttemptDisposition::Indeterminate:
-                storeSourceMutationTruth(sourceIndex, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), finalMutation);
-                return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+            case FileOperations::ManagedCleanupAttemptDisposition::Retained: return deleteHr;
+            case FileOperations::ManagedCleanupAttemptDisposition::Indeterminate: return incompleteRecycleOutcome;
             case FileOperations::ManagedCleanupAttemptDisposition::ProviderContractViolation:
-                storeSourceMutationTruth(sourceIndex, E_UNEXPECTED, finalMutation);
-                return E_UNEXPECTED;
+                mutation = unknownRecycleMutation;
+                return incompleteRecycleOutcome;
         }
         return E_UNEXPECTED;
+    };
+
+    const auto executeRecycleEscalation = [&](size_t sourceIndex,
+                                              PerItemCallbackCookie* perItemCookie,
+                                              HRESULT recycleStatus,
+                                              std::wstring_view sourcePath,
+                                              std::optional<FileOperations::ConflictObservationReference>& exactDeleteObservation) noexcept -> HRESULT
+    {
+        // Before the permanent delete runs, the Recycle attempt still owns the mutation
+        // evidence. Once a delete is attempted, the resolver replaces that evidence.
+        std::optional<FileSystemItemMutationResult> mutation;
+        {
+            std::scoped_lock lock(_sourceItemStatusMutex);
+            if (sourceIndex < _sourceItemResultBuilders.size())
+            {
+                mutation = _sourceItemResultBuilders[sourceIndex].mutation;
+            }
+        }
+        const HRESULT status = resolveRecycleEscalation(sourceIndex, perItemCookie, recycleStatus, sourcePath, mutation, exactDeleteObservation);
+        storeSourceMutationTruth(sourceIndex, status, mutation);
+        return status;
     };
 
     const auto executePermanentDelete = [&](size_t sourceIndex,
@@ -28299,6 +28286,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                     hadSkipped.store(true, std::memory_order_release);
                                     break;
                                 }
+                                finalFailurePhase  = QualifiedItemFailurePhase::ProviderNative;
+                                finalFailureStatus = escalationHr;
                                 return escalationHr;
                             }
 
