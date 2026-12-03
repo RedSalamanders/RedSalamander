@@ -75,33 +75,29 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     Move relocates every link object literally, by native rename on one endpoint or by literal
     publication across endpoints.
 13a. **Delete source** (I63 B4). A Managed Move that meets an existing regular file may be answered
-    `Delete source`: the existing destination is kept untouched, nothing is bound, staged or copied,
-    and the source goes to the Recycle Bin. The item's result is *already there, source removed*; it
+    `Delete source`: the existing destination is kept untouched. The source typically goes to
+    the Recycle Bin. The action stages and copies no content. The item's result is *already there, source removed*; it
     is not a skip, and the task is not Partial for it. The action is host-executed and the provider
     issue ABI is unchanged. It is offered only by the bridge's file pre-flight, and only when all of
     these hold: the task is a Move whose source the bridge may remove (Managed); the source is on the
     Local provider, the one provider whose Delete either uses the Recycle Bin or refuses before any
     change; the destination is a regular file, not a link or a folder; and the destination is
-    provably another file than the source. That last fact comes from the two bound objects'
-    identities within the admitted qualification below, or, where an eligible destination's location
-    opens the file and cannot identify it, from the
-    location itself: the destination is held denying all sharing and the source's own name is then
-    opened for reading; a sharing refusal means one file reached by two names. The location is
-    first checked for the rule this relies on: a second open of the held destination must be
-    refused, and a location that admits it cannot answer. Both names must be regular files, not
-    links or folders. A destination another reader holds for a moment is tried five times, 25 ms
-    apart. Any doubt withholds the action. When both admitted endpoints are Local and their qualified
-    roots differ (including a differing instance or path profile), negative bound IDs cannot prove
-    distinctness: overlapping export/transport views may report valid IDs in different namespaces.
-    The bridge withholds `Delete source` for that pair and does not substitute the sharing fallback,
-    whose same-destination control does not establish cross-view sharing coherence. This includes
-    roots that happen to encode different native volume GUIDs: root IDs remain opaque and may also
-    be lexical fallbacks, so this repair parses no root text and adds no storage probe. Equal qualified
-    Local roots and other providers retain their existing behavior; positive equality still rejects
-    aliases before destructive admission. The conservative cost is that even distinct files across
-    differing Local roots cannot use `Delete source`; normal Replace, Keep both, Skip and Cancel remain
-    governed by their existing capabilities. The removal is by name through the provider's Recycle route, immediately
-    after the answer; a source changed in between is still recycled and can be restored. When the
+    provably another file than the source. A positive same-object comparison vetoes source removal.
+    Within one qualified Local root (plugin, instance, profile and root), two bound regular files can
+    prove distinctness by identity. When the destination reports that binding is unsupported, the
+    controlled sharing probe holds the no-follow destination file with no sharing, checks that a
+    second open of that same name fails with a sharing violation, and opens the source by its own name.
+    The source open must succeed and describe a regular file. The destination hold retries a sharing
+    violation up to five total attempts at 25 ms intervals. This applies to eligible same-share SMB.
+    Across qualified Local roots, the host opens both regular files without following the final path
+    component and requires different native volume device names from the open handles. Root IDs,
+    drive letters, mount and `subst` spellings, and negative comparisons of unrelated IDs give no
+    destructive authority. The proof withholds source removal when the device name is unavailable
+    or shared, including different SMB roots, Local/SMB pairs in either direction and overlapping
+    exports. The bridge also withholds the action for other providers without a qualified proof and
+    removal route. Replace, Keep both, Skip and Cancel follow their separate capabilities.
+    The removal uses the provider's by-name Recycle route, with a fresh distinctness check before an
+    authorized cross-root removal. When the
     qualified source route reports Recycle unavailable, the task uses the endpoint-scoped
     `Permanently delete` / `Cancel` consent described under [Delete and Recycle](#delete-and-recycle).
     A guarded Recycle with a proved non-commit can use the same consent if the Local provider
@@ -118,7 +114,7 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     ends as a skip with a Warning that says why, never as an Error that ends the task. A delete whose
     outcome is unknown is an Error and is not retried. A source the location cannot bind is kept
     without the question. Cost of the safeguard: two binds and two metadata reads per such source,
-    plus the proof's binds (or its two opens at a destination without identity). Benefit: a
+    plus the proof's binds and any required native-volume or sharing probes. A
     permanent delete removes only the object the user agreed to remove. Apply to
     all covers this action only for a collision whose two files have the same size and date by the
     engine's comparison; for any other pair the answer covers that item alone, and a remembered
@@ -223,10 +219,10 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     cloud placeholder. When an existing destination item was replaced, the location is first asked
     whether the source and the published file are two files (the same-file probe of 13a, here
     without a source binding), because a copy published over the source itself under another
-    spelling has the source's facts; unless they are distinct, the source is kept. Differing qualified
-    Local roots withhold that destructive distinctness proof as in 13a: replacement may succeed, but
-    the identityless source is retained with the existing localized reason. This does not disable
-    ordinary bound Managed cleanup, which consumes its separate exact source/publication authority.
+    spelling has the source's facts. This already-authorized cleanup can use the proof without a
+    source binding. If it cannot prove distinctness under 13a, the completed item retains its
+    identityless source and records the localized reason. Ordinary bound Managed cleanup consumes
+    its separate exact source/publication authority.
     A source folder
     is removed only when the Move emptied it, through the provider's empty-folder removal by name,
     which fails on a folder that still holds anything; a link source is copied and kept. Nothing is
@@ -2533,17 +2529,17 @@ owned by `Specs/Testing/Testing_PerformanceValidation.md`. Missing approved alte
 prerequisites retain a skip and leave this evidence pending. No containment policy,
 production guard, destructive distinctness rule or existing correctness assertion changes.
 
-Regular-file destructive distinctness is a separate qualification owned by invariant 13a.
-`FileOps.Conflict.LocalDistinctnessUnproved` counts an uncertain Local pair refused by that helper,
-including its post-replacement identityless-cleanup call; it is not a SameObject finding or a provider
-identity-domain change. The early no-activation cross-view controls in `FileOps_ReviewRemediationContracts`
-execute real private Managed file admissions: different reported IDs for one physical entry and an
-ordinary distinct-file control both withhold `Delete source`, retain the other collision actions,
-and are answered Cancel before any recycle. Comparable positive identity still refuses the alias.
-`FileOps.SelfTest.LocalCrossRootDistinctness` retains per-control diagnostic duration, actual prompt
-count and whether `Delete source` was offered. A third early control executes an uncertain cross-root
-identityless-source replacement and requires the typed result to report publication plus retained source,
-not Error. All three controls precede the case's existing queued-admission prerequisite skips.
+Regular-file destructive distinctness follows invariant 13a. The no-activation
+`FileOps_ReviewRemediationContracts` cross-view controls exercise different reported IDs for one
+entry and separate files on one volume. Both withhold `Delete source`, retain the other collision
+actions and verify original bytes. Comparable positive identity independently vetoes aliases. The
+identityless replacement control requires publication with a retained source and a completed result.
+On registered disjoint native volumes, a normal admitted Managed Move offers `Delete source` and the
+control verifies unchanged destination bytes, source recycling and a typed removal without publication.
+`FileOps_SmbMixedMove` checks the production proof on one registered SMB share and confirms withholding
+for mixed Local/SMB endpoints, a synthetic unqualified SMB view and an unsupported provider pair.
+See [Performance Validation](../Testing/Testing_PerformanceValidation.md#local-cross-root-destructive-distinctness)
+for the probe counts and timing witnesses.
 The established same-path case runs before this cross-alias probe: within one qualified root,
 unsupported identity still makes Copy select its normal distinct sibling and Move return
 `ERROR_ALREADY_EXISTS`. Comparable SameObject handling remains unchanged.

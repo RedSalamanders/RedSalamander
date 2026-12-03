@@ -3641,6 +3641,12 @@ void ReleaseFileOpsBridgeMoveSourceCleanupPauseForSelfTest() noexcept;
 // Makes the same-file probe's control answer as a location that does not enforce sharing would (a second open of the
 // held destination is admitted), so the probe must answer "not provably distinct".
 void SetFileOpsSameFileProbeSharingUnenforcedForSelfTest(bool enabled) noexcept;
+[[nodiscard]] bool DebugProveLocalCollisionDistinctnessForSelfTest(const FileOperations::QualifiedEndpoint& sourceEndpoint,
+                                                                   const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                                                                   IFileSystemObjectBinding& binding,
+                                                                   const std::wstring& source,
+                                                                   const std::wstring& destination,
+                                                                   const FolderWindow::FileOperationState::Task& task) noexcept;
 // Holds the bridge just before it restores the basic information of the created destination folder at
 // `destinationPath` (empty: never), once that folder's children have finished.
 void SetFileOpsBridgeDirectoryRestorePauseForSelfTest(std::wstring_view destinationPath) noexcept;
