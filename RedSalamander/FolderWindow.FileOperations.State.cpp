@@ -5366,6 +5366,7 @@ void NormalizeDiskFullSkipScope(Task::ConflictDecisionScope& scope) noexcept
         case ConflictBucket::DestinationLink: scope.applyToAllEligible = scope.destinationLinkKind != Task::ConflictLinkKind::Unknown; break;
         case ConflictBucket::TargetConflict:
         case ConflictBucket::RecycleFailed:
+        case ConflictBucket::RecycleUnavailable:
         case ConflictBucket::SameHostOverlap:
         case ConflictBucket::SameHostLiveOutput:
         case ConflictBucket::PermanentDeleteConfirmation:
@@ -5485,6 +5486,7 @@ struct ConflictActionPolicy
                 AddPrimaryIfAvailable(ConflictAction::ReplaceLink);
                 break;
             case ConflictBucket::RecycleFailed:
+            case ConflictBucket::RecycleUnavailable:
             case ConflictBucket::PermanentDeleteConfirmation:
             case ConflictBucket::RecycleFailedByName:
             case ConflictBucket::PermanentDeleteByNameConfirmation:
@@ -5592,6 +5594,7 @@ struct ConflictActionPolicy
         case ConflictBucket::SameHostLiveOutput:
         case ConflictBucket::PermanentDeleteConfirmation:
         case ConflictBucket::PermanentDeleteByNameConfirmation:
+        case ConflictBucket::RecycleUnavailable:
         case ConflictBucket::RecycleFailedByName: return true;
         case ConflictBucket::RegularFileExists:
         case ConflictBucket::ReadOnlyRegularFile:
@@ -5649,11 +5652,10 @@ struct ConflictActionPolicy
         return policy;
     }
 
-    if (bucket == ConflictBucket::PermanentDeleteConfirmation || bucket == ConflictBucket::PermanentDeleteByNameConfirmation)
+    if (bucket == ConflictBucket::PermanentDeleteConfirmation || bucket == ConflictBucket::PermanentDeleteByNameConfirmation ||
+        bucket == ConflictBucket::RecycleUnavailable)
     {
-        // C1: the initial permanent-delete confirmation on the card. Cancel is first and the
-        // presentation default; there is nothing to skip and nothing to apply to all. The by-name
-        // card (I35 R7.3) is the same explicit, task-scoped consent ("Delete by name").
+        // The confirmation itself describes what it covers. Cancel is the safe default.
         policy.Add(ConflictAction::Cancel);
         policy.Add(ConflictAction::PermanentDelete);
         policy.FinalizePresentation(bucket, false);
@@ -5782,6 +5784,7 @@ struct ConflictActionPolicy
         case ConflictBucket::Unknown:
         case ConflictBucket::PermanentDeleteByNameConfirmation:
         case ConflictBucket::RecycleFailedByName:
+        case ConflictBucket::RecycleUnavailable:
         case ConflictBucket::Count:
         default: break;
     }
@@ -6944,6 +6947,7 @@ struct ConflictPromptBeginResult
         case FileOperations::DeferredConsentRisk::PermanentDelete: return ConflictBucket::PermanentDeleteConfirmation;
         case FileOperations::DeferredConsentRisk::PermanentDeleteByName: return ConflictBucket::PermanentDeleteByNameConfirmation;
         case FileOperations::DeferredConsentRisk::RecycleEscalationByName: return ConflictBucket::RecycleFailedByName;
+        case FileOperations::DeferredConsentRisk::RecycleUnavailable: return ConflictBucket::RecycleUnavailable;
         default: return ConflictBucket::Unknown;
     }
 }
@@ -7036,6 +7040,71 @@ struct DeferredConsentResult
         return {S_OK, action, true, acceptedObservation};
     }
     return {S_OK, action, applyToAll, acceptedObservation};
+}
+
+[[nodiscard]] bool IsVerifiedRecycleBinMissing(std::wstring_view pluginId, HRESULT status) noexcept
+{
+    return status == COPYENGINE_E_RECYCLE_BIN_NOT_FOUND && NavigationLocation::EqualsNoCase(pluginId, L"builtin/file-system");
+}
+
+[[nodiscard]] DeferredConsentResult RequestRecycleUnavailableConsent(Task& task,
+                                                                     DeferredConsentRequest& request,
+                                                                     const FileOperations::QualifiedEndpoint& sourceEndpoint) noexcept
+{
+    auto& arbiter               = task._conflictArbiter;
+    constexpr HRESULT cancelled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    {
+        std::unique_lock lock(arbiter.mutex);
+        for (;;)
+        {
+            if (task.CancelRequestedDurable())
+                return {cancelled};
+            const auto grant = std::ranges::find_if(arbiter.recycleUnavailableGrants, [&](const auto& endpoint) noexcept {
+                return FileOperations::QualifiedEndpointsReferToSameRoot(endpoint, sourceEndpoint);
+            });
+            if (grant != arbiter.recycleUnavailableGrants.end())
+            {
+                lock.unlock();
+                Debug::Perf::Emit(L"FileOps.RecycleUnavailableConsent", L"reuse", 0u, 1u, 0u, S_OK);
+                // This item's result has no exact prompt of its own. The original observation belongs to the item shown in the question.
+                return {S_OK, ConflictAction::PermanentDelete, true};
+            }
+            if (! arbiter.recycleUnavailableQuestionOpen)
+            {
+                arbiter.recycleUnavailableQuestionOpen = true;
+                break;
+            }
+            arbiter.cv.wait(lock);
+        }
+    }
+
+    request.risk               = FileOperations::DeferredConsentRisk::RecycleUnavailable;
+    request.applyToAllEligible = false;
+    if (task._operation == FILESYSTEM_DELETE && request.consentNote.empty())
+    {
+        // A scope can contain both exact and corroborated roots. Disclose by-name deletes even if an exact item asked first.
+        const auto scopes = task.LoadMutationInterlockScopes();
+        if (std::ranges::any_of(*scopes, [&](const auto& scope) noexcept {
+            return scope.byNameCorroborated && FileOperations::QualifiedEndpointsReferToSameRoot(scope.endpoint, sourceEndpoint);
+        }))
+            request.consentNote = LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BY_NAME_CHECKED);
+    }
+    auto result = RequestDeferredConsent(task, request);
+    if (result.action != ConflictAction::PermanentDelete || FAILED(result.status) || task.CancelRequestedDurable())
+    {
+        // Publish the task cancel before releasing ownership so waiters cannot ask again.
+        task.RequestCancel();
+        result = {cancelled};
+    }
+    {
+        std::scoped_lock lock(arbiter.mutex);
+        if (SUCCEEDED(result.status))
+            arbiter.recycleUnavailableGrants.push_back(sourceEndpoint);
+        arbiter.recycleUnavailableQuestionOpen = false;
+    }
+    arbiter.cv.notify_all();
+    Debug::Perf::Emit(L"FileOps.RecycleUnavailableConsent", L"prompt", 0u, 1u, 0u, result.status);
+    return result;
 }
 
 [[nodiscard]] bool IsModifierConflictAction(ConflictAction action) noexcept
@@ -8622,7 +8691,7 @@ bool DebugFileOpsUnboundCollisionWithholdsDestructiveActionsForSelfTest() noexce
 
 bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
 {
-    static_assert(static_cast<size_t>(ConflictBucket::Count) == 27u);
+    static_assert(static_cast<size_t>(ConflictBucket::Count) == 28u);
     // Capacity is measured in complete typed scopes, not files or question labels. Keep the
     // workload bounded while proving the next new key cannot silently acquire a repeat grant.
     {
@@ -16897,6 +16966,7 @@ struct CrossFileSystemBridge
     std::atomic<HRESULT> failureStatus{S_OK};
     std::atomic<uint32_t> mutationAttemptFlags{0u};
     std::atomic<OwnedStageDisposition> ownedStageDisposition{OwnedStageDisposition::NotCreated};
+    std::wstring_view sourceInstanceId;
     std::wstring sourcePathProfileId;
     std::wstring destinationPathProfileId;
     std::wstring destinationRootId;
@@ -17192,6 +17262,7 @@ struct CrossFileSystemBridge
                           const wchar_t* rootDestinationPathIn,
                           DWORD sourceRootAttributesHintIn,
                           ReparsePointPolicy reparsePointPolicyIn,
+                          std::wstring_view sourceInstanceIdIn,
                           std::wstring_view sourcePathProfileIdIn,
                           std::wstring_view destinationPathProfileIdIn,
                           std::wstring_view destinationRootIdIn,
@@ -17219,6 +17290,7 @@ struct CrossFileSystemBridge
           reparsePointPolicy(reparsePointPolicyIn),
           renameMerge(renameMergeIn),
           totalBytes(totalBytesIn),
+          sourceInstanceId(sourceInstanceIdIn),
           sourcePathProfileId(sourcePathProfileIdIn),
           destinationPathProfileId(destinationPathProfileIdIn),
           destinationRootId(destinationRootIdIn),
@@ -18799,7 +18871,7 @@ struct CrossFileSystemBridge
             return FAILED(route.status) ? route.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         constexpr HRESULT noRecycle = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         if (! route.snapshot.recycleOperation)
-            return route.snapshot.deleteOperation ? RemoveSourceWithoutRecycleBin(sourcePath, destinationPath, noRecycle) : noRecycle;
+            return route.snapshot.deleteOperation ? RemoveSourceAfterRecycleRefusal(sourcePath, destinationPath, noRecycle, &route.snapshot) : noRecycle;
 
         auto* const item = static_cast<Task::PerItemCallbackCookie*>(cookie);
         if (! item)
@@ -18836,8 +18908,13 @@ struct CrossFileSystemBridge
                                destinationPath);
             return unknown;
         }
-        if (retained && receiptStatus == noRecycle)
-            return RemoveSourceWithoutRecycleBin(sourcePath, destinationPath, receiptStatus);
+        if (retained && (flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) == 0)
+        {
+            if (IsVerifiedRecycleBinMissing(route.snapshot.providerId, receiptStatus))
+                return RemoveSourceAfterRecycleRefusal(sourcePath, destinationPath, receiptStatus, &route.snapshot);
+            if (receiptStatus == noRecycle || receiptStatus == COPYENGINE_E_RECYCLE_SIZE_TOO_BIG || receiptStatus == COPYENGINE_E_RECYCLE_PATH_TOO_LONG)
+                return RemoveSourceAfterRecycleRefusal(sourcePath, destinationPath, receiptStatus, nullptr);
+        }
         if (removed && (receiptStatus == COPYENGINE_E_RECYCLE_FORCE_NUKE || deleteHr == COPYENGINE_E_RECYCLE_FORCE_NUKE))
         {
             // Windows destroyed the source instead of recycling it: it is gone, and the card must not say it can be restored.
@@ -18872,98 +18949,19 @@ struct CrossFileSystemBridge
         return retainedHr;
     }
 
-    // I63 D-5: the one question a task asks when Delete source meets a source location without a Recycle Bin: "This
-    // location has no Recycle Bin. Delete the source files permanently?", with Permanently delete, Keep source and
-    // Cancel. It is the Recycle-refusal consent card (bucket RecycleFailed) of a Move, which no other Move route raises,
-    // asked without Apply to all because its answer already covers the task. The answer (PermanentDelete or Skip) is
-    // kept on the arbiter; one worker asks at a time and the others wait for its answer. Cancel cancels the task.
-    [[nodiscard]] HRESULT AskSourceWithoutRecycleBinOnce(const std::wstring& sourcePath,
-                                                         const std::wstring& destinationPath,
-                                                         HRESULT refusal,
-                                                         ConflictAction& answer) noexcept
-    {
-        answer        = ConflictAction::None;
-        auto& arbiter = task._conflictArbiter;
-        {
-            std::unique_lock lock(arbiter.mutex);
-            for (;;)
-            {
-                if (CancelRequested())
-                {
-                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-                }
-                if (arbiter.sourceNoRecycleBinAnswer == ConflictAction::Cancel)
-                {
-                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-                }
-                if (arbiter.sourceNoRecycleBinAnswer != ConflictAction::None)
-                {
-                    answer = arbiter.sourceNoRecycleBinAnswer;
-                    return S_OK;
-                }
-                if (! arbiter.sourceNoRecycleBinQuestionOpen)
-                {
-                    arbiter.sourceNoRecycleBinQuestionOpen = true;
-                    break;
-                }
-                static_cast<void>(arbiter.cv.wait_for(lock, std::chrono::milliseconds(50)));
-            }
-        }
-
-        const auto* perItemCookie = static_cast<const Task::PerItemCallbackCookie*>(cookie);
-        DeferredConsentRequest request{};
-        request.risk                        = FileOperations::DeferredConsentRisk::RecycleEscalation;
-        request.status                      = refusal;
-        request.perItemCookie               = perItemCookie;
-        request.sourcePath                  = sourcePath;
-        request.destinationPath             = destinationPath;
-        request.itemIndex                   = perItemCookie != nullptr ? std::optional<size_t>(perItemCookie->itemIndex) : std::nullopt;
-        request.destinationRootId           = destinationRootId;
-        request.applyToAllEligible          = false;
-        request.exactExecutionPaths         = true;
-        const DeferredConsentResult consent = RequestDeferredConsent(task, request);
-        const ConflictAction chosen         = FAILED(consent.status)                              ? ConflictAction::Cancel
-                                              : consent.action == ConflictAction::PermanentDelete ? ConflictAction::PermanentDelete
-                                                                                                  : ConflictAction::Skip;
-        if (chosen == ConflictAction::Cancel)
-        {
-            // Cancel is the task's answer too. It is requested here, before the waiting workers wake: this item's
-            // ERROR_CANCELLED reaches the scheduler only after it unwinds, and a worker that woke first would find no
-            // answer and no cancel, and would ask the same question again.
-            task.RequestCancel();
-        }
-        {
-            std::scoped_lock lock(arbiter.mutex);
-            arbiter.sourceNoRecycleBinQuestionOpen = false;
-            arbiter.sourceNoRecycleBinAnswer       = chosen;
-        }
-        arbiter.cv.notify_all();
-        if (chosen == ConflictAction::Cancel)
-        {
-            return FAILED(consent.status) ? consent.status : HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        }
-        answer = chosen;
-        return S_OK;
-    }
-
-    // I63 D-5: Delete source where the source's location has no Recycle Bin (the provider refused the Recycle before any
-    // change). The task asks once (AskSourceWithoutRecycleBinOnce). Keep source keeps the source: the item ends as a skip
-    // does, with an Information note. Permanently delete removes it with the strongest authority the location gives: the
-    // source is bound before the question and again, with delete access, after it; the second object must be the first
-    // one, with the same size and last-write time; it must still be provably another file than the destination (the
-    // proof that offered Delete source, made again because time has passed); and the delete consumes that bound object,
-    // whose handle refuses writers, renames and other deletes from the second bind on. Any refusal or doubt keeps the
-    // source: a skipped item with a Warning, never an Error that ends the task. A delete whose outcome is unknown is an
-    // Error and is not retried. A source the location cannot bind is kept without the question. Cost: two binds and two
-    // metadata reads per such source, plus the proof's binds or, at a destination without identity, its two opens.
-    [[nodiscard]] HRESULT RemoveSourceWithoutRecycleBin(const std::wstring& sourcePath, const std::wstring& destinationPath, HRESULT refusal) noexcept
+    // Bind before consent and again with delete access afterward. Removal requires the same source, its unchanged
+    // metadata, and a fresh proof that it is distinct from the existing destination.
+    [[nodiscard]] HRESULT RemoveSourceAfterRecycleRefusal(const std::wstring& sourcePath,
+                                                          const std::wstring& destinationPath,
+                                                          HRESULT refusal,
+                                                          const FileSystemRouteContract::Snapshot* unavailableRoute) noexcept
     {
         // The item ends as a skip does (both files stay, the task is Partial) and the note says why the source is there.
         const auto keep = [&](HRESULT status, UINT messageId, FileOperationState::DiagnosticSeverity severity, std::wstring_view category) noexcept -> HRESULT
         {
             task.LogDiagnostic(severity, status, category, FileOperationState::LocalizedDiagnosticText{messageId}, sourcePath, destinationPath);
             RecordSkippedDestinationCollision(
-                sourcePath, destinationPath, status, L"bridge.conflict.skip", L"Destination already exists; the source was kept (no Recycle Bin).");
+                sourcePath, destinationPath, status, L"bridge.conflict.skip", L"Destination already exists; the source was kept after a Recycle refusal.");
             return S_FALSE;
         };
         constexpr std::wstring_view kNoRecycleBinCategory = L"bridge.move.discardSource.noRecycleBin";
@@ -18987,13 +18985,34 @@ struct CrossFileSystemBridge
             return keep(refusal, IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN, kWarning, kNoRecycleBinCategory);
         }
 
-        ConflictAction answer    = ConflictAction::None;
-        const HRESULT questionHr = AskSourceWithoutRecycleBinOnce(sourcePath, destinationPath, refusal, answer);
-        if (FAILED(questionHr))
+        const auto* perItemCookie = static_cast<const Task::PerItemCallbackCookie*>(cookie);
+        DeferredConsentRequest request{};
+        request.risk                = FileOperations::DeferredConsentRisk::RecycleEscalation;
+        request.status              = refusal;
+        request.perItemCookie       = perItemCookie;
+        request.sourcePath          = sourcePath;
+        request.destinationPath     = destinationPath;
+        request.itemIndex           = perItemCookie != nullptr ? std::optional<size_t>(perItemCookie->itemIndex) : std::nullopt;
+        request.destinationRootId   = destinationRootId;
+        request.exactExecutionPaths = true;
+        DeferredConsentResult consent;
+        if (unavailableRoute != nullptr)
         {
-            return questionHr;
+            const FileOperations::QualifiedEndpoint sourceEndpoint{.pluginId   = unavailableRoute->providerId,
+                                                                   .instanceId = std::wstring(sourceInstanceId),
+                                                                   .profileId  = unavailableRoute->pathProfileId,
+                                                                   .rootId     = unavailableRoute->rootId};
+            consent = RequestRecycleUnavailableConsent(task, request, sourceEndpoint);
         }
-        if (answer != ConflictAction::PermanentDelete)
+        else
+        {
+            consent = RequestDeferredConsent(task, request);
+        }
+        if (FAILED(consent.status))
+        {
+            return consent.status;
+        }
+        if (consent.action != ConflictAction::PermanentDelete)
         {
             return keep(refusal, IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN, FileOperationState::DiagnosticSeverity::Info, kNoRecycleBinCategory);
         }
@@ -25204,7 +25223,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         request.itemCount                   = escalatesFolderTree ? 0u : 1u;
         request.consentNote                 = std::move(consentNote);
         request.exactExecutionPaths         = true;
-        const DeferredConsentResult consent = RequestDeferredConsent(*this, request);
+        const DeferredConsentResult consent = IsVerifiedRecycleBinMissing(deletePlan.endpoint.pluginId, recycleStatus)
+                                                  ? RequestRecycleUnavailableConsent(*this, request, deletePlan.endpoint)
+                                                  : RequestDeferredConsent(*this, request);
         if (FAILED(consent.status))
         {
             return consent.status;
@@ -25593,12 +25614,15 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         // A partial or failed walk reports no counts instead of understating them. A Q2 task can
         // offer the task-scoped choice; an item its cached grant already covers shows no prompt,
         // so it skips the walk instead of traversing the tree twice (here and in the delete).
-        const bool scopedChoiceEligible = _sourcePaths.size() > 1u;
+        const bool knownUnavailable     = IsVerifiedRecycleBinMissing(deletePlan.endpoint.pluginId, recycleStatus);
+        const bool scopedChoiceEligible = ! knownUnavailable && _sourcePaths.size() > 1u;
         const bool recursiveDirectory   = deletePlan.recursive && current.authority.kind == FILESYSTEM_BOUND_DIRECTORY;
         bool factsKnown                 = ! recursiveDirectory;
         uint64_t factItemCount          = 1u;
         uint64_t factBytes              = current.authority.committedSizeBytes;
-        if (recursiveDirectory && ! (scopedChoiceEligible && HasCachedRecycleEscalationGrant(*this, perItemCookie, deletePlan.endpoint.rootId)))
+        // The known-unavailable question describes the endpoint. Only the per-item question needs a tree count.
+        if (recursiveDirectory && ! knownUnavailable &&
+            ! (scopedChoiceEligible && HasCachedRecycleEscalationGrant(*this, perItemCookie, deletePlan.endpoint.rootId)))
         {
             struct TreeSizeCancellation final : IFileSystemDirectorySizeCallback
             {
@@ -25649,20 +25673,21 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         // in this task's decision cache only, so it ends with the task and is never offered without
         // this prompt.
         DeferredConsentRequest request{};
-        request.risk                        = FileOperations::DeferredConsentRisk::RecycleEscalation;
-        request.status                      = recycleStatus;
-        request.perItemCookie               = perItemCookie;
-        request.sourcePath                  = sourcePath;
-        request.itemIndex                   = sourceIndex;
-        request.destinationRootId           = deletePlan.endpoint.rootId;
-        request.applyToAllEligible          = scopedChoiceEligible;
-        request.itemCountKnown              = factsKnown;
-        request.itemCount                   = factsKnown ? factItemCount : 0u;
-        request.bytesKnown                  = factsKnown && factBytes != std::numeric_limits<uint64_t>::max();
-        request.bytes                       = request.bytesKnown ? factBytes : 0u;
-        request.sourceIdentity              = current.authority.identity;
-        request.exactExecutionPaths         = true;
-        const DeferredConsentResult consent = RequestDeferredConsent(*this, request);
+        request.risk                = FileOperations::DeferredConsentRisk::RecycleEscalation;
+        request.status              = recycleStatus;
+        request.perItemCookie       = perItemCookie;
+        request.sourcePath          = sourcePath;
+        request.itemIndex           = sourceIndex;
+        request.destinationRootId   = deletePlan.endpoint.rootId;
+        request.applyToAllEligible  = scopedChoiceEligible;
+        request.itemCountKnown      = factsKnown;
+        request.itemCount           = factsKnown ? factItemCount : 0u;
+        request.bytesKnown          = factsKnown && factBytes != std::numeric_limits<uint64_t>::max();
+        request.bytes               = request.bytesKnown ? factBytes : 0u;
+        request.sourceIdentity      = current.authority.identity;
+        request.exactExecutionPaths = true;
+        const DeferredConsentResult consent =
+            knownUnavailable ? RequestRecycleUnavailableConsent(*this, request, deletePlan.endpoint) : RequestDeferredConsent(*this, request);
         if (FAILED(consent.status))
         {
             return consent.status;
@@ -27266,6 +27291,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                      destinationItemText.c_str(),
                                                      (index < _sourcePathAttributesHint.size()) ? _sourcePathAttributesHint[index] : 0,
                                                      reparsePointPolicy,
+                                                     transferPlan->sourceEndpoint.instanceId,
                                                      transferPlan->sourceEndpoint.profileId,
                                                      transferPlan->destinationEndpoint.profileId,
                                                      transferPlan->destinationEndpoint.rootId,
@@ -27426,6 +27452,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                       destinationItemText.c_str(),
                                                       FILE_ATTRIBUTE_DIRECTORY,
                                                       ReparsePointPolicy::Preserve,
+                                                      transferPlan->sourceEndpoint.instanceId,
                                                       transferPlan->sourceEndpoint.profileId,
                                                       transferPlan->destinationEndpoint.profileId,
                                                       transferPlan->destinationEndpoint.rootId,

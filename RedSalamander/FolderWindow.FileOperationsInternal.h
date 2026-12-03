@@ -750,6 +750,7 @@ enum class ConflictClass : uint8_t
     PermanentDeleteByNameConfirmation, // the permanent-delete card when a root is deleted by name
     RecycleFailedByName,               // a Recycle escalation to a delete by name
     EfsPlaintextAndSparseInflation,
+    RecycleUnavailable,
     Count,
 };
 
@@ -1000,6 +1001,7 @@ enum class DeferredConsentRisk : uint8_t
     PermanentDeleteByName,
     RecycleEscalationByName,
     EfsPlaintextAndSparseInflation,
+    RecycleUnavailable,
 };
 
 // R4-A02-1: the concrete problem an overlap advisory names (roles of the first conflicting pair).
@@ -1825,12 +1827,9 @@ struct FolderWindow::FileOperationState
             // set to kPresetPolicyGeneration, a generation no prompt has. Read only under this mutex.
             static constexpr uint64_t kPresetPolicyGeneration  = ~uint64_t{0};
             FileOperations::PresetCollisionPolicy presetPolicy = FileOperations::PresetCollisionPolicy::Ask;
-            // I63 D-5: the task's one answer to "This location has no Recycle Bin. Delete the source files
-            // permanently?" (None until answered, then PermanentDelete, Skip, or Cancel, which also cancels the task and
-            // ends every worker's wait). sourceNoRecycleBinQuestionOpen is true while one worker asks it; the others
-            // wait on cv. Read and written only under this mutex.
-            ConflictAction sourceNoRecycleBinAnswer = ConflictAction::None;
-            bool sourceNoRecycleBinQuestionOpen     = false;
+            // One prompt owner may establish a grant while other workers wait on cv. Both fields use mutex.
+            std::vector<FileOperations::QualifiedEndpoint> recycleUnavailableGrants;
+            bool recycleUnavailableQuestionOpen = false;
         };
 
         struct InFlightFileProgress

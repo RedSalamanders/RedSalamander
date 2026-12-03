@@ -101,17 +101,14 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     aliases before destructive admission. The conservative cost is that even distinct files across
     differing Local roots cannot use `Delete source`; normal Replace, Keep both, Skip and Cancel remain
     governed by their existing capabilities. The removal is by name through the provider's Recycle route, immediately
-    after the answer; a source changed in between is still recycled and can be restored. Where the
-    source's location has no Recycle Bin, the provider refuses the Recycle before any change and the
-    task asks one question on the card (D-5): `This location has no Recycle Bin. Delete the source
-    files permanently?`, with `Permanently delete`, `Keep source` and `Cancel`. Cancel is the default
-    and the Escape action; it cancels the task at once, so no waiting worker asks the question
-    again. There is no Apply-to-all box and no task-wide button, because the answer
-    already covers the task. The question is the Recycle-refusal consent class of a Move, which no
-    other Move route raises. The task asks it at most once: one worker asks while the others wait,
-    and the answer stays on the task's conflict arbiter for every later source of the task whose
-    Recycle is refused this way. `Keep source` keeps the source; the item ends as a skip does, with
-    an Information note. `Permanently delete` uses the strongest authority the source's location
+    after the answer; a source changed in between is still recycled and can be restored. When the
+    qualified source route reports Recycle unavailable, the task uses the endpoint-scoped
+    `Permanently delete` / `Cancel` consent described under [Delete and Recycle](#delete-and-recycle).
+    A guarded Recycle with a proved non-commit can use the same consent if the Local provider
+    reports the Shell's explicit missing-bin result. A generic guarded refusal or an item-specific
+    capacity or path-length refusal uses `Permanently delete`, `Keep source` and `Cancel` for that
+    item. `Keep source` records a skipped item and an Information note. `Permanently delete` uses
+    the strongest authority the source's location
     gives. The source is bound before the question and bound again, with delete access, after it.
     The second object must have the first one's identity, size and last-write time. The destination
     must still be provably another file than the source, by the proof above, made again because
@@ -1898,13 +1895,13 @@ Such an unexpected partial mutation remains `Failed`/`Retained` and aggregates a
 does not inherit this shortcut: shell-owned work remains unknown unless its per-item completion sink
 provides terminal mutation truth.
 
-Delete admission resolves each selected path against the typed provider route. An available
-Delete route with an explicit Recycle refusal requires permanent consent before mutation. A Local
-descriptor that offers the guarded Shell route still leaves the item's Recycle support unknown.
-The requested Recycle mode uses that guarded route when support is unknown. An unavailable
-or unqualified provider route cannot grant either operation. Move's Delete source uses the same
-known-unavailable shortcut with its own one-per-task consent. A guarded attempt reaches that consent
-only with a proved non-commit and the original still present.
+Delete admission resolves each selected path against the typed provider route. A `Delete` route
+that supports deletion and declares `recycleOperation=false` requires permanent consent before
+mutation. The Local provider declares this for SMB when the current user's Windows File Explorer
+policy `NoRecycleFiles` is explicitly enabled. The other Local SMB and removable routes offer
+guarded Shell Recycle. A share path, drive class, missing policy and an unsuccessful
+`SHQueryRecycleBinW` query leave availability unknown. An unavailable or unqualified provider route
+cannot grant either operation.
 
 A mixed selection admits separate Recycle and Permanent Delete plans under one task. Permanent
 consent covers only the permanent plans and discloses the accompanying Recycle count. Cancel
@@ -1920,9 +1917,10 @@ cannot recycle an item. The Shell offers each item to the progress sink's `PreDe
 every item offered without that flag before any mutation. This flag behavior is measured for a
 UNC/SMB share (the loopback administrative-share alias); for a volume without a Recycle Bin or an
 item over the bin quota it is expected, and the backstop below covers a Shell that deletes such an
-item anyway. The refused item completes with `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)` and a known
-non-commit with the original still present, and the exact-item `RecycleEscalation` below then asks
-before any permanent delete. Both executors honour continue-on-error the same way (owner decision,
+item anyway. The refused item completes with a known non-commit and the original still present.
+The provider preserves Shell `COPYENGINE_E_RECYCLE_BIN_NOT_FOUND`, `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG`
+and `COPYENGINE_E_RECYCLE_PATH_TOO_LONG` when observed for that item. An unclassified guard refusal
+reports `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)`. Both executors honour continue-on-error the same way (owner decision,
 2026-10-07): with it, a failed Recycle is never escalated; the item keeps its known non-commit, is
 reported `Failed` with an `item.continueOnError` diagnostic, and the task continues with its other
 items and ends `ERROR_PARTIAL_COPY`. The per-item executor records this before the escalation; the
@@ -1973,9 +1971,8 @@ at its first failure, and the task ends with that failure: every failed item not
 keeps its known non-commit and is reported `Failed` and retained, and is never prompted or covered
 by a task-scoped grant accepted earlier in the task. With continue-on-error nothing escalates, as
 above.
-Local keeps advertising Recycle for SMB
-and removable routes; this refusal and the escalation, not admission, handle a location without a Recycle Bin. The Shell
-decides recyclability for a whole batched `IFileOperation`, and a refusal ends that operation before
+Where Local advertises guarded Recycle, the Shell decides recyclability for a whole batched
+`IFileOperation`, and a refusal ends that operation before
 it touches another item, so the refused entry and every entry the Shell never offered are replayed one
 by one through the single-item route, which recycles or refuses each on its own. An entry the Shell
 offered without a terminal observation is not replayed and keeps the unknown outcome: the provider
@@ -1995,7 +1992,7 @@ the same operation-control discovery callback used by the mutation walk. Those b
 delete progress only after `DeleteIfUnchanged` reports a committed removal; a known non-commit leaves
 them discovered but not completed. The host does not start a second pathname size walk.
 
-Recycle failure may create a one-item `RecycleEscalation` receipt only when all of these conditions
+Exact Recycle escalation may proceed only when all of these conditions
 hold:
 
 1. the Recycle provider reports a known non-commit with the original still present;
@@ -2003,19 +2000,30 @@ hold:
    interlock;
 3. a fresh `READ_METADATA | DELETE | NO_FOLLOW` bind matches that retained object identity,
    revision (when present), and kind;
-4. the user chooses **Delete permanently** for that exact rebound object.
+4. the user approves permanent deletion of the item or a matching grant covers it.
 
 The fresh delete-bound authority remains alive through the prompt. It denies concurrent write/delete
 sharing and `DeleteIfUnchanged` mutates that retained object directly, so the host does not reopen the
 pathname after consent. A source replacement before the fresh bind fails before the prompt. An
 indeterminate Recycle result, unavailable binding, identity mismatch, or cancellation stops the
 attempt. An unknown delete outcome leaves the source disposition `Unknown` and prevents another
-destructive attempt. Cancel is the default and ends the task. Skip keeps only the current item.
-There is no Apply-to-all checkbox and no Skip All. The old
-behavior of clearing the Recycle flag and retrying provider pathname deletion is prohibited.
+destructive attempt. Cancel is rightmost, the default and the Escape action. The arbiter cancels
+the task and wakes its waiters. Clearing the Recycle flag and retrying provider pathname deletion
+is prohibited.
 
-On a volume without a Recycle Bin every item of a large Delete fails the same way, so a task with
-more than one selected item also offers, as a direct action of a real escalation prompt, the explicit
+An explicit Local Shell missing-bin status and a valid known non-commit qualify a separate
+`RecycleUnavailable` consent. It offers **Permanently delete** and **Cancel** once per task and
+qualified source endpoint. Move's Delete source also uses it when the typed source route already
+declares Recycle unavailable. The arbiter retains an accepted grant under the source plugin,
+instance, path profile and root. One worker asks while sibling workers wait. Each later item that
+uses the grant must independently qualify for this consent and pass its own bound or corroborated
+delete checks. Initial Permanent Delete confirmation and per-item Recycle failure consent have
+their own authorization. An endpoint-scoped question leaves recursive counts unknown and avoids a
+pre-consent tree walk. `FileOps.RecycleUnavailableConsent` records prompts, reuse and Cancel.
+
+An item-specific or unclassified failure can offer **Permanently delete**, **Skip** and **Cancel**.
+Skip preserves the current item. A Delete task with more than one selected item can also offer, as
+a direct action of an eligible per-item escalation prompt, the explicit
 task-scoped choice **Delete all remaining permanently** (owner decision Q2; a direct action since I63
 decision D-6, because it would be the only entry of a menu). Accepting it deletes
 the prompted item exactly as **Delete permanently** does and records one task-scoped grant in that
@@ -2139,10 +2147,12 @@ never offers "Delete it anyway" for a delete by name: it waits or skips. A remov
 `delete.permanent.byName` per item and one Information note per task ("Deleted by name: this location
 cannot prove which object a name refers to.").
 
-A Recycle the location refuses on such a root escalates through the same route behind its own consent
-class (`RecycleFailedByName`: **Delete by name**, Skip, Cancel the default; for a multi-item task the
-explicit **Delete all remaining by name** as a direct action, whose task-scoped grant is keyed by that class and
-never covers an exact-identity escalation, nor the reverse). Preparing pins a Recycle root's facts best
+A Recycle the location refuses on such a root escalates through the same corroborated route. An
+item-specific or unclassified failure uses `RecycleFailedByName`, with **Delete by name**, **Skip**,
+**Cancel** as the default and the explicit **Delete all remaining by name** for eligible multi-item tasks.
+That per-item escalation grant is separate from the exact-identity grant. Verified unavailability
+uses the source-endpoint question with the corroboration note and the existing per-item checks.
+Preparing pins a Recycle root's facts best
 effort for this (a folder's pinned tree included); a root whose pin failed keeps the reason with its
 scope (`byNamePinStatus`), so its refused Recycle offers no delete by name and says why: over the
 listing's bounds, the plain reason "Too many items to check by name"
@@ -2359,7 +2369,8 @@ layout is coerced to Cancel.
 | EFS plaintext and sparse inflation together | Copy/Move without encryption or Copy and keep source on Move | Same task, combined risk and destination root when explicitly selected |
 | Placeholder hydration/recall | Download and continue | Same task/risk/destination root when explicitly selected |
 | Security-significant metadata loss on an unpublished Move stage | Move anyway / Copy and keep source / Skip item | Same task/risk/destination root when explicitly selected |
-| Recycle escalation | Delete permanently / Skip; Delete all remaining permanently (multi-item task, a direct action) | Exact item, or the explicit task-scoped choice for later known non-commits on the same profile/root; never the Apply-to-all checkbox |
+| Recycle unavailable at a qualified source | Permanently delete | Task and qualified source endpoint, with separate qualification and authority for each item |
+| Item-specific or unknown Recycle failure | Permanently delete / Skip (Keep source on Move); Delete all remaining permanently (eligible multi-item Delete) | Current item, or the explicit same-profile/root grant for eligible later known non-commits |
 
 When the staged transfer has established both EFS loss and sparse inflation before writing file data,
 the deferred-consent gate presents the two consequences together. A matching combined decision covers

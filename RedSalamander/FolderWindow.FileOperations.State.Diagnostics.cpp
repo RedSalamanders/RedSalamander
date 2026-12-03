@@ -140,11 +140,9 @@ std::wstring FolderWindow::FileOperationState::FormatIssueProblemText(const Task
     // A prompt observation, and an accepted (also cached apply-to-all) decision without one,
     // name the same problem the card and pane prompt explained, including an unclassified error's
     // actual status rather than labelling a known Windows error as unknown.
-    // I63 D-5: a Move raises a Recycle refusal only when Delete source meets a source location without a Recycle Bin.
-    // The row says what the card asked (FormatConflictPromptText), not that a Recycle Bin delete failed.
     const auto promptProblem = [&](FileOperations::ConflictClass bucket) noexcept
     {
-        if (bucket == FileOperations::ConflictClass::RecycleFailed && issue.operation == FILESYSTEM_MOVE)
+        if (bucket == FileOperations::ConflictClass::RecycleUnavailable && issue.operation == FILESYSTEM_MOVE)
             return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN);
         return FileOperations::FormatConflictProblemText(bucket, issue.status, systemText);
     };
@@ -495,6 +493,7 @@ UINT FileOperations::ConflictClassMessageId(ConflictClass bucket) noexcept
         case ConflictClass::PermanentDeleteConfirmation: return IDS_FILEOPS_CONSENT_PERMANENT_DELETE;
         case ConflictClass::PermanentDeleteByNameConfirmation: return IDS_FILEOPS_CONSENT_PERMANENT_DELETE_BY_NAME_TITLE;
         case ConflictClass::RecycleFailedByName: return IDS_FILEOPS_CONFLICT_RECYCLE_BIN_BY_NAME;
+        case ConflictClass::RecycleUnavailable: return IDS_FILEOPS_CONFLICT_RECYCLE_UNAVAILABLE;
         case ConflictClass::NetworkOffline: return IDS_FILEOPS_CONFLICT_NETWORK;
         case ConflictClass::UnsupportedReparse: return IDS_FILEOPS_CONFLICT_UNSUPPORTED_REPARSE;
         case ConflictClass::Unknown:
@@ -579,6 +578,7 @@ std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, Co
                 case ConflictClass::Unknown:
                 case ConflictClass::PermanentDeleteByNameConfirmation:
                 case ConflictClass::RecycleFailedByName:
+                case ConflictClass::RecycleUnavailable:
                 case ConflictClass::Count: return LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BTN_CONTINUE);
             }
         case ConflictAction::RetainSource:
