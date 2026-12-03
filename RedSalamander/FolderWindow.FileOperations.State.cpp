@@ -17082,8 +17082,15 @@ enum class QualifiedItemFailurePhase : uint8_t
                                           const std::wstring& path,
                                           Task::MoveCollisionFacts& facts) noexcept
 {
-    constexpr auto flags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
-    auto bound           = FileOperations::BindObjectAuthority(&fileSystem, path, endpoint.profileId, flags);
+    constexpr auto metadataFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
+    constexpr auto revisionFlags = static_cast<FileSystemBindFlags>(metadataFlags | FILESYSTEM_BIND_READ_REVISION);
+    auto bound                   = FileOperations::BindObjectAuthority(&fileSystem, path, endpoint.profileId, revisionFlags);
+    if (bound.state == FileOperations::ObjectBindingState::Bound && bound.authority.identity.revisionId.empty())
+        return false;
+    // A redirector can support identity while lacking revisions, or support neither. Only
+    // an explicit Unsupported result permits a second bind without the revision requirement.
+    if (bound.state == FileOperations::ObjectBindingState::Unsupported)
+        bound = FileOperations::BindObjectAuthority(&fileSystem, path, endpoint.profileId, metadataFlags);
     if (bound.state == FileOperations::ObjectBindingState::Bound && bound.authority.kind == FILESYSTEM_BOUND_REGULAR_FILE)
     {
         FileSystemBasicInformation basic{};
@@ -19270,8 +19277,10 @@ struct CrossFileSystemBridge
         FileOperations::ManagedCleanupAttemptDisposition disposition{};
         if (removal.source.identity)
         {
-            constexpr auto deleteFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_DELETE);
-            auto current               = FileOperations::BindObjectAuthority(&sourceFs, sourcePath, sourcePathProfileId, deleteFlags);
+            auto deleteFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_DELETE);
+            if (! removal.source.identity.value().revisionId.empty())
+                deleteFlags = static_cast<FileSystemBindFlags>(deleteFlags | FILESYSTEM_BIND_READ_REVISION);
+            auto current = FileOperations::BindObjectAuthority(&sourceFs, sourcePath, sourcePathProfileId, deleteFlags);
             FileSystemBasicInformation basic{};
             basic.sizeBytes = sizeof(basic);
             if (current.state != FileOperations::ObjectBindingState::Bound || current.authority.kind != FILESYSTEM_BOUND_REGULAR_FILE ||

@@ -254,8 +254,10 @@ applications in Issues, and count confirmed terminal outcomes once on the finish
 
 The Native selected-root and merge paths carry the accepted pair through the known non-commit
 receipt and use the same removal code as Managed Move. A changed pair is kept through the existing
-skip result. A new task has to collect new consent.
-
+skip result. A new task has to collect new consent. A Local revision includes change time.
+The owned revision fixture writes new bytes to the same file ID and restores the displayed
+size and date. The replacement and missing-destination controls exercise the same veto
+with an armed checkbox choice.
 
 - Place the direct `Delete source` action after Skip on eligible Managed and same-root
   Native file collisions. Include eligible same-share SMB and both selected-root and

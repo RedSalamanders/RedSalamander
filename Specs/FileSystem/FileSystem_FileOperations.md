@@ -95,8 +95,12 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     exports. The bridge also withholds the action for other providers without a qualified proof and
     removal route. Replace, Keep both, Skip and Cancel follow their separate capabilities.
     The host observes both files before the collision question and revalidates the pair before
-    removal. It compares available exact identities and revisions or provider corroboration of
-    regular files. It also checks size, last-write time and distinctness. A changed, missing,
+    removal. Exact binds capture the provider revision when available. The Local revision
+    includes change time, so editing a file and restoring its displayed date and size can still
+    invalidate the answer. When a redirector reports Unsupported for revision binding, the host
+    tries metadata binding. If identity is also Unsupported, it uses qualified Local
+    corroboration of the regular file. It checks size, last-write time and distinctness.
+    A changed, missing,
     redirected or unverified file keeps the source. A later decision for the changed pair requires
     new consent. These probes are scoped to collisions.
     The host uses the Local by-name Recycle route first when available. When Recycle is known
