@@ -12034,6 +12034,7 @@ void CALLBACK AlertOverlayLifetimePromptStep(HWND, UINT, UINT_PTR timerId, DWORD
 
 #include "FolderWindow.FileOperations.Tests.DecisionMirror.cpp"
 #include "FolderWindow.FileOperations.Tests.DiscoveryClosure.cpp"
+[[nodiscard]] std::optional<std::wstring> ResolveSmbSelfTestRootForSelfTest(std::wstring& unavailableReason) noexcept;
 #include "FolderWindow.FileOperations.Tests.IdentityLess.cpp"
 #include "FolderWindow.FileOperations.Tests.IntegratedPresentationPerf.cpp"
 #include "FolderWindow.FileOperations.Tests.IssuesProjection.cpp"

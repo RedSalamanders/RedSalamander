@@ -2114,8 +2114,12 @@ network shares report recent changes late, so the delete may stop after part of 
 (`IDS_FILEOPS_CONSENT_POSSIBLE_LEFTOVER`) when a selected root has a Possible name. After the answer
 each root is re-resolved, a folder's pinned tree included, and refused on any difference
 (`delete.confirmation.identityChanged`, `ERROR_REVISION_MISMATCH`, nothing deleted); execution then
-calls `DeleteIfIdentity`, which compares the facts and the tree again on the handle that deletes and
-deletes only the listed entries. A refused or stopped root records `delete.permanent.byName` with the
+calls `DeleteIfIdentity`, which compares the facts and the tree again on the no-follow handle that
+deletes and removes only the listed entries. It uses that matched root sample for kind and progress.
+A regular file needs one sample at the deleting handle and no tree walk. Each listed descendant's
+kind is compared on its own handle. A file that became a folder, a real folder that became a junction,
+and an observed child whose kind changed are refused with `ERROR_REVISION_MISMATCH` for the affected
+entry. A refused or stopped root records `delete.permanent.byName` with the
 step it stopped at and the open and corroboration results (`openHr=… identityHr=…`): `open` (nothing
 deleted; an item another program holds without delete sharing gets the item's own Retry question, never
 a weaker route), `compare` (a changed item or tree, a definitive non-commit, nothing deleted),

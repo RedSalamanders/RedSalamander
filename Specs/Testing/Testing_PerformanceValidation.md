@@ -983,6 +983,15 @@ nested prompt unwound, `value1=1` when the selected source remained untouched, a
 correctness fields must match exactly. This is a correctness and bounded-teardown characterization;
 it makes no baseline or latency-improvement claim.
 
+Local corroborated Delete emits `FileOps.Local.DeleteByNameRootFacts` around the no-follow
+deleting-handle facts read, with `leaf` or `tree` in detail, the number of usable samples in
+`value0` and the corroboration HRESULT. The usable sample supplies kind and progress metadata.
+A regular file has one sample at this stage and performs no manifest walk. On the registered
+identity-less SMB fixture, `FileOps.SelfTest.NasDeleteConsent` times admission to card and
+answer to terminal separately for a file and a pinned tree. Its drift controls report the exact
+confirmation phase, changed fields, survivor condition and HRESULT. The intervals include host
+work and SMB requests, so they cannot isolate a single server request.
+
 Local pinned by-name Delete emits bounded `FileOps.Local.ByNameWalk.*` aggregates when capture is enabled.
 Each row represents one child walk after its workers join. Its HRESULT is the child-walk status, not the
 provider's final result: an `S_OK` row does not prove root deletion or task completion. The final root

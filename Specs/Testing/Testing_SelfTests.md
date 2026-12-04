@@ -1314,7 +1314,7 @@ the same synchronous reporter and counter path as the pointer overload.
   `FileOps_PopupIdleCadence`, `FileOps_IdentityInterlockWaiting`,
   `FileOps_CrossRootLocalCopy`, `FileOps_SmallFileCopyCost`,
   `FileOps_SelectionShapeLocal`, `FileOps_SelectionShapeSmb`, `FileOps_SmbExactRenameProvider`,
-  `FileOps_SmbCorroboratedRenameProvider`, `FileOps_SmbRecycleRefusal`, `FileOps_SmbMixedMove`, `C0_CurlCommittedMutationResponseLost`, `FileOps_ProviderCapabilityMatrix`,
+  `FileOps_SmbCorroboratedRenameProvider`, `FileOps_SmbRecycleRefusal`, `FileOps_SmbMixedMove`, `Delete_NasFileIdInfoUnsupportedByName`, `C0_CurlCommittedMutationResponseLost`, `FileOps_ProviderCapabilityMatrix`,
   `FileOps_RepeatedNonClipboardCopyStorage`, `FileOps_RepeatedNonClipboardMoveStorage`,
   `FileOps_CopyOnlyMoveRetainsSourceWithoutDestinationProof`, `R0fGraph_FakeGraphReadWriteCreateRenameRecycle`,
   `Phase16_RemoteOneDrivePersonalInlineRename`, `Phase16_RemoteSftpInlineRename`,
@@ -1359,6 +1359,10 @@ the same synchronous reporter and counter path as the pointer overload.
   removals. Cleanup verifies both SMB outputs and removes only those files and the empty fixture
   directories. The metric identifies the destination and, for the Local destination, the SMB
   source authority.
+  `Delete_NasFileIdInfoUnsupportedByName` uses an exclusive child of `path.smb.primary` and
+  directly answers the Permanent Delete task's corroborated consent under an activation blocker. It
+  measures the admission-to-question and answer-to-terminal intervals and checks both the exact
+  refusal status and surviving paths after metadata, membership or kind changes.
   The provider capability matrix uses private providers, owned data and direct task controls.
   its managed cleanup witness checks Retry for sharing, access and disk-full failures and verifies that a path-length failure offers Skip and Cancel;
   the exact cadence case uses a private nonactivating popup and preserves its existing

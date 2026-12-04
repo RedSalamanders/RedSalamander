@@ -1,6 +1,6 @@
 # I68 File Operations collision policies and practical permanent delete
 
-**ACTIVE · reviewed 2 December 2026 on main at `7e0f0a146` · D-3 and D-5 decisions open**
+**ACTIVE · reviewed 2 December 2026 on main at `7e0f0a146` · D-3 decision open · D-5 expected facts and selected membership**
 
 This plan records proposed behavior, sequencing and acceptance. The domain specs describe the
 shipped behavior. Change each owning contract alongside the implementation and tests for that
@@ -75,8 +75,10 @@ older, smaller and unrestricted source-deletion grants disabled.
 
 ### D-5 Scope of consent on a path without stable identity
 
-**OPEN.** Changing the corroborated route revisits the expected-facts authority in I63 D-4.
-The required file-to-folder veto applies at the deleting operation. Keep the selected root
+**DECIDED 4 December 2026. Preserve expected facts and selected membership.** The card
+continues to cover the selected item and the entries it listed. Observed metadata drift,
+same-kind replacement with different corroboration, and a new descendant still require a
+fresh selection and consent. The required file-to-folder veto applies at the deleting operation. Keep the selected root
 and each observed descendant within their recorded kinds. A real folder that became a link
 is refused, and a selected link is removed as a leaf.
 
@@ -85,11 +87,16 @@ is refused, and a selected link is removed as a leaf.
 | Preserve expected facts and selected membership | Retain the corroborated route while qualifying any cheaper witness. For regular files, measure whether reliable size, last-write or other facts can be checked on the deleting handle without a tree walk. Preserving selected membership for folders requires its own evidence. |
 | Approve same-kind live-path consent | The proposed route may delete a same-kind replacement at the selected name and descendants added before recursive traversal discovers them. The card explicitly covers the current file at the path or the folder's current contents. This can remove the subtree manifests and their repeated enumeration. |
 
-Capture the actual `0x8007051A` failure and the phase and fields that differed on the owned
-SMB fixture. Start with creation time, last-write time, volume serial, file index and the
-addition or removal of entries such as `.rs_tmp_`. Separate harmless metadata drift from a
-real replacement or a live writer. Until the owner decides and the route is qualified, use
-the shipped corroborated contract for eligible Local identity-less items.
+The owned live SMB baseline reproduced `0x8007051A` at
+`delete.confirmation.identityChanged` for four controlled changes. A timestamp-only edit
+changed last-write. Same-kind reuse changed last-write, creation and file index. An
+added `.rs_tmp_` entry changed last-write, the manifest and membership. A file-to-folder
+replacement changed kind and the associated root and tree facts. Every affected item
+survived. The original report did not record its differing fields.
+
+[D-5 validation evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_005058_i68_d5_corroborated_smb_delete/README.md) records the live
+baseline, candidate timings and matched samples, type changes, archive interlock and
+SMB Recycle regression.
 
 ## 4. Proposed behavior
 
@@ -181,25 +188,23 @@ items and unreadable kinds also stop the attempt. Preserve any committed sibling
 Keep the retained parent handles, `RefuseByNameRootHeldByAnotherTask`,
 `GuardLiveOutputBeforeInvalidation`, no-follow link handling and Possible leftover disclosure.
 
-Design the compatible provider operation before changing host routing. Prefer an optional
-typed interface discovered through `QueryInterface` that can establish support for its
-path profile and consume the expected kind with the existing receipt semantics. Determine
-whether the optional interface provides sufficient capability discovery or needs a separate
-capability. Record the IID, capability and any ABI version changes against the Plugin API
-contract and qualify old/new combinations. `DeleteItem`'s current signature carries only
-the path and its existing arguments.
+The current `IFileSystemIdentityDelete` operation carries kind, expected facts and,
+for folders, selected membership. Its existing handle and receipt semantics cover this
+decision. The Local provider uses the matched facts sample from the no-follow deleting
+handle for root progress and type handling. A regular file needs one such sample and
+no tree walk. ABI and capability discovery use the existing interface.
 
 | Provider route | Authority and fallback |
 |---|---|
 | Local and SMB with stable binding | Bound exact authority. Qualify the actual Windows handle lifecycle. |
-| Local SMB without stable binding | Preserve the I35 corroborated route until D-5 is decided and the new operation is qualified. |
+| Local SMB without stable binding | Use the I35 corroborated route and its no-follow deleting handle. Check the pinned membership and each descendant's expected facts. |
 | S3 and Google Drive | Preserve their provider-stable conditional identity routes. |
-| FTP, SFTP and SCP | Preserve their shipped C10 behavior. Qualify protocol-specific guarantees before enabling the revised consent. A qualifying nonrecursive file delete must reject a folder replacement. File-to-link and recursive traversal guarantees need separate evidence. |
+| FTP, SFTP and SCP | Continue their shipped C10 behavior. A future change to consent requires its own protocol-specific kind and traversal evidence. |
 | Microsoft Drive, MTP and archives | Use the actual advertised delete capabilities and current restrictions. A writable profile alone grants neither permanent delete nor Managed source removal. |
 
 Pack/Unpack cleanup and automatic post-publication Managed Move retain their stronger
-requirements. The D-5 owner choice governs whether the new path route may omit subtree
-manifests or use different corroboration.
+requirements. Corroborated folder deletion retains its pinned manifest through preflight,
+consent and provider execution.
 
 ### D-1 Destructive distinctness
 
@@ -286,9 +291,9 @@ applications in Issues, and count confirmed terminal outcomes once on the finish
    `executeRecycleEscalation`. The focused x64 Release run above covers the per-item and
    BulkItems executors.
 2. **SMB Delete.** D-4 defines the explicit provider signals and implements initial and
-   late consent. D-5 remains open. Reproduce the reported drift and qualify the chosen D-5
-   operation's kind check through the Local delete traversal before enabling broader path
-   authorization. Cover both Delete executors and the actual provider consent and receipt.
+   late consent. D-5 retains expected facts and selected membership. The live SMB baseline
+   reproduces drift refusals, and the candidate covers the actual provider consent,
+   the no-follow deletion handle and the descendant kind check.
 3. **Move and collision policy.** The largest slice spans provider proof, two Native paths,
    policy evaluation and presentation. Qualify D-1's proof and provider matrix. Add the Native
    handoff and independent receipt reduction in [State.cpp](../../../RedSalamander/FolderWindow.FileOperations.State.cpp)
