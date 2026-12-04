@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Archive the I68 File Operations plan with collision, SMB Delete, and desktop test evidence.
 - Exercise both portable launcher help calls in the compiler-free packaging fixture using the contained process mock.
 - File Operations offers Delete source for eligible Native Move collisions and folder-merge
   children. It verifies both files again after consent and records confirmed source removal
