@@ -4184,10 +4184,10 @@ HRESULT FolderWindow::EnsurePaneFileSystem(Pane pane, std::wstring_view pluginId
     state.pluginShortId    = entry->shortId;
     state.instanceContext.clear();
 
+    DirectoryInfoCache::GetInstance().RegisterProvider(state.fileSystem.get(), state.pluginId, state.pluginShortId, state.instanceContext);
     state.folderView.SetFileSystem(state.fileSystem);
     state.folderView.SetFileSystemContext(state.pluginId, state.instanceContext);
     state.navigationView.SetFileSystem(state.fileSystem);
-    DirectoryInfoCache::GetInstance().RegisterProvider(state.fileSystem.get(), state.pluginId, state.pluginShortId, state.instanceContext);
 
     if (previous && previous.get() != state.fileSystem.get() && (! other.fileSystem || other.fileSystem.get() != previous.get()))
     {
@@ -4227,10 +4227,29 @@ HRESULT FolderWindow::ReloadFileSystemPlugins() noexcept
 
 void FolderWindow::ReleaseFileSystemPluginsForRefresh() noexcept
 {
-    std::array<IFileSystem*, 2> providers{_leftPane.fileSystem.get(), _rightPane.fileSystem.get()};
-    for (size_t i = 0; i < providers.size(); ++i)
+    _leftPane.folderView.CancelPendingEnumeration();
+    _rightPane.folderView.CancelPendingEnumeration();
+
+    std::array<wil::unique_hmodule, 2> previousModules{std::move(_leftPane.fileSystemModule), std::move(_rightPane.fileSystemModule)};
+    std::array<wil::com_ptr_nothrow<IFileSystem>, 2> previousProviders{std::move(_leftPane.fileSystem), std::move(_rightPane.fileSystem)};
+
+    auto resetPane = [](PaneState& state) noexcept
     {
-        IFileSystem* provider = providers[i];
+        state.pluginId.clear();
+        state.pluginShortId.clear();
+        state.instanceContext.clear();
+        wil::com_ptr_nothrow<IFileSystem> emptyFileSystem;
+        state.folderView.SetFileSystem(emptyFileSystem);
+        state.folderView.SetFileSystemContext(state.pluginId, state.instanceContext);
+        state.navigationView.SetFileSystem(emptyFileSystem);
+    };
+
+    resetPane(_leftPane);
+    resetPane(_rightPane);
+
+    for (size_t i = 0; i < previousProviders.size(); ++i)
+    {
+        IFileSystem* provider = previousProviders[i].get();
         if (! provider)
         {
             continue;
@@ -4239,7 +4258,7 @@ void FolderWindow::ReleaseFileSystemPluginsForRefresh() noexcept
         bool alreadySeen = false;
         for (size_t j = 0; j < i; ++j)
         {
-            if (providers[j] == provider)
+            if (previousProviders[j].get() == provider)
             {
                 alreadySeen = true;
                 break;
@@ -4251,18 +4270,12 @@ void FolderWindow::ReleaseFileSystemPluginsForRefresh() noexcept
         }
     }
 
-    auto releasePane = [](PaneState& state) noexcept
+    // Release COM instances before previousModules unload their backing plugin DLLs.
+    for (auto& provider : previousProviders)
     {
-        wil::com_ptr_nothrow<IFileSystem> emptyFileSystem;
-        state.folderView.SetFileSystem(emptyFileSystem);
-        state.navigationView.SetFileSystem(emptyFileSystem);
-        state.fileSystem.reset();
-        // Release the pane's explicit LoadLibrary pin before plugin-manager refresh unloads/reloads DLLs.
-        state.fileSystemModule.reset();
-    };
-
-    releasePane(_leftPane);
-    releasePane(_rightPane);
+        provider.reset();
+    }
+    previousModules = {};
 }
 
 HRESULT FolderWindow::SetFileSystemPluginForPane(Pane pane, std::wstring_view pluginId) noexcept
@@ -4347,10 +4360,10 @@ HRESULT FolderWindow::SetFileSystemInstanceForPane(
     state.currentPath.reset();
     state.updatingPath = false;
 
+    DirectoryInfoCache::GetInstance().RegisterProvider(state.fileSystem.get(), state.pluginId, state.pluginShortId, state.instanceContext);
     state.folderView.SetFileSystem(state.fileSystem);
     state.folderView.SetFileSystemContext(state.pluginId, state.instanceContext);
     state.navigationView.SetFileSystem(state.fileSystem);
-    DirectoryInfoCache::GetInstance().RegisterProvider(state.fileSystem.get(), state.pluginId, state.pluginShortId, state.instanceContext);
 
     if (previous && previous.get() != state.fileSystem.get() && (! other.fileSystem || other.fileSystem.get() != previous.get()))
     {

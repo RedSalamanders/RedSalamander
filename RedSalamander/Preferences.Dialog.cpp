@@ -2429,9 +2429,23 @@ namespace
     {
         const std::filesystem::path settingsPath = Common::Settings::GetSettingsPath(state.appId);
         const std::wstring title                 = LoadStringResource(nullptr, IDS_CAPTION_ERROR);
-        const std::wstring message = FormatStringResource(nullptr, IDS_FMT_SETTINGS_SAVE_FAILED, settingsPath.wstring(), static_cast<unsigned long>(hr));
+        std::wstring message = FormatStringResource(nullptr, IDS_FMT_SETTINGS_SAVE_FAILED, settingsPath.wstring(), static_cast<unsigned long>(hr));
+        if (! merged.persistence.lastRetainedBackupPath.empty())
+        {
+            message.append(L"\r\n\r\n");
+            message.append(merged.persistence.lastRetainedBackupPath.native());
+        }
         ShowDialogAlert(dlg, HOST_ALERT_ERROR, title, message);
         return hr;
+    }
+
+    if (! merged.persistence.lastRetainedBackupPath.empty())
+    {
+        const std::filesystem::path settingsPath = Common::Settings::GetSettingsPath(state.appId);
+        const std::wstring title                 = LoadStringResource(nullptr, IDS_CAPTION_SETTINGS_RESTORED_DEFAULTS);
+        const std::wstring message               = FormatStringResource(
+            nullptr, IDS_FMT_SETTINGS_RESTORED_DEFAULTS_BACKUP, settingsPath.wstring(), merged.persistence.lastRetainedBackupPath.wstring());
+        ShowDialogAlert(dlg, HOST_ALERT_WARNING, title, message);
     }
 
     state.workingSettings = SettingsSave::PrepareForSave(merged);

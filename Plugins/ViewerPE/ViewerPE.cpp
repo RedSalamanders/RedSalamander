@@ -1,5 +1,7 @@
 #include "ViewerPE.h"
+#include "GuardedSaveDialog.h"
 #include "HandleIo.h"
+#include "LocalFileTransaction.h"
 #include "ViewerDxUiTheme.h"
 
 #include "LocalizationManager.h"
@@ -162,20 +164,29 @@ enum class ExportFormat
     Markdown,
 };
 
-[[nodiscard]] std::optional<std::filesystem::path> ShowExportSaveDialog(HWND owner, const std::wstring& defaultFileName, ExportFormat format) noexcept
+[[nodiscard]] std::optional<Common::Files::GuardedSaveSelection> ShowExportSaveDialog(HWND owner,
+                                                                                      const std::wstring& defaultFileName,
+                                                                                      ExportFormat format) noexcept
 {
     if (! owner)
     {
         return std::nullopt;
     }
 
-    const HRESULT coinitHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    if (FAILED(coinitHr))
+    const HRESULT coinitHr  = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool shouldUninit = SUCCEEDED(coinitHr);
+    if (FAILED(coinitHr) && coinitHr != RPC_E_CHANGED_MODE)
     {
         Debug::Error(L"ViewerPE export: CoInitializeEx(COINIT_APARTMENTTHREADED) failed: 0x{:08X}", coinitHr);
-        FAIL_FAST_IF_FAILED(coinitHr);
+        return std::nullopt;
     }
-    [[maybe_unused]] const wil::unique_couninitialize_call coUninit;
+    [[maybe_unused]] const auto coUninit = wil::scope_exit([&]() noexcept
+    {
+        if (shouldUninit)
+        {
+            CoUninitialize();
+        }
+    });
 
     wil::com_ptr_nothrow<IFileSaveDialog> dialog;
     const HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
@@ -201,81 +212,100 @@ enum class ExportFormat
     }
 
     COMDLG_FILTERSPEC spec{};
+    std::wstring filterName;
     if (format == ExportFormat::Markdown)
     {
-        const std::wstring name = LoadStringResource(g_hInstance, IDS_VIEWERPE_EXPORT_FILTER_MARKDOWN);
-        spec.pszName            = name.c_str();
-        spec.pszSpec            = L"*.md";
+        filterName   = LoadStringResource(g_hInstance, IDS_VIEWERPE_EXPORT_FILTER_MARKDOWN);
+        spec.pszName = filterName.c_str();
+        spec.pszSpec = L"*.md";
         static_cast<void>(dialog->SetDefaultExtension(L"md"));
         static_cast<void>(dialog->SetFileTypes(1, &spec));
     }
     else
     {
-        const std::wstring name = LoadStringResource(g_hInstance, IDS_VIEWERPE_EXPORT_FILTER_TEXT);
-        spec.pszName            = name.c_str();
-        spec.pszSpec            = L"*.txt";
+        filterName   = LoadStringResource(g_hInstance, IDS_VIEWERPE_EXPORT_FILTER_TEXT);
+        spec.pszName = filterName.c_str();
+        spec.pszSpec = L"*.txt";
         static_cast<void>(dialog->SetDefaultExtension(L"txt"));
         static_cast<void>(dialog->SetFileTypes(1, &spec));
     }
 
-    const HRESULT showHr = dialog->Show(owner);
+    const std::wstring caption = LoadStringResource(g_hInstance, IDS_VIEWERPE_NAME);
+    const std::wstring prefix  = LoadStringResource(g_hInstance, IDS_VIEWERPE_EXPORT_ERROR_FAILED);
+    const Common::Files::GuardedSaveDialogOptions guardOptions{
+        .errorCaption       = caption.c_str(),
+        .errorMessagePrefix = prefix.c_str(),
+    };
+    Common::Files::GuardedSaveSelection selection{};
+    const HRESULT showHr = Common::Files::ShowGuardedSaveDialog(*dialog.get(), owner, selection, &guardOptions);
     if (FAILED(showHr))
     {
         return std::nullopt;
     }
-
-    wil::com_ptr_nothrow<IShellItem> item;
-    const HRESULT itemHr = dialog->GetResult(item.put());
-    if (FAILED(itemHr) || ! item)
-    {
-        return std::nullopt;
-    }
-
-    wil::unique_cotaskmem_string path;
-    const HRESULT nameHr = item->GetDisplayName(SIGDN_FILESYSPATH, path.put());
-    if (FAILED(nameHr) || ! path)
-    {
-        return std::nullopt;
-    }
-
-    return std::filesystem::path(path.get());
+    return selection;
 }
 
-[[nodiscard]] HRESULT WriteUtf8FileWithBom(const std::filesystem::path& path, std::wstring_view content) noexcept
+[[nodiscard]] HRESULT WriteUtf8FileWithBom(const std::filesystem::path& path,
+                                           const std::optional<Common::Files::LocalFileVersion>& acceptedVersion,
+                                           std::wstring_view content,
+                                           std::filesystem::path* outRetainedBackup = nullptr) noexcept
 {
+    if (outRetainedBackup)
+    {
+        outRetainedBackup->clear();
+    }
+    if (path.empty())
+    {
+        return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+    }
+
     const std::string utf8 = Utf8FromUtf16(content);
     if (utf8.empty() && ! content.empty())
     {
-        return E_FAIL;
+        return HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
     }
 
-    constexpr size_t kBomSize = 3;
+    constexpr size_t kBomSize = 3u;
     if (utf8.size() > static_cast<size_t>((std::numeric_limits<DWORD>::max)()) - kBomSize)
     {
         return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
     }
 
-    wil::unique_handle outFile(CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (! outFile)
+    Common::Files::LocalFileTransaction transaction;
+    const auto policy = acceptedVersion.has_value() ? Common::Files::ExistingTargetPolicy::Replace : Common::Files::ExistingTargetPolicy::FailIfExists;
+    HRESULT hr        = Common::Files::LocalFileTransaction::Create(path, policy, false, transaction, L".rpe-");
+    if (FAILED(hr))
     {
-        return HRESULT_FROM_WIN32(GetLastError());
+        return hr;
     }
 
     static constexpr BYTE kBom[kBomSize] = {0xEF, 0xBB, 0xBF};
-    if (const HRESULT writeHr = Common::HandleIo::WriteAll(outFile.get(), kBom, kBomSize); FAILED(writeHr))
+    hr                                   = transaction.Write(kBom, kBomSize);
+    if (FAILED(hr))
     {
-        return writeHr;
+        return hr;
     }
 
     if (! utf8.empty())
     {
-        if (const HRESULT writeHr = Common::HandleIo::WriteAll(outFile.get(), utf8.data(), utf8.size()); FAILED(writeHr))
+        hr = transaction.Write(utf8);
+        if (FAILED(hr))
         {
-            return writeHr;
+            return hr;
         }
     }
 
-    return S_OK;
+    std::filesystem::path retainedBackup;
+    hr = transaction.CommitGuarded(acceptedVersion, retainedBackup, kBomSize + utf8.size());
+    if (! retainedBackup.empty())
+    {
+        Debug::Warning(L"ViewerPE retained the previous version of '{}' at '{}'.", path.c_str(), retainedBackup.c_str());
+        if (outRetainedBackup)
+        {
+            *outRetainedBackup = std::move(retainedBackup);
+        }
+    }
+    return hr;
 }
 [[nodiscard]] float ClampScroll(float scrollDip, float contentHeightDip, float viewportHeightDip) noexcept
 {
@@ -1436,10 +1466,27 @@ void ViewerPE::CommandExportText(HWND hwnd) noexcept
         return;
     }
 
-    const HRESULT hr = WriteUtf8FileWithBom(dest.value(), content);
+    std::filesystem::path retainedBackup;
+    const HRESULT hr = WriteUtf8FileWithBom(dest->path, dest->acceptedVersion, content, &retainedBackup);
     if (FAILED(hr))
     {
-        MessageBoxResource(hwnd, g_hInstance, IDS_VIEWERPE_EXPORT_ERROR_FAILED, IDS_VIEWERPE_NAME, MB_OK | MB_ICONERROR);
+        if (retainedBackup.empty())
+        {
+            MessageBoxResource(hwnd, g_hInstance, IDS_VIEWERPE_EXPORT_ERROR_FAILED, IDS_VIEWERPE_NAME, MB_OK | MB_ICONERROR);
+        }
+        else
+        {
+            const std::wstring title = LoadStringResource(g_hInstance, IDS_VIEWERPE_NAME);
+            std::wstring message     = LoadStringResource(g_hInstance, IDS_VIEWERPE_EXPORT_ERROR_FAILED);
+            message.append(L"\r\n");
+            message.append(retainedBackup.native());
+            MessageBoxW(hwnd, message.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
+        }
+    }
+    else if (! retainedBackup.empty())
+    {
+        const std::wstring title = LoadStringResource(g_hInstance, IDS_VIEWERPE_NAME);
+        MessageBoxW(hwnd, retainedBackup.c_str(), title.c_str(), MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -1473,10 +1520,27 @@ void ViewerPE::CommandExportMarkdown(HWND hwnd) noexcept
         return;
     }
 
-    const HRESULT hr = WriteUtf8FileWithBom(dest.value(), content);
+    std::filesystem::path retainedBackup;
+    const HRESULT hr = WriteUtf8FileWithBom(dest->path, dest->acceptedVersion, content, &retainedBackup);
     if (FAILED(hr))
     {
-        MessageBoxResource(hwnd, g_hInstance, IDS_VIEWERPE_EXPORT_ERROR_FAILED, IDS_VIEWERPE_NAME, MB_OK | MB_ICONERROR);
+        if (retainedBackup.empty())
+        {
+            MessageBoxResource(hwnd, g_hInstance, IDS_VIEWERPE_EXPORT_ERROR_FAILED, IDS_VIEWERPE_NAME, MB_OK | MB_ICONERROR);
+        }
+        else
+        {
+            const std::wstring title = LoadStringResource(g_hInstance, IDS_VIEWERPE_NAME);
+            std::wstring message     = LoadStringResource(g_hInstance, IDS_VIEWERPE_EXPORT_ERROR_FAILED);
+            message.append(L"\r\n");
+            message.append(retainedBackup.native());
+            MessageBoxW(hwnd, message.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
+        }
+    }
+    else if (! retainedBackup.empty())
+    {
+        const std::wstring title = LoadStringResource(g_hInstance, IDS_VIEWERPE_NAME);
+        MessageBoxW(hwnd, retainedBackup.c_str(), title.c_str(), MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -3130,3 +3194,113 @@ HRESULT STDMETHODCALLTYPE ViewerPE::SetTheme(const ViewerTheme* theme) noexcept
 
     return S_OK;
 }
+
+#ifdef ENABLE_TESTS
+extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderViewerPeExportContractForSelfTest(const wchar_t* directoryPath,
+                                                                                                  unsigned int* outPassed,
+                                                                                                  unsigned int* outFailed) noexcept
+{
+    if (! directoryPath || directoryPath[0] == L'\0' || ! outPassed || ! outFailed)
+    {
+        return E_POINTER;
+    }
+
+    *outPassed        = 0u;
+    *outFailed        = 0u;
+    const auto record = [&](bool condition) noexcept
+    {
+        if (condition)
+        {
+            ++(*outPassed);
+        }
+        else
+        {
+            ++(*outFailed);
+        }
+    };
+
+    const auto readRawBytes = [](const std::filesystem::path& path, std::string& outBytes) noexcept -> bool
+    {
+        outBytes.clear();
+        wil::unique_hfile file(CreateFileW(
+            path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (! file)
+        {
+            return false;
+        }
+        LARGE_INTEGER size{};
+        if (! GetFileSizeEx(file.get(), &size) || size.QuadPart < 0 || static_cast<uint64_t>(size.QuadPart) > 1024u * 1024u)
+        {
+            return false;
+        }
+        outBytes.resize(static_cast<size_t>(size.QuadPart));
+        DWORD read = 0u;
+        return outBytes.empty() || (ReadFile(file.get(), outBytes.data(), static_cast<DWORD>(outBytes.size()), &read, nullptr) != FALSE &&
+                                    static_cast<size_t>(read) == outBytes.size());
+    };
+
+    std::error_code ec;
+    const std::filesystem::path dir(directoryPath);
+    if (! std::filesystem::exists(dir, ec) || ec)
+    {
+        return E_INVALIDARG;
+    }
+
+    // 1. New-file export writes UTF-8 BOM + UTF-8 content.
+    const std::filesystem::path newFile = dir / L"pe-new.txt";
+    std::string bytes;
+    const HRESULT newHr = WriteUtf8FileWithBom(newFile, std::nullopt, L"Alpha");
+    record(SUCCEEDED(newHr) && readRawBytes(newFile, bytes) &&
+           bytes == "\xEF\xBB\xBF"
+                    "Alpha");
+
+    // 2. Overwrite race preserves winning external replacement.
+    const std::filesystem::path overwriteRace = dir / L"pe-overwrite-race.txt";
+    {
+        wil::unique_hfile seed(CreateFileW(overwriteRace.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        record(static_cast<bool>(seed) && SUCCEEDED(Common::HandleIo::WriteAll(seed.get(), "accepted", 8u)));
+    }
+    std::optional<Common::Files::LocalFileVersion> accepted;
+    record(SUCCEEDED(Common::Files::ObserveLocalFileDestination(overwriteRace, accepted)) && accepted.has_value());
+    {
+        wil::unique_hfile winner(CreateFileW(overwriteRace.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        record(static_cast<bool>(winner) && SUCCEEDED(Common::HandleIo::WriteAll(winner.get(), "race-winner", 11u)));
+    }
+    const HRESULT overwriteRaceHr = WriteUtf8FileWithBom(overwriteRace, accepted, L"stale");
+    record(overwriteRaceHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && readRawBytes(overwriteRace, bytes) && bytes == "race-winner");
+
+    // 3. Competing creation after absent observation preserves competitor.
+    const std::filesystem::path absentRace = dir / L"pe-absent-race.txt";
+    {
+        wil::unique_hfile competitor(CreateFileW(absentRace.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        record(static_cast<bool>(competitor) && SUCCEEDED(Common::HandleIo::WriteAll(competitor.get(), "competitor", 10u)));
+    }
+    const HRESULT absentRaceHr = WriteUtf8FileWithBom(absentRace, std::nullopt, L"late-export");
+    record((absentRaceHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) || absentRaceHr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) ||
+            absentRaceHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH)) &&
+           readRawBytes(absentRace, bytes) && bytes == "competitor");
+
+    // 4. Write failure preserves existing file bytes and leaves no .rpe- temp sibling.
+    const std::filesystem::path faultTarget = dir / L"pe-write-fault.txt";
+    {
+        wil::unique_hfile seed(CreateFileW(faultTarget.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        record(static_cast<bool>(seed) && SUCCEEDED(Common::HandleIo::WriteAll(seed.get(), "keep-me", 7u)));
+    }
+    std::optional<Common::Files::LocalFileVersion> faultVersion;
+    record(SUCCEEDED(Common::Files::ObserveLocalFileDestination(faultTarget, faultVersion)) && faultVersion.has_value());
+    Common::Files::Testing::FailNextLocalFileTransactionWrite(HRESULT_FROM_WIN32(ERROR_WRITE_FAULT));
+    const HRESULT faultHr = WriteUtf8FileWithBom(faultTarget, faultVersion, L"should-not-publish");
+    bool hasTempSibling   = false;
+    for (std::filesystem::directory_iterator it(dir, ec), end; ! ec && it != end; it.increment(ec))
+    {
+        if (it->path().filename().wstring().starts_with(L".rpe-"))
+        {
+            hasTempSibling = true;
+            break;
+        }
+    }
+    record(faultHr == HRESULT_FROM_WIN32(ERROR_WRITE_FAULT) && readRawBytes(faultTarget, bytes) && bytes == "keep-me" && ! hasTempSibling);
+
+    return *outFailed == 0u ? S_OK : S_FALSE;
+}
+#endif

@@ -1,6 +1,7 @@
 #include "RedConfigureSession.h"
 
 #include "Helpers.h"
+#include "LocalFileTransaction.h"
 #include "Localization/RcParser.h"
 #include "Localization/RcWriter.h"
 #include "RedConfigureBinaryFile.h"
@@ -299,95 +300,63 @@ enum class BomlessUtf16Guess : uint8_t
     return HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
 }
 
-[[nodiscard]] HRESULT EnsureParentDirectory(const fs::path& path)
+[[nodiscard]] HRESULT WriteUtf16LeTextFile(const fs::path& path, std::wstring_view text) noexcept
 {
-    const fs::path parent = path.parent_path();
-    if (parent.empty())
+    if (path.empty())
     {
-        return S_OK;
-    }
-
-    std::error_code ec;
-    fs::create_directories(parent, ec);
-    return ec ? HRESULT_FROM_WIN32(static_cast<DWORD>(ec.value())) : S_OK;
-}
-
-[[nodiscard]] HRESULT WriteUtf16LeTextFile(const fs::path& path, std::wstring_view text)
-{
-    if (const HRESULT hr = EnsureParentDirectory(path); FAILED(hr))
-    {
-        return hr;
-    }
-
-    fs::path tempPath = path;
-    tempPath += std::format(L".tmp.{}.{}", GetCurrentProcessId(), GetTickCount64());
-    std::ofstream output(tempPath, std::ios::binary);
-    if (! output)
-    {
-        return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+        return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
     }
 
     constexpr uint8_t bom[] = {0xFFu, 0xFEu};
-    output.write(reinterpret_cast<const char*>(bom), sizeof(bom));
-    if (! text.empty())
+    if (text.size() > ((std::numeric_limits<uint64_t>::max)() - sizeof(bom)) / sizeof(wchar_t))
     {
-        output.write(reinterpret_cast<const char*>(text.data()), static_cast<std::streamsize>(text.size() * sizeof(wchar_t)));
+        return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
     }
-    output.flush();
-    const bool writeSucceeded = output.good();
-    output.close();
-    if (! writeSucceeded || output.fail())
+
+    Common::Files::LocalFileTransaction transaction;
+    HRESULT hr = Common::Files::LocalFileTransaction::Create(path, Common::Files::ExistingTargetPolicy::Replace, true, transaction, L".redconfigure-");
+    if (FAILED(hr))
     {
-        std::error_code ec;
-        fs::remove(tempPath, ec);
-        return HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
-    }
-    if (! MoveFileExW(tempPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-    {
-        const HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
-        std::error_code ec;
-        fs::remove(tempPath, ec);
         return hr;
     }
-    return S_OK;
+
+    hr = transaction.Write(bom, sizeof(bom));
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+    const size_t textBytes = text.size() * sizeof(wchar_t);
+    if (textBytes > 0u)
+    {
+        hr = transaction.Write(text.data(), textBytes);
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+    }
+    return transaction.Commit(sizeof(bom) + textBytes);
 }
 
-[[nodiscard]] HRESULT WriteBinaryFile(const fs::path& path, std::string_view bytes)
+[[nodiscard]] HRESULT WriteBinaryFile(const fs::path& path, std::string_view bytes) noexcept
 {
-    if (const HRESULT hr = EnsureParentDirectory(path); FAILED(hr))
+    if (path.empty())
+    {
+        return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+    }
+
+    Common::Files::LocalFileTransaction transaction;
+    HRESULT hr = Common::Files::LocalFileTransaction::Create(path, Common::Files::ExistingTargetPolicy::Replace, true, transaction, L".redconfigure-");
+    if (FAILED(hr))
     {
         return hr;
     }
 
-    fs::path tempPath = path;
-    tempPath += std::format(L".tmp.{}.{}", GetCurrentProcessId(), GetTickCount64());
-    std::ofstream output(tempPath, std::ios::binary);
-    if (! output)
+    hr = transaction.Write(bytes);
+    if (FAILED(hr))
     {
-        return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
-    }
-
-    if (! bytes.empty())
-    {
-        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    }
-    output.flush();
-    const bool writeSucceeded = output.good();
-    output.close();
-    if (! writeSucceeded || output.fail())
-    {
-        std::error_code ec;
-        fs::remove(tempPath, ec);
-        return HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
-    }
-    if (! MoveFileExW(tempPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-    {
-        const HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
-        std::error_code ec;
-        fs::remove(tempPath, ec);
         return hr;
     }
-    return S_OK;
+    return transaction.Commit(bytes.size());
 }
 
 [[nodiscard]] std::optional<fs::path> FindSatelliteForCulture(const RedConfigure::Workspace::ResourceOwner& owner, std::wstring_view cultureName)

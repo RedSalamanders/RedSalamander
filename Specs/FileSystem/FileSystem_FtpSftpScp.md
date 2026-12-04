@@ -473,6 +473,8 @@ roots remain outside this route. Linked sources and linked immediate parents are
 FTP, SFTP and SCP normalize either slash or backslash as a path separator and use slash in
 canonical paths. The typed path contract accepts both separators so a path captured from a
 Windows pane keeps the same parent in the plan, the sibling preflight and the server operation.
+`CaptureProbedRenameSource` and `CaptureScheduledProbedRenameSource` normalize the bound source
+path once before validation, revalidation and synthetic path notification (`RS-11`).
 A new name is a single leaf and cannot contain either separator.
 
 Preparation captures one token per changed source. It retains the profile identifier, endpoint,
@@ -484,18 +486,42 @@ uses kind, name, attributes and available creation time. Sibling and descendant 
 directory's write and change times during the schedule. Equal listing facts can also describe a
 replacement.
 
+Before submitting a remote rename, the destination parent listing is scanned once for an exact-case
+occupant and any distinct case-folded siblings (`RS-13`). A pure case-only rename of the selected
+source itself proceeds to the remote rename operation (`RS-07`). When one distinct case-folded
+regular-file sibling exists, targeted `SIZE`/stat probes on the requested destination and the folded
+sibling determine whether the server aliases them: a proved alias refuses ordinary non-overwrite
+renames with `ERROR_FILE_EXISTS` (or `ERROR_ALREADY_EXISTS` for `RenameToFreeSibling`) and moves
+the aliased sibling to a rollback sibling when `FILESYSTEM_FLAG_ALLOW_OVERWRITE` is authorized; a
+distinct non-aliased target on a proved case-sensitive server proceeds; an unprovable case-folded
+sibling (or directory/ambiguous match) refuses fail-closed with `ERROR_NOT_SUPPORTED` before
+remote mutation.
+
 An observed destination occupant, changed facts or a failed lookup prevents that row from dispatching.
-Inline Rename can offer Keep both on a known collision. A scheduled row reports its result to the
-existing dependency scheduler. A free exact-case name uses the existing server Rename with the
-configured trust, deadline and cancellation rules. A server can replace an externally created name
-between the final probe and dispatch. The route grants no Replace action. Commit and uncertain
-dispatch close that row's token. `fileops.curl.probed_rename_capture_us` and
-`fileops.curl.probed_rename_us` record provider capture and dispatch durations.
+Pre-submission validation, authorization, cancellation and collision refusals return explicit
+known-no-mutation receipts (`outcomeKnown = TRUE`, `mutationCommitted = FALSE`,
+`originalStillPresent = TRUE`), while ambiguous post-submission or transport failures reserve
+`outcomeKnown = FALSE` (`Indeterminate`). Inline Rename can offer Keep both on a known collision. A
+scheduled row reports its result to the existing dependency scheduler. A free exact-case name uses
+the existing server Rename with the configured trust, deadline and cancellation rules. A server can
+replace an externally created name between the final probe and dispatch. The route grants no Replace
+action. Commit and uncertain dispatch close that row's token. `fileops.curl.probed_rename_capture_us`
+and `fileops.curl.probed_rename_us` record provider capture and dispatch durations.
 
 For the native bulk `RenameItems` ABI, the caller resolves named-profile connections before
-submitting the prepared rows to the scheduler. Workers own metadata probes, remote Rename and
-per-item completion after submission. Workers must never request host connection data while the
-caller waits for the job. `fileops.curl.bulk_rename_prepare_us` records the preflight. The
+submitting the prepared rows to the scheduler, and rejects batches containing parent/child or
+ancestor/descendant pairs (`ERROR_NOT_SUPPORTED`) prior to concurrent execution (`RS-13`). Workers own
+metadata probes, remote Rename and per-item completion after submission, keyed by original request
+index (`RS-12`). After workers settle, any unstarted or aborted rows are explicitly reported with
+`ERROR_CANCELLED` and known-no-mutation receipts, synthetic `NotifySyntheticPathMoved` watch
+invalidations are emitted strictly for actually committed moves (never for failed, unstarted, or
+no-op self-renames) even when returning aggregate failure or cancellation, and self-renames report
+apparent success with non-mutation (`outcomeKnown = TRUE`, `mutationCommitted = FALSE`,
+`originalStillPresent = TRUE`). Workers must never request host connection data while the caller waits
+for the job. `fileops.curl.bulk_rename_prepare_us` records the preflight. `C0_CurlRenameContracts`
+verifies slash/backslash parity, root and case-only renames, case-sensitive vs case-insensitive alias
+guards, explicit replacement rollback, ambiguous transport receipts, parent/child batch rejection, and
+per-index batch completions/watch notifications against the deterministic loopback FTP endpoint. The
 [remote test contract](../Testing/Testing_SelfTestRemoteCredentials.md#comparedirectories-remote-smoke-optional)
 covers the authenticated native and host routes, partial results and fixture cleanup.
 

@@ -512,6 +512,7 @@ private:
     [[nodiscard]] uint64_t WorkspaceOwnedBytes() const noexcept;
     [[nodiscard]] bool CanAdmitWorkspaceBytes(uint64_t additional) const noexcept;
     void ShowWorkspaceMessage(UINT stringId) noexcept;
+    void ShowWorkspaceMessage(UINT stringId, HostAlertSeverity severity, std::wstring_view detail = {}) noexcept;
     void ExportCurrentView(bool csv) noexcept;
     [[nodiscard]] bool QueueWorkspaceExport(std::wstring_view outputPath,
                                             bool csv,

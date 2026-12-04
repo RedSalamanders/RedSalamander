@@ -138,6 +138,7 @@ inline std::atomic<HRESULT> g_nextFlushFailure{S_OK};
 inline std::atomic<HRESULT> g_nextPublishFailure{S_OK};
 inline std::atomic<HRESULT> g_nextRenameExFailure{S_OK};
 inline std::atomic<HRESULT> g_nextLegacyRenameFailure{S_OK};
+inline std::atomic<bool> g_failNextGuardedBackupDelete{false};
 
 inline void FailNextLocalFileTransactionRenameEx(HRESULT hr) noexcept
 {
@@ -147,6 +148,11 @@ inline void FailNextLocalFileTransactionRenameEx(HRESULT hr) noexcept
 inline void FailNextLocalFileTransactionLegacyRename(HRESULT hr) noexcept
 {
     g_nextLegacyRenameFailure.store(FAILED(hr) ? hr : E_FAIL, std::memory_order_relaxed);
+}
+
+inline void FailNextGuardedBackupDelete() noexcept
+{
+    g_failNextGuardedBackupDelete.store(true, std::memory_order_relaxed);
 }
 
 inline void FailNextLocalFileTransactionWrite(HRESULT hr) noexcept
@@ -256,9 +262,15 @@ public:
             return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
         }
 
+        const std::wstring& rawTarget = targetPath.native();
+        if (rawTarget.back() == L'\\' || rawTarget.back() == L'/' || ! IsValidDestinationLeafName(targetPath.filename().native()))
+        {
+            return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+        }
+
         std::error_code ec;
         std::filesystem::path normalizedTarget = std::filesystem::absolute(targetPath, ec).lexically_normal();
-        if (ec || normalizedTarget.empty() || normalizedTarget.parent_path().empty())
+        if (ec || normalizedTarget.empty() || normalizedTarget.parent_path().empty() || ! IsValidDestinationLeafName(normalizedTarget.filename().native()))
         {
             return ec ? HRESULT_FROM_WIN32(static_cast<DWORD>(ec.value())) : HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
         }
@@ -421,7 +433,7 @@ public:
             return targetHr;
 
         HRESULT renameHr = RenameOwnedFile(FileRenameInfoEx, rename, static_cast<DWORD>(renameStorage.size()));
-        if (CanRetryLegacyRename(renameHr))
+        if (CanRetryLegacyFileInfo(renameHr))
         {
             // Legacy handle rename preserves exact source authority on filesystems without Ex.
             // Closing and using a pathname here could publish a replacement of our private stage.
@@ -590,15 +602,21 @@ public:
         }
         if (SUCCEEDED(result))
         {
-            FILE_DISPOSITION_INFO disposition{.DeleteFile = TRUE};
-            if (SetFileInformationByHandle(displacement.original.get(), FileDispositionInfo, &disposition, sizeof(disposition)) == FALSE)
+            bool retiredBackup = false;
+#ifdef ENABLE_TESTS
+            if (! Testing::g_failNextGuardedBackupDelete.exchange(false, std::memory_order_relaxed))
+#endif
+            {
+                retiredBackup = SUCCEEDED(RetireBoundFile(displacement.original.get()));
+            }
+            if (! retiredBackup)
             {
                 retainedBackup = std::move(displacement.backup);
             }
             return S_OK;
         }
 
-        const HRESULT restoreHr = RenameBoundFileIfFree(displacement.original.get(), displacement.restoreRename);
+        const HRESULT restoreHr = RestoreBoundFileIfFree(displacement.original.get(), displacement.target);
         if (FAILED(restoreHr))
         {
             retainedBackup         = std::move(displacement.backup);
@@ -608,12 +626,51 @@ public:
         return DestinationConflict(result);
     }
 
+    // The caller must already hold a verified DELETE-capable handle to the bound file.
+    [[nodiscard]] static HRESULT RetireBoundFile(HANDLE file) noexcept
+    {
+        if (! file || file == INVALID_HANDLE_VALUE)
+        {
+            return E_INVALIDARG;
+        }
+
+        FILE_DISPOSITION_INFO_EX posixDisposition{.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS};
+        if (SetFileInformationByHandle(file, FileDispositionInfoEx, &posixDisposition, sizeof(posixDisposition)) != FALSE)
+        {
+            return S_OK;
+        }
+        const DWORD error     = GetLastError();
+        const HRESULT primary = HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_WRITE_FAULT : error);
+        if (! CanRetryLegacyFileInfo(primary))
+        {
+            return primary;
+        }
+
+        FILE_DISPOSITION_INFO legacyDisposition{.DeleteFile = TRUE};
+        if (SetFileInformationByHandle(file, FileDispositionInfo, &legacyDisposition, sizeof(legacyDisposition)) == FALSE)
+        {
+            const DWORD legacyError = GetLastError();
+            return HRESULT_FROM_WIN32(legacyError == ERROR_SUCCESS ? ERROR_WRITE_FAULT : legacyError);
+        }
+        return S_OK;
+    }
+
+    // The caller must already hold the verified, delete-capable source handle.
+    [[nodiscard]] static HRESULT RenameBoundFileIfFree(HANDLE file, const std::filesystem::path& target) noexcept
+    {
+        if (! file || file == INVALID_HANDLE_VALUE || target.empty())
+        {
+            return E_INVALIDARG;
+        }
+        std::vector<std::byte> storage;
+        const HRESULT prepareHr = PrepareRenameInfo(Common::Paths::ToExtendedWin32Path(target.native()), storage);
+        return FAILED(prepareHr) ? prepareHr : RenameBoundFileIfFree(file, storage);
+    }
+
     // The caller must already hold the verified, delete-capable source handle.
     [[nodiscard]] static HRESULT RestoreBoundFileIfFree(HANDLE file, const std::filesystem::path& target) noexcept
     {
-        std::vector<std::byte> storage;
-        const HRESULT prepareHr = PrepareRenameInfo(Common::Paths::ToExtendedWin32Path(target.native()), storage);
-        return FAILED(prepareHr) ? prepareHr : DestinationConflict(RenameBoundFileIfFree(file, storage));
+        return DestinationConflict(RenameBoundFileIfFree(file, target));
     }
 
     [[nodiscard]] HANDLE GetHandle() const noexcept
@@ -666,6 +723,19 @@ public:
     }
 
 private:
+    [[nodiscard]] static bool IsValidDestinationLeafName(std::wstring_view leaf) noexcept
+    {
+        if (leaf.empty() || leaf == L"." || leaf == L"..")
+        {
+            return false;
+        }
+        if (leaf.back() == L'.' || leaf.back() == L' ')
+        {
+            return false;
+        }
+        return leaf.find_first_of(L"\\/\0", 0u, 3u) == std::wstring_view::npos;
+    }
+
     [[nodiscard]] static HRESULT DestinationConflict(HRESULT hr) noexcept
     {
         return hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) || hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) : hr;
@@ -691,50 +761,51 @@ private:
         return S_OK;
     }
 
-    [[nodiscard]] static bool CanRetryLegacyRename(HRESULT hr) noexcept
+    [[nodiscard]] static bool CanRetryLegacyFileInfo(HRESULT hr) noexcept
     {
         return hr == HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER) || hr == HRESULT_FROM_WIN32(ERROR_INVALID_FUNCTION) ||
-               hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || hr == HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED) || hr == E_ACCESSDENIED;
+               hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || hr == HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED);
     }
 
-    [[nodiscard]] static HRESULT RenameBoundFileIfFree(HANDLE file, std::vector<std::byte>& storage) noexcept
-    {
-        auto* const rename = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
-        rename->Flags      = 0u;
-        const DWORD bytes  = static_cast<DWORD>(storage.size());
-        if (SetFileInformationByHandle(file, FileRenameInfoEx, rename, bytes) != FALSE)
-        {
-            return S_OK;
-        }
-        const DWORD error     = GetLastError();
-        const HRESULT primary = HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_WRITE_FAULT : error);
-        if (! CanRetryLegacyRename(primary))
-        {
-            return primary;
-        }
-        rename->ReplaceIfExists = FALSE;
-        if (SetFileInformationByHandle(file, FileRenameInfo, rename, bytes) == FALSE)
-        {
-            const DWORD legacyError = GetLastError();
-            return HRESULT_FROM_WIN32(legacyError == ERROR_SUCCESS ? ERROR_WRITE_FAULT : legacyError);
-        }
-        return S_OK;
-    }
-
-    [[nodiscard]] HRESULT RenameOwnedFile(FILE_INFO_BY_HANDLE_CLASS informationClass, FILE_RENAME_INFO* rename, DWORD bytes) noexcept
+    [[nodiscard]] static HRESULT SetFileRenameInfoByHandle(HANDLE file,
+                                                           FILE_INFO_BY_HANDLE_CLASS informationClass,
+                                                           FILE_RENAME_INFO* rename,
+                                                           DWORD bytes) noexcept
     {
 #ifdef ENABLE_TESTS
         auto& nextFailure             = informationClass == FileRenameInfoEx ? Testing::g_nextRenameExFailure : Testing::g_nextLegacyRenameFailure;
         const HRESULT injectedFailure = nextFailure.exchange(S_OK, std::memory_order_relaxed);
         if (FAILED(injectedFailure))
+        {
             return injectedFailure;
+        }
 #endif
-        if (SetFileInformationByHandle(_file.get(), informationClass, rename, bytes) == FALSE)
+        if (SetFileInformationByHandle(file, informationClass, rename, bytes) == FALSE)
         {
             const DWORD error = GetLastError();
             return HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_WRITE_FAULT : error);
         }
         return S_OK;
+    }
+
+    [[nodiscard]] static HRESULT RenameBoundFileIfFree(HANDLE file, std::vector<std::byte>& storage) noexcept
+    {
+        auto* const rename    = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
+        rename->Flags         = 0u;
+        const DWORD bytes     = static_cast<DWORD>(storage.size());
+        const HRESULT primary = SetFileRenameInfoByHandle(file, FileRenameInfoEx, rename, bytes);
+        if (SUCCEEDED(primary) || ! CanRetryLegacyFileInfo(primary))
+        {
+            return primary;
+        }
+        rename->Flags           = 0u;
+        rename->ReplaceIfExists = FALSE;
+        return SetFileRenameInfoByHandle(file, FileRenameInfo, rename, bytes);
+    }
+
+    [[nodiscard]] HRESULT RenameOwnedFile(FILE_INFO_BY_HANDLE_CLASS informationClass, FILE_RENAME_INFO* rename, DWORD bytes) noexcept
+    {
+        return SetFileRenameInfoByHandle(_file.get(), informationClass, rename, bytes);
     }
 
     wil::unique_hfile _file;

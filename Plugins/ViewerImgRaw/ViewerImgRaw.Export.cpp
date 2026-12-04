@@ -229,8 +229,13 @@ std::optional<ExportSaveDialogResult> ShowExportSaveDialog(HWND hwnd, ExportForm
     static_cast<void>(dialog->SetFileTypeIndex(FilterIndexForExportFormat(defaultFormat)));
     static_cast<void>(dialog->SetDefaultExtension(DefaultExtensionForExportFormat(defaultFormat).data()));
 
+    const std::wstring failedPrefix = LoadStringResource(g_hInstance, IDS_VIEWERRAW_EXPORT_FAILED);
+    const Common::Files::GuardedSaveDialogOptions guardOptions{
+        .errorCaption       = title.empty() ? nullptr : title.c_str(),
+        .errorMessagePrefix = failedPrefix.empty() ? nullptr : failedPrefix.c_str(),
+    };
     Common::Files::GuardedSaveSelection selection;
-    if (FAILED(Common::Files::ShowGuardedSaveDialog(*dialog.get(), hwnd, selection)))
+    if (FAILED(Common::Files::ShowGuardedSaveDialog(*dialog.get(), hwnd, selection, &guardOptions)))
     {
         return std::nullopt;
     }
@@ -345,6 +350,13 @@ void ApplyExportEncoderOptions(IPropertyBag2* options, ExportFormat exportFormat
     }
 }
 
+#ifdef ENABLE_TESTS
+namespace
+{
+std::atomic<bool> g_failNextExportFileStreamAlloc{false};
+} // namespace
+#endif
+
 class ExportFileStream final : public IStream
 {
 public:
@@ -367,7 +379,18 @@ public:
         {
             return StreamError(ERROR_OPEN_FAILED);
         }
-        *output = std::make_unique<ExportFileStream>(std::move(file)).release();
+#ifdef ENABLE_TESTS
+        if (g_failNextExportFileStreamAlloc.exchange(false, std::memory_order_acq_rel))
+        {
+            return E_OUTOFMEMORY;
+        }
+#endif
+        auto* created = new (std::nothrow) ExportFileStream(std::move(file));
+        if (! created)
+        {
+            return E_OUTOFMEMORY;
+        }
+        *output = created;
         return S_OK;
     }
 
@@ -566,9 +589,11 @@ HRESULT EncodeBgraToImageFileWic(const std::wstring& outputPath,
                                  uint32_t height,
                                  const std::vector<uint8_t>& bgra,
                                  const ExportEncoderOptions& exportOptions,
-                                 std::wstring& outStatusMessage) noexcept
+                                 std::wstring& outStatusMessage,
+                                 std::filesystem::path& outRetainedBackup) noexcept
 {
     outStatusMessage.clear();
+    outRetainedBackup.clear();
 
     if (outputPath.empty() || width == 0 || height == 0 || bgra.empty())
     {
@@ -790,6 +815,7 @@ HRESULT EncodeBgraToImageFileWic(const std::wstring& outputPath,
     if (! retainedBackup.empty())
     {
         Debug::Warning(L"ViewerImgRaw retained the previous version of '{}' at '{}'.", outputPath, retainedBackup.c_str());
+        outRetainedBackup = std::move(retainedBackup);
     }
     if (FAILED(hr))
     {
@@ -1021,7 +1047,8 @@ void ViewerImgRaw::BeginExportImpl(HWND hwnd, const wchar_t* outputPathOverride)
         }
         else
         {
-            result->hr = EncodeBgraToImageFileWic(output, acceptedVersion, exportFormat, width, height, pixels, encoderOptions, result->statusMessage);
+            result->hr = EncodeBgraToImageFileWic(
+                output, acceptedVersion, exportFormat, width, height, pixels, encoderOptions, result->statusMessage, result->retainedBackupPath);
         }
 
         if (! hwnd || GetWindowLongPtrW(hwnd, GWLP_USERDATA) != reinterpret_cast<LONG_PTR>(this))
@@ -1082,11 +1109,23 @@ void ViewerImgRaw::OnAsyncExportComplete(std::unique_ptr<AsyncExportResult> resu
         {
             message  = FormatStringResource(g_hInstance, IDS_VIEWERRAW_EXPORT_SUCCESS_FMT, result->outputPath);
             severity = HOST_ALERT_INFO;
+            if (! result->retainedBackupPath.empty())
+            {
+                message.append(L"\r\n");
+                message.append(result->retainedBackupPath.native());
+                severity = HOST_ALERT_WARNING;
+            }
         }
         else
         {
             message  = result->statusMessage.empty() ? LoadStringResource(g_hInstance, IDS_VIEWERRAW_EXPORT_FAILED) : result->statusMessage;
             severity = HOST_ALERT_WARNING;
+            if (! result->retainedBackupPath.empty())
+            {
+                message.append(L"\r\n");
+                message.append(result->retainedBackupPath.native());
+                severity = HOST_ALERT_ERROR;
+            }
         }
 
         HostAlertRequest req{};
@@ -1107,3 +1146,53 @@ void ViewerImgRaw::OnAsyncExportComplete(std::unique_ptr<AsyncExportResult> resu
         InvalidateRect(_hWnd.get(), &_statusRect, FALSE);
     }
 }
+
+#ifdef ENABLE_TESTS
+extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderViewerImgRawExportStreamAllocationContractForSelfTest(HANDLE stageHandle,
+                                                                                                                      unsigned int* passed,
+                                                                                                                      unsigned int* failed) noexcept
+{
+    if (! passed || ! failed)
+    {
+        return E_POINTER;
+    }
+    *passed = 0u;
+    *failed = 0u;
+
+    const auto record = [&](bool condition) noexcept
+    {
+        if (condition)
+        {
+            ++(*passed);
+        }
+        else
+        {
+            ++(*failed);
+        }
+    };
+
+    const HRESULT nullOutHr = ExportFileStream::Create(stageHandle, nullptr);
+    record(nullOutHr == E_POINTER);
+
+    wil::com_ptr_nothrow<IStream> failedStream;
+    g_failNextExportFileStreamAlloc.store(true, std::memory_order_release);
+    const HRESULT oomHr = ExportFileStream::Create(stageHandle, failedStream.put());
+    record(oomHr == E_OUTOFMEMORY && failedStream == nullptr);
+
+    wil::com_ptr_nothrow<IStream> validStream;
+    const HRESULT okHr        = ExportFileStream::Create(stageHandle, validStream.put());
+    constexpr char kPayload[] = "imgraw-stream-contract";
+    ULONG written             = 0u;
+    LARGE_INTEGER zeroOffset{};
+    ULARGE_INTEGER seeked{};
+    std::array<char, sizeof(kPayload)> readBack{};
+    ULONG readCount = 0u;
+    const bool ioOk = SUCCEEDED(okHr) && validStream && SUCCEEDED(validStream->Write(kPayload, sizeof(kPayload), &written)) && written == sizeof(kPayload) &&
+                      SUCCEEDED(validStream->Seek(zeroOffset, STREAM_SEEK_SET, &seeked)) && seeked.QuadPart == 0u &&
+                      SUCCEEDED(validStream->Read(readBack.data(), sizeof(readBack), &readCount)) && readCount == sizeof(readBack) &&
+                      std::memcmp(readBack.data(), kPayload, sizeof(kPayload)) == 0;
+    record(ioOk);
+
+    return *failed == 0u ? S_OK : E_FAIL;
+}
+#endif

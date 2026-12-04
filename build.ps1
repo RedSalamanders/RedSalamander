@@ -689,32 +689,6 @@ Write-Host "MSBuild: $msbuildPath" -ForegroundColor Green
 Write-Host "Detection method: $($msbuildInfo.Method)" -ForegroundColor Gray
 Write-Host ""
 
-# Determine build target
-$buildTarget = if ($Analyze) {
-    "Analyze"
-} elseif ($Rebuild) {
-    "Rebuild"
-} elseif ($Clean) {
-    "Clean;Build"
-} else {
-    "Build"
-}
-
-# Display build configuration
-Write-Host "Build Configuration:" -ForegroundColor Cyan
-Write-Host "  Solution:      $SolutionFile"
-Write-Host "  Target:        $(if ($null -ne $unionSelection) { $unionSelection.ProjectNames -join ', ' } elseif ($ProjectName) { $ProjectName } else { 'All Projects' })"
-Write-Host "  Configuration: $Configuration"
-Write-Host "  Platform:      $Platform"
-Write-Host "  Build workers: $(if ($MaxCpuCount -gt 0) { $MaxCpuCount } else { 'MSBuild default' })" -ForegroundColor Gray
-Write-Host "  Version:       $($versionContext.DisplayVersion)" -ForegroundColor Gray
-Write-Host "  Build number:  $($versionContext.BuildNumber)" -ForegroundColor Gray
-Write-Host "  Version state: $versionStatePath" -ForegroundColor Gray
-    Write-Host "  Action:        $buildTarget"
-    Write-Host "  Package:       $packageMode"
-    Write-Host "  Monitor diag:  Runtime flag (--etw)"
-    Write-Host ""
-
 $buildInput = $SolutionFile
 $resolvedProjectPath = $null
 $buildProjectDirectly = $false
@@ -734,6 +708,43 @@ if ($ProjectName) {
     $buildInput = $unionSelection.BuildInput
     $projectCleanTarget = $unionSelection.CleanTarget
 }
+
+$analysisTarget = if ($null -ne $unionSelection) {
+    $unionSelection.MSBuildTarget
+} elseif ($ProjectName) {
+    $buildSelection.MSBuildTarget
+} else {
+    'Build'
+}
+
+# Determine build target
+$buildTarget = if ($Analyze) {
+    "Analyze (MSBuild target: $analysisTarget)"
+} elseif ($Rebuild) {
+    "Rebuild"
+} elseif ($Clean) {
+    "Clean;Build"
+} else {
+    "Build"
+}
+
+# Display build configuration
+Write-Host "Build Configuration:" -ForegroundColor Cyan
+Write-Host "  Solution:      $SolutionFile"
+Write-Host "  Target:        $(if ($null -ne $unionSelection) { $unionSelection.ProjectNames -join ', ' } elseif ($ProjectName) { $ProjectName } else { 'All Projects' })"
+Write-Host "  Configuration: $Configuration"
+Write-Host "  Platform:      $Platform"
+Write-Host "  Build workers: $(if ($MaxCpuCount -gt 0) { $MaxCpuCount } else { 'MSBuild default' })" -ForegroundColor Gray
+Write-Host "  Version:       $($versionContext.DisplayVersion)" -ForegroundColor Gray
+Write-Host "  Build number:  $($versionContext.BuildNumber)" -ForegroundColor Gray
+Write-Host "  Version state: $versionStatePath" -ForegroundColor Gray
+    Write-Host "  Action:        $buildTarget"
+    if ($Analyze) {
+        Write-Host "  MSBuild target: $analysisTarget" -ForegroundColor Cyan
+    }
+    Write-Host "  Package:       $packageMode"
+    Write-Host "  Monitor diag:  Runtime flag (--etw)"
+    Write-Host ""
 
 $buildOutputDir = Join-Path -Path $SolutionDir -ChildPath (".build\{0}\{1}" -f $Platform, $Configuration)
 $artifactManifestDir = Join-Path -Path $SolutionDir -ChildPath (".build\BuildArtifactManifests\{0}" -f ([Guid]::NewGuid().ToString('N')))
@@ -826,19 +837,13 @@ if ($Analyze) {
     if (Test-Path -LiteralPath $analysisOutput) {
         throw 'The analysis run directory already exists.'
     }
-    $analysisTarget = if ($null -ne $unionSelection) {
-        $unionSelection.MSBuildTarget
-    } elseif ($ProjectName) {
-        $buildSelection.MSBuildTarget
-    } else {
-        'Build'
-    }
     $analysisArguments = @(
         $buildInput
         "/t:$analysisTarget"
         "/p:RSAnalysisRunId=$analysisRunId"
         "/p:RSOutputRoot=$analysisOutput\"
     ) + $commonBuildArguments
+    Write-Host "  MSBuild target: $analysisTarget" -ForegroundColor Cyan
     Write-Host "MSVC analysis outputs: $analysisOutput" -ForegroundColor Cyan
     $analysisSourceBefore = Get-RSBuildSourceSnapshot -RepoRoot $SolutionDir
     $null = Invoke-MSBuild -MSBuildPath $msbuildPath -Arguments $analysisArguments -WorkingDirectory $SolutionDir

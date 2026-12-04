@@ -3,6 +3,11 @@
   "product": "RedSalamander",
   "platform": "Windows",
   "status": "released",
+  "released": {
+    "tag": "v7.0.61",
+    "source": "0f6cd8ddbbbec0d4556a334d3252be930edeb1a3"
+  },
+  "candidateScope": "pending gates apply to the current unreleased candidate and do not alter the published v7.0.61 release tag",
   "supported": [
     "dual-pane DirectX file manager",
     "modeless file and directory search with indexed and fallback backends",

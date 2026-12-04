@@ -28,6 +28,7 @@
 #include "FileSystemPathIdentity.h"
 #include "FileSystemRouteContract.h"
 #include "FileSystemRouteProviderBase.h"
+#include "GuardedSaveDialog.h"
 #include "Helpers.h"
 #include "LocalFileTransaction.h"
 #include "LocalizationManager.h"
@@ -780,7 +781,544 @@ void TestLocalFileTransactionOwnedPublicationContracts(bool& success) noexcept
               matches(occupiedTarget, "late winner") && ! retainedBackup.empty() && matches(retainedBackup, sentinel),
           L"late creation keeps the winning file at the chosen path and the accepted prior file in its backup",
           success);
+
+    // Malformed destinations must fail before creating missing parent directories or staging files.
+    std::error_code ec;
+    const std::filesystem::path malformedParent = root / L"malformed-uncreated";
+    for (const std::wstring_view suffix : {L"dir\\", L"dir/", L"dir\\.", L"dir\\..", L"dir\\name.", L"dir\\name "})
+    {
+        const std::filesystem::path malformedTarget = malformedParent / std::wstring(suffix);
+        LocalFileTransaction malformedStage;
+        const HRESULT malformedHr = LocalFileTransaction::Create(malformedTarget, ExistingTargetPolicy::FailIfExists, true, malformedStage);
+        Check(malformedHr == HRESULT_FROM_WIN32(ERROR_INVALID_NAME) && ! std::filesystem::exists(malformedParent, ec),
+              L"malformed destination leaf is rejected before creating directories or staging",
+              success);
+    }
+
+    // Post-commit backup deletion failure still publishes new output and returns the exact retained backup path.
+    const auto retainedTarget = root / L"guarded-retained-cleanup.txt";
+    LocalFileTransaction retainedStage;
+    std::optional<Common::Files::LocalFileVersion> retainedVersion;
+    if (! Check(replacement(retainedTarget, retainedStage, retainedVersion), L"retained-backup fixture stages guarded output", success))
+        return;
+    Common::Files::Testing::FailNextGuardedBackupDelete();
+    retainedBackup.clear();
+    Check(retainedStage.CommitGuarded(retainedVersion, retainedBackup, payload.size()) == S_OK && matches(retainedTarget, payload) &&
+              ! retainedBackup.empty() && matches(retainedBackup, sentinel),
+          L"post-commit backup delete failure publishes output and returns retained backup path",
+          success);
+
+    // RenameBoundFileIfFree falls back on unsupported Ex variants and refuses fallback on access denied.
+    const auto boundSource      = root / L"bound-rename-source.txt";
+    const auto boundDestination = root / L"bound-rename-dest.txt";
+    {
+        wil::unique_hfile file(
+            CreateFileW(boundSource.c_str(), GENERIC_WRITE | DELETE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        Check(static_cast<bool>(file), L"bound rename fixture is created", success);
+        if (file)
+        {
+            Common::Files::Testing::FailNextLocalFileTransactionRenameEx(E_ACCESSDENIED);
+            Check(LocalFileTransaction::RenameBoundFileIfFree(file.get(), boundDestination) == E_ACCESSDENIED && std::filesystem::exists(boundSource, ec) &&
+                      ! std::filesystem::exists(boundDestination, ec),
+                  L"RenameBoundFileIfFree does not fall back to legacy rename on access denied",
+                  success);
+
+            Common::Files::Testing::FailNextLocalFileTransactionRenameEx(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+            Check(LocalFileTransaction::RenameBoundFileIfFree(file.get(), boundDestination) == S_OK && ! std::filesystem::exists(boundSource, ec) &&
+                      std::filesystem::exists(boundDestination, ec),
+                  L"RenameBoundFileIfFree falls back to legacy FileRenameInfo on unsupported Ex variant",
+                  success);
+        }
+    }
 #endif
+}
+
+#if defined(_DEBUG)
+constexpr bool kDebugSelfTestExportsRequired = true;
+#else
+constexpr bool kDebugSelfTestExportsRequired = false;
+#endif
+[[nodiscard]] std::wstring GetExeDir() noexcept;
+
+class FakeGuardedSaveShellItem final : public IShellItem
+{
+public:
+    explicit FakeGuardedSaveShellItem(std::wstring path) noexcept : _path(std::move(path))
+    {
+    }
+    FakeGuardedSaveShellItem(const FakeGuardedSaveShellItem&)            = delete;
+    FakeGuardedSaveShellItem& operator=(const FakeGuardedSaveShellItem&) = delete;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) noexcept override
+    {
+        if (! result)
+            return E_POINTER;
+        *result = nullptr;
+        if (iid != __uuidof(IUnknown) && iid != __uuidof(IShellItem))
+            return E_NOINTERFACE;
+        *result = static_cast<IShellItem*>(this);
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() noexcept override
+    {
+        return _references.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() noexcept override
+    {
+        const ULONG remaining = _references.fetch_sub(1u, std::memory_order_acq_rel) - 1u;
+        if (remaining == 0u)
+        {
+            const std::unique_ptr<FakeGuardedSaveShellItem> finalOwner(this);
+        }
+        return remaining;
+    }
+
+    HRESULT STDMETHODCALLTYPE BindToHandler(IBindCtx*, REFGUID, REFIID, void** ppv) noexcept override
+    {
+        if (ppv)
+            *ppv = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetParent(IShellItem** ppsi) noexcept override
+    {
+        if (ppsi)
+            *ppsi = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetDisplayName(SIGDN sigdnName, LPWSTR* ppszName) noexcept override
+    {
+        if (! ppszName)
+            return E_POINTER;
+        *ppszName = nullptr;
+        if (sigdnName != SIGDN_FILESYSPATH)
+            return E_NOTIMPL;
+        const size_t bytes = (_path.size() + 1u) * sizeof(wchar_t);
+        auto* buffer       = static_cast<wchar_t*>(CoTaskMemAlloc(bytes));
+        if (! buffer)
+            return E_OUTOFMEMORY;
+        std::memcpy(buffer, _path.c_str(), bytes);
+        *ppszName = buffer;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetAttributes(SFGAOF, SFGAOF*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE Compare(IShellItem*, SICHINTF, int*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+
+private:
+    friend struct std::default_delete<FakeGuardedSaveShellItem>;
+    ~FakeGuardedSaveShellItem() = default;
+    std::atomic<ULONG> _references{1u};
+    std::wstring _path;
+};
+
+class FakeGuardedSaveDialog final : public IFileSaveDialog
+{
+public:
+    struct Attempt final
+    {
+        enum class Kind : uint8_t
+        {
+            Overwrite,
+            ShareViolation,
+        };
+        Kind kind = Kind::Overwrite;
+        std::wstring path;
+        FDE_OVERWRITE_RESPONSE overwriteResponse           = FDEOR_DEFAULT;
+        FDE_SHAREVIOLATION_RESPONSE shareViolationResponse = FDESVR_DEFAULT;
+        HRESULT callbackHr                                 = S_OK;
+    };
+
+    explicit FakeGuardedSaveDialog(std::vector<Attempt> attempts) noexcept : _attempts(std::move(attempts))
+    {
+    }
+    FakeGuardedSaveDialog(const FakeGuardedSaveDialog&)            = delete;
+    FakeGuardedSaveDialog& operator=(const FakeGuardedSaveDialog&) = delete;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) noexcept override
+    {
+        if (! result)
+            return E_POINTER;
+        *result = nullptr;
+        if (iid != __uuidof(IUnknown) && iid != __uuidof(IModalWindow) && iid != __uuidof(IFileDialog) && iid != __uuidof(IFileSaveDialog))
+            return E_NOINTERFACE;
+        *result = static_cast<IFileSaveDialog*>(this);
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() noexcept override
+    {
+        return _references.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() noexcept override
+    {
+        const ULONG remaining = _references.fetch_sub(1u, std::memory_order_acq_rel) - 1u;
+        if (remaining == 0u)
+        {
+            const std::unique_ptr<FakeGuardedSaveDialog> finalOwner(this);
+        }
+        return remaining;
+    }
+
+    HRESULT STDMETHODCALLTYPE Show(HWND) noexcept override
+    {
+        if (! _events)
+            return E_UNEXPECTED;
+        _resultItem.reset();
+        for (Attempt& attempt : _attempts)
+        {
+            wil::com_ptr_nothrow<IShellItem> item;
+            item.attach(new (std::nothrow) FakeGuardedSaveShellItem(attempt.path));
+            if (! item)
+                return E_OUTOFMEMORY;
+            if (attempt.kind == Attempt::Kind::ShareViolation)
+            {
+                attempt.callbackHr = _events->OnShareViolation(this, item.get(), &attempt.shareViolationResponse);
+                continue;
+            }
+            attempt.callbackHr = _events->OnOverwrite(this, item.get(), &attempt.overwriteResponse);
+            if (SUCCEEDED(attempt.callbackHr) && attempt.overwriteResponse == FDEOR_DEFAULT)
+            {
+                _resultItem = std::move(item);
+                return S_OK;
+            }
+        }
+        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    }
+
+    HRESULT STDMETHODCALLTYPE SetFileTypes(UINT, const COMDLG_FILTERSPEC*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetFileTypeIndex(UINT) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetFileTypeIndex(UINT*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE Advise(IFileDialogEvents* pfde, DWORD* pdwCookie) noexcept override
+    {
+        if (! pfde || ! pdwCookie)
+            return E_POINTER;
+        _events    = pfde;
+        *pdwCookie = 1u;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Unadvise(DWORD) noexcept override
+    {
+        _events.reset();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetOptions(FILEOPENDIALOGOPTIONS) noexcept override
+    {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetOptions(FILEOPENDIALOGOPTIONS* pfos) noexcept override
+    {
+        if (pfos)
+            *pfos = FOS_OVERWRITEPROMPT;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetDefaultFolder(IShellItem*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetFolder(IShellItem*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetFolder(IShellItem**) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetCurrentSelection(IShellItem**) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetFileName(LPCWSTR) noexcept override
+    {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFileName(LPWSTR*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetTitle(LPCWSTR) noexcept override
+    {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetOkButtonLabel(LPCWSTR) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetFileNameLabel(LPCWSTR) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetResult(IShellItem** ppsi) noexcept override
+    {
+        if (! ppsi)
+            return E_POINTER;
+        *ppsi = nullptr;
+        if (! _resultItem)
+            return E_FAIL;
+        _resultItem.copy_to(ppsi);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE AddPlace(IShellItem*, FDAP) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetDefaultExtension(LPCWSTR) noexcept override
+    {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Close(HRESULT) noexcept override
+    {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetClientGuid(REFGUID) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE ClearClientData() noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetFilter(IShellItemFilter*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetSaveAsItem(IShellItem*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetProperties(IPropertyStore*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetCollectedProperties(IPropertyDescriptionList*, BOOL) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetProperties(IPropertyStore**) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE ApplyProperties(IShellItem*, IPropertyStore*, HWND, IFileOperationProgressSink*) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+
+    [[nodiscard]] const std::vector<Attempt>& Attempts() const noexcept
+    {
+        return _attempts;
+    }
+
+private:
+    friend struct std::default_delete<FakeGuardedSaveDialog>;
+    ~FakeGuardedSaveDialog() = default;
+    std::atomic<ULONG> _references{1u};
+    wil::com_ptr_nothrow<IFileDialogEvents> _events;
+    wil::com_ptr_nothrow<IShellItem> _resultItem;
+    std::vector<Attempt> _attempts;
+};
+
+void TestGuardedSaveDialogAndExportStreamContracts(bool& success) noexcept
+{
+    std::error_code error;
+    const std::filesystem::path root = RedSalamander::TestSupport::AcquireTestDirectory({.harnessSegment      = L"PluginContractTests",
+                                                                                         .leafSegment         = L"guarded-save-dialog",
+                                                                                         .fallbackRunIdPrefix = L"plugin-contract",
+                                                                                         .kind = RedSalamander::TestSupport::TestDirectoryKind::Scratch},
+                                                                                        error);
+    Check(! error && ! root.empty(), L"guarded save dialog fixture acquires TestSandbox scratch", success);
+    if (error || root.empty())
+    {
+        return;
+    }
+
+    std::filesystem::remove_all(root, error);
+    error.clear();
+    std::filesystem::create_directories(root, error);
+    if (error)
+    {
+        Check(false, L"guarded save dialog fixture creates clean scratch root", success);
+        return;
+    }
+    const auto cleanup = wil::scope_exit([&]() noexcept
+    {
+        std::error_code cleanupError;
+        std::filesystem::remove_all(root, cleanupError);
+    });
+
+    const auto unsupportedDir = root / L"unsupported-dir";
+    std::filesystem::create_directories(unsupportedDir, error);
+    const auto lockedFile = root / L"locked.txt";
+    const auto validFile  = root / L"valid.txt";
+    {
+        wil::unique_hfile seedLocked(CreateFileW(lockedFile.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        wil::unique_hfile seedValid(CreateFileW(validFile.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        Check(seedLocked && SUCCEEDED(Common::HandleIo::WriteAll(seedLocked.get(), "locked-original", 15u)) && seedValid &&
+                  SUCCEEDED(Common::HandleIo::WriteAll(seedValid.get(), "valid-original", 14u)),
+              L"guarded save dialog fixture seeds locked and valid destination files",
+              success);
+    }
+
+    // Hold exclusive share mode on locked.txt while driving dialog attempts: unsupported -> locked overwrite -> share violation -> valid retry.
+    wil::unique_hfile exclusiveLock(CreateFileW(lockedFile.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    Check(static_cast<bool>(exclusiveLock), L"guarded save dialog fixture acquires exclusive lock", success);
+
+    struct RefusalRecord final
+    {
+        std::filesystem::path path;
+        HRESULT hr = S_OK;
+    };
+    std::vector<RefusalRecord> refusals;
+    const Common::Files::GuardedSaveDialogOptions options{
+        .errorCaption       = L"Save",
+        .errorMessagePrefix = L"Save failed",
+        .onRefused =
+            [](HWND, const std::filesystem::path& path, HRESULT hr, void* context) noexcept
+    {
+        auto* list = static_cast<std::vector<RefusalRecord>*>(context);
+        list->push_back(RefusalRecord{.path = path, .hr = hr});
+    },
+        .refusalContext = &refusals,
+    };
+
+    std::vector<FakeGuardedSaveDialog::Attempt> attempts;
+    attempts.push_back({FakeGuardedSaveDialog::Attempt::Kind::Overwrite, unsupportedDir.native()});
+    attempts.push_back({FakeGuardedSaveDialog::Attempt::Kind::Overwrite, lockedFile.native()});
+    attempts.push_back({FakeGuardedSaveDialog::Attempt::Kind::ShareViolation, lockedFile.native()});
+    attempts.push_back({FakeGuardedSaveDialog::Attempt::Kind::Overwrite, validFile.native()});
+
+    wil::com_ptr_nothrow<FakeGuardedSaveDialog> dialog;
+    dialog.attach(new (std::nothrow) FakeGuardedSaveDialog(std::move(attempts)));
+    Check(static_cast<bool>(dialog), L"guarded save dialog fake instance allocates", success);
+    if (! dialog)
+        return;
+
+    Common::Files::GuardedSaveSelection selection;
+    const HRESULT showHr = Common::Files::ShowGuardedSaveDialog(*dialog.get(), nullptr, selection, &options);
+    const auto& log      = dialog->Attempts();
+    std::optional<Common::Files::LocalFileVersion> expectedValidVersion;
+    const HRESULT obsValidHr = Common::Files::ObserveLocalFileDestination(validFile, expectedValidVersion);
+    Check(SUCCEEDED(showHr) && SUCCEEDED(obsValidHr) && log.size() == 4u && log[0].overwriteResponse == FDEOR_REFUSE &&
+              log[1].overwriteResponse == FDEOR_REFUSE && log[2].shareViolationResponse == FDESVR_REFUSE && log[3].overwriteResponse == FDEOR_DEFAULT &&
+              refusals.size() == 3u && refusals[0].hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) &&
+              refusals[1].hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) && refusals[2].hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) &&
+              Common::Paths::NormalizedWindowsPathEqualsNoCase(selection.path.native(), validFile.native()) && selection.acceptedVersion.has_value() &&
+              selection.acceptedVersion == expectedValidVersion,
+          L"guarded save dialog refuses unsupported/locked destinations with localized surface while allowing valid retry",
+          success);
+
+    exclusiveLock.reset();
+    {
+        wil::unique_hfile verifyLocked(CreateFileW(lockedFile.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        std::array<char, 16> buf{};
+        DWORD bytes = 0u;
+        Check(verifyLocked && ReadFile(verifyLocked.get(), buf.data(), 15u, &bytes, nullptr) && bytes == 15u &&
+                  std::string_view(buf.data(), bytes) == "locked-original",
+              L"guarded save dialog refusal preserves locked file original bytes",
+              success);
+    }
+
+#if defined(ENABLE_TESTS)
+    Common::Files::Testing::FailNextGuardedSaveDialogAllocation();
+    Common::Files::GuardedSaveSelection oomSelection;
+    Check(Common::Files::ShowGuardedSaveDialog(*dialog.get(), nullptr, oomSelection, &options) == E_OUTOFMEMORY && oomSelection.path.empty(),
+          L"guarded save dialog allocation failure returns E_OUTOFMEMORY at noexcept boundary",
+          success);
+#endif
+
+    if constexpr (kDebugSelfTestExportsRequired)
+    {
+        const std::wstring pluginPath = GetExeDir() + L"Plugins\\ViewerImgRaw.dll";
+        const wil::unique_hmodule module(LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS));
+        Check(module != nullptr, L"ViewerImgRaw.dll loads for export stream allocation contract", success);
+        if (module)
+        {
+            using PfnExportStreamContract = HRESULT(__stdcall*)(HANDLE, unsigned int*, unsigned int*) noexcept;
+            const auto fn =
+                reinterpret_cast<PfnExportStreamContract>(GetProcAddress(module.get(), "RedSalamanderViewerImgRawExportStreamAllocationContractForSelfTest"));
+            Check(fn != nullptr, L"ViewerImgRaw.dll exports export-stream contract check", success);
+            if (fn)
+            {
+                const auto streamStagePath = root / L"imgraw-stream-stage.tmp";
+                wil::unique_hfile stageHandle(
+                    CreateFileW(streamStagePath.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr));
+                unsigned int passed = 0u;
+                unsigned int failed = 0u;
+                const HRESULT hr    = stageHandle ? fn(stageHandle.get(), &passed, &failed) : E_FAIL;
+                Check(SUCCEEDED(hr) && passed == 3u && failed == 0u,
+                      L"ViewerImgRaw ExportFileStream::Create preserves E_OUTOFMEMORY and E_POINTER contracts",
+                      success);
+            }
+        }
+
+        {
+            const std::wstring pePluginPath = GetExeDir() + L"Plugins\\ViewerPE.dll";
+            const wil::unique_hmodule peModule(
+                LoadLibraryExW(pePluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS));
+            Check(peModule != nullptr, L"ViewerPE.dll loads for guarded export contract", success);
+            if (peModule)
+            {
+                using PfnViewerPeExportContract = HRESULT(__stdcall*)(const wchar_t*, unsigned int*, unsigned int*) noexcept;
+                const auto fn = reinterpret_cast<PfnViewerPeExportContract>(GetProcAddress(peModule.get(), "RedSalamanderViewerPeExportContractForSelfTest"));
+                Check(fn != nullptr, L"ViewerPE.dll exports guarded export contract check", success);
+                if (fn)
+                {
+                    std::error_code ec{};
+                    const auto peDir = root / L"viewerpe";
+                    std::filesystem::create_directories(peDir, ec);
+                    unsigned int passed = 0u;
+                    unsigned int failed = 0u;
+                    const HRESULT hr    = ! ec ? fn(peDir.c_str(), &passed, &failed) : E_FAIL;
+                    Check(SUCCEEDED(hr) && passed > 0u && failed == 0u,
+                          L"ViewerPE guarded export preserves competing files, reports retained backups, and recovers on failure",
+                          success);
+                }
+            }
+        }
+
+        {
+            const std::wstring mtpPluginPath = GetExeDir() + L"Plugins\\FileSystemMtp.dll";
+            const wil::unique_hmodule mtpModule(
+                LoadLibraryExW(mtpPluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS));
+            Check(mtpModule != nullptr, L"FileSystemMtp.dll loads for journal atomic write contract", success);
+            if (mtpModule)
+            {
+                using PfnMtpJournalContract = HRESULT(__stdcall*)(const wchar_t*, unsigned int*, unsigned int*) noexcept;
+                const auto fn =
+                    reinterpret_cast<PfnMtpJournalContract>(GetProcAddress(mtpModule.get(), "RedSalamanderMtpJournalAtomicWriteContractForSelfTest"));
+                Check(fn != nullptr, L"FileSystemMtp.dll exports journal atomic write contract check", success);
+                if (fn)
+                {
+                    std::error_code ec{};
+                    const auto mtpDir = root / L"mtp";
+                    std::filesystem::create_directories(mtpDir, ec);
+                    unsigned int passed = 0u;
+                    unsigned int failed = 0u;
+                    const HRESULT hr    = ! ec ? fn(mtpDir.c_str(), &passed, &failed) : E_FAIL;
+                    Check(SUCCEEDED(hr) && passed > 0u && failed == 0u,
+                          L"FileSystemMtp journal atomic write cleans staged files on failure and rejects reparse-point reads",
+                          success);
+                }
+            }
+        }
+    }
 }
 
 void TestDeleteOnCloseTemporaryFileContracts(bool& success) noexcept
@@ -1052,12 +1590,6 @@ using PfnTerminalAccessibilityLocalizationSelfTests = HRESULT(__stdcall*)(unsign
 using PfnTerminalDebugGetDiagnosticText             = HRESULT(__stdcall*)(ITerminal*, TerminalOwnedUtf16*) noexcept;
 #if defined(_DEBUG)
 using PfnDebugCurlRuntimeProbe = HRESULT(__stdcall*)() noexcept;
-#endif
-
-#if defined(_DEBUG)
-constexpr bool kDebugSelfTestExportsRequired = true;
-#else
-constexpr bool kDebugSelfTestExportsRequired = false;
 #endif
 
 // ---------------------------------------------------------------------------
@@ -3983,6 +4515,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"[ RUN      ] Delete-on-close temporary-file contracts\n";
         TestDeleteOnCloseTemporaryFileContracts(focusedSuccess);
         TestLocalFileTransactionOwnedPublicationContracts(focusedSuccess);
+        TestGuardedSaveDialogAndExportStreamContracts(focusedSuccess);
         std::wcout << (focusedSuccess ? L"PluginContractTests focused temporary-file contracts passed.\n"
                                       : L"PluginContractTests focused temporary-file contracts failed.\n");
         return focusedSuccess ? 0 : 1;
@@ -4241,6 +4774,9 @@ int wmain(int argc, wchar_t** argv)
 
     std::wcout << L"[ RUN      ] Step1d: Owned local output transaction contracts\n";
     TestLocalFileTransactionOwnedPublicationContracts(success);
+
+    std::wcout << L"[ RUN      ] Step1e: Guarded save dialog and export stream contracts\n";
+    TestGuardedSaveDialogAndExportStreamContracts(success);
 
     std::wcout << L"[ RUN      ] Step2: EnumerateAndSchema - filesystem plugins\n";
     success = RunEnumerateAndSchemaPass(kFilesystemDlls, __uuidof(IFileSystem)) && success;

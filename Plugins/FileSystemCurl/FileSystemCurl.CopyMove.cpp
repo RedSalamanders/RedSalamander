@@ -982,35 +982,75 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
 }
 #endif
 
-[[nodiscard]] HRESULT PrepareOverwriteTargetForRename(const ConnectionInfo& conn,
-                                                      std::wstring_view destinationPath,
-                                                      bool allowOverwrite,
-                                                      std::wstring& backupPathOut,
-                                                      bool* sourceObservedWithoutMutation = nullptr) noexcept
+[[nodiscard]] bool IsPreSubmissionCurlFailureHr(HRESULT hr) noexcept
 {
-    backupPathOut.clear();
+    return hr == E_INVALIDARG || hr == E_POINTER || hr == HRESULT_FROM_WIN32(ERROR_INVALID_NAME) || hr == HRESULT_FROM_WIN32(ERROR_NOT_SAME_DEVICE) ||
+           hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || hr == HRESULT_FROM_WIN32(ERROR_INVALID_PASSWORD) || hr == HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE) ||
+           NormalizeCancellation(hr) == HRESULT_FROM_WIN32(ERROR_CANCELLED);
+}
 
-    FilesInformationCurl::Entry existing{};
-    const HRESULT existsHr = GetEntryInfo(conn, destinationPath, existing);
-    if (FAILED(existsHr))
+[[nodiscard]] FileSystemItemMutationResult BuildKnownNoMutationReceipt() noexcept
+{
+    FileSystemItemMutationResult receipt{};
+    receipt.sizeBytes            = sizeof(receipt);
+    receipt.outcomeKnown         = TRUE;
+    receipt.mutationCommitted    = FALSE;
+    receipt.originalStillPresent = TRUE;
+    return receipt;
+}
+
+[[nodiscard]] bool EqualsOrdinalIgnoreCase(std::wstring_view left, std::wstring_view right) noexcept
+{
+    if (left.size() != right.size())
     {
-        return existsHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? S_OK : existsHr;
+        return false;
     }
-
-    if (! allowOverwrite)
+    if (left.empty())
     {
-        // R0f-Curl no-overwrite publication: the destination exists, so the caller decides
-        // (the host raises its overwrite conflict). A creator that appears after this probe and
-        // before the rename is overwritten; FTP/SFTP expose no atomic no-replace primitive.
-        return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
+        return true;
     }
-
-    if ((existing.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+    if (left.size() > static_cast<size_t>((std::numeric_limits<int>::max)()))
     {
-        return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
+        return false;
     }
+    const int length = static_cast<int>(left.size());
+    return CompareStringOrdinal(left.data(), length, right.data(), length, TRUE) == CSTR_EQUAL;
+}
 
-    HRESULT hr = GenerateRemoteSiblingPath(conn, destinationPath, L"rollback", backupPathOut);
+[[nodiscard]] std::wstring_view StripTrailingSlashesKeepRoot(std::wstring_view path) noexcept
+{
+    while (path.size() > 1u && path.back() == L'/')
+    {
+        path.remove_suffix(1u);
+    }
+    return path;
+}
+
+[[nodiscard]] bool IsAncestorPluginPath(std::wstring_view candidateAncestor, std::wstring_view candidateChild) noexcept
+{
+    const std::wstring_view ancestor = StripTrailingSlashesKeepRoot(candidateAncestor);
+    const std::wstring_view child    = StripTrailingSlashesKeepRoot(candidateChild);
+    if (ancestor.empty() || child.size() <= ancestor.size())
+    {
+        return false;
+    }
+    if (ancestor == L"/")
+    {
+        return child.size() > 1u && child.front() == L'/';
+    }
+    if (child[ancestor.size()] != L'/')
+    {
+        return false;
+    }
+    return EqualsOrdinalIgnoreCase(child.substr(0u, ancestor.size()), ancestor);
+}
+
+[[nodiscard]] HRESULT MoveOverwriteTargetToRollbackSibling(const ConnectionInfo& conn,
+                                                           std::wstring_view targetPath,
+                                                           std::wstring& backupPathOut,
+                                                           bool* sourceObservedWithoutMutation) noexcept
+{
+    HRESULT hr = GenerateRemoteSiblingPath(conn, targetPath, L"rollback", backupPathOut);
     if (FAILED(hr))
     {
         return hr;
@@ -1020,7 +1060,7 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
     {
         *sourceObservedWithoutMutation = false;
     }
-    hr = RemoteRename(conn, destinationPath, backupPathOut);
+    hr = RemoteRename(conn, targetPath, backupPathOut);
     if (FAILED(hr))
     {
         backupPathOut.clear();
@@ -1028,6 +1068,133 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
     }
 
     return S_OK;
+}
+
+struct RenameTargetScan final
+{
+    std::wstring destParent;
+    std::optional<FilesInformationCurl::Entry> exact;
+    std::vector<FilesInformationCurl::Entry> folded;
+};
+
+[[nodiscard]] HRESULT ScanRenameTargets(const ConnectionInfo& conn, std::wstring_view sourcePath, std::wstring_view dest, RenameTargetScan& scan) noexcept
+{
+    scan = {};
+
+    const std::wstring normalizedSource = sourcePath.empty() ? std::wstring{} : NormalizePluginPath(sourcePath);
+    scan.destParent                     = ParentPath(dest);
+    const std::wstring_view destLeaf    = LeafName(dest);
+    if (dest == L"/" || destLeaf.empty())
+    {
+        return E_INVALIDARG;
+    }
+
+    const std::wstring sourceParent    = normalizedSource.empty() ? std::wstring{} : ParentPath(normalizedSource);
+    const std::wstring_view sourceLeaf = normalizedSource.empty() ? std::wstring_view{} : LeafName(normalizedSource);
+    const bool sameParent              = ! sourceParent.empty() && sourceParent == scan.destParent;
+
+    CurlDirectoryCursor cursor;
+    HRESULT hr = cursor.Open(conn, scan.destParent, []() noexcept { return FileSystemCheckOperationControl(CurlCurrentOperationOptions()); });
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    FilesInformationCurl::Entry entry{};
+    while ((hr = cursor.Next(entry, destLeaf)) == S_OK)
+    {
+        if (entry.name == destLeaf)
+        {
+            if (scan.exact.has_value())
+            {
+                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            }
+            scan.exact = std::move(entry);
+        }
+        else if (EqualsOrdinalIgnoreCase(entry.name, destLeaf) && ! (sameParent && entry.name == sourceLeaf))
+        {
+            scan.folded.push_back(std::move(entry));
+        }
+    }
+    return hr == S_FALSE ? S_OK : hr;
+}
+
+[[nodiscard]] HRESULT PrepareOverwriteTargetForRename(const ConnectionInfo& conn,
+                                                      std::wstring_view src,
+                                                      std::wstring_view dst,
+                                                      bool allowOverwrite,
+                                                      std::wstring& backupPathOut,
+                                                      bool* observed = nullptr) noexcept
+{
+    backupPathOut.clear();
+    const std::wstring dest = NormalizePluginPath(dst);
+    RenameTargetScan scan;
+    RETURN_IF_FAILED(ScanRenameTargets(conn, src, dest, scan));
+
+    if (scan.exact.has_value())
+    {
+        if (! allowOverwrite)
+        {
+            // R0f-Curl no-overwrite publication: the destination exists, so the caller decides
+            // (the host raises its overwrite conflict). A creator that appears after this probe and
+            // before the rename is overwritten; FTP/SFTP expose no atomic no-replace primitive.
+            return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
+        }
+
+        if ((scan.exact->attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u)
+        {
+            return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
+        }
+
+        return MoveOverwriteTargetToRollbackSibling(conn, dest, backupPathOut, observed);
+    }
+
+    if (scan.folded.empty())
+    {
+        return S_OK;
+    }
+
+    if (scan.folded.size() > 1u || (scan.folded.front().attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u)
+    {
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    }
+
+    const std::wstring foldedPath = JoinPluginPath(scan.destParent, scan.folded.front().name);
+    uint64_t probedSize           = 0u;
+    bool probedSizeKnown          = false;
+    const HRESULT probeHr         = CurlProbeRemoteFileSize(conn, dest, probedSize, probedSizeKnown);
+    if (SUCCEEDED(probeHr))
+    {
+        // The server resolved the requested spelling even though the directory listing only contains
+        // a different-cased sibling, establishing a case-insensitive alias.
+        if (! allowOverwrite)
+        {
+            return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
+        }
+        return MoveOverwriteTargetToRollbackSibling(conn, foldedPath, backupPathOut, observed);
+    }
+
+    if (probeHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || probeHr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
+    {
+        uint64_t controlSize    = 0u;
+        bool controlSizeKnown   = false;
+        const HRESULT controlHr = CurlProbeRemoteFileSize(conn, foldedPath, controlSize, controlSizeKnown);
+        if (SUCCEEDED(controlHr))
+        {
+            return S_OK;
+        }
+        if (IsAuthenticationFailureHr(controlHr) || NormalizeCancellation(controlHr) == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        {
+            return controlHr;
+        }
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    }
+
+    if (IsAuthenticationFailureHr(probeHr) || NormalizeCancellation(probeHr) == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+    {
+        return probeHr;
+    }
+    return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 }
 
 [[nodiscard]] CurlPublicationResult PreserveOverwriteArtifactsAfterFailure(HRESULT primaryMutationHr, std::wstring_view backupPath) noexcept
@@ -1081,8 +1248,9 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
                                                                 bool allowOverwrite,
                                                                 bool& sourceObservedWithoutMutation) noexcept
 {
+    const bool wasObserved = sourceObservedWithoutMutation;
     std::wstring backupPath;
-    HRESULT hr = PrepareOverwriteTargetForRename(conn, destinationPath, allowOverwrite, backupPath, &sourceObservedWithoutMutation);
+    HRESULT hr = PrepareOverwriteTargetForRename(conn, sourcePath, destinationPath, allowOverwrite, backupPath, &sourceObservedWithoutMutation);
     if (FAILED(hr))
     {
         CurlPublicationResult result{};
@@ -1090,13 +1258,21 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
         return result;
     }
 
-    sourceObservedWithoutMutation = false;
-    hr                            = RemoteRename(conn, sourcePath, destinationPath);
+    hr = RemoteRename(conn, sourcePath, destinationPath);
     if (FAILED(hr))
     {
+        if (backupPath.empty() && IsPreSubmissionCurlFailureHr(hr))
+        {
+            sourceObservedWithoutMutation = wasObserved;
+            CurlPublicationResult result{};
+            result.RecordPrimaryFailure(hr);
+            return result;
+        }
+        sourceObservedWithoutMutation = false;
         return PreserveOverwriteArtifactsAfterFailure(hr, backupPath);
     }
 
+    sourceObservedWithoutMutation = false;
     return FinalizeOverwriteTarget(conn, backupPath);
 }
 
@@ -1151,7 +1327,7 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
                                                                    std::wstring* backupPathOut) noexcept
 {
     std::wstring backupPath;
-    HRESULT hr = PrepareOverwriteTargetForRename(destinationConn, destinationRemotePath, allowOverwrite, backupPath);
+    HRESULT hr = PrepareOverwriteTargetForRename(destinationConn, stagedRemotePath, destinationRemotePath, allowOverwrite, backupPath);
     if (FAILED(hr))
     {
         CurlPublicationResult result{};
@@ -3124,48 +3300,80 @@ public:
             return E_INVALIDARG;
         *result = {};
         if (! leaf || ! FileSystemOptionsHaveValidHeader(options) || _selection.source.name == leaf)
+        {
+            result->mutation = BuildKnownNoMutationReceipt();
             return E_INVALIDARG;
+        }
 
         const auto parent = ParentPath(_path);
         FileSystemChildNameValidation nameCheck{};
         nameCheck.sizeBytes = sizeof(nameCheck);
         RETURN_IF_FAILED(_owner->ValidateChildName(parent.c_str(), leaf, FILESYSTEM_RENAME, &nameCheck));
         if (nameCheck.status != FILESYSTEM_CHILD_NAME_VALID)
+        {
+            result->mutation = BuildKnownNoMutationReceipt();
             return nameCheck.failureStatus;
+        }
 
         const std::lock_guard lock(_mutationMutex);
         if (_mutationDispatched)
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         const auto started = std::chrono::steady_clock::now();
         const CurlOperationOptionsScope operationOptionsScope(options);
-        RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
+        if (const HRESULT cancelHr = FileSystemCheckOperationControl(options); FAILED(cancelHr))
+        {
+            result->mutation = BuildKnownNoMutationReceipt();
+            return cancelHr;
+        }
         ResolvedLocation currentLocation;
         CurlRenameSelection current;
         const HRESULT read = ReadSelection(*_owner, _path, currentLocation, current);
         if (read == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || read == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) ||
             read == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || (read == S_OK && ! _selection.Matches(current, _scheduled)))
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
-        RETURN_IF_FAILED(read);
+        if (FAILED(read))
+        {
+            if (IsPreSubmissionCurlFailureHr(read))
+            {
+                result->mutation = BuildKnownNoMutationReceipt();
+            }
+            return read;
+        }
 
         const auto& connection = currentLocation.connection;
         const auto destination = JoinPluginPath(ParentPath(current.remotePath), leaf);
         std::wstring unusedBackup;
-        const HRESULT probed = PrepareOverwriteTargetForRename(connection, destination, false, unusedBackup);
+        const HRESULT probed = PrepareOverwriteTargetForRename(connection, current.remotePath, destination, false, unusedBackup);
         if (probed == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
         {
-            result->mutation.outcomeKnown         = TRUE;
-            result->mutation.originalStillPresent = TRUE;
+            result->mutation = BuildKnownNoMutationReceipt();
             return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
         }
-        RETURN_IF_FAILED(probed);
-        RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
+        if (FAILED(probed))
+        {
+            if (IsPreSubmissionCurlFailureHr(probed))
+            {
+                result->mutation = BuildKnownNoMutationReceipt();
+            }
+            return probed;
+        }
+        if (const HRESULT cancelHr = FileSystemCheckOperationControl(options); FAILED(cancelHr))
+        {
+            result->mutation = BuildKnownNoMutationReceipt();
+            return cancelHr;
+        }
 
         _mutationDispatched       = true;
         result->mutationAttempted = TRUE;
         const HRESULT renamed     = RemoteRename(connection, current.remotePath, destination);
         CurlPublicationResult publication{};
         publication.primaryCommitted = renamed == S_OK;
-        result->mutation             = BuildExplicitRenameReceipt(publication, false);
+        const bool preSubmitFailure  = FAILED(renamed) && IsPreSubmissionCurlFailureHr(renamed);
+        if (preSubmitFailure)
+        {
+            result->mutationAttempted = FALSE;
+        }
+        result->mutation = BuildExplicitRenameReceipt(publication, preSubmitFailure);
         if (publication.primaryCommitted)
             _owner->NotifySyntheticPathMoved(_path, JoinPluginPath(parent, leaf));
         Debug::Perf::Emit(L"fileops.curl.probed_rename_us", _scheduled ? L"scheduled" : L"inline", Debug::Perf::ElapsedUs(started), 3u, 1u, renamed);
@@ -3174,7 +3382,7 @@ public:
 
 private:
     std::atomic_ulong _refs{1u};
-    const wil::com_ptr<FileSystemCurl> _owner;
+    const wil::com_ptr_nothrow<FileSystemCurl> _owner;
     const std::wstring _path;
     const CurlRenameSelection _selection;
     const bool _scheduled;
@@ -3213,18 +3421,19 @@ HRESULT FileSystemCurl::CaptureRenameSource(const wchar_t* path,
     if (_protocol == FileSystemCurlProtocol::Imap)
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 
-    const auto started = std::chrono::steady_clock::now();
+    const std::wstring canonicalPath = NormalizePluginPath(path);
+    const auto started               = std::chrono::steady_clock::now();
     const CurlOperationOptionsScope operationOptionsScope(options);
     RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
     ResolvedLocation location;
     CurlRenameSelection selection;
-    RETURN_IF_FAILED(ProbedRenameSource::ReadSelection(*this, path, location, selection));
+    RETURN_IF_FAILED(ProbedRenameSource::ReadSelection(*this, canonicalPath, location, selection));
     RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
 
     const bool scheduled = scheduledKind != nullptr;
     const auto kind      = (selection.source.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u ? FILESYSTEM_BOUND_DIRECTORY : FILESYSTEM_BOUND_REGULAR_FILE;
     wil::com_ptr_nothrow<IFileSystemProbedRenameSource> captured;
-    captured.attach(new (std::nothrow) ProbedRenameSource(this, path, std::move(selection), scheduled));
+    captured.attach(new (std::nothrow) ProbedRenameSource(this, canonicalPath, std::move(selection), scheduled));
     if (! captured)
         return E_OUTOFMEMORY;
     if (scheduledKind)
@@ -3273,39 +3482,49 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItem(const wchar_t* sourcePath,
         return hr;
     }
 
-    const std::wstring sourceDisplay      = BuildDisplayPath(_protocol, sourcePath);
-    const std::wstring destinationDisplay = BuildDisplayPath(_protocol, destinationPath);
+    const std::wstring normalizedSource      = NormalizePluginPath(sourcePath);
+    const std::wstring normalizedDestination = NormalizePluginPath(destinationPath);
+    const std::wstring sourceDisplay         = BuildDisplayPath(_protocol, normalizedSource);
+    const std::wstring destinationDisplay    = BuildDisplayPath(_protocol, normalizedDestination);
 
     hr = progress.ReportProgress(0, 0, sourceDisplay, destinationDisplay);
     if (FAILED(hr))
     {
-        static_cast<void>(progress.ReportItemCompleted(0, sourceDisplay, destinationDisplay, hr));
+        const auto receipt = BuildKnownNoMutationReceipt();
+        static_cast<void>(progress.ReportItemCompleted(0, sourceDisplay, destinationDisplay, hr, false, &receipt));
         return hr;
     }
 
     ResolvedLocation sourceResolved{};
-    const HRESULT resolveSourceHr = ResolveLocation(_protocol, settings, sourcePath, _hostConnections.get(), true, sourceResolved);
+    const HRESULT resolveSourceHr = ResolveLocation(_protocol, settings, normalizedSource, _hostConnections.get(), true, sourceResolved);
     if (FAILED(resolveSourceHr))
     {
-        static_cast<void>(progress.ReportItemCompleted(0, sourceDisplay, destinationDisplay, resolveSourceHr));
+        const std::optional<FileSystemItemMutationResult> receipt =
+            IsPreSubmissionCurlFailureHr(resolveSourceHr) ? std::optional(BuildKnownNoMutationReceipt()) : std::nullopt;
+        static_cast<void>(progress.ReportItemCompleted(0, sourceDisplay, destinationDisplay, resolveSourceHr, false, receipt ? &receipt.value() : nullptr));
         return resolveSourceHr;
     }
 
     ResolvedLocation destinationResolved{};
-    const HRESULT resolveDestinationHr = ResolveLocation(_protocol, settings, destinationPath, _hostConnections.get(), true, destinationResolved);
+    const HRESULT resolveDestinationHr = ResolveLocation(_protocol, settings, normalizedDestination, _hostConnections.get(), true, destinationResolved);
     if (FAILED(resolveDestinationHr))
     {
-        static_cast<void>(progress.ReportItemCompleted(0, sourceDisplay, destinationDisplay, resolveDestinationHr));
+        const std::optional<FileSystemItemMutationResult> receipt =
+            IsPreSubmissionCurlFailureHr(resolveDestinationHr) ? std::optional(BuildKnownNoMutationReceipt()) : std::nullopt;
+        static_cast<void>(
+            progress.ReportItemCompleted(0, sourceDisplay, destinationDisplay, resolveDestinationHr, false, receipt ? &receipt.value() : nullptr));
         return resolveDestinationHr;
     }
 
     const bool allowOverwrite = HasFlag(flags, FILESYSTEM_FLAG_ALLOW_OVERWRITE);
 
     bool sourceObservedWithoutMutation = false;
+    bool committedRename               = false;
     std::optional<FileSystemItemMutationResult> renameReceipt;
     if (! CanServerSideRename(sourceResolved.connection, destinationResolved.connection))
     {
-        hr = HRESULT_FROM_WIN32(ERROR_NOT_SAME_DEVICE);
+        hr            = HRESULT_FROM_WIN32(ERROR_NOT_SAME_DEVICE);
+        renameReceipt = BuildKnownNoMutationReceipt();
     }
     else
     {
@@ -3322,29 +3541,35 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItem(const wchar_t* sourcePath,
             progress.NoteDiscoveredEntry(sourceInfo);
             progress.CloseDiscovery();
         }
+        else if (IsPreSubmissionCurlFailureHr(hr))
+        {
+            renameReceipt = BuildKnownNoMutationReceipt();
+        }
+
         if (SUCCEEDED(hr) && ! isSelfRename)
         {
             const CurlPublicationResult renameResult = RenameWithOverwriteRollback(
                 sourceResolved.connection, sourceResolved.remotePath, destinationResolved.remotePath, allowOverwrite, sourceObservedWithoutMutation);
             publicationAccumulator.Merge(renameResult);
-            renameReceipt = BuildExplicitRenameReceipt(renameResult, sourceObservedWithoutMutation);
-            hr            = renameResult.OperationResult();
+            committedRename = renameResult.primaryCommitted;
+            renameReceipt   = BuildExplicitRenameReceipt(renameResult, sourceObservedWithoutMutation);
+            hr              = renameResult.OperationResult();
         }
         else if (SUCCEEDED(hr))
         {
-            hr = S_OK;
+            renameReceipt = BuildKnownNoMutationReceipt();
+            hr            = S_OK;
         }
     }
 
     progress.completedItems = 1;
     const HRESULT cbHr =
         progress.ReportItemCompleted(0, sourceDisplay, destinationDisplay, hr, sourceObservedWithoutMutation, renameReceipt ? &renameReceipt.value() : nullptr);
-    const HRESULT resultHr = FAILED(cbHr) ? cbHr : hr;
-    if (SUCCEEDED(resultHr))
+    if (committedRename)
     {
-        NotifySyntheticPathMoved(sourcePath, destinationPath);
+        NotifySyntheticPathMoved(normalizedSource, normalizedDestination);
     }
-    return resultHr;
+    return FAILED(cbHr) ? cbHr : hr;
 }
 
 HRESULT STDMETHODCALLTYPE FileSystemCurl::CopyItems(const wchar_t* const* sourcePaths,
@@ -4410,21 +4635,25 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
         static_cast<void>(firstFailure.compare_exchange_strong(expected, failure, std::memory_order_acq_rel));
     };
 
-    struct PreparedRename final
+    struct RenameRowState final
     {
         ResolvedLocation source;
         ResolvedLocation destination;
+        std::wstring normalizedSource;
+        std::wstring normalizedDestination;
         std::wstring sourceDisplay;
         std::wstring destinationDisplay;
-        HRESULT status = S_OK;
+        HRESULT prepareStatus  = S_OK;
+        bool prepareAttempted  = false;
+        bool completedReported = false;
+        bool committed         = false;
     };
 
     // Named profiles can synchronously ask the host window for connection data.
     // Resolve them on the caller before it waits for the scheduler workers.
-    std::vector<PreparedRename> prepared;
-    prepared.reserve(count);
+    std::vector<RenameRowState> rows(count);
     const auto prepareStarted = std::chrono::steady_clock::now();
-    const auto prepare        = [&](const FileSystemRenamePair& pair, PreparedRename& item) noexcept -> HRESULT
+    const auto prepare        = [&](const FileSystemRenamePair& pair, RenameRowState& item) noexcept -> HRESULT
     {
         if (! pair.sourcePath || ! pair.newName || pair.sourcePath[0] == L'\0' || pair.newName[0] == L'\0')
         {
@@ -4437,34 +4666,100 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
             return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
         }
 
-        const std::wstring source      = NormalizePluginPath(pair.sourcePath);
-        const std::wstring destination = JoinPluginPath(ParentPath(source), newName);
-        item.sourceDisplay             = BuildDisplayPath(_protocol, source);
-        item.destinationDisplay        = BuildDisplayPath(_protocol, destination);
+        if (item.normalizedSource.empty())
+        {
+            item.normalizedSource = NormalizePluginPath(pair.sourcePath);
+            item.sourceDisplay    = BuildDisplayPath(_protocol, item.normalizedSource);
+        }
+        if (item.normalizedDestination.empty())
+        {
+            item.normalizedDestination = JoinPluginPath(ParentPath(item.normalizedSource), newName);
+            item.destinationDisplay    = BuildDisplayPath(_protocol, item.normalizedDestination);
+        }
 
-        RETURN_IF_FAILED(ResolveLocation(_protocol, settings, source, _hostConnections.get(), true, item.source));
-        RETURN_IF_FAILED(ResolveLocation(_protocol, settings, destination, _hostConnections.get(), true, item.destination));
+        RETURN_IF_FAILED(ResolveLocation(_protocol, settings, item.normalizedSource, _hostConnections.get(), true, item.source));
+        RETURN_IF_FAILED(ResolveLocation(_protocol, settings, item.normalizedDestination, _hostConnections.get(), true, item.destination));
         return CanServerSideRename(item.source.connection, item.destination.connection) ? S_OK : HRESULT_FROM_WIN32(ERROR_NOT_SAME_DEVICE);
     };
+
+    size_t preparedCount  = 0u;
+    HRESULT lastPrepareHr = S_OK;
     for (unsigned long index = 0; index < count; ++index)
     {
-        RETURN_IF_FAILED(progress.CheckCancel());
-        auto& item  = prepared.emplace_back();
-        item.status = prepare(items[index], item);
-        if (FAILED(item.status) && (! continueOnError || NormalizeCancellation(item.status) == HRESULT_FROM_WIN32(ERROR_CANCELLED)))
+        RenameRowState& item = rows[index];
+        if (items[index].sourcePath && items[index].sourcePath[0] != L'\0')
         {
+            item.normalizedSource = NormalizePluginPath(items[index].sourcePath);
+            item.sourceDisplay    = BuildDisplayPath(_protocol, item.normalizedSource);
+            if (items[index].newName && items[index].newName[0] != L'\0' &&
+                std::wstring_view(items[index].newName).find_first_of(L"\\/") == std::wstring_view::npos)
+            {
+                item.normalizedDestination = JoinPluginPath(ParentPath(item.normalizedSource), items[index].newName);
+                item.destinationDisplay    = BuildDisplayPath(_protocol, item.normalizedDestination);
+            }
+        }
+
+        const HRESULT cancelHr = progress.CheckCancel();
+        if (FAILED(cancelHr))
+        {
+            recordFailure(cancelHr);
+            progress.internalCancel.store(true, std::memory_order_release);
+            lastPrepareHr = cancelHr;
+            break;
+        }
+
+        item.prepareAttempted = true;
+        item.prepareStatus    = prepare(items[index], item);
+        lastPrepareHr         = item.prepareStatus;
+        preparedCount         = static_cast<size_t>(index) + 1u;
+        if (FAILED(item.prepareStatus) && (! continueOnError || NormalizeCancellation(item.prepareStatus) == HRESULT_FROM_WIN32(ERROR_CANCELLED)))
+        {
+            recordFailure(item.prepareStatus);
+            if (NormalizeCancellation(item.prepareStatus) == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+            {
+                progress.internalCancel.store(true, std::memory_order_release);
+            }
             break;
         }
     }
-    Debug::Perf::Emit(
-        L"fileops.curl.bulk_rename_prepare_us", L"resolve", Debug::Perf::ElapsedUs(prepareStarted), count, prepared.size(), prepared.back().status);
+    Debug::Perf::Emit(L"fileops.curl.bulk_rename_prepare_us", L"resolve", Debug::Perf::ElapsedUs(prepareStarted), count, preparedCount, lastPrepareHr);
 
-    constexpr unsigned int maxWorkers = 4u;
-    const auto concurrency            = static_cast<unsigned int>(std::min<size_t>(maxWorkers, prepared.size()));
+    // Qualify parent/child batches before concurrent execution so a parent rename cannot race a child rename.
+    for (size_t leftIndex = 0u; leftIndex < preparedCount; ++leftIndex)
+    {
+        const RenameRowState& left = rows[leftIndex];
+        if (! left.prepareAttempted || FAILED(left.prepareStatus))
+        {
+            continue;
+        }
+        for (size_t rightIndex = leftIndex + 1u; rightIndex < preparedCount; ++rightIndex)
+        {
+            const RenameRowState& right = rows[rightIndex];
+            if (! right.prepareAttempted || FAILED(right.prepareStatus) || ! CanServerSideRename(left.source.connection, right.source.connection))
+            {
+                continue;
+            }
+            const std::array<std::wstring_view, 2u> leftPaths{left.source.remotePath, left.destination.remotePath};
+            const std::array<std::wstring_view, 2u> rightPaths{right.source.remotePath, right.destination.remotePath};
+            for (const std::wstring_view lp : leftPaths)
+            {
+                for (const std::wstring_view rp : rightPaths)
+                {
+                    if (IsAncestorPluginPath(lp, rp) || IsAncestorPluginPath(rp, lp))
+                    {
+                        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                    }
+                }
+            }
+        }
+    }
+
+    const unsigned int maxWorkers = std::clamp(settings.copyMoveMaxConcurrency, 1u, 4u);
+    const auto concurrency        = static_cast<unsigned int>(std::min<size_t>(maxWorkers, preparedCount));
 
     const auto processTask = [&](size_t taskIndex, uint64_t schedulerStreamId) noexcept
     {
-        if (taskIndex >= prepared.size())
+        if (taskIndex >= preparedCount)
         {
             return;
         }
@@ -4480,27 +4775,39 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
         FileOperationProgress::ProgressStreamScope streamScope(progressStreamId);
 
         const CurlOperationOptionsScope workerOptionsScope(options);
-        const PreparedRename& item         = prepared[taskIndex];
+        RenameRowState& item               = rows[taskIndex];
         bool sourceObservedWithoutMutation = false;
         std::optional<FileSystemItemMutationResult> renameReceipt;
 
         HRESULT itemHr = progress.CheckCancel();
-        if (SUCCEEDED(itemHr) && ! item.sourceDisplay.empty())
+        if (FAILED(itemHr))
         {
-            const HRESULT progressHr = progress.ReportProgress(0, 0, item.sourceDisplay, item.destinationDisplay);
-            if (FAILED(progressHr))
+            recordFailure(itemHr);
+            progress.internalCancel.store(true, std::memory_order_release);
+            return;
+        }
+
+        if (FAILED(item.prepareStatus))
+        {
+            itemHr = item.prepareStatus;
+            if (IsPreSubmissionCurlFailureHr(itemHr))
             {
-                recordFailure(progressHr);
-                progress.internalCancel.store(true, std::memory_order_release);
-                return;
+                renameReceipt = BuildKnownNoMutationReceipt();
             }
         }
-        if (SUCCEEDED(itemHr))
+        else
         {
-            itemHr = item.status;
-        }
-        if (SUCCEEDED(itemHr))
-        {
+            if (! item.sourceDisplay.empty())
+            {
+                const HRESULT progressHr = progress.ReportProgress(0, 0, item.sourceDisplay, item.destinationDisplay);
+                if (FAILED(progressHr))
+                {
+                    recordFailure(progressHr);
+                    progress.internalCancel.store(true, std::memory_order_release);
+                    return;
+                }
+            }
+
             FilesInformationCurl::Entry sourceInfo{};
             itemHr                        = GetEntryInfo(item.source.connection, item.source.remotePath, sourceInfo);
             sourceObservedWithoutMutation = SUCCEEDED(itemHr);
@@ -4513,9 +4820,18 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
                     const CurlPublicationResult renameResult = RenameWithOverwriteRollback(
                         item.destination.connection, item.source.remotePath, item.destination.remotePath, allowOverwrite, sourceObservedWithoutMutation);
                     publicationAccumulator.Merge(renameResult);
-                    renameReceipt = BuildExplicitRenameReceipt(renameResult, sourceObservedWithoutMutation);
-                    itemHr        = renameResult.OperationResult();
+                    item.committed = renameResult.primaryCommitted;
+                    renameReceipt  = BuildExplicitRenameReceipt(renameResult, sourceObservedWithoutMutation);
+                    itemHr         = renameResult.OperationResult();
                 }
+                else
+                {
+                    renameReceipt = BuildKnownNoMutationReceipt();
+                }
+            }
+            else if (IsPreSubmissionCurlFailureHr(itemHr))
+            {
+                renameReceipt = BuildKnownNoMutationReceipt();
             }
         }
 
@@ -4532,7 +4848,8 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
         const unsigned long done = completedCount.fetch_add(1u, std::memory_order_acq_rel) + 1u;
         progress.SetCompletedItems(done);
 
-        const HRESULT cbHr = progress.ReportItemCompleted(
+        item.completedReported = true;
+        const HRESULT cbHr     = progress.ReportItemCompleted(
             index, item.sourceDisplay, item.destinationDisplay, itemHr, sourceObservedWithoutMutation, renameReceipt ? &renameReceipt.value() : nullptr);
         if (FAILED(cbHr))
         {
@@ -4542,8 +4859,38 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
         }
     };
 
-    auto job = GetSharedCopyMoveJobScheduler().StartJob(concurrency, prepared.size(), processTask);
-    GetSharedCopyMoveJobScheduler().WaitJob(job);
+    if (preparedCount > 0u && ! progress.internalCancel.load(std::memory_order_acquire))
+    {
+        auto job = GetSharedCopyMoveJobScheduler().StartJob(concurrency, preparedCount, processTask);
+        GetSharedCopyMoveJobScheduler().WaitJob(job);
+    }
+
+    for (unsigned long index = 0; index < count; ++index)
+    {
+        RenameRowState& item = rows[index];
+        if (item.completedReported)
+        {
+            continue;
+        }
+
+        const HRESULT unstartedStatus = (item.prepareAttempted && FAILED(item.prepareStatus)) ? item.prepareStatus : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (item.prepareAttempted && FAILED(item.prepareStatus))
+        {
+            hadItemFailure.store(true, std::memory_order_release);
+            recordFailure(item.prepareStatus);
+        }
+        const FileSystemItemMutationResult unstartedReceipt = BuildKnownNoMutationReceipt();
+        item.completedReported                              = true;
+        static_cast<void>(progress.ReportItemCompleted(index, item.sourceDisplay, item.destinationDisplay, unstartedStatus, false, &unstartedReceipt));
+    }
+
+    for (unsigned long index = 0; index < count; ++index)
+    {
+        if (rows[index].committed)
+        {
+            NotifySyntheticPathMoved(rows[index].normalizedSource, rows[index].normalizedDestination);
+        }
+    }
 
     const HRESULT failureHr = static_cast<HRESULT>(firstFailure.load(std::memory_order_acquire));
     if (progress.internalCancel.load(std::memory_order_acquire))
@@ -4556,20 +4903,5 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
         return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
     }
 
-    const HRESULT resultHr = FAILED(failureHr) ? failureHr : S_OK;
-    if (SUCCEEDED(resultHr))
-    {
-        for (unsigned long index = 0; index < count; ++index)
-        {
-            if (! items[index].sourcePath || ! items[index].newName)
-            {
-                continue;
-            }
-
-            const std::wstring sourcePath      = NormalizePluginPath(items[index].sourcePath);
-            const std::wstring destinationPath = JoinPluginPath(ParentPath(sourcePath), items[index].newName);
-            NotifySyntheticPathMoved(sourcePath, destinationPath);
-        }
-    }
-    return resultHr;
+    return FAILED(failureHr) ? failureHr : S_OK;
 }

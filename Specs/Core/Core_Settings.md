@@ -122,7 +122,9 @@ The canonical name can be briefly vacant while its verified previous contents ar
 3. Stage the bytes in a unique sibling through `Common::Files::LocalFileTransaction`. Complete the writes,
    verify the size, and flush before moving the original.
 4. Under the per-profile commit lock, open the expected existing file without write or delete sharing
-   and without following a leaf reparse point. Compare the held file to the accepted revision.
+   and without following a leaf reparse point (`FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`,
+   rejecting directories and reparse points with `ERROR_NOT_SUPPORTED` across read, stamp query, and guarded backup).
+   Compare the held file to the accepted revision.
    A missing file, conflicting writer or changed stamp returns `ERROR_REVISION_MISMATCH`.
    Persist and flush a versioned `<SettingsFileName>.save-pending` record before moving that handle to
    `<SettingsFileName>.save-previous-{GUID}.bak`. The record contains that GUID, the original volume and
@@ -131,19 +133,19 @@ The canonical name can be briefly vacant while its verified previous contents ar
    require a vacant name. The same rule applies to a snapshot that expects a missing target. If publication
    fails, restore the held original only into a vacant name. A competing creation reports
    `ERROR_REVISION_MISMATCH`. When the previous file cannot return to its canonical name, retain it and the
-   recovery record. Retain the caller's settings edit for retry.
-6. After successful publication, retire the previous file through its held handle. Report any retained backup.
+   recovery record and populate `SettingsPersistenceState::lastRetainedBackupPath` (`lastRetainedBackupPublished = false`). Retain the caller's settings edit for retry.
+6. After successful publication, retire the previous file through its held handle via `LocalFileTransaction::RetireBoundFile`. If that post-commit cleanup fails, retain both the surviving backup and `<SettingsFileName>.save-pending`, and populate `SettingsPersistenceState::lastRetainedBackupPath` with `lastRetainedBackupPublished = true`. Every save caller surfaces any retained backup path to its initiating UI or diagnostic channel.
    A successful mutable save advances the expected stamp from the finalized staged handle.
 
 Moving the canonical settings file to a diagnostic or explicit-replacement backup is also a publication
 transaction. The reader MUST retain the handle to the exact file identity that supplied the
-diagnosed bytes. Ordinary valid loads request read access only so a compatible reader that omitted
+diagnosed bytes without following leaf reparse points (`ERROR_NOT_SUPPORTED` preserves the existing entry and marks `ExplicitReplacementRequired`). Ordinary valid loads request read access only so a compatible reader that omitted
 `FILE_SHARE_DELETE` cannot break settings loading. Recovery acquires the same per-target cross-process
-commit lock, opens a separate delete-capable handle, and proves its complete stamp is identical to the
-retained diagnosed handle before renaming that verified handle with `SetFileInformationByHandle`; it never
+commit lock, opens a separate delete-capable handle without following reparse points, and proves its complete stamp is identical to the
+retained diagnosed handle before renaming that verified handle with `LocalFileTransaction::RenameBoundFileIfFree` across up to 100 exclusive backup candidates (falling back from `FileRenameInfoEx` to `FileRenameInfo` only for unsupported rename variants, never on `E_ACCESSDENIED`, and returning `ERROR_CANNOT_MAKE` when exhausted); it never
 moves the canonical pathname. If a different identity replaced the
-canonical path through POSIX rename semantics, the retained diagnosed handle is atomically snapshotted to a
-unique backup without reopening the pathname, and the operation returns `ERROR_REVISION_MISMATCH` so the caller
+canonical path through POSIX rename semantics, the retained diagnosed handle is atomically snapshotted to an
+exclusive backup candidate without reopening the pathname, and the operation returns `ERROR_REVISION_MISMATCH` so the caller
 reloads the winning canonical file. A deleted canonical path is re-resolved as missing without recreating it.
 The replacement itself is never moved or overwritten.
 
@@ -157,8 +159,7 @@ Cold load uses the same profile commit lock to inspect the pending record before
 compatibility or default profile. For a vacant canonical name, it opens the recorded sibling without following
 a leaf reparse point, checks the volume, file identity, last write time and size, and restores through the
 verified handle with no replacement. A winning canonical file takes precedence. Recovery preserves any
-previous file already in its recovery sibling and reports its location. After resolving the name, recovery
-retires the matching pending record through its held handle. An invalid or unverifiable record leaves the
+previous file already in its recovery sibling, attributes its exact path in `SettingsLoadRecoveryInfo::retainedBackupPath`, and keeps the matching `<SettingsFileName>.save-pending` record on disk until recovery can attribute and report that surviving backup (so a recovery-unaware `LoadSettings(...)` call leaves `.save-pending` intact while a backup survives, and `LoadSettingsWithRecoveryInfo(...)` populates `retainedBackupPath` and retires the record through `RetireBoundFile`). When restart restores the previous file into a vacant name, `SettingsLoadRecoveryInfo::restoredFromInterruptedSave` is set to `true`. An invalid or unverifiable record leaves the
 files alone. A missing canonical name with unresolved recovery blocks fallback and saves until recovery can
 finish. The stage can survive an abrupt exit as a private `.save-stage-*.tmp` sibling. Recovery publishes
 only the verified previous file.
@@ -904,6 +905,13 @@ Color keys for the monitor text view. These map to `ColorTextView::Theme`.
 - `monitor.textView.metaInfo`
 - `monitor.textView.metaPerf`
 - `monitor.textView.metaDebug`
+
+### Monitor settings ownership and retention
+
+Legacy monitor fields are classified explicitly before any removal:
+
+- `monitor.textView.*` (the 13 theme color tokens above): **live consumer** in `RedSalamander/Preferences.Themes.cpp` and shipped theme files; retain until coordinated shared-theme cutover.
+- `monitor.menu.*`, `monitor.filter.*`, `monitor.retention`, and legacy compatibility profile `kLegacyMonitorSettingsAppId` (`RedSalamanderMonitor`): **legacy import and round-trip preservation only** in RedSalamander (`Preferences.Dialog.cpp` resets `settings.monitor` in dialog working/baseline projections; `SettingsSave.h` omits default-only values and preserves non-default fields on round-trip). Independent viewer preferences and read-only legacy import live in `RedMonitor` (`Core_Settings.md`), so retirement of these fields requires coordinated sign-off with `RedMonitor`'s settings owner.
 
 ## File Operations Settings
 

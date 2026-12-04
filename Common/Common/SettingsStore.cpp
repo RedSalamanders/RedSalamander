@@ -358,25 +358,31 @@ std::wstring MakeUtcTimestamp() noexcept
     return std::format(L"{:04}{:02}{:02}T{:02}{:02}{:02}Z", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 }
 
-std::filesystem::path MakeBackupPath(const std::filesystem::path& settingsPath) noexcept
+[[nodiscard]] std::filesystem::path FormatBackupCandidatePath(const std::filesystem::path& settingsPath, std::wstring_view stamp, int attempt) noexcept
 {
-    const std::wstring baseName = settingsPath.filename().wstring();
-    const std::wstring stamp    = MakeUtcTimestamp();
-    std::wstring backupName     = std::format(L"{}.bad.{}", baseName, stamp);
+    const std::wstring baseName   = settingsPath.filename().wstring();
+    const std::wstring backupName = attempt == 0 ? std::format(L"{}.bad.{}", baseName, stamp) : std::format(L"{}.bad.{}.{}", baseName, stamp, attempt);
+    return settingsPath.parent_path() / backupName;
+}
 
-    std::filesystem::path candidate = settingsPath.parent_path() / backupName;
-    std::error_code ec;
-    for (int i = 1; std::filesystem::exists(std::filesystem::path(Common::Paths::ToExtendedWin32Path(candidate.native())), ec) && ! ec && i < 100; ++i)
+[[nodiscard]] HRESULT RejectDirectoryOrReparsePoint(HANDLE file) noexcept
+{
+    if (! file || file == INVALID_HANDLE_VALUE)
     {
-        backupName = std::format(L"{}.bad.{}.{}", baseName, stamp, i);
-        candidate  = settingsPath.parent_path() / backupName;
+        return E_INVALIDARG;
     }
-    if (ec)
+
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    if (GetFileInformationByHandleEx(file, FileAttributeTagInfo, &attributes, sizeof(attributes)) == FALSE)
     {
-        Debug::Error(L"Failed to inspect settings backup path '{}' (error={})", candidate.c_str(), ec.value());
-        return {};
+        const DWORD error = GetLastError();
+        return HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_READ_FAULT : error);
     }
-    return candidate;
+    if ((attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u)
+    {
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    }
+    return S_OK;
 }
 
 [[nodiscard]] HRESULT GetFileStampByHandle(HANDLE file, Common::Settings::SettingsFileStamp& out) noexcept;
@@ -407,8 +413,9 @@ HRESULT ReadFileBytes(const std::filesystem::path& path,
     // spurious load failures. Recovery acquires a separate delete-capable handle and
     // proves that it names this retained read handle's exact file identity.
     constexpr DWORD desiredAccess = GENERIC_READ;
-    wil::unique_hfile file(CreateFileW(
-        extendedPath.c_str(), desiredAccess, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    constexpr DWORD openFlags     = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+    wil::unique_hfile file(
+        CreateFileW(extendedPath.c_str(), desiredAccess, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, openFlags, nullptr));
     if (! file)
     {
         const DWORD openError = GetLastError();
@@ -425,6 +432,11 @@ HRESULT ReadFileBytes(const std::filesystem::path& path,
     if (sourceExists)
     {
         *sourceExists = true;
+    }
+    if (const HRESULT regularHr = RejectDirectoryOrReparsePoint(file.get()); FAILED(regularHr))
+    {
+        Debug::Error(L"Settings path '{}' is a directory or reparse point and will not be followed.", path.c_str());
+        return regularHr;
     }
     const auto preserveSourceFile = wil::scope_exit([&]() noexcept
     {
@@ -675,18 +687,23 @@ static_assert(sizeof(SettingsSaveRecord) == 64u);
     return path;
 }
 
-void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPath) noexcept
+HRESULT RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPath) noexcept
 {
-    FILE_DISPOSITION_INFO disposition{.DeleteFile = TRUE};
-    if (SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof(disposition)) == FALSE)
+    const HRESULT retireHr = Common::Files::LocalFileTransaction::RetireBoundFile(file);
+    if (FAILED(retireHr))
     {
-        Debug::Warning(L"Could not retire interrupted settings save record '{}' (error={})", recordPath.c_str(), GetLastError());
+        Debug::Warning(L"Could not retire interrupted settings save record '{}' (hr=0x{:08X})", recordPath.c_str(), static_cast<unsigned long>(retireHr));
     }
+    return retireHr;
 }
 
 // Requires the profile commit lock. Only the exact recorded file can fill a vacant canonical name.
-[[nodiscard]] HRESULT RecoverInterruptedSettingsSave(const std::filesystem::path& target) noexcept
+[[nodiscard]] HRESULT RecoverInterruptedSettingsSave(const std::filesystem::path& target, std::filesystem::path* outRetainedBackup = nullptr) noexcept
 {
+    if (outRetainedBackup)
+    {
+        outRetainedBackup->clear();
+    }
     const auto recordPath     = SettingsSaveRecordPath(target);
     const auto extendedRecord = Common::Paths::ToExtendedWin32Path(recordPath.native());
     constexpr DWORD noFollow  = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
@@ -732,13 +749,24 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
     if (targetState == S_OK)
     {
         // This also handles a stop before displacement or immediately after publication.
-        // Preserve any recovery file when the canonical name already belongs to a writer.
-        if (ProbeSettingsFileName(backupPath) == S_OK)
+        // Preserve any recovery file when the canonical name already belongs to a writer,
+        // and keep the pending record until recovery can attribute and report it.
+        const HRESULT backupProbe = ProbeSettingsFileName(backupPath);
+        if (FAILED(backupProbe))
+        {
+            return backupProbe;
+        }
+        if (backupProbe == S_OK)
         {
             Debug::Warning(
                 L"An interrupted settings save kept its recovery file at '{}'; the canonical file remains at '{}'.", backupPath.c_str(), target.c_str());
+            if (! outRetainedBackup)
+            {
+                return S_FALSE;
+            }
+            *outRetainedBackup = backupPath;
         }
-        RetireSettingsSaveRecord(record.get(), recordPath);
+        std::ignore = RetireSettingsSaveRecord(record.get(), recordPath);
         return S_FALSE;
     }
 
@@ -768,7 +796,11 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
     if (hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
     {
         Debug::Warning(L"A settings file appeared at '{}' during restart recovery; the previous file remains at '{}'.", target.c_str(), backupPath.c_str());
-        RetireSettingsSaveRecord(record.get(), recordPath);
+        if (outRetainedBackup)
+        {
+            *outRetainedBackup = backupPath;
+            std::ignore        = RetireSettingsSaveRecord(record.get(), recordPath);
+        }
         return S_FALSE;
     }
     if (FAILED(hr))
@@ -776,7 +808,7 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
         return hr;
     }
 
-    RetireSettingsSaveRecord(record.get(), recordPath);
+    std::ignore = RetireSettingsSaveRecord(record.get(), recordPath);
     Debug::Warning(L"Restored the previous settings at '{}' after an interrupted save.", target.c_str());
     return S_OK;
 }
@@ -785,13 +817,9 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
 {
     out.reset();
     const std::wstring extendedPath = Common::Paths::ToExtendedWin32Path(path.native());
-    wil::unique_hfile file(CreateFileW(extendedPath.c_str(),
-                                       FILE_READ_ATTRIBUTES,
-                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                       nullptr,
-                                       OPEN_EXISTING,
-                                       FILE_ATTRIBUTE_NORMAL,
-                                       nullptr));
+    constexpr DWORD openFlags       = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+    wil::unique_hfile file(CreateFileW(
+        extendedPath.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, openFlags, nullptr));
     if (! file)
     {
         const DWORD error = GetLastError();
@@ -800,6 +828,11 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
             return S_FALSE;
         }
         return HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_OPEN_FAILED : error);
+    }
+
+    if (const HRESULT regularHr = RejectDirectoryOrReparsePoint(file.get()); FAILED(regularHr))
+    {
+        return regularHr;
     }
 
     Common::Settings::SettingsFileStamp stamp{};
@@ -812,10 +845,12 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
     return S_OK;
 }
 
-[[nodiscard]] HRESULT SnapshotDiagnosedSettingsFile(HANDLE diagnosedFile,
+[[nodiscard]] HRESULT SnapshotDiagnosedSettingsFile(const std::filesystem::path& settingsPath,
+                                                    HANDLE diagnosedFile,
                                                     const Common::Settings::SettingsFileStamp& diagnosedStamp,
-                                                    const std::filesystem::path& backupPath) noexcept
+                                                    std::filesystem::path& backupPath) noexcept
 {
+    backupPath.clear();
     if (diagnosedStamp.fileSize > kMaxSettingsFileBytes || diagnosedStamp.fileSize > (std::numeric_limits<size_t>::max)())
     {
         return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
@@ -834,18 +869,35 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
         return hr;
     }
 
-    Common::Files::LocalFileTransaction transaction;
-    hr = Common::Files::LocalFileTransaction::Create(backupPath, Common::Files::ExistingTargetPolicy::FailIfExists, true, transaction);
-    if (FAILED(hr))
+    const std::wstring stamp         = MakeUtcTimestamp();
+    constexpr int kMaxBackupAttempts = 100;
+    for (int attempt = 0; attempt < kMaxBackupAttempts; ++attempt)
     {
-        return hr;
+        const std::filesystem::path candidate = FormatBackupCandidatePath(settingsPath, stamp, attempt);
+        Common::Files::LocalFileTransaction transaction;
+        hr = Common::Files::LocalFileTransaction::Create(candidate, Common::Files::ExistingTargetPolicy::FailIfExists, true, transaction);
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+        hr = transaction.Write(std::span<const std::byte>(bytes));
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+        hr = transaction.Commit(diagnosedStamp.fileSize);
+        if (SUCCEEDED(hr))
+        {
+            backupPath = candidate;
+            return S_OK;
+        }
+        if (hr != HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) && hr != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) && hr != HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+        {
+            return hr;
+        }
     }
-    hr = transaction.Write(std::span<const std::byte>(bytes));
-    if (FAILED(hr))
-    {
-        return hr;
-    }
-    return transaction.Commit(diagnosedStamp.fileSize);
+
+    return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
 }
 
 [[nodiscard]] HRESULT BackupSettingsFileGuarded(const std::filesystem::path& path,
@@ -871,6 +923,12 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
         return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     }
 
+    hr = RejectDirectoryOrReparsePoint(diagnosedFile);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
     Common::Settings::SettingsFileStamp diagnosedStamp{};
     hr = GetFileStampByHandle(diagnosedFile, diagnosedStamp);
     if (FAILED(hr))
@@ -883,13 +941,8 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
     }
 
     const std::wstring extendedPath = Common::Paths::ToExtendedWin32Path(path.native());
-    wil::unique_hfile renameFile(CreateFileW(extendedPath.c_str(),
-                                             FILE_READ_ATTRIBUTES | DELETE,
-                                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                             nullptr,
-                                             OPEN_EXISTING,
-                                             FILE_ATTRIBUTE_NORMAL,
-                                             nullptr));
+    constexpr DWORD openFlags       = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+    wil::unique_hfile renameFile(CreateFileW(extendedPath.c_str(), FILE_READ_ATTRIBUTES | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, openFlags, nullptr));
     if (! renameFile)
     {
         const DWORD error = GetLastError();
@@ -903,6 +956,12 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
         return HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_OPEN_FAILED : error);
     }
 
+    hr = RejectDirectoryOrReparsePoint(renameFile.get());
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
     Common::Settings::SettingsFileStamp renameStamp{};
     hr = GetFileStampByHandle(renameFile.get(), renameStamp);
     if (FAILED(hr))
@@ -911,51 +970,53 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
     }
     if (renameStamp != diagnosedStamp)
     {
-        const std::filesystem::path displacedBackup = MakeBackupPath(path);
-        if (displacedBackup.empty())
-        {
-            return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
-        }
-        hr = SnapshotDiagnosedSettingsFile(diagnosedFile, diagnosedStamp, displacedBackup);
+        std::filesystem::path displacedBackup;
+        hr = SnapshotDiagnosedSettingsFile(path, diagnosedFile, diagnosedStamp, displacedBackup);
         if (FAILED(hr))
         {
             return hr;
         }
-        backupPath = displacedBackup;
+        backupPath = std::move(displacedBackup);
         return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     }
 
-    const std::filesystem::path backup = MakeBackupPath(path);
-    if (backup.empty())
+    const std::wstring stamp         = MakeUtcTimestamp();
+    constexpr int kMaxBackupAttempts = 100;
+    std::filesystem::path chosenBackup;
+    for (int attempt = 0; attempt < kMaxBackupAttempts; ++attempt)
     {
+        const std::filesystem::path candidate = FormatBackupCandidatePath(path, stamp, attempt);
+        const HRESULT renameHr                = Common::Files::LocalFileTransaction::RenameBoundFileIfFree(renameFile.get(), candidate);
+        if (SUCCEEDED(renameHr))
+        {
+            chosenBackup = candidate;
+            break;
+        }
+        if (renameHr != HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) && renameHr != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
+        {
+            Debug::Error(L"Failed to back up the diagnosed settings file from '{}' to '{}' (hr=0x{:08X})",
+                         path.c_str(),
+                         candidate.c_str(),
+                         static_cast<unsigned long>(renameHr));
+            return renameHr;
+        }
+    }
+    if (chosenBackup.empty())
+    {
+        Debug::Error(L"Exhausted all {} unique backup filenames for '{}'", kMaxBackupAttempts, path.c_str());
         return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
     }
-    const std::wstring backupNative    = Common::Paths::ToExtendedWin32Path(backup.native());
-    const size_t fileNameBytes         = backupNative.size() * sizeof(wchar_t);
-    constexpr size_t renameHeaderBytes = offsetof(FILE_RENAME_INFO, FileName);
-    if (fileNameBytes > (std::numeric_limits<DWORD>::max)() - renameHeaderBytes - sizeof(wchar_t) ||
-        fileNameBytes > (std::numeric_limits<size_t>::max)() - renameHeaderBytes - sizeof(wchar_t))
-    {
-        return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
-    }
-    std::vector<std::byte> renameStorage(renameHeaderBytes + fileNameBytes + sizeof(wchar_t));
-    auto* rename           = reinterpret_cast<FILE_RENAME_INFO*>(renameStorage.data());
-    rename->Flags          = 0u;
-    rename->RootDirectory  = nullptr;
-    rename->FileNameLength = static_cast<DWORD>(fileNameBytes);
-    std::memcpy(rename->FileName, backupNative.data(), fileNameBytes);
-    if (SetFileInformationByHandle(renameFile.get(), FileRenameInfoEx, rename, static_cast<DWORD>(renameStorage.size())) == FALSE)
-    {
-        const DWORD error = Debug::ErrorWithLastError(L"Failed to back up the diagnosed settings file from '{}' to '{}'", path.c_str(), backup.c_str());
-        return HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_CANNOT_MAKE : error);
-    }
 
-    backupPath = backup;
+    backupPath = std::move(chosenBackup);
     std::optional<Common::Settings::SettingsFileStamp> currentStamp;
     hr = TryGetFileStampForPath(path, currentStamp);
-    if (FAILED(hr))
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
     {
         return hr;
+    }
+    if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+    {
+        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     }
     // A replacement may have won between diagnosis and handle-based rename. The
     // exact bad revision is already preserved; force the caller to reload the
@@ -966,11 +1027,16 @@ void RetireSettingsSaveRecord(HANDLE file, const std::filesystem::path& recordPa
 HRESULT WriteFileBytesAtomic(const std::filesystem::path& path,
                              std::string_view bytes,
                              const std::optional<Common::Settings::SettingsFileStamp>* expectedStamp = nullptr,
-                             Common::Settings::SettingsFileStamp* writtenStamp                       = nullptr) noexcept
+                             Common::Settings::SettingsFileStamp* writtenStamp                       = nullptr,
+                             std::filesystem::path* outRetainedBackup                                = nullptr) noexcept
 {
     if (writtenStamp)
     {
         *writtenStamp = Common::Settings::SettingsFileStamp{};
+    }
+    if (outRetainedBackup)
+    {
+        outRetainedBackup->clear();
     }
 
     const bool createOnly   = expectedStamp && ! expectedStamp->has_value();
@@ -1082,13 +1148,21 @@ HRESULT WriteFileBytesAtomic(const std::filesystem::path& path,
 
     std::filesystem::path retainedBackup;
     hr = transaction.CommitGuarded(acceptedVersion, retainedBackup, bytes.size(), nullptr, options);
-    if (pending.file && (SUCCEEDED(hr) || retainedBackup.empty()))
+    if (pending.file && retainedBackup.empty())
     {
-        RetireSettingsSaveRecord(pending.file.get(), recordPath);
+        std::ignore = RetireSettingsSaveRecord(pending.file.get(), recordPath);
     }
     if (! retainedBackup.empty())
     {
-        Debug::Warning(L"Settings save retained the previous file at '{}' (hr=0x{:08X}).", retainedBackup.c_str(), static_cast<unsigned long>(hr));
+        const std::filesystem::path reportedBackup =
+            ! backupPath.empty() && Common::Paths::NormalizedWindowsPathEqualsNoCase(retainedBackup.native(), backupPath.native())
+                ? SettingsSaveBackupPath(path, pending.record.backupId)
+                : retainedBackup;
+        Debug::Warning(L"Settings save retained the previous file at '{}' (hr=0x{:08X}).", reportedBackup.c_str(), static_cast<unsigned long>(hr));
+        if (outRetainedBackup)
+        {
+            *outRetainedBackup = reportedBackup;
+        }
     }
     if (SUCCEEDED(hr) && writtenStamp)
     {
@@ -6458,13 +6532,9 @@ void RecordSectionRecovery(SettingsLoadRecoveryInfo* recovery, SettingsLoadRecov
     }
 
     const std::wstring extendedPath = Common::Paths::ToExtendedWin32Path(path.native());
-    wil::unique_handle file(CreateFileW(extendedPath.c_str(),
-                                        FILE_READ_ATTRIBUTES,
-                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                        nullptr,
-                                        OPEN_EXISTING,
-                                        FILE_ATTRIBUTE_NORMAL,
-                                        nullptr));
+    constexpr DWORD openFlags       = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+    wil::unique_handle file(CreateFileW(
+        extendedPath.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, openFlags, nullptr));
     if (! file)
     {
         const DWORD lastError = GetLastError();
@@ -6475,6 +6545,11 @@ void RecordSectionRecovery(SettingsLoadRecoveryInfo* recovery, SettingsLoadRecov
 
         const DWORD logged = Debug::ErrorWithLastError(L"Failed to open settings file stamp source '{}'", path.c_str());
         return HRESULT_FROM_WIN32(logged);
+    }
+
+    if (const HRESULT regularHr = RejectDirectoryOrReparsePoint(file.get()); FAILED(regularHr))
+    {
+        return regularHr;
     }
 
     const HRESULT stampHr = GetFileStampByHandle(file.get(), out);
@@ -6521,6 +6596,16 @@ void DebugSetSettingsMissingNameHookForTest(void (*hook)(const std::filesystem::
 {
     g_afterMissingSettingsNameForTest = hook;
 }
+
+void DebugFailNextSettingsRenameExForTest(HRESULT hr) noexcept
+{
+    Common::Files::Testing::FailNextLocalFileTransactionRenameEx(hr);
+}
+
+void DebugFailNextSettingsGuardedBackupDeleteForTest() noexcept
+{
+    Common::Files::Testing::FailNextGuardedBackupDelete();
+}
 #endif
 
 HRESULT LoadSettings(std::wstring_view appId, Settings& out) noexcept
@@ -6530,6 +6615,9 @@ HRESULT LoadSettings(std::wstring_view appId, Settings& out) noexcept
 
 HRESULT LoadSettingsWithRecoveryInfo(std::wstring_view appId, Settings& out, SettingsLoadRecoveryInfo* recovery) noexcept
 {
+    std::filesystem::path interruptedRetainedBackup;
+    bool restoredInterruptedSave = false;
+
     const auto loadAttempt = [&]() noexcept -> HRESULT
     {
         ResetSettingsLoadRecoveryInfo(recovery);
@@ -6545,9 +6633,18 @@ HRESULT LoadSettingsWithRecoveryInfo(std::wstring_view appId, Settings& out, Set
         const HRESULT lockHr = SettingsCommitLock::Acquire(canonical, readLock);
         // A cold reader can still read a healthy canonical file on a read-only directory.
         // An unresolved record blocks fallback and any attempt to back up the canonical file.
-        const HRESULT interruptedHr = SUCCEEDED(lockHr)                                          ? RecoverInterruptedSettingsSave(canonical)
+        std::filesystem::path attemptRetainedBackup;
+        const HRESULT interruptedHr = SUCCEEDED(lockHr) ? RecoverInterruptedSettingsSave(canonical, recovery ? &attemptRetainedBackup : nullptr)
                                       : IsSettingsFileMissing(SettingsSaveRecordPath(canonical)) ? S_FALSE
                                                                                                  : lockHr;
+        if (interruptedHr == S_OK)
+        {
+            restoredInterruptedSave = true;
+        }
+        if (! attemptRetainedBackup.empty())
+        {
+            interruptedRetainedBackup = std::move(attemptRetainedBackup);
+        }
         if (FAILED(interruptedHr))
         {
             Debug::Warning(
@@ -6556,9 +6653,11 @@ HRESULT LoadSettingsWithRecoveryInfo(std::wstring_view appId, Settings& out, Set
             {
                 if (recovery)
                 {
-                    recovery->hr           = interruptedHr;
-                    recovery->reason       = SettingsLoadRecoveryReason::ReadFailed;
-                    recovery->settingsPath = std::move(canonical);
+                    recovery->hr                          = interruptedHr;
+                    recovery->reason                      = SettingsLoadRecoveryReason::ReadFailed;
+                    recovery->settingsPath                = std::move(canonical);
+                    recovery->retainedBackupPath          = interruptedRetainedBackup;
+                    recovery->restoredFromInterruptedSave = restoredInterruptedSave;
                 }
                 return interruptedHr;
             }
@@ -6571,8 +6670,10 @@ HRESULT LoadSettingsWithRecoveryInfo(std::wstring_view appId, Settings& out, Set
         {
             if (recovery)
             {
-                recovery->hr           = resolveHr;
-                recovery->settingsPath = path;
+                recovery->hr                          = resolveHr;
+                recovery->settingsPath                = path;
+                recovery->retainedBackupPath          = interruptedRetainedBackup;
+                recovery->restoredFromInterruptedSave = restoredInterruptedSave;
                 if (resolveHr == S_FALSE)
                 {
                     recovery->reason       = SettingsLoadRecoveryReason::SettingsFileMissing;
@@ -6586,6 +6687,14 @@ HRESULT LoadSettingsWithRecoveryInfo(std::wstring_view appId, Settings& out, Set
         if (SUCCEEDED(loadHr))
         {
             PrepareLoadedSettingsForSaveTarget(appId, path, out);
+        }
+        if (recovery && loadHr != HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+        {
+            if (recovery->retainedBackupPath.empty())
+            {
+                recovery->retainedBackupPath = interruptedRetainedBackup;
+            }
+            recovery->restoredFromInterruptedSave = recovery->restoredFromInterruptedSave || restoredInterruptedSave;
         }
         return loadHr;
     };
@@ -6656,13 +6765,9 @@ HRESULT BackupSettingsForExplicitReplacement(std::wstring_view appId,
     }
 
     const std::wstring extendedPath = Common::Paths::ToExtendedWin32Path(path.native());
-    wil::unique_hfile diagnosedFile(CreateFileW(extendedPath.c_str(),
-                                                FILE_READ_ATTRIBUTES | DELETE,
-                                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                                nullptr,
-                                                OPEN_EXISTING,
-                                                FILE_ATTRIBUTE_NORMAL,
-                                                nullptr));
+    constexpr DWORD openFlags       = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+    wil::unique_hfile diagnosedFile(
+        CreateFileW(extendedPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, openFlags, nullptr));
     if (! diagnosedFile)
     {
         const DWORD error = GetLastError();
@@ -9036,8 +9141,17 @@ HRESULT SaveSettingsImpl(std::wstring_view appId, Settings& settings, bool write
     output.push_back(static_cast<char>(0xBF));
     output.append(json, jsonLen);
 
+    settings.persistence.lastRetainedBackupPath.clear();
+    settings.persistence.lastRetainedBackupPublished = false;
+
     SettingsFileStamp committedStamp{};
-    const HRESULT writeHr = WriteFileBytesAtomic(settingsPath, output, &settings.persistence.expectedFileStamp, &committedStamp);
+    std::filesystem::path retainedBackup;
+    const HRESULT writeHr = WriteFileBytesAtomic(settingsPath, output, &settings.persistence.expectedFileStamp, &committedStamp, &retainedBackup);
+    if (! retainedBackup.empty())
+    {
+        settings.persistence.lastRetainedBackupPath      = std::move(retainedBackup);
+        settings.persistence.lastRetainedBackupPublished = SUCCEEDED(writeHr);
+    }
     if (FAILED(writeHr))
     {
         return writeHr;

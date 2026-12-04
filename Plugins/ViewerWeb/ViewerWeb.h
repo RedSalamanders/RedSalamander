@@ -148,6 +148,7 @@ private:
         std::wstring destinationPath;
         std::optional<Common::Files::LocalFileVersion> acceptedVersion;
         std::wstring statusMessage;
+        std::filesystem::path retainedBackupPath;
         wil::com_ptr<IFileSystem> fileSystemSnapshot;
         wil::unique_hmodule moduleKeepAlive;
     };

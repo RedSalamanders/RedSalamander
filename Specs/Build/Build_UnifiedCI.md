@@ -235,7 +235,13 @@ contracts.
 ### Publication
 
 The source-and-lock-bound online Ghostty observer remains a compiler-free publication preflight, and its failed report
-is retained.
+is retained. Lock-bound authorized advisory dispositions live in `External/TerminalEngine/GhosttyAdvisoryDispositions.v1.json`
+(validated against `Specs/Terminal/GhosttyAdvisoryDispositions.schema.json`) and apply strictly when both `lockSha256` and
+`upstreamCommit` match `External/TerminalEngine/GhosttyRuntimeLock.v1.json`. Any lock bump or unreviewed advisory fails closed
+as `affected` (`security-review`), preserving the publication gate until explicitly reviewed against fixed release ancestry.
+
+Repository `capabilities.json` separates the published `released` tag and source commit from the current candidate's `pending`
+gates and `candidateScope`, while build and test receipts bind strictly to the active candidate's source snapshot and commit.
 
 Application publication uses WINGET_TOKEN. The owner's 2026-10-31 access policy selects the current public organization
 repositories except DxUi; reconcile that selection when repository visibility changes or a repository is added. All six

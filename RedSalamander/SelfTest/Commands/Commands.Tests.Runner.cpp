@@ -127,6 +127,7 @@ struct ForceWilTemplateInstantiations
 #include "RedSalamander.h"
 #include "SearchServiceBroker.h"
 #include "SelfTest/Common/Common.Tests.LatencyHooks.h"
+#include "SessionState.h"
 #include "SettingsHotReload.h"
 #include "SettingsSave.h"
 #include "ShortcutCommandCatalog.h"
@@ -568,8 +569,9 @@ bool CommandsSelfTest::IsKnownFamily(const std::wstring_view family) noexcept
 bool CommandsSelfTest::CanRunWithoutActivation(const std::wstring_view name) noexcept
 {
     return name == L"cmd_directory_cache_invalidation_during_enumeration_is_retained" || name == L"folderView_drop_integrity_guards" ||
-           name == L"cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation" || name == L"cmd_pane_batchRename_admission_worker_owned_cancellable" ||
-           name == L"main_menu_information_architecture" || (name == kSettingsSaveQueueCase && GetSettingsSaveChildMode() != SettingsSaveChildMode::None);
+           name == L"cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation" || name == L"cmd_guarded_output_and_unpack_policy_contracts" ||
+           name == L"cmd_pane_batchRename_admission_worker_owned_cancellable" || name == L"main_menu_information_architecture" ||
+           (name == kSettingsSaveQueueCase && GetSettingsSaveChildMode() != SettingsSaveChildMode::None);
 }
 
 std::vector<std::wstring> CommandsSelfTest::ListCases(const SelfTest::SelfTestOptions& options) noexcept
@@ -645,6 +647,7 @@ bool CommandsSelfTest::Run(HWND mainWindow, const SelfTest::SelfTestOptions& opt
     }
     else if (! options.listCasesOnly)
     {
+        bool hostedArm64HoverPinnedFirst                            = false;
         const std::vector<std::wstring> declaredCases               = ListCases(options);
         std::vector<SelfTest::SelfTestCaseExecution> executionOrder = SelfTest::BuildSelfTestCaseExecutionOrder(options, declaredCases);
 #if defined(_M_ARM64) && ! defined(_M_ARM64EC)
@@ -661,14 +664,23 @@ bool CommandsSelfTest::Run(HWND mainWindow, const SelfTest::SelfTestOptions& opt
             if (hover != executionOrder.end())
             {
                 std::rotate(executionOrder.begin(), hover, std::next(hover));
+                hostedArm64HoverPinnedFirst = true;
                 SelfTest::AppendSuiteTrace(SelfTest::SelfTestSuite::Commands, L"Hosted ARM64 Commands starts with the live ViewerSpace hover case.");
             }
         }
 #endif
-        Trace(std::format(L"CommandsSelfTest: isolated execution order count={} repeat={} shuffleSeed={}",
+        const std::wstring_view orderMode =
+            hostedArm64HoverPinnedFirst
+                ? (options.shuffleSeed.has_value() ? std::wstring_view(L"deliberately-ordered-hosted-arm64-pinned-first-over-seeded-shuffle")
+                                                   : std::wstring_view(L"deliberately-ordered-hosted-arm64-pinned-first"))
+                : (options.shuffleSeed.has_value() ? std::wstring_view(L"seeded-shuffle") : std::wstring_view(L"declared"));
+        const std::wstring seedText = options.shuffleSeed.has_value() ? std::format(L"{}", options.shuffleSeed.value()) : std::wstring(L"none");
+        Trace(std::format(L"CommandsSelfTest: isolated execution order count={} repeat={} orderMode={} pinnedFirstCase={} shuffleSeed={}",
                           executionOrder.size(),
                           options.repeatCount,
-                          options.shuffleSeed.has_value() ? std::format(L"{}", options.shuffleSeed.value()) : std::wstring(L"none")));
+                          orderMode,
+                          hostedArm64HoverPinnedFirst ? kViewerSpaceHoverCacheCase : std::wstring_view(L"none"),
+                          seedText));
         const DirectedSelfTestInputWarning inputWarning(mainWindow);
         // Attribute broad-order manager drift to its first case boundary. A
         // targeted retry must not silently refresh away missing plugin state.
@@ -690,8 +702,16 @@ bool CommandsSelfTest::Run(HWND mainWindow, const SelfTest::SelfTestOptions& opt
                 previousPluginInventory = inventory;
             }
         };
+        size_t executionOrderIndex = 0u;
         for (const SelfTest::SelfTestCaseExecution& execution : executionOrder)
         {
+            const size_t orderIndex = executionOrderIndex++;
+            Trace(std::format(L"CommandsSelfTest: admit orderIndex={} case={} repeatIndex={} orderMode={} shuffleSeed={}",
+                              orderIndex,
+                              execution.name,
+                              execution.repeatIndex,
+                              orderMode,
+                              seedText));
             SelfTest::SelfTestOptions caseOptions     = options;
             caseOptions.caseFilter                    = execution.name;
             caseOptions.repeatCount                   = 1u;

@@ -402,6 +402,14 @@ INT_PTR OnPluginConfigDialogCtlColorListBox(PluginConfigDialogState* state, HDC 
     const HRESULT hr = SettingsHotReload::SaveSettingsAndSchema(appId, settings);
     if (SUCCEEDED(hr))
     {
+        if (owner && ! settings.persistence.lastRetainedBackupPath.empty())
+        {
+            const std::filesystem::path settingsPath = Common::Settings::GetSettingsPath(appId);
+            const std::wstring title                 = LoadStringResource(nullptr, IDS_CAPTION_SETTINGS_RESTORED_DEFAULTS);
+            const std::wstring message               = FormatStringResource(
+                nullptr, IDS_FMT_SETTINGS_RESTORED_DEFAULTS_BACKUP, settingsPath.wstring(), settings.persistence.lastRetainedBackupPath.wstring());
+            ShowDialogAlert(owner, HOST_ALERT_WARNING, title, message);
+        }
         return S_OK;
     }
 
@@ -413,8 +421,13 @@ INT_PTR OnPluginConfigDialogCtlColorListBox(PluginConfigDialogState* state, HDC 
         return hr;
     }
 
-    const std::wstring message = FormatStringResource(nullptr, IDS_FMT_SETTINGS_SAVE_FAILED, settingsPath.wstring(), static_cast<unsigned long>(hr));
-    const std::wstring title   = LoadStringResource(nullptr, IDS_CAPTION_ERROR);
+    std::wstring message = FormatStringResource(nullptr, IDS_FMT_SETTINGS_SAVE_FAILED, settingsPath.wstring(), static_cast<unsigned long>(hr));
+    if (! settings.persistence.lastRetainedBackupPath.empty())
+    {
+        message.append(L"\r\n\r\n");
+        message.append(settings.persistence.lastRetainedBackupPath.native());
+    }
+    const std::wstring title = LoadStringResource(nullptr, IDS_CAPTION_ERROR);
     ShowDialogAlert(owner, HOST_ALERT_ERROR, title, message);
     return hr;
 }

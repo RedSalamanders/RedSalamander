@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -149,6 +150,9 @@ enum class MtpBackendCommandKind : uint8_t
 [[nodiscard]] uint64_t ResetOverwriteJournalProbeCountForSelfTest() noexcept;
 [[nodiscard]] uint64_t GetOverwriteJournalProbeCountForSelfTest() noexcept;
 void NotifyOverwriteJournalInjectedForSelfTest(std::wstring_view deviceIdentity) noexcept;
+[[nodiscard]] HRESULT RunJournalAtomicWriteContractForSelfTest(const std::filesystem::path& directoryPath,
+                                                               unsigned int& outPassed,
+                                                               unsigned int& outFailed) noexcept;
 #endif
 
 [[nodiscard]] HRESULT EnumerateMtpConnectionBrowseDevices(std::vector<MtpConnectionBrowseDevice>& devices) noexcept;

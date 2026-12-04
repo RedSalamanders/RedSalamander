@@ -421,6 +421,8 @@ public:
         bool done  = false;
         HRESULT hr = E_PENDING;
         std::optional<Common::Settings::SettingsFileStamp> committedStamp;
+        std::filesystem::path retainedBackupPath;
+        bool retainedBackupPublished = false;
     };
 
     struct Request final
@@ -518,6 +520,8 @@ public:
         {
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         }
+        settings.persistence.lastRetainedBackupPath.clear();
+        settings.persistence.lastRetainedBackupPublished = false;
 
         std::shared_ptr<Completion> completion;
         bool queued = false;
@@ -601,6 +605,11 @@ public:
             return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
         }
         const HRESULT result = completion->hr;
+        if (! completion->retainedBackupPath.empty())
+        {
+            settings.persistence.lastRetainedBackupPath      = std::move(completion->retainedBackupPath);
+            settings.persistence.lastRetainedBackupPublished = completion->retainedBackupPublished;
+        }
         if (SUCCEEDED(result) && completion->committedStamp.has_value())
         {
             settings.persistence.expectedFileStamp = completion->committedStamp;
@@ -840,6 +849,11 @@ private:
                 {
                     std::scoped_lock completionLock(current.completion->mutex);
                     current.completion->hr = saveHr;
+                    if (! current.settings.persistence.lastRetainedBackupPath.empty())
+                    {
+                        current.completion->retainedBackupPath      = current.settings.persistence.lastRetainedBackupPath;
+                        current.completion->retainedBackupPublished = current.settings.persistence.lastRetainedBackupPublished;
+                    }
                     if (SUCCEEDED(saveHr))
                     {
                         current.completion->committedStamp = current.settings.persistence.expectedFileStamp;

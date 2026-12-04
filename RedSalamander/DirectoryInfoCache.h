@@ -137,6 +137,8 @@ public:
     void SetLimits(uint64_t maxBytes, uint32_t maxWatchers, uint32_t mruWatched) noexcept;
     Stats GetStats() const noexcept;
 
+    static constexpr HRESULT kNoRegisteredProviderHr = HRESULT_FROM_WIN32(ERROR_NOT_READY);
+
     // Releases all cached entries and stops watchers. The singleton object itself is intentionally not destroyed
     // (static destruction order safety).
     void Shutdown() noexcept;
@@ -211,9 +213,16 @@ private:
         UINT message = 0;
     };
 
+    struct ProviderRegistration
+    {
+        ContextKey context{};
+        uint64_t generation = 0u;
+    };
+
     struct ContextState
     {
         ContextKey key{};
+        uint64_t generation = 0u;
         std::unordered_map<IFileSystem*, wil::com_ptr<IFileSystem>> providers;
     };
 
@@ -247,8 +256,11 @@ private:
     std::optional<ContextKey> ResolveContextForFileSystem(IFileSystem* fileSystem) const noexcept;
     std::optional<Key> MakeKey(IFileSystem* fileSystem, const std::filesystem::path& folder) const noexcept;
     std::optional<Key> MakeKey(const ContextKey& context, const std::filesystem::path& folder) const noexcept;
-    HRESULT EnsureLoaded(const std::shared_ptr<Entry>& entry, BorrowMode mode) noexcept;
-    HRESULT EnsureLoaded(const std::shared_ptr<Entry>& entry, BorrowMode mode, std::stop_token stopToken) noexcept;
+    HRESULT EnsureLoaded(const std::shared_ptr<Entry>& entry,
+                         BorrowMode mode,
+                         std::stop_token stopToken,
+                         IFileSystem* admittedFileSystem = nullptr,
+                         uint64_t admittedGeneration     = 0u) noexcept;
     void TouchLocked(const std::shared_ptr<Entry>& entry) noexcept;
     void MaybeEvictLocked(std::vector<std::unique_ptr<FolderWatcher>>& watchersToStop) noexcept;
     void UpdateWatchersLocked(std::vector<std::unique_ptr<FolderWatcher>>& watchersToStop) noexcept;
@@ -270,7 +282,9 @@ private:
 
     void ClearContextLocked(const ContextKey& context, std::vector<std::unique_ptr<FolderWatcher>>& watchersToStop) noexcept;
     std::shared_ptr<Entry> GetOrCreateEntryLocked(const Key& key) noexcept;
-    wil::com_ptr<IFileSystem> ResolveProviderLocked(const ContextKey& context, IFileSystem* preferredFileSystem = nullptr) const noexcept;
+    wil::com_ptr<IFileSystem> ResolveProviderLocked(const ContextKey& context,
+                                                    IFileSystem* preferredFileSystem = nullptr,
+                                                    uint64_t requiredGeneration      = 0u) const noexcept;
     void OnWatcherNotification(const ContextKey& context, std::wstring watchedFolder, const struct FolderWatcherNotification& notification) noexcept;
     void NotifyFolderContentsChangedLocked(const ContextKey& context,
                                            const std::wstring& normalizedFolder,
@@ -302,6 +316,7 @@ private:
 
     std::list<std::shared_ptr<Entry>> _lru;
     std::unordered_map<ContextKey, ContextState, ContextKeyHash, ContextKeyEq> _contexts;
-    std::unordered_map<IFileSystem*, ContextKey> _providerContexts;
+    std::unordered_map<IFileSystem*, ProviderRegistration> _providerRegistrations;
+    uint64_t _nextProviderGeneration = 1u;
     std::unordered_map<Key, std::shared_ptr<Entry>, KeyHash, KeyEq> _entries;
 };

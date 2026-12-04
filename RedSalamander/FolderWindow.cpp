@@ -2235,6 +2235,18 @@ void FolderWindow::DebugForcePaneNextRenderFailure(Pane pane, FolderView::DebugR
     state.folderView.DebugForceNextRenderFailure(point, hr);
 }
 
+void FolderWindow::DebugForcePaneNavigationRenderFailure(Pane pane, NavigationView::DebugRenderFailurePoint point, HRESULT hr) noexcept
+{
+    PaneState& state = pane == Pane::Left ? _leftPane : _rightPane;
+    state.navigationView.DebugForceNextRenderFailure(point, hr);
+}
+
+bool FolderWindow::DebugWarmPaneNavigationRendering(Pane pane) noexcept
+{
+    PaneState& state = pane == Pane::Left ? _leftPane : _rightPane;
+    return state.navigationView.DebugWarmRendering();
+}
+
 bool FolderWindow::DebugSetPaneHoveredItemByDisplayName(Pane pane, std::wstring_view displayName) noexcept
 {
     PaneState& state = pane == Pane::Left ? _leftPane : _rightPane;

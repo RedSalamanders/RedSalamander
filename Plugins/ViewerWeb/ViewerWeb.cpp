@@ -3194,6 +3194,14 @@ void ViewerWeb::OnAsyncSaveComplete(std::unique_ptr<AsyncSaveWorkItem> result) n
     if (FAILED(result->hr))
     {
         _statusMessage = result->statusMessage.empty() ? LoadStringResource(g_hInstance, IDS_VIEWERWEB_ERROR_SAVE_AS_FAILED) : std::move(result->statusMessage);
+        if (! result->retainedBackupPath.empty())
+        {
+            if (! _statusMessage.empty())
+            {
+                _statusMessage.append(L"\r\n");
+            }
+            _statusMessage.append(result->retainedBackupPath.native());
+        }
         if (_hWnd)
         {
             InvalidateRect(_hWnd.get(), &_headerRect, FALSE);
@@ -3202,7 +3210,15 @@ void ViewerWeb::OnAsyncSaveComplete(std::unique_ptr<AsyncSaveWorkItem> result) n
     }
     else
     {
-        _statusMessage.clear();
+        if (! result->retainedBackupPath.empty())
+        {
+            _statusMessage = result->retainedBackupPath.wstring();
+            ShowHostAlert(_hWnd.get(), HOST_ALERT_WARNING, _statusMessage);
+        }
+        else
+        {
+            _statusMessage.clear();
+        }
         if (_hWnd)
         {
             InvalidateRect(_hWnd.get(), &_headerRect, FALSE);
@@ -5484,6 +5500,7 @@ void ViewerWeb::AsyncSaveProc(AsyncSaveWorkItem* payload) noexcept
     if (! retainedBackup.empty())
     {
         Debug::Warning(L"ViewerWeb retained the previous version of '{}' at '{}'.", work->destinationPath, retainedBackup.c_str());
+        work->retainedBackupPath = std::move(retainedBackup);
     }
     if (FAILED(publish))
     {
@@ -5865,8 +5882,14 @@ std::optional<Common::Files::GuardedSaveSelection> ShowSaveAsDialog(HWND hwnd, s
         static_cast<void>(dialog->SetFileName(std::wstring(suggestedFileName).c_str()));
     }
 
+    const std::wstring errorCaption = LoadStringResource(g_hInstance, IDS_VIEWERWEB_ERROR_TITLE);
+    const std::wstring errorPrefix  = LoadStringResource(g_hInstance, IDS_VIEWERWEB_ERROR_SAVE_AS_FAILED);
+    const Common::Files::GuardedSaveDialogOptions guardOptions{
+        .errorCaption       = errorCaption.empty() ? nullptr : errorCaption.c_str(),
+        .errorMessagePrefix = errorPrefix.empty() ? nullptr : errorPrefix.c_str(),
+    };
     Common::Files::GuardedSaveSelection selection;
-    if (FAILED(Common::Files::ShowGuardedSaveDialog(*dialog.get(), hwnd, selection)))
+    if (FAILED(Common::Files::ShowGuardedSaveDialog(*dialog.get(), hwnd, selection, &guardOptions)))
     {
         return std::nullopt;
     }

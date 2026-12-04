@@ -426,4 +426,15 @@ extern "C" PLUGFACTORY_API HRESULT __stdcall RedSalamanderMtpNotifyJournalInject
     FileSystemMtpInternal::NotifyOverwriteJournalInjectedForSelfTest(deviceIdentity);
     return S_OK;
 }
+
+extern "C" PLUGFACTORY_API HRESULT __stdcall RedSalamanderMtpJournalAtomicWriteContractForSelfTest(const wchar_t* directoryPath,
+                                                                                                   unsigned int* outPassed,
+                                                                                                   unsigned int* outFailed) noexcept
+{
+    if (! directoryPath || directoryPath[0] == L'\0' || ! outPassed || ! outFailed)
+    {
+        return E_POINTER;
+    }
+    return FileSystemMtpInternal::RunJournalAtomicWriteContractForSelfTest(std::filesystem::path(directoryPath), *outPassed, *outFailed);
+}
 #endif

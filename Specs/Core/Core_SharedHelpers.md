@@ -262,7 +262,7 @@ private name while delete-compatible readers may retain its bytes; the prior pub
 is unchanged. Unsupported Ex disposition tries legacy disposition on the same handle. If both
 refuse, cleanup leaves the uncertain entry untouched; it never deletes by pathname after closing.
 Commit keeps the handle on every failure and tries only Ex/legacy handle renames, for both exclusive
-create and replacement. A filesystem lacking both APIs fails publication rather than releasing
+create and replacement; classic `FileRenameInfo` fallback applies only to unsupported-variant errors (`ERROR_INVALID_PARAMETER`, `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED`, `ERROR_CALL_NOT_IMPLEMENTED`) and never on `E_ACCESSDENIED`. `LocalFileTransaction::Create` validates the raw trailing separator and leaf segment (`.`, `..`, trailing `.` or space) before creating parent directories or unique staging siblings, failing closed with `ERROR_INVALID_NAME`. A filesystem lacking both APIs fails publication rather than releasing
 source authority before a path rename. The normal flush and optional exact-size check remain required.
 The held-reader native control requires the private name to disappear before its reader closes,
 the reader to retain the exact unpublished bytes, and the original destination to stay intact.
@@ -270,12 +270,12 @@ Test-enabled builds retain the last actual rollback's per-thread disposition/del
 the durable-store control records those Win32 errors and the exact directory entries without
 retrying or weakening the immediate cleanup assertion.
 PluginContract's owned-output fixture covers both policies and both handle-rename paths, a destination
-installed after admission, failed publication retaining the namespace pin, exact rollback and a later
+installed after admission, malformed pre-staging destinations, failed publication retaining the namespace pin, post-commit backup cleanup failure retaining `retainedBackup`, `RenameBoundFileIfFree` fallback boundaries, exact rollback and a later
 writer reusing the temporary spelling. Candidate publish timings are observational, not a speedup claim.
 
 **Settings publication and recovery.** The settings store supplies a profile-specific backup path and persists
 a bounded, versioned recovery record before displacement. The common transaction still verifies and moves the
-held original and publishes into a vacant name on both rename paths. Cold recovery reopens the recorded
+held original and publishes into a vacant name on both rename paths, and retires the bound backup handle through `RetireBoundFile` (retaining both the backup path and `.save-pending` if cleanup fails). Cold recovery reopens the recorded
 sibling without following a reparse point, verifies its recorded identity and data stamp and calls
 `RestoreBoundFileIfFree` on that exact handle. The settings store owns the commit lock, journal lifecycle
 and restart policy. [Settings contract](Core_Settings.md#interrupted-save-recovery)
@@ -283,20 +283,27 @@ and restart policy. [Settings contract](Core_Settings.md#interrupted-save-recove
 **Guarded user output.** The caller captures a destination revision before approving an overwrite
 and keeps that value through staging. A missing destination grants create-only publication.
 `GuardedSaveDialog.h` captures the existing target from the shell overwrite callback before the
-default prompt and returns authority for the selected path. The direct test entry points capture
-the version at submission.
+default prompt and returns authority for the selected path. Allocation in `ShowGuardedSaveDialog`
+uses `new (std::nothrow)` and returns `E_OUTOFMEMORY` at the `noexcept` boundary; fatal allocation
+while building refusal UI terminates via `std::terminate`. When overwrite observation or
+exclusive deletion-share probing refuses an unsupported, locked, or unobservable destination,
+`OnOverwrite` / `OnShareViolation` returns `FDEOR_REFUSE` / `FDESVR_REFUSE` with `S_OK`, exposes the
+localized refusal reason while preserving the original file, and keeps the shell save dialog open
+for retry at a valid destination. The direct test entry points capture the version at submission.
 
 `LocalFileTransaction::CommitGuarded` flushes and verifies the private stage before any change to
 the destination name. It opens the accepted regular file without write or delete sharing and
 verifies the volume, file identity, timestamps and size. It moves only that held file to a unique
 recovery sibling and publishes the held stage with a non-replacing rename. Readers can briefly
-observe a vacant destination between the two renames. The older file returns to the destination
+observe a vacant destination between the two renames. After publication, it retires the bound original via `RetireBoundFile` (retaining `retainedBackup` while still returning `S_OK` if cleanup fails). The older file returns to the destination
 only when the name is still vacant after a failure. A competing creation survives, and the caller
-reports the exact retained backup path. A filesystem that cannot identify or rename the
+receives and surfaces the exact retained backup path — distinguishing published output with cleanup pending (`Warning`) from failed publication with the original retained (`Error`) across Archive Pack/Unpack, MakeFileList, `ViewerImgRaw`, `ViewerPE`, `ViewerSpace`, `ViewerText`, `ViewerWeb`, Preferences Keyboard/Themes exports, and Settings save/startup recovery routes, while keeping `Debug::Warning` diagnostics. A filesystem that cannot identify or rename the
 held file refuses before losing the prior data. Existing-file recovery uses an exact held handle
 on both the Ex and classic paths. The focused `PluginContractTests --temporary-file-contract`
-covers a pre-publication replacement, classic rename, rollback and a creation between the
+covers a pre-publication replacement, classic rename, rollback, post-commit cleanup retention, malformed destination rejection, and a creation between the
 two renames.
+
+**Internal state and workspace staged writers.** Non-interactive state and workspace exporters (`SessionState`, `RedConfigure` `.rc`/`.theme.json5` exports, and `FileSystemMtp` journals) stage exclusively through `LocalFileTransaction` with `ExistingTargetPolicy::Replace`, flush before rename, remove any created stage on write/flush/publish failure without overwriting colliding siblings, and reject reparse-point reads where persisted state is reloaded.
 
 ## Warned foreground hotkey dispatch
 

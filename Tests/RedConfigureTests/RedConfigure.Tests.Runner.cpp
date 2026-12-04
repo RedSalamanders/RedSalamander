@@ -1,4 +1,5 @@
 #include "Helpers.h"
+#include "LocalFileTransaction.h"
 #include "Localization/PlaceholderValidation.h"
 #include "Localization/RcParser.h"
 #include "Localization/RcWriter.h"
@@ -3178,6 +3179,143 @@ END
     std::filesystem::remove_all(tempRoot, ec);
     return ok;
 }
+
+[[nodiscard]] bool TestRedConfigureAtomicExportContracts()
+{
+    std::error_code ec;
+    const std::filesystem::path tempRoot = AcquireRedConfigureTestSandbox(L"RedConfigureAtomicExportContracts", ec);
+    if (ec)
+    {
+        return Require(false, L"Could not resolve a temporary directory for RedConfigure atomic export tests.");
+    }
+
+    std::filesystem::remove_all(tempRoot, ec);
+    const auto cleanup = wil::scope_exit([&]() noexcept
+    {
+        std::error_code removeEc;
+        std::filesystem::remove_all(tempRoot, removeEc);
+    });
+
+    bool ok = true;
+    ok = Require(WriteTestTextFile(tempRoot / L"App" / L"App.vcxproj",
+                                   R"xml(<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <ItemGroup>
+    <ResourceCompile Include="App.rc" />
+  </ItemGroup>
+</Project>)xml") && WriteTestTextFile(tempRoot / L"App" / L"App.rc", "#include \"resource.h\"\nSTRINGTABLE\nBEGIN\n    IDS_HELLO \"Hello\"\nEND\n") &&
+                     WriteTestTextFile(tempRoot / L"App" / L"Lang" / L"fr-FR" / L"App-fr-FR.rc",
+                                       "#include \"resource.h\"\nSTRINGTABLE\nBEGIN\n    IDS_HELLO \"Bonjour\"\nEND\n") &&
+                     WriteTestTextFile(tempRoot / L"Themes" / L"Session.theme.json5",
+                                       R"json5({
+  formatVersion: 2,
+  id: "user/session",
+  name: "Session",
+  baseThemeId: "builtin/dark",
+  colors: {
+    "app.accent": "#336699",
+  },
+})json5"),
+                 L"Seed workspace fixtures for RedConfigure atomic export contracts.") &&
+         ok;
+
+    RedConfigure::RedConfigureSession session;
+    ok = Require(SUCCEEDED(session.LoadWorkspace(tempRoot, L"fr-FR")), L"Load RedConfigure workspace for atomic export tests.") && ok;
+    ok = Require(session.UpdateTranslation(0u, L"Salut"), L"Update translation before atomic export tests.") && ok;
+    ok = Require(session.UpdateThemeColor(L"app.accent", L"#123456"), L"Update theme color before atomic export tests.") && ok;
+
+    const std::filesystem::path outDir    = tempRoot / L"Out";
+    const std::filesystem::path rcPath    = outDir / L"App-fr-FR.rc";
+    const std::filesystem::path themePath = outDir / L"Session.theme.json5";
+    ok                                    = Require(SUCCEEDED(session.ExportLocalization(rcPath)) && SUCCEEDED(session.ExportTheme(themePath)),
+                                                    L"Initial localization and theme exports should succeed.") &&
+                                            ok;
+
+    const auto readExactBytes = [](const std::filesystem::path& path, std::string& outBytes) noexcept -> bool
+    {
+        std::ifstream input(path, std::ios::binary);
+        if (! input)
+        {
+            return false;
+        }
+        outBytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        return input.good() || input.eof();
+    };
+    const auto hasRedConfigureTempSibling = [](const std::filesystem::path& dir) noexcept -> bool
+    {
+        std::error_code dirEc;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, dirEc))
+        {
+            const std::wstring name = entry.path().filename().wstring();
+            if (name.find(L".redconfigure-") != std::wstring::npos)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::string baselineRcBytes;
+    std::string baselineThemeBytes;
+    ok = Require(readExactBytes(rcPath, baselineRcBytes) && readExactBytes(themePath, baselineThemeBytes), L"Capture baseline exported rc and theme bytes.") &&
+         ok;
+
+    // Seed a colliding deterministic sibling near the exported outputs to ensure unique temp naming leaves it untouched.
+    const std::filesystem::path collidingSibling = outDir / L"App-fr-FR.rc.tmp";
+    ok = Require(WriteTestTextFile(collidingSibling, "colliding-sibling"), L"Seed colliding sibling near RedConfigure output.") && ok;
+
+    ok = Require(session.UpdateTranslation(0u, L"Coucou"), L"Update translation after baseline export.") && ok;
+    ok = Require(session.UpdateThemeColor(L"app.accent", L"#654321"), L"Update theme color after baseline export.") && ok;
+
+    using FailurePoint = void (*)(HRESULT) noexcept;
+    struct FailureStage
+    {
+        std::wstring_view label;
+        FailurePoint arm;
+        HRESULT errorHr;
+    };
+    const std::array<FailureStage, 3> stages{{
+        {L"write", &Common::Files::Testing::FailNextLocalFileTransactionWrite, HRESULT_FROM_WIN32(ERROR_DISK_FULL)},
+        {L"flush", &Common::Files::Testing::FailNextLocalFileTransactionFlush, HRESULT_FROM_WIN32(ERROR_WRITE_FAULT)},
+        {L"publish", &Common::Files::Testing::FailNextLocalFileTransactionPublish, HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)},
+    }};
+    for (const auto& stage : stages)
+    {
+        stage.arm(stage.errorHr);
+        const HRESULT rcHr = session.ExportLocalization(rcPath);
+        std::string currentRcBytes;
+        ok = Require(rcHr == stage.errorHr && readExactBytes(rcPath, currentRcBytes) && currentRcBytes == baselineRcBytes &&
+                         ! hasRedConfigureTempSibling(outDir),
+                     std::format(L"Localization export failure at {} must preserve previous rc file and leave no temp siblings.", stage.label)) &&
+             ok;
+
+        stage.arm(stage.errorHr);
+        const HRESULT themeHr = session.ExportTheme(themePath);
+        std::string currentThemeBytes;
+        ok = Require(themeHr == stage.errorHr && readExactBytes(themePath, currentThemeBytes) && currentThemeBytes == baselineThemeBytes &&
+                         ! hasRedConfigureTempSibling(outDir),
+                     std::format(L"Theme export failure at {} must preserve previous theme file and leave no temp siblings.", stage.label)) &&
+             ok;
+    }
+
+    std::string collidingBytes;
+    ok = Require(readExactBytes(collidingSibling, collidingBytes) && collidingBytes == "colliding-sibling",
+                 L"Atomic RedConfigure exports must preserve colliding sibling files.") &&
+         ok;
+
+    // A final clean export should publish the updated bytes without leaving staged temporaries.
+    ok = Require(SUCCEEDED(session.ExportLocalization(rcPath)) && SUCCEEDED(session.ExportTheme(themePath)),
+                 L"Clean export after fault injection should succeed.") &&
+         ok;
+    std::string finalRcBytes;
+    std::string finalThemeBytes;
+    ok = Require(readExactBytes(rcPath, finalRcBytes) && finalRcBytes != baselineRcBytes && readExactBytes(themePath, finalThemeBytes) &&
+                     finalThemeBytes != baselineThemeBytes && ! hasRedConfigureTempSibling(outDir),
+                 L"Clean export after fault injection should publish updated rc and theme bytes cleanly.") &&
+         ok;
+
+    return ok;
+}
 } // namespace
 
 int wmain()
@@ -3241,6 +3379,7 @@ int wmain()
         TestCase{L"TestThemePreviewHitSelectionUsesSmallestRegionAndCycles", &TestThemePreviewHitSelectionUsesSmallestRegionAndCycles},
         TestCase{L"TestRedConfigureSessionExportsFirstUsableFiles", &TestRedConfigureSessionExportsFirstUsableFiles},
         TestCase{L"TestRedConfigureSessionReadsBomlessUtf16LeRcFiles", &TestRedConfigureSessionReadsBomlessUtf16LeRcFiles},
+        TestCase{L"TestRedConfigureAtomicExportContracts", &TestRedConfigureAtomicExportContracts},
     };
 
     for (const auto& [name, test] : tests)

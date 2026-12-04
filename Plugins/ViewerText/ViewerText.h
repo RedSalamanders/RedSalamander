@@ -489,7 +489,8 @@ private:
     [[nodiscard]] HRESULT SaveAsToPath(const std::filesystem::path& destinationPath,
                                        UINT encodingSelection,
                                        const std::optional<Common::Files::LocalFileVersion>& acceptedVersion,
-                                       SaveAsFault injectedFault = SaveAsFault::None) noexcept;
+                                       SaveAsFault injectedFault                = SaveAsFault::None,
+                                       std::filesystem::path* outRetainedBackup = nullptr) noexcept;
     void CommandRefresh(HWND hwnd);
     void CommandExit(HWND hwnd) noexcept;
 
@@ -526,6 +527,7 @@ private:
     };
 
     void ShowInlineAlert(InlineAlertSeverity severity, UINT titleId, UINT messageId) noexcept;
+    void ShowInlineAlert(InlineAlertSeverity severity, UINT titleId, UINT messageId, std::wstring_view detail) noexcept;
     void ClearInlineAlert() noexcept;
 
     std::optional<std::filesystem::path> ShowOpenDialog(HWND hwnd) noexcept;

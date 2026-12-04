@@ -34,6 +34,17 @@ archives and direct helper builds. Consumers do not modify the SDK source clone.
 Full native policy version and normalized target-file digests participate in
 dependency fingerprints; an old archive cannot reuse the changed policy's output.
 
+The three standalone TerminalEngine Gate0 projects
+(`TerminalEngineGate0Harness.vcxproj`, `TerminalEngineGate0Probe.vcxproj`, and
+`TerminalEngineGate0ContractTestAdapter.vcxproj`) inherit the same
+`EnableAllWarnings` (`/Wall`) without `TreatWarningAsError` (`/WX` disabled)
+compile profile and empty `WIN32_LEAN_AND_MEAN=`/`NOMINMAX=` macro definitions
+via `Directory.Build.props` / `NativeBuildPolicy.targets`, while keeping their
+reviewed standalone-harness exceptions explicit: `RSVersioningEnabled=false`,
+`RSUseVcpkgManifest=false`, `VcpkgEnabled=false`, isolated
+`HostHeaderIncludeRoot` / `FixtureIncludeRoot` include roots, and exclusion of
+`Tools/TerminalEngine/**` from root formatting and `.clang-tidy` naming scopes.
+
 ## Successful terminal output
 
 `Build/BuildConsole.psm1` binds the result, diagnostic, and link implementation to the exact clean CI engine checkout.

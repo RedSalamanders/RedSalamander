@@ -264,6 +264,7 @@ struct AlertOverlayModelessDebugSnapshot
     uint64_t presentationGeneration = 0u;
 };
 [[nodiscard]] bool DebugGetAlertOverlayModelessSnapshot(HWND hwnd, AlertOverlayModelessDebugSnapshot& out) noexcept;
+[[nodiscard]] bool DebugVerifyAlertOverlayModifierAndSysKeyWitness(HWND placement, std::wstring& outFailure) noexcept;
 #endif
 
 // The window that has the keyboard focus on the calling thread, as the alert overlays see it (a self-test
@@ -334,6 +335,7 @@ class AlertOverlayWindow final
     friend bool DebugInvokeAlertOverlayClose(HWND hwnd) noexcept;
     friend bool DebugInvokeAlertOverlayOption(HWND hwnd, uint32_t optionId) noexcept;
     friend bool DebugGetAlertOverlayModelessSnapshot(HWND hwnd, AlertOverlayModelessDebugSnapshot& out) noexcept;
+    friend bool DebugVerifyAlertOverlayModifierAndSysKeyWitness(HWND placement, std::wstring& outFailure) noexcept;
 #endif
 
 public:
@@ -526,7 +528,7 @@ private:
     DWORD _guardArmedTick    = 0u;
     uint8_t _guardHeldKeys   = 0u;
 #if defined(ENABLE_TESTS)
-    uint8_t _routedKeysDown = 0u;
+    uint16_t _routedKeysDown = 0u;
     std::wstring _debugLastAnnouncement;
 #endif
 

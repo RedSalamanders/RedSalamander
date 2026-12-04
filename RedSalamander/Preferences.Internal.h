@@ -19,6 +19,7 @@
 
 #include "AppTheme.h"
 #include "DxUiThemePalette.h"
+#include "GuardedSaveDialog.h"
 #include "Helpers.h"
 #include "PluginConfiguration.h"
 #include "SettingsStore.h"
@@ -555,7 +556,17 @@ void ResetOwnedHostWindow(wil::unique_hwnd& hwnd) noexcept;
 namespace PrefsFile
 {
 [[nodiscard]] bool TryReadFileToString(const std::filesystem::path& path, std::string& out) noexcept;
-[[nodiscard]] bool TryWriteFileFromString(const std::filesystem::path& path, std::string_view text) noexcept;
+[[nodiscard]] HRESULT WriteGuardedFileFromString(const std::filesystem::path& path,
+                                                 const std::optional<Common::Files::LocalFileVersion>& acceptedVersion,
+                                                 std::string_view text,
+                                                 std::filesystem::path* outRetainedBackup = nullptr) noexcept;
+[[nodiscard]] bool ShowGuardedExportDialog(HWND owner,
+                                           std::wstring_view doubleNulFilter,
+                                           std::wstring_view defaultExt,
+                                           std::wstring_view suggestedFileName,
+                                           const std::filesystem::path& initialDir,
+                                           UINT errorPrefixId,
+                                           Common::Files::GuardedSaveSelection& outSelection) noexcept;
 } // namespace PrefsFile
 
 namespace PrefsPageHost

@@ -1266,6 +1266,8 @@ public:
         HRESULT hr = S_OK;
         std::filesystem::path archivePath;
         std::filesystem::path destinationPath;
+        std::filesystem::path retainedBackupPath;
+        bool retainedBackupPublished  = false;
         uint64_t entryCount           = 0u;
         uint64_t bytesProcessed       = 0u;
         uint64_t skippedConflictCount = 0u;
@@ -1456,6 +1458,11 @@ public:
     void DebugAgePaneRenderingFailureForSelfTest(Pane pane, uint64_t ageMs) const noexcept;
     void DebugClearPaneRenderingFailureForSelfTest(Pane pane) const;
     void DebugForcePaneNextRenderFailure(Pane pane, FolderView::DebugRenderFailurePoint point, HRESULT hr) noexcept;
+    void DebugForcePaneNavigationRenderFailure(Pane pane, NavigationView::DebugRenderFailurePoint point, HRESULT hr) noexcept;
+    [[nodiscard]] bool DebugWarmPaneNavigationRendering(Pane pane) noexcept;
+    [[nodiscard]] static bool DebugVerifyPackAncestorBindingMeasurementAndQuotaRefusal(const std::filesystem::path& tempRoot,
+                                                                                       IFileSystem* fileSystem,
+                                                                                       std::wstring& failure) noexcept;
     [[nodiscard]] bool DebugSetPaneHoveredItemByDisplayName(Pane pane, std::wstring_view displayName) noexcept;
     void DebugResetPaneDrawItemTransientBrushCreateCount(Pane pane) noexcept;
 #endif

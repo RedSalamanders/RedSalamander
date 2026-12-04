@@ -18,9 +18,7 @@ atomically publishes its marker from an owned temporary file. A second faulting 
 that attempt to finish. Recursion on the writer thread ends the process immediately. The process
 terminates with the original exception code or the assigned CRT failure code.
 
-The application uses fixed buffers and local file operations in the fault writer. It records the stack
-and exception context in the minidump. Symbolization runs in a healthy analysis process. The dump
-and marker stay on the local machine. Existing text stack reports remain available for forensics.
+The application uses fixed buffers, bounded custom formatting, and local file operations in the fault writer, and reserves stack headroom (`SetThreadStackGuarantee`) on installed main and crash-worker threads. It records the stack and exception context in the minidump (using extended-length Win32 paths where needed). If creating, writing, or flushing the minidump or publishing its marker fails, the fault writer emits a bounded `<stamp>-p<pid>.failure.txt` diagnostic receipt in the same local crash store and still terminates with the original exception or CRT failure code. Symbolization runs in a healthy analysis process. The dump, receipt, and marker stay on the local machine. Existing text stack reports remain available for forensics.
 
 ## Local artifacts and restart
 
@@ -29,16 +27,9 @@ contains the completed dump path in UTF-16. New dumps use
 `RedSalamander-report-v1-<20-digit UTC file time>-p<pid>.dmp`. An associated text sidecar
 uses the same stem and a `.txt` extension. Existing dump names and sidecars remain readable.
 
-On the next healthy interactive start, claim the marker through its owned handle before presenting
-a single localized dialog. Show the local dump path when it is available. The dialog offers the
-crash folder and, when the previous session recorded active file-system plugins, offers to disable
-the implicated plugins before plugin initialization. The folder and plugin decisions are independent.
-A headless or self-test start leaves the pending notice for the next interactive start.
+On the next healthy interactive start, inspect (`PeekPendingReport`) the marker without retiring it yet and present a single localized dialog. Show the local dump path when it is available. The dialog offers the crash folder and, when the previous session recorded active file-system plugins, offers to disable the implicated plugins before plugin initialization. When the user accepts disabling an implicated plugin, persist the settings update through the owning settings save contract before acknowledging the exact observed marker identity (`AcknowledgePendingReport`). A settings save failure is reported in the recovery UI while keeping settings untouched and keeping the notice available for retry or cancellation. A newer crash notice that replaces the marker prevents stale acknowledgment. Dialog failures and `IDCANCEL` preserve the pending notice; explicit dismissal (`IDNO`/`IDOK`) acknowledges the exact observed notice. The folder and plugin decisions remain independent, and fatal `std::bad_alloc` terminates at the boundary. A headless start leaves the pending notice for the next interactive start; self-test runs install an isolated crash store under their owned run artifacts (`selftest-crashes`) and leave `%LOCALAPPDATA%\RedSalamander\Crashes` untouched.
 
-Healthy interactive startup keeps the newest ten owned dumps with their sidecars. It preserves an
-older pending dump through its restart notice and keeps legacy files, unrelated files and reparse
-points. Cleanup is confined to the fixed local store. A later healthy start retries incomplete
-cleanup.
+Healthy interactive startup keeps the newest ten owned dumps with their sidecars and newest ten owned failure receipts. It preserves an older pending dump through its restart notice, prunes orphaned owned `.txt` sidecars and foreign/dead `pending-*.tmp` staged markers, and keeps legacy files, unrelated files and reparse points. Cleanup is confined to the fixed local store (including `> MAX_PATH` directories via extended paths). A later healthy start retries incomplete cleanup.
 
 ## Qualification
 

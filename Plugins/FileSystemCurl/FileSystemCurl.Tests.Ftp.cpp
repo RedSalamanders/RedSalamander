@@ -561,6 +561,17 @@ public:
         _failListFinalReply = fail;
     }
 
+    void SetCaseInsensitive(bool enabled) noexcept
+    {
+        std::scoped_lock lock(_stateMutex);
+        _caseInsensitive = enabled;
+    }
+
+    void SetRejectAuthentication(bool reject) noexcept
+    {
+        _rejectAuthentication.store(reject, std::memory_order_release);
+    }
+
     // Transport-local ordering witness, not UI polling: wait for an exact prior DELE
     // before answering a later LIST. The wait never owns the command-serialization lock.
     void SetLateListingGate(std::string directory, std::string deletedPath, LateListingReply reply)
@@ -936,10 +947,43 @@ public:
     }
 
 private:
+    [[nodiscard]] std::map<std::string, std::vector<uint8_t>>::iterator FindFileLocked(std::string_view path) noexcept
+    {
+        const std::string key(path);
+        const auto exact = _files.find(key);
+        if (exact != _files.end() || ! _caseInsensitive)
+        {
+            return exact;
+        }
+        return std::ranges::find_if(_files, [&](const auto& entry) noexcept { return EqualsAsciiIgnoreCase(entry.first, path); });
+    }
+
+    [[nodiscard]] std::map<std::string, std::vector<uint8_t>>::const_iterator FindFileLocked(std::string_view path) const noexcept
+    {
+        const std::string key(path);
+        const auto exact = _files.find(key);
+        if (exact != _files.end() || ! _caseInsensitive)
+        {
+            return exact;
+        }
+        return std::ranges::find_if(_files, [&](const auto& entry) noexcept { return EqualsAsciiIgnoreCase(entry.first, path); });
+    }
+
+    [[nodiscard]] std::set<std::string>::iterator FindDirectoryLocked(std::string_view path) noexcept
+    {
+        const std::string key(path);
+        const auto exact = _directories.find(key);
+        if (exact != _directories.end() || ! _caseInsensitive)
+        {
+            return exact;
+        }
+        return std::ranges::find_if(_directories, [&](const std::string& entry) noexcept { return EqualsAsciiIgnoreCase(entry, path); });
+    }
+
     [[nodiscard]] bool TryReadFile(std::string_view path, std::vector<uint8_t>& bytesOut) const
     {
         std::scoped_lock lock(_stateMutex);
-        const auto found = _files.find(std::string(path));
+        const auto found = FindFileLocked(path);
         if (found == _files.end())
         {
             return false;
@@ -951,7 +995,7 @@ private:
     [[nodiscard]] bool TryGetFileSize(std::string_view path, size_t& sizeOut) const noexcept
     {
         std::scoped_lock lock(_stateMutex);
-        const auto found = _files.find(std::string(path));
+        const auto found = FindFileLocked(path);
         if (found == _files.end())
         {
             return false;
@@ -993,17 +1037,26 @@ private:
     {
         loseReply = false;
         std::scoped_lock lock(_stateMutex);
-        const auto found = _files.find(std::string(sourcePath));
+        const auto found = FindFileLocked(sourcePath);
         if (found != _files.end())
         {
-            if (_directories.contains(std::string(destinationPath)))
+            if (FindDirectoryLocked(destinationPath) != _directories.end())
             {
                 return false;
             }
-            std::vector<uint8_t> bytes = std::move(found->second);
+            const std::string actualSource = found->first;
+            std::vector<uint8_t> bytes     = std::move(found->second);
             _files.erase(found);
+            if (_caseInsensitive)
+            {
+                const auto existingDest = FindFileLocked(destinationPath);
+                if (existingDest != _files.end())
+                {
+                    _files.erase(existingDest);
+                }
+            }
             _files[std::string(destinationPath)] = std::move(bytes);
-            loseReply                            = ReplaceAfterCommittedMutationLocked("RNTO", sourcePath);
+            loseReply                            = ReplaceAfterCommittedMutationLocked("RNTO", actualSource);
             return true;
         }
 
@@ -1503,7 +1556,8 @@ private:
             }
             else if (verb == "PASS")
             {
-                hr = SendAll(control, "230 Logged in.\r\n");
+                hr = _rejectAuthentication.load(std::memory_order_acquire) ? SendAll(control, "530 Login incorrect.\r\n")
+                                                                           : SendAll(control, "230 Logged in.\r\n");
             }
             else if (verb == "SYST")
             {
@@ -1633,7 +1687,21 @@ private:
                 bool exists = false;
                 {
                     std::scoped_lock lock(_stateMutex);
-                    exists = _files.contains(renameFrom) || _directories.contains(renameFrom);
+                    const auto fileMatch = FindFileLocked(renameFrom);
+                    if (fileMatch != _files.end())
+                    {
+                        renameFrom = fileMatch->first;
+                        exists     = true;
+                    }
+                    else
+                    {
+                        const auto dirMatch = FindDirectoryLocked(renameFrom);
+                        if (dirMatch != _directories.end())
+                        {
+                            renameFrom = *dirMatch;
+                            exists     = true;
+                        }
+                    }
                 }
                 if (exists)
                 {
@@ -1777,6 +1845,8 @@ private:
     unsigned int _stallMs = 0u;
     std::atomic_bool _sizeAuthenticationFailure{false};
     std::atomic_bool _sizeMissingFailure{false};
+    std::atomic_bool _rejectAuthentication{false};
+    bool _caseInsensitive              = false;
     bool _listIncludesSize             = true;
     bool _failWriterPromotion          = false;
     DownloadDelivery _downloadDelivery = DownloadDelivery::Complete;
@@ -8550,6 +8620,886 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderCurlLostMutation
         // Mandatory exported noexcept boundary: fail the test without escaping into the host.
         Debug::Error(L"Curl lost mutation reply fixture failed after std::exception.");
         DebugCheck(false, L"lost mutation reply fixture must not throw", *passed, *failed);
+    }
+    return *failed == 0u ? S_OK : E_FAIL;
+}
+
+class RenameWatchRecorder final : public IFileSystemDirectoryWatchCallback
+{
+public:
+    RenameWatchRecorder()                                      = default;
+    RenameWatchRecorder(const RenameWatchRecorder&)            = delete;
+    RenameWatchRecorder(RenameWatchRecorder&&)                 = delete;
+    RenameWatchRecorder& operator=(const RenameWatchRecorder&) = delete;
+    RenameWatchRecorder& operator=(RenameWatchRecorder&&)      = delete;
+    ~RenameWatchRecorder()                                     = default;
+
+    struct RecordedChange final
+    {
+        std::wstring watchedPath;
+        FileSystemDirectoryChangeAction action = FILESYSTEM_DIR_CHANGE_MODIFIED;
+        std::wstring relativePath;
+    };
+
+    HRESULT STDMETHODCALLTYPE FileSystemDirectoryChanged(const FileSystemDirectoryChangeNotification* notification, void* /*cookie*/) noexcept override
+    {
+        if (! notification || notification->sizeBytes < sizeof(FileSystemDirectoryChangeNotification))
+        {
+            return E_INVALIDARG;
+        }
+        std::scoped_lock lock(_mutex);
+        const std::wstring watched = notification->watchedPath ? std::wstring(notification->watchedPath) : std::wstring{};
+        for (unsigned long index = 0u; index < notification->changeCount; ++index)
+        {
+            const auto& change = notification->changes[index];
+            _changes.push_back(RecordedChange{
+                .watchedPath  = watched,
+                .action       = change.action,
+                .relativePath = change.relativePath ? std::wstring(change.relativePath) : std::wstring{},
+            });
+        }
+        return S_OK;
+    }
+
+    void Clear() noexcept
+    {
+        std::scoped_lock lock(_mutex);
+        _changes.clear();
+    }
+
+    [[nodiscard]] std::vector<RecordedChange> Snapshot() const
+    {
+        std::scoped_lock lock(_mutex);
+        return _changes;
+    }
+
+private:
+    mutable std::mutex _mutex;
+    std::vector<RecordedChange> _changes;
+};
+
+class RenameBatchCallback final : public IFileSystemCallback
+{
+public:
+    struct ItemRecord final
+    {
+        HRESULT status = E_UNEXPECTED;
+        std::wstring sourcePath;
+        std::wstring destinationPath;
+        std::optional<FileSystemItemMutationResult> receipt;
+        bool invalidMutation = false;
+    };
+
+    explicit RenameBatchCallback(unsigned int cancelOnShouldCancelCall = 0u, std::optional<unsigned long> cancelAfterCompletedIndex = std::nullopt) noexcept
+        : _cancelOnShouldCancelCall(cancelOnShouldCancelCall),
+          _cancelAfterCompletedIndex(cancelAfterCompletedIndex)
+    {
+    }
+
+    RenameBatchCallback(const RenameBatchCallback&)            = delete;
+    RenameBatchCallback(RenameBatchCallback&&)                 = delete;
+    RenameBatchCallback& operator=(const RenameBatchCallback&) = delete;
+    RenameBatchCallback& operator=(RenameBatchCallback&&)      = delete;
+    ~RenameBatchCallback()                                     = default;
+
+    HRESULT STDMETHODCALLTYPE FileSystemProgress(FileSystemOperation /*operationType*/,
+                                                 unsigned long /*totalItems*/,
+                                                 unsigned long /*completedItems*/,
+                                                 uint64_t /*totalBytes*/,
+                                                 uint64_t /*completedBytes*/,
+                                                 const wchar_t* /*currentSourcePath*/,
+                                                 const wchar_t* /*currentDestinationPath*/,
+                                                 uint64_t /*currentItemTotalBytes*/,
+                                                 uint64_t /*currentItemCompletedBytes*/,
+                                                 FileSystemOptions* /*options*/,
+                                                 uint64_t /*progressStreamId*/,
+                                                 void* /*cookie*/) noexcept override
+    {
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE FileSystemItemCompleted(FileSystemOperation /*operationType*/,
+                                                      unsigned long itemIndex,
+                                                      const wchar_t* sourcePath,
+                                                      const wchar_t* destinationPath,
+                                                      HRESULT status,
+                                                      const FileSystemItemMutationResult* mutationResult,
+                                                      FileSystemOptions* /*options*/,
+                                                      void* /*cookie*/) noexcept override
+    {
+        std::scoped_lock lock(_mutex);
+        if (_records.contains(itemIndex))
+        {
+            _duplicateIndex = true;
+        }
+        ItemRecord record{};
+        record.status          = status;
+        record.sourcePath      = sourcePath ? std::wstring(sourcePath) : std::wstring{};
+        record.destinationPath = destinationPath ? std::wstring(destinationPath) : std::wstring{};
+        record.receipt         = FileSystemRouteContract::SnapshotItemMutationResult(mutationResult);
+        record.invalidMutation = mutationResult != nullptr && ! record.receipt.has_value();
+        _records.insert_or_assign(itemIndex, std::move(record));
+        ++_completedCount;
+        if (_cancelAfterCompletedIndex && itemIndex == _cancelAfterCompletedIndex.value())
+        {
+            _cancelRequested = true;
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE FileSystemShouldCancel(BOOL* cancel, void* /*cookie*/) noexcept override
+    {
+        if (! cancel)
+        {
+            return E_POINTER;
+        }
+        std::scoped_lock lock(_mutex);
+        ++_shouldCancelCalls;
+        if (_cancelOnShouldCancelCall != 0u && _shouldCancelCalls >= _cancelOnShouldCancelCall)
+        {
+            _cancelRequested = true;
+        }
+        *cancel = _cancelRequested ? TRUE : FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE FileSystemIssue(FileSystemOperation /*operationType*/,
+                                              const wchar_t* /*sourcePath*/,
+                                              const wchar_t* /*destinationPath*/,
+                                              HRESULT /*status*/,
+                                              FileSystemIssueAction* action,
+                                              IFileSystemBoundObject** expectedDestination,
+                                              FileSystemOptions* /*options*/,
+                                              void* /*cookie*/) noexcept override
+    {
+        if (! action || ! expectedDestination)
+        {
+            return E_POINTER;
+        }
+        *expectedDestination = nullptr;
+        *action              = FileSystemIssueAction::Cancel;
+        return S_OK;
+    }
+
+    [[nodiscard]] bool HasUniqueCount(size_t expectedCount) const noexcept
+    {
+        std::scoped_lock lock(_mutex);
+        return ! _duplicateIndex && _completedCount == expectedCount && _records.size() == expectedCount;
+    }
+
+    [[nodiscard]] bool ItemHasStatusAndReceipt(unsigned long index,
+                                               HRESULT expectedStatus,
+                                               bool expectedKnown,
+                                               bool expectedCommitted,
+                                               bool expectedOriginalPresent,
+                                               std::optional<FileSystemOwnedStageDisposition> expectedStage = std::nullopt) const noexcept
+    {
+        std::scoped_lock lock(_mutex);
+        const auto found = _records.find(index);
+        if (found == _records.end() || found->second.invalidMutation || found->second.status != expectedStatus || ! found->second.receipt.has_value())
+        {
+            return false;
+        }
+        const FileSystemItemMutationResult& receipt = found->second.receipt.value();
+        if (receipt.outcomeKnown != (expectedKnown ? TRUE : FALSE) || receipt.mutationCommitted != (expectedCommitted ? TRUE : FALSE) ||
+            receipt.originalStillPresent != (expectedOriginalPresent ? TRUE : FALSE))
+        {
+            return false;
+        }
+        if (expectedStage && receipt.ownedStageDisposition != expectedStage.value())
+        {
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool ItemIsRetryableNoCommit(unsigned long index, HRESULT expectedStatus) const noexcept
+    {
+        std::scoped_lock lock(_mutex);
+        const auto found = _records.find(index);
+        if (found == _records.end() || found->second.invalidMutation || found->second.status != expectedStatus || ! found->second.receipt.has_value())
+        {
+            return false;
+        }
+        return FileSystemRouteContract::ClassifyFailedMutation(true, found->second.status, &found->second.receipt.value()) ==
+               FileSystemRouteContract::MutationClassification::RetryableNoCommit;
+    }
+
+private:
+    mutable std::mutex _mutex;
+    unsigned int _cancelOnShouldCancelCall = 0u;
+    std::optional<unsigned long> _cancelAfterCompletedIndex;
+    unsigned int _shouldCancelCalls = 0u;
+    bool _cancelRequested           = false;
+    bool _duplicateIndex            = false;
+    size_t _completedCount          = 0u;
+    std::map<unsigned long, ItemRecord> _records;
+};
+
+class FakeFtpConnectionHost final : public IHost, public IHostConnections
+{
+public:
+    explicit FakeFtpConnectionHost(unsigned short port) noexcept : _port(port)
+    {
+    }
+
+    FakeFtpConnectionHost(const FakeFtpConnectionHost&)            = delete;
+    FakeFtpConnectionHost(FakeFtpConnectionHost&&)                 = delete;
+    FakeFtpConnectionHost& operator=(const FakeFtpConnectionHost&) = delete;
+    FakeFtpConnectionHost& operator=(FakeFtpConnectionHost&&)      = delete;
+    ~FakeFtpConnectionHost()                                       = default;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** result) noexcept override
+    {
+        if (! result)
+        {
+            return E_POINTER;
+        }
+
+        *result = nullptr;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IHost))
+        {
+            *result = static_cast<IHost*>(this);
+        }
+        else if (riid == __uuidof(IHostConnections))
+        {
+            *result = static_cast<IHostConnections*>(this);
+        }
+        else
+        {
+            return E_NOINTERFACE;
+        }
+
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() noexcept override
+    {
+        return _refCount.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() noexcept override
+    {
+        return _refCount.fetch_sub(1u, std::memory_order_acq_rel) - 1u;
+    }
+
+    HRESULT STDMETHODCALLTYPE ShowConnectionManager(const HostConnectionManagerRequest* /*request*/, HostConnectionManagerResult* /*result*/) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetConnectionJsonUtf8(const wchar_t* connectionName, char** jsonUtf8) noexcept override
+    {
+        if (! jsonUtf8)
+        {
+            return E_POINTER;
+        }
+        *jsonUtf8 = nullptr;
+        if (! connectionName || _wcsicmp(connectionName, L"loopback") != 0)
+        {
+            return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        }
+
+        const std::string json = std::format(
+            R"({{"id":"loopback-id","pluginId":"builtin/file-system-ftp","host":"127.0.0.1","port":{},"userName":"anonymous","authMode":"anonymous"}})", _port);
+        auto* buffer = static_cast<char*>(CoTaskMemAlloc(json.size() + 1u));
+        if (! buffer)
+        {
+            return E_OUTOFMEMORY;
+        }
+        std::memcpy(buffer, json.data(), json.size());
+        buffer[json.size()] = '\0';
+        *jsonUtf8           = buffer;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetConnectionSecret(const wchar_t* /*connectionName*/,
+                                                  HostConnectionSecretKind /*kind*/,
+                                                  HWND /*ownerWindow*/,
+                                                  wchar_t** secretOut) noexcept override
+    {
+        if (secretOut)
+        {
+            *secretOut = nullptr;
+        }
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    }
+
+    HRESULT STDMETHODCALLTYPE PromptForConnectionSecret(const wchar_t* /*connectionName*/,
+                                                        HostConnectionSecretKind /*kind*/,
+                                                        HWND /*ownerWindow*/,
+                                                        wchar_t** secretOut) noexcept override
+    {
+        if (secretOut)
+        {
+            *secretOut = nullptr;
+        }
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE ClearCachedConnectionSecret(const wchar_t* /*connectionName*/, HostConnectionSecretKind /*kind*/) noexcept override
+    {
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE UpgradeFtpAnonymousToPassword(const wchar_t* /*connectionName*/, HWND /*ownerWindow*/) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetConnectionSecret(const wchar_t* /*connectionName*/,
+                                                  HostConnectionSecretKind /*kind*/,
+                                                  const wchar_t* /*secret*/,
+                                                  BOOL /*persist*/) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE DeleteConnectionSecret(const wchar_t* /*connectionName*/,
+                                                     HostConnectionSecretKind /*kind*/,
+                                                     BOOL /*deletePersisted*/) noexcept override
+    {
+        return E_NOTIMPL;
+    }
+
+private:
+    std::atomic_ulong _refCount{1u};
+    unsigned short _port = 0u;
+};
+
+[[nodiscard]] bool HasRenameWatchPair(const std::vector<RenameWatchRecorder::RecordedChange>& changes,
+                                      std::wstring_view expectedWatchedSuffix,
+                                      std::wstring_view expectedOldRelative,
+                                      std::wstring_view expectedNewRelative) noexcept
+{
+    for (size_t index = 0u; index + 1u < changes.size(); ++index)
+    {
+        const auto& oldEvent = changes[index];
+        const auto& newEvent = changes[index + 1u];
+        if (oldEvent.action == FILESYSTEM_DIR_CHANGE_RENAMED_OLD_NAME && newEvent.action == FILESYSTEM_DIR_CHANGE_RENAMED_NEW_NAME &&
+            oldEvent.watchedPath.ends_with(expectedWatchedSuffix) && newEvent.watchedPath.ends_with(expectedWatchedSuffix) &&
+            oldEvent.relativePath == expectedOldRelative && newEvent.relativePath == expectedNewRelative)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool HasAnyWatchChangeForName(const std::vector<RenameWatchRecorder::RecordedChange>& changes, std::wstring_view relativeName) noexcept
+{
+    return std::ranges::any_of(changes, [&](const RenameWatchRecorder::RecordedChange& change) noexcept { return change.relativePath == relativeName; });
+}
+
+extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderCurlRenameContractsForSelfTest(unsigned int* passed, unsigned int* failed) noexcept
+{
+    if (passed == nullptr || failed == nullptr)
+    {
+        return E_POINTER;
+    }
+    *passed = 0u;
+    *failed = 0u;
+    WSADATA winsockData{};
+    if (! DebugCheck(WSAStartup(MAKEWORD(2, 2), &winsockData) == 0, L"Curl rename contracts fixture initializes Winsock", *passed, *failed))
+    {
+        return E_FAIL;
+    }
+    auto cleanupWinsock = wil::scope_exit([]() noexcept { WSACleanup(); });
+    try
+    {
+        const std::vector<uint8_t> alphaBytes{0x11u, 0x22u, 0x33u};
+        const std::vector<uint8_t> betaBytes{0x44u, 0x55u, 0x66u, 0x77u};
+        const std::vector<uint8_t> gammaBytes{0x88u, 0x99u};
+
+        // 1. RS-11 + RS-07: Bound probed rename path normalization (slash vs backslash, root, case-only, distinct case sibling)
+        {
+            FakeFtpEndpoint endpoint(UploadRetention::Complete);
+            endpoint.SeedFile("/sub/slash.bin", alphaBytes);
+            endpoint.SeedFile("/sub/backslash.bin", betaBytes);
+            endpoint.SeedFile("/sub/beta.bin", gammaBytes);
+            endpoint.SeedFile("/root-before.bin", alphaBytes);
+            wil::com_ptr<IFileSystem> fileSystem;
+            HRESULT hr = endpoint.Start();
+            FakeFtpConnectionHost connectionHost(endpoint.Port());
+            if (SUCCEEDED(hr))
+            {
+                hr = CreateConfiguredFtpSelfTestFileSystem(fileSystem, &connectionHost);
+            }
+            if (! DebugCheck(SUCCEEDED(hr) && fileSystem, L"bound rename fixture initializes", *passed, *failed))
+            {
+                return E_FAIL;
+            }
+            const auto probed = fileSystem.try_query<IFileSystemProbedRename>();
+            const auto watch  = fileSystem.try_query<IFileSystemDirectoryWatch>();
+            if (! probed || ! watch)
+            {
+                DebugCheck(false, L"Curl exposes IFileSystemProbedRename and IFileSystemDirectoryWatch", *passed, *failed);
+                return E_FAIL;
+            }
+
+            RenameWatchRecorder watchRecorder;
+            constexpr std::wstring_view prefixView     = L"/@conn:loopback";
+            constexpr std::wstring_view backPrefixView = L"\\@conn:loopback";
+            const std::wstring prefix(prefixView);
+            const std::wstring backPrefix(backPrefixView);
+            const std::wstring subWatch  = prefix + L"/sub";
+            const std::wstring rootWatch = prefix;
+            const HRESULT watchSubHr     = watch->WatchDirectory(subWatch.c_str(), &watchRecorder, nullptr);
+            const HRESULT watchRootHr    = watch->WatchDirectory(rootWatch.c_str(), &watchRecorder, nullptr);
+            auto unwatch                 = wil::scope_exit([&]() noexcept
+            {
+                static_cast<void>(watch->UnwatchDirectory(subWatch.c_str()));
+                static_cast<void>(watch->UnwatchDirectory(rootWatch.c_str()));
+            });
+
+            wil::com_ptr<IFileSystemProbedRenameSource> slashSource;
+            const std::wstring slashPath = prefix + L"/sub/slash.bin";
+            const HRESULT capSlashHr     = probed->CaptureProbedRenameSource(slashPath.c_str(), nullptr, slashSource.put());
+            FileSystemCorroboratedRenameResult slashResult{};
+            const HRESULT renSlashHr =
+                SUCCEEDED(capSlashHr) && slashSource ? slashSource->RenameToFreeSibling(L"slash-after.bin", nullptr, &slashResult) : E_FAIL;
+            const auto slashWatch = watchRecorder.Snapshot();
+            watchRecorder.Clear();
+
+            wil::com_ptr<IFileSystemProbedRenameSource> backSource;
+            const std::wstring backPath = backPrefix + L"\\sub\\backslash.bin";
+            const HRESULT capBackHr     = probed->CaptureProbedRenameSource(backPath.c_str(), nullptr, backSource.put());
+            FileSystemCorroboratedRenameResult backResult{};
+            const HRESULT renBackHr =
+                SUCCEEDED(capBackHr) && backSource ? backSource->RenameToFreeSibling(L"backslash-after.bin", nullptr, &backResult) : E_FAIL;
+            const auto backWatch = watchRecorder.Snapshot();
+            watchRecorder.Clear();
+
+            const EndpointSnapshot snap1 = endpoint.Snapshot();
+            const bool slashAndBackOk    = SUCCEEDED(watchSubHr) && SUCCEEDED(watchRootHr) && capSlashHr == S_OK && renSlashHr == S_OK && capBackHr == S_OK &&
+                                           renBackHr == S_OK && slashResult.mutationAttempted == TRUE && slashResult.mutation.outcomeKnown == TRUE &&
+                                           slashResult.mutation.mutationCommitted == TRUE && backResult.mutationAttempted == TRUE &&
+                                           backResult.mutation.outcomeKnown == TRUE && backResult.mutation.mutationCommitted == TRUE &&
+                                           FileEquals(snap1, "/sub/slash-after.bin", alphaBytes) && FileEquals(snap1, "/sub/backslash-after.bin", betaBytes) &&
+                                           ! snap1.files.contains("/sub/slash.bin") && ! snap1.files.contains("/sub/backslash.bin") &&
+                                           HasRenameWatchPair(slashWatch, L"/@conn:loopback/sub", L"slash.bin", L"slash-after.bin") &&
+                                           ! HasAnyWatchChangeForName(slashWatch, L"sub/slash.bin") &&
+                                           HasRenameWatchPair(backWatch, L"/@conn:loopback/sub", L"backslash.bin", L"backslash-after.bin") &&
+                                           slashWatch.size() == 2u && backWatch.size() == 2u;
+            DebugCheck(slashAndBackOk, L"slash and backslash bound renames share canonical parent validation and sub watch invalidation", *passed, *failed);
+
+            // Root path rename
+            wil::com_ptr<IFileSystemProbedRenameSource> rootSource;
+            const std::wstring rootBefore = prefix + L"/root-before.bin";
+            const HRESULT capRootHr       = probed->CaptureProbedRenameSource(rootBefore.c_str(), nullptr, rootSource.put());
+            FileSystemCorroboratedRenameResult rootResult{};
+            const HRESULT renRootHr = SUCCEEDED(capRootHr) && rootSource ? rootSource->RenameToFreeSibling(L"root-after.bin", nullptr, &rootResult) : E_FAIL;
+            const auto rootChanges  = watchRecorder.Snapshot();
+            watchRecorder.Clear();
+            const EndpointSnapshot snap2 = endpoint.Snapshot();
+            DebugCheck(capRootHr == S_OK && renRootHr == S_OK && FileEquals(snap2, "/root-after.bin", alphaBytes) &&
+                           ! snap2.files.contains("/root-before.bin") &&
+                           HasRenameWatchPair(rootChanges, L"/@conn:loopback", L"root-before.bin", L"root-after.bin") && rootChanges.size() == 2u,
+                       L"bound rename at root preserves root watch invalidation",
+                       *passed,
+                       *failed);
+
+            // Case-only rename on case-sensitive server
+            wil::com_ptr<IFileSystemProbedRenameSource> caseSource;
+            const std::wstring caseBefore = prefix + L"/sub/slash-after.bin";
+            const HRESULT capCaseHr       = probed->CaptureProbedRenameSource(caseBefore.c_str(), nullptr, caseSource.put());
+            FileSystemCorroboratedRenameResult caseResult{};
+            const HRESULT renCaseHr = SUCCEEDED(capCaseHr) && caseSource ? caseSource->RenameToFreeSibling(L"Slash-After.bin", nullptr, &caseResult) : E_FAIL;
+            const EndpointSnapshot snap3 = endpoint.Snapshot();
+            DebugCheck(capCaseHr == S_OK && renCaseHr == S_OK && FileEquals(snap3, "/sub/Slash-After.bin", alphaBytes) &&
+                           ! snap3.files.contains("/sub/slash-after.bin"),
+                       L"bound case-only rename updates exact spelling on case-sensitive server",
+                       *passed,
+                       *failed);
+            watchRecorder.Clear();
+
+            // Distinct sibling with different casing on case-sensitive server (backslash-after.bin -> BETA.BIN while beta.bin exists)
+            wil::com_ptr<IFileSystemProbedRenameSource> distinctSource;
+            const std::wstring distinctBefore = prefix + L"/sub/backslash-after.bin";
+            const HRESULT capDistinctHr       = probed->CaptureProbedRenameSource(distinctBefore.c_str(), nullptr, distinctSource.put());
+            FileSystemCorroboratedRenameResult distinctResult{};
+            const HRESULT renDistinctHr =
+                SUCCEEDED(capDistinctHr) && distinctSource ? distinctSource->RenameToFreeSibling(L"BETA.BIN", nullptr, &distinctResult) : E_FAIL;
+            const EndpointSnapshot snap4 = endpoint.Snapshot();
+            DebugCheck(capDistinctHr == S_OK && renDistinctHr == S_OK && FileEquals(snap4, "/sub/BETA.BIN", betaBytes) &&
+                           FileEquals(snap4, "/sub/beta.bin", gammaBytes) && ! snap4.files.contains("/sub/backslash-after.bin"),
+                       L"case-sensitive server permits rename to distinct casing alongside existing sibling",
+                       *passed,
+                       *failed);
+
+            // Validation refusal (invalid leaf name with slash) returns known no-mutation with zero RNFR/RNTO
+            const size_t rnfrBefore = CountCommands(snap4, "RNFR");
+            wil::com_ptr<IFileSystemProbedRenameSource> valSource;
+            const HRESULT capValHr = probed->CaptureProbedRenameSource((prefix + L"/sub/BETA.BIN").c_str(), nullptr, valSource.put());
+            FileSystemCorroboratedRenameResult valResult{};
+            const HRESULT renValHr       = SUCCEEDED(capValHr) && valSource ? valSource->RenameToFreeSibling(L"bad/leaf.bin", nullptr, &valResult) : E_FAIL;
+            const EndpointSnapshot snap5 = endpoint.Snapshot();
+            DebugCheck(renValHr == HRESULT_FROM_WIN32(ERROR_INVALID_NAME) && valResult.mutationAttempted == FALSE && valResult.mutation.outcomeKnown == TRUE &&
+                           valResult.mutation.mutationCommitted == FALSE && valResult.mutation.originalStillPresent == TRUE &&
+                           CountCommands(snap5, "RNFR") == rnfrBefore,
+                       L"validation refusal returns known no-mutation without remote submission",
+                       *passed,
+                       *failed);
+
+            // Authorization refusal on an unauthenticated endpoint returns known no-mutation without remote mutation
+        }
+        {
+            FakeFtpEndpoint authEndpoint(UploadRetention::Complete);
+            authEndpoint.SeedFile("/auth/item.bin", betaBytes);
+            authEndpoint.SetRejectAuthentication(true);
+            wil::com_ptr<IFileSystem> authFileSystem;
+            HRESULT authSetupHr = authEndpoint.Start();
+            if (SUCCEEDED(authSetupHr))
+            {
+                authSetupHr = CreateConfiguredFtpSelfTestFileSystem(authFileSystem);
+            }
+            RenameBatchCallback authCb;
+            HRESULT renAuthHr = E_FAIL;
+            if (SUCCEEDED(authSetupHr) && authFileSystem)
+            {
+                const std::wstring authPfx = std::format(L"//anonymous@127.0.0.1:{}", authEndpoint.Port());
+                renAuthHr                  = authFileSystem->RenameItem(
+                    (authPfx + L"/auth/item.bin").c_str(), (authPfx + L"/auth/item-after.bin").c_str(), FILESYSTEM_FLAG_NONE, nullptr, &authCb, nullptr);
+            }
+            const EndpointSnapshot snapAuth = authEndpoint.Snapshot();
+            DebugCheck(SUCCEEDED(authSetupHr) && renAuthHr == HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE) && authCb.HasUniqueCount(1u) &&
+                           authCb.ItemIsRetryableNoCommit(0u, HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE)) && CountCommands(snapAuth, "RNFR") == 0u &&
+                           FileEquals(snapAuth, "/auth/item.bin", betaBytes) && ! snapAuth.files.contains("/auth/item-after.bin"),
+                       L"authorization failure returns known no-mutation without remote mutation",
+                       *passed,
+                       *failed);
+        }
+
+        // 2. RS-13 + RS-07: Case-insensitive alias, explicit replacement, unsupported non-alias, and ambiguous transport
+        {
+            FakeFtpEndpoint endpoint(UploadRetention::Complete);
+            endpoint.SetCaseInsensitive(true);
+            endpoint.SeedFile("/ci/alpha.bin", alphaBytes);
+            endpoint.SeedFile("/ci/beta.bin", betaBytes);
+            wil::com_ptr<IFileSystem> fileSystem;
+            HRESULT hr = endpoint.Start();
+            FakeFtpConnectionHost connectionHost(endpoint.Port());
+            if (SUCCEEDED(hr))
+            {
+                hr = CreateConfiguredFtpSelfTestFileSystem(fileSystem, &connectionHost);
+            }
+            if (! DebugCheck(SUCCEEDED(hr) && fileSystem, L"case-insensitive alias fixture initializes", *passed, *failed))
+            {
+                return E_FAIL;
+            }
+            const auto probed      = fileSystem.try_query<IFileSystemProbedRename>();
+            const auto watch       = fileSystem.try_query<IFileSystemDirectoryWatch>();
+            const std::wstring pfx = L"/@conn:loopback";
+            RenameWatchRecorder watchRecorder;
+            static_cast<void>(watch->WatchDirectory((pfx + L"/ci").c_str(), &watchRecorder, nullptr));
+            auto unwatch = wil::scope_exit([&]() noexcept { static_cast<void>(watch->UnwatchDirectory((pfx + L"/ci").c_str())); });
+
+            // Bound non-overwrite refusal on case-insensitive alias
+            wil::com_ptr<IFileSystemProbedRenameSource> ciSource;
+            const HRESULT capCiHr = probed->CaptureProbedRenameSource((pfx + L"/ci/alpha.bin").c_str(), nullptr, ciSource.put());
+            FileSystemCorroboratedRenameResult ciRefusal{};
+            const HRESULT renCiRefuseHr    = SUCCEEDED(capCiHr) && ciSource ? ciSource->RenameToFreeSibling(L"BETA.BIN", nullptr, &ciRefusal) : E_FAIL;
+            const EndpointSnapshot snapCi1 = endpoint.Snapshot();
+            DebugCheck(renCiRefuseHr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) && ciRefusal.mutationAttempted == FALSE &&
+                           ciRefusal.mutation.outcomeKnown == TRUE && ciRefusal.mutation.mutationCommitted == FALSE &&
+                           ciRefusal.mutation.originalStillPresent == TRUE && CountCommands(snapCi1, "RNFR") == 0u &&
+                           FileEquals(snapCi1, "/ci/alpha.bin", alphaBytes) && FileEquals(snapCi1, "/ci/beta.bin", betaBytes),
+                       L"case-insensitive alias refuses ordinary probed rename before RNFR/RNTO",
+                       *passed,
+                       *failed);
+
+            // Direct RenameItem without overwrite refusal on case-insensitive alias
+            RenameBatchCallback directRefuseCb;
+            const HRESULT itemRefuseHr = fileSystem->RenameItem(
+                (pfx + L"/ci/alpha.bin").c_str(), (pfx + L"/ci/BETA.BIN").c_str(), FILESYSTEM_FLAG_NONE, nullptr, &directRefuseCb, nullptr);
+            const EndpointSnapshot snapCi2 = endpoint.Snapshot();
+            DebugCheck(itemRefuseHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) && directRefuseCb.HasUniqueCount(1u) &&
+                           directRefuseCb.ItemIsRetryableNoCommit(0u, HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)) && CountCommands(snapCi2, "RNFR") == 0u &&
+                           FileEquals(snapCi2, "/ci/alpha.bin", alphaBytes) && FileEquals(snapCi2, "/ci/beta.bin", betaBytes),
+                       L"case-insensitive alias refuses ordinary RenameItem with RetryableNoCommit before RNFR/RNTO",
+                       *passed,
+                       *failed);
+
+            // Case-only rename on case-insensitive server (alpha.bin -> Alpha.bin)
+            FileSystemCorroboratedRenameResult ciCaseResult{};
+            const HRESULT renCiCaseHr      = ciSource ? ciSource->RenameToFreeSibling(L"Alpha.bin", nullptr, &ciCaseResult) : E_FAIL;
+            const EndpointSnapshot snapCi3 = endpoint.Snapshot();
+            DebugCheck(renCiCaseHr == S_OK && ciCaseResult.mutationAttempted == TRUE && ciCaseResult.mutation.mutationCommitted == TRUE &&
+                           FileEquals(snapCi3, "/ci/Alpha.bin", alphaBytes) && ! snapCi3.files.contains("/ci/alpha.bin"),
+                       L"case-only rename still executes on case-insensitive server",
+                       *passed,
+                       *failed);
+            watchRecorder.Clear();
+
+            // Explicit replacement over case-insensitive alias moves displaced file to rollback sibling
+            RenameBatchCallback replaceCb;
+            const HRESULT itemReplaceHr = fileSystem->RenameItem(
+                (pfx + L"/ci/Alpha.bin").c_str(), (pfx + L"/ci/BETA.BIN").c_str(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, nullptr, &replaceCb, nullptr);
+            const EndpointSnapshot snapCi4 = endpoint.Snapshot();
+            const auto rollbackEntry =
+                std::ranges::find_if(snapCi4.files, [](const auto& file) noexcept { return file.first.find(kRollbackSiblingMarker) != std::string::npos; });
+            const auto replaceWatch = watchRecorder.Snapshot();
+            DebugCheck(itemReplaceHr == S_OK && replaceCb.HasUniqueCount(1u) &&
+                           replaceCb.ItemHasStatusAndReceipt(0u, S_OK, true, true, false, FileSystemOwnedStageDisposition::Retained) &&
+                           FileEquals(snapCi4, "/ci/BETA.BIN", alphaBytes) && ! snapCi4.files.contains("/ci/beta.bin") &&
+                           rollbackEntry != snapCi4.files.end() && rollbackEntry->second == betaBytes &&
+                           HasRenameWatchPair(replaceWatch, L"/ci", L"Alpha.bin", L"BETA.BIN"),
+                       L"explicit replacement over case-insensitive alias preserves displaced rollback sibling and reports Retained",
+                       *passed,
+                       *failed);
+        }
+
+        // Server without SIZE support refuses distinct case-folded sibling fail-closed
+        {
+            FakeFtpEndpoint endpoint(UploadRetention::Complete, false);
+            endpoint.SeedFile("/nocap/alpha.bin", alphaBytes);
+            endpoint.SeedFile("/nocap/beta.bin", betaBytes);
+            wil::com_ptr<IFileSystem> fileSystem;
+            HRESULT hr = endpoint.Start();
+            if (SUCCEEDED(hr))
+            {
+                hr = CreateConfiguredFtpSelfTestFileSystem(fileSystem);
+            }
+            if (! DebugCheck(SUCCEEDED(hr) && fileSystem, L"no-SIZE fail-closed fixture initializes", *passed, *failed))
+            {
+                return E_FAIL;
+            }
+            const std::wstring pfx = std::format(L"//anonymous@127.0.0.1:{}", endpoint.Port());
+            RenameBatchCallback noCapCb;
+            const HRESULT noCapHr = fileSystem->RenameItem(
+                (pfx + L"/nocap/alpha.bin").c_str(), (pfx + L"/nocap/BETA.BIN").c_str(), FILESYSTEM_FLAG_NONE, nullptr, &noCapCb, nullptr);
+            const EndpointSnapshot snapNoCap = endpoint.Snapshot();
+            DebugCheck(noCapHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && noCapCb.HasUniqueCount(1u) &&
+                           noCapCb.ItemIsRetryableNoCommit(0u, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)) && CountCommands(snapNoCap, "RNFR") == 0u &&
+                           FileEquals(snapNoCap, "/nocap/alpha.bin", alphaBytes) && FileEquals(snapNoCap, "/nocap/beta.bin", betaBytes),
+                       L"ordinary rename refuses fail-closed when server cannot establish target non-aliasing",
+                       *passed,
+                       *failed);
+        }
+
+        // Ambiguous transport result on probed rename reserves unknown outcome
+        {
+            FakeFtpEndpoint endpoint(UploadRetention::Complete);
+            endpoint.SeedFile("/amb/source.bin", alphaBytes);
+            endpoint.SetLostMutationReply("RNTO", "/amb/source.bin", gammaBytes);
+            wil::com_ptr<IFileSystem> fileSystem;
+            HRESULT hr = endpoint.Start();
+            FakeFtpConnectionHost connectionHost(endpoint.Port());
+            if (SUCCEEDED(hr))
+            {
+                hr = CreateConfiguredFtpSelfTestFileSystem(fileSystem, &connectionHost);
+            }
+            if (! DebugCheck(SUCCEEDED(hr) && fileSystem, L"ambiguous probed rename fixture initializes", *passed, *failed))
+            {
+                return E_FAIL;
+            }
+            const auto probed      = fileSystem.try_query<IFileSystemProbedRename>();
+            const std::wstring pfx = L"/@conn:loopback";
+            wil::com_ptr<IFileSystemProbedRenameSource> ambSource;
+            const HRESULT capAmbHr = probed->CaptureProbedRenameSource((pfx + L"/amb/source.bin").c_str(), nullptr, ambSource.put());
+            FileSystemCorroboratedRenameResult ambResult{};
+            const HRESULT renAmbHr = SUCCEEDED(capAmbHr) && ambSource ? ambSource->RenameToFreeSibling(L"dest.bin", nullptr, &ambResult) : E_FAIL;
+            DebugCheck(capAmbHr == S_OK && FAILED(renAmbHr) && ambResult.mutationAttempted == TRUE && ambResult.mutation.outcomeKnown == FALSE,
+                       L"ambiguous transport failure reserves Indeterminate outcome",
+                       *passed,
+                       *failed);
+        }
+
+        // 3. RS-13 (parent/child rejection) & RS-12 (batch outcomes, unstarted accounting, watch invalidation)
+        {
+            FakeFtpEndpoint endpoint(UploadRetention::Complete);
+            endpoint.SeedFile("/pc/dir/child.bin", alphaBytes);
+            endpoint.SeedFile("/batch/a.bin", alphaBytes);
+            endpoint.SeedFile("/batch/b.bin", betaBytes);
+            endpoint.SeedFile("/batch/b-taken.bin", gammaBytes);
+            endpoint.SeedFile("/batch/c.bin", alphaBytes);
+            endpoint.SeedFile("/batch2/p.bin", alphaBytes);
+            endpoint.SeedFile("/batch2/q.bin", betaBytes);
+            endpoint.SeedFile("/batch2/q-taken.bin", gammaBytes);
+            endpoint.SeedFile("/batch2/r.bin", alphaBytes);
+            endpoint.SeedFile("/cancel1/x.bin", alphaBytes);
+            endpoint.SeedFile("/cancel1/y.bin", betaBytes);
+            endpoint.SeedFile("/cancel1/z.bin", gammaBytes);
+            endpoint.SeedFile("/cancel2/x.bin", alphaBytes);
+            endpoint.SeedFile("/cancel2/y.bin", betaBytes);
+            endpoint.SeedFile("/cancel2/z.bin", gammaBytes);
+            endpoint.SeedFile("/self/same.bin", alphaBytes);
+            endpoint.SeedFile("/self/over.bin", betaBytes);
+            endpoint.SeedFile("/self/over-target.bin", gammaBytes);
+
+            wil::com_ptr<IFileSystem> fileSystem;
+            HRESULT hr = endpoint.Start();
+            if (SUCCEEDED(hr))
+            {
+                hr = CreateConfiguredFtpSelfTestFileSystem(fileSystem);
+            }
+            if (! DebugCheck(SUCCEEDED(hr) && fileSystem, L"batch rename contracts fixture initializes", *passed, *failed))
+            {
+                return E_FAIL;
+            }
+            const auto watch       = fileSystem.try_query<IFileSystemDirectoryWatch>();
+            const std::wstring pfx = std::format(L"//anonymous@127.0.0.1:{}", endpoint.Port());
+            RenameWatchRecorder watchRecorder;
+            for (const wchar_t* folder : {L"/batch", L"/batch2", L"/cancel1", L"/cancel2", L"/self"})
+            {
+                static_cast<void>(watch->WatchDirectory((pfx + folder).c_str(), &watchRecorder, nullptr));
+            }
+            auto unwatch = wil::scope_exit([&]() noexcept
+            {
+                for (const wchar_t* folder : {L"/batch", L"/batch2", L"/cancel1", L"/cancel2", L"/self"})
+                {
+                    static_cast<void>(watch->UnwatchDirectory((pfx + folder).c_str()));
+                }
+            });
+
+            // Parent/child batch rejected before execution
+            const std::wstring pcDir   = pfx + L"/pc/dir";
+            const std::wstring pcChild = pfx + L"/pc/dir/child.bin";
+            const std::array<FileSystemRenamePair, 2u> pcPairs{{
+                {sizeof(FileSystemRenamePair), pcDir.c_str(), L"dir-renamed"},
+                {sizeof(FileSystemRenamePair), pcChild.c_str(), L"child-renamed.bin"},
+            }};
+            RenameBatchCallback pcCb;
+            const HRESULT pcHr            = fileSystem->RenameItems(pcPairs.data(), 2u, FILESYSTEM_FLAG_NONE, nullptr, &pcCb, nullptr);
+            const EndpointSnapshot snapPc = endpoint.Snapshot();
+            DebugCheck(pcHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && pcCb.HasUniqueCount(0u) && CountCommands(snapPc, "RNFR") == 0u &&
+                           snapPc.directories.contains("/pc/dir") && FileEquals(snapPc, "/pc/dir/child.bin", alphaBytes),
+                       L"parent/child RenameItems batch is rejected before concurrent execution",
+                       *passed,
+                       *failed);
+
+            // Mixed-success batch: commit0, fail1, commit2 with CONTINUE_ON_ERROR
+            watchRecorder.Clear();
+            const std::wstring b0 = pfx + L"/batch/a.bin";
+            const std::wstring b1 = pfx + L"/batch/b.bin";
+            const std::wstring b2 = pfx + L"/batch/c.bin";
+            const std::array<FileSystemRenamePair, 3u> mixedPairs{{
+                {sizeof(FileSystemRenamePair), b0.c_str(), L"a-after.bin"},
+                {sizeof(FileSystemRenamePair), b1.c_str(), L"b-taken.bin"},
+                {sizeof(FileSystemRenamePair), b2.c_str(), L"c-after.bin"},
+            }};
+            RenameBatchCallback mixedCb;
+            const HRESULT mixedHr            = fileSystem->RenameItems(mixedPairs.data(), 3u, FILESYSTEM_FLAG_CONTINUE_ON_ERROR, nullptr, &mixedCb, nullptr);
+            const auto mixedWatch            = watchRecorder.Snapshot();
+            const EndpointSnapshot snapMixed = endpoint.Snapshot();
+            DebugCheck(mixedHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && mixedCb.HasUniqueCount(3u) &&
+                           mixedCb.ItemHasStatusAndReceipt(0u, S_OK, true, true, false) &&
+                           mixedCb.ItemIsRetryableNoCommit(1u, HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)) &&
+                           mixedCb.ItemHasStatusAndReceipt(2u, S_OK, true, true, false) && FileEquals(snapMixed, "/batch/a-after.bin", alphaBytes) &&
+                           FileEquals(snapMixed, "/batch/b.bin", betaBytes) && FileEquals(snapMixed, "/batch/c-after.bin", alphaBytes) &&
+                           HasRenameWatchPair(mixedWatch, L"/batch", L"a.bin", L"a-after.bin") &&
+                           HasRenameWatchPair(mixedWatch, L"/batch", L"c.bin", L"c-after.bin") && ! HasAnyWatchChangeForName(mixedWatch, L"b.bin") &&
+                           ! HasAnyWatchChangeForName(mixedWatch, L"b-taken.bin"),
+                       L"mixed-success batch publishes committed moves and keeps exact per-index receipts",
+                       *passed,
+                       *failed);
+
+            // Non-continue stop after commit: commit0, fail1 -> row2 unstarted
+            watchRecorder.Clear();
+            const std::wstring s0 = pfx + L"/batch2/p.bin";
+            const std::wstring s1 = pfx + L"/batch2/q.bin";
+            const std::wstring s2 = pfx + L"/batch2/r.bin";
+            const std::array<FileSystemRenamePair, 3u> stopPairs{{
+                {sizeof(FileSystemRenamePair), s0.c_str(), L"p-after.bin"},
+                {sizeof(FileSystemRenamePair), s1.c_str(), L"q-taken.bin"},
+                {sizeof(FileSystemRenamePair), s2.c_str(), L"r-after.bin"},
+            }};
+            RenameBatchCallback stopCb;
+            const HRESULT stopHr            = fileSystem->RenameItems(stopPairs.data(), 3u, FILESYSTEM_FLAG_NONE, nullptr, &stopCb, nullptr);
+            const auto stopWatch            = watchRecorder.Snapshot();
+            const EndpointSnapshot snapStop = endpoint.Snapshot();
+            DebugCheck(stopHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) && stopCb.HasUniqueCount(3u) &&
+                           stopCb.ItemHasStatusAndReceipt(0u, S_OK, true, true, false) &&
+                           stopCb.ItemIsRetryableNoCommit(1u, HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)) &&
+                           stopCb.ItemIsRetryableNoCommit(2u, HRESULT_FROM_WIN32(ERROR_CANCELLED)) && FileEquals(snapStop, "/batch2/p-after.bin", alphaBytes) &&
+                           FileEquals(snapStop, "/batch2/q.bin", betaBytes) && FileEquals(snapStop, "/batch2/r.bin", alphaBytes) &&
+                           HasRenameWatchPair(stopWatch, L"/batch2", L"p.bin", L"p-after.bin") && stopWatch.size() == 2u,
+                       L"non-continue stop after commit publishes committed row and explicitly reports unstarted row",
+                       *passed,
+                       *failed);
+
+            // Cancellation between preparation and execution (3 CheckCancel calls during prepare, 4th right before row 0 executes)
+            watchRecorder.Clear();
+            const std::wstring c10 = pfx + L"/cancel1/x.bin";
+            const std::wstring c11 = pfx + L"/cancel1/y.bin";
+            const std::wstring c12 = pfx + L"/cancel1/z.bin";
+            const std::array<FileSystemRenamePair, 3u> cancelBetweenPairs{{
+                {sizeof(FileSystemRenamePair), c10.c_str(), L"x-after.bin"},
+                {sizeof(FileSystemRenamePair), c11.c_str(), L"y-after.bin"},
+                {sizeof(FileSystemRenamePair), c12.c_str(), L"z-after.bin"},
+            }};
+            const EndpointSnapshot beforeCancel1 = endpoint.Snapshot();
+            RenameBatchCallback cancelBetweenCb(4u);
+            const HRESULT cancelBetweenHr =
+                fileSystem->RenameItems(cancelBetweenPairs.data(), 3u, FILESYSTEM_FLAG_CONTINUE_ON_ERROR, nullptr, &cancelBetweenCb, nullptr);
+            const EndpointSnapshot afterCancel1 = endpoint.Snapshot();
+            DebugCheck(cancelBetweenHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && cancelBetweenCb.HasUniqueCount(3u) &&
+                           cancelBetweenCb.ItemIsRetryableNoCommit(0u, HRESULT_FROM_WIN32(ERROR_CANCELLED)) &&
+                           cancelBetweenCb.ItemIsRetryableNoCommit(1u, HRESULT_FROM_WIN32(ERROR_CANCELLED)) &&
+                           cancelBetweenCb.ItemIsRetryableNoCommit(2u, HRESULT_FROM_WIN32(ERROR_CANCELLED)) &&
+                           CountCommands(afterCancel1, "RNFR") == CountCommands(beforeCancel1, "RNFR") && watchRecorder.Snapshot().empty(),
+                       L"cancellation between preparation and execution reports every unstarted row with zero mutations",
+                       *passed,
+                       *failed);
+
+            // Cancellation after row 0 commits
+            watchRecorder.Clear();
+            const std::wstring c20 = pfx + L"/cancel2/x.bin";
+            const std::wstring c21 = pfx + L"/cancel2/y.bin";
+            const std::wstring c22 = pfx + L"/cancel2/z.bin";
+            const std::array<FileSystemRenamePair, 3u> cancelAfterPairs{{
+                {sizeof(FileSystemRenamePair), c20.c_str(), L"x-after.bin"},
+                {sizeof(FileSystemRenamePair), c21.c_str(), L"y-after.bin"},
+                {sizeof(FileSystemRenamePair), c22.c_str(), L"z-after.bin"},
+            }};
+            RenameBatchCallback cancelAfterCb(0u, 0u);
+            const HRESULT cancelAfterHr =
+                fileSystem->RenameItems(cancelAfterPairs.data(), 3u, FILESYSTEM_FLAG_CONTINUE_ON_ERROR, nullptr, &cancelAfterCb, nullptr);
+            const auto cancelAfterWatch         = watchRecorder.Snapshot();
+            const EndpointSnapshot afterCancel2 = endpoint.Snapshot();
+            DebugCheck(cancelAfterHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && cancelAfterCb.HasUniqueCount(3u) &&
+                           cancelAfterCb.ItemHasStatusAndReceipt(0u, S_OK, true, true, false) &&
+                           cancelAfterCb.ItemIsRetryableNoCommit(1u, HRESULT_FROM_WIN32(ERROR_CANCELLED)) &&
+                           cancelAfterCb.ItemIsRetryableNoCommit(2u, HRESULT_FROM_WIN32(ERROR_CANCELLED)) &&
+                           FileEquals(afterCancel2, "/cancel2/x-after.bin", alphaBytes) && FileEquals(afterCancel2, "/cancel2/y.bin", betaBytes) &&
+                           FileEquals(afterCancel2, "/cancel2/z.bin", gammaBytes) &&
+                           HasRenameWatchPair(cancelAfterWatch, L"/cancel2", L"x.bin", L"x-after.bin") && cancelAfterWatch.size() == 2u,
+                       L"cancellation after commit still publishes committed move and accounts for unstarted rows",
+                       *passed,
+                       *failed);
+
+            // Self-rename + overwrite-with-cleanup-debt in batch
+            watchRecorder.Clear();
+            const std::wstring sr0 = pfx + L"/self/same.bin";
+            const std::wstring sr1 = pfx + L"/self/over.bin";
+            const std::array<FileSystemRenamePair, 2u> selfOverPairs{{
+                {sizeof(FileSystemRenamePair), sr0.c_str(), L"same.bin"},
+                {sizeof(FileSystemRenamePair), sr1.c_str(), L"over-target.bin"},
+            }};
+            RenameBatchCallback selfOverCb;
+            const HRESULT selfOverHr        = fileSystem->RenameItems(selfOverPairs.data(), 2u, FILESYSTEM_FLAG_ALLOW_OVERWRITE, nullptr, &selfOverCb, nullptr);
+            const auto selfOverWatch        = watchRecorder.Snapshot();
+            const EndpointSnapshot snapSelf = endpoint.Snapshot();
+            DebugCheck(selfOverHr == S_OK && selfOverCb.HasUniqueCount(2u) && selfOverCb.ItemHasStatusAndReceipt(0u, S_OK, true, false, true) &&
+                           selfOverCb.ItemHasStatusAndReceipt(1u, S_OK, true, true, false, FileSystemOwnedStageDisposition::Retained) &&
+                           FileEquals(snapSelf, "/self/over-target.bin", betaBytes) &&
+                           HasRenameWatchPair(selfOverWatch, L"/self", L"over.bin", L"over-target.bin") &&
+                           ! HasAnyWatchChangeForName(selfOverWatch, L"same.bin") && selfOverWatch.size() == 2u,
+                       L"self-rename reports non-mutation without watch noise while overwrite rename reports Retained",
+                       *passed,
+                       *failed);
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        std::terminate();
+    }
+    catch (const std::exception&)
+    {
+        // Mandatory exported noexcept boundary: no fixture exception crosses into the host.
+        Debug::Error(L"Curl rename contracts fixture failed after std::exception.");
+        DebugCheck(false, L"rename contracts fixture must not throw", *passed, *failed);
     }
     return *failed == 0u ? S_OK : E_FAIL;
 }

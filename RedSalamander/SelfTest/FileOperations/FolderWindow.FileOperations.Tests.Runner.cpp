@@ -882,6 +882,7 @@ struct SelfTestState
         C0_CurlEntryLookupTruth,
         C0_CurlImapListingTruth,
         C0_CurlImapTransportTruth,
+        C0_CurlRenameContracts,
         R3_1_IdentityLessReplaceDummy,
         R3_2_WriterProofDummy,
         R3_3_PublicationFaultMatrix,
@@ -1528,6 +1529,7 @@ std::wstring_view StepToString(SelfTestState::Step step) noexcept
         case SelfTestState::Step::C0_CurlEntryLookupTruth: return L"C0_CurlEntryLookupTruth";
         case SelfTestState::Step::C0_CurlImapListingTruth: return L"C0_CurlImapListingTruth";
         case SelfTestState::Step::C0_CurlImapTransportTruth: return L"C0_CurlImapTransportTruth";
+        case SelfTestState::Step::C0_CurlRenameContracts: return L"C0_CurlRenameContracts";
         case SelfTestState::Step::R3_1_IdentityLessReplaceDummy: return L"R3_1_IdentityLessReplaceDummy";
         case SelfTestState::Step::R3_2_WriterProofDummy: return L"R3_2_WriterProofDummy";
         case SelfTestState::Step::R3_3_PublicationFaultMatrix: return L"R3_3_PublicationFaultMatrix";
@@ -1915,6 +1917,7 @@ constexpr auto kFileOpsPhaseOrder = std::to_array<SelfTestState::Step>({
     SelfTestState::Step::C0_CurlEntryLookupTruth,
     SelfTestState::Step::C0_CurlImapListingTruth,
     SelfTestState::Step::C0_CurlImapTransportTruth,     // C0 - production IMAP owners through real libcurl against a loopback server
+    SelfTestState::Step::C0_CurlRenameContracts,        // I67 - Curl bound/batch rename normalization, alias guard, receipts & watch invalidation
     SelfTestState::Step::R3_1_IdentityLessReplaceDummy, // R3-1 - conditional replace through an atomic-final writer without bound authority
     SelfTestState::Step::R3_2_WriterProofDummy,         // R3-2 - writer content proof: Verified Copy without readback, Managed Move cleanup after proof
     SelfTestState::Step::R3_3_PublicationFaultMatrix,   // R3-3 - every bridge fault hook x route x Copy/Move against the publication invariants
@@ -2284,7 +2287,7 @@ constexpr std::array<SelfTestState::Step, 3> kFileOpsFamilyC0MutationReceipts{{
     SelfTestState::Step::C0_LocalKnownNoCommitReceipts,
 }};
 
-constexpr std::array<SelfTestState::Step, 13> kFileOpsFamilyC0CurlTruth{{
+constexpr std::array<SelfTestState::Step, 14> kFileOpsFamilyC0CurlTruth{{
     SelfTestState::Step::C0_CurlNativeDeleteGuards,
     SelfTestState::Step::C0_CurlCommittedMutationResponseLost,
     SelfTestState::Step::C0_CurlHostCommittedDeleteResponseLost,
@@ -2298,6 +2301,7 @@ constexpr std::array<SelfTestState::Step, 13> kFileOpsFamilyC0CurlTruth{{
     SelfTestState::Step::C0_CurlEntryLookupTruth,
     SelfTestState::Step::C0_CurlImapListingTruth,
     SelfTestState::Step::C0_CurlImapTransportTruth,
+    SelfTestState::Step::C0_CurlRenameContracts,
 }};
 
 constexpr std::array<SelfTestState::Step, 1> kFileOpsFamilyR0fS3Containment{{

@@ -41,6 +41,7 @@
 #include "CommandRegistry.h"
 #include "Helpers.h"
 #include "HostServices.h"
+#include "LocalFileTransaction.h"
 #include "ShortcutDefaults.h"
 #include "ShortcutManager.h"
 #include "ShortcutText.h"
@@ -2857,6 +2858,36 @@ void KeyboardPane::ResetShortcutsToDefaults(HWND host, PreferencesDialogState& s
     Refresh(host, state);
 }
 
+[[nodiscard]] bool TryBrowseShortcutsSaveFile(HWND owner, Common::Files::GuardedSaveSelection& outSelection) noexcept
+{
+    outSelection = {};
+
+#ifdef ENABLE_TESTS
+    {
+        std::scoped_lock lock(g_debugKeyboardBrowseResultMutex);
+        if (g_debugNextKeyboardBrowseResult.has_value())
+        {
+            const DebugKeyboardBrowseResult result = *g_debugNextKeyboardBrowseResult;
+            g_debugNextKeyboardBrowseResult.reset();
+            if (result.kind == DebugKeyboardBrowseResultKind::Cancel || result.path.empty())
+            {
+                return false;
+            }
+
+            if (FAILED(Common::Files::ObserveLocalFileDestination(result.path, outSelection.acceptedVersion)))
+            {
+                return false;
+            }
+            outSelection.path = result.path;
+            return true;
+        }
+    }
+#endif
+
+    const std::wstring filter = LoadStringResource(nullptr, IDS_PREFS_KEYBOARD_FILE_FILTER);
+    return PrefsFile::ShowGuardedExportDialog(owner, filter, L"json", {}, {}, IDS_PREFS_KEYBOARD_WRITE_FILE_FALLBACK, outSelection);
+}
+
 [[nodiscard]] bool TryBrowseShortcutsFile(HWND owner, bool saving, std::filesystem::path& outPath) noexcept
 {
     outPath.clear();
@@ -3299,8 +3330,8 @@ void KeyboardPane::ExportShortcuts(HWND host, PreferencesDialogState& state) noe
     }
 
     HWND dlg = GetParent(host);
-    std::filesystem::path path;
-    if (! TryBrowseShortcutsFile(dlg, true, path))
+    Common::Files::GuardedSaveSelection destination{};
+    if (! TryBrowseShortcutsSaveFile(dlg, destination))
     {
         return;
     }
@@ -3319,16 +3350,26 @@ void KeyboardPane::ExportShortcuts(HWND host, PreferencesDialogState& state) noe
         return;
     }
 
-    if (! PrefsFile::TryWriteFileFromString(path, json))
+    std::filesystem::path retainedBackup;
+    const HRESULT writeHr = PrefsFile::WriteGuardedFileFromString(destination.path, destination.acceptedVersion, json, &retainedBackup);
+    if (FAILED(writeHr))
     {
-        std::wstring message;
-        message = FormatStringResource(nullptr, IDS_PREFS_KEYBOARD_WRITE_FILE_FMT, path.native());
+        std::wstring message = FormatStringResource(nullptr, IDS_PREFS_KEYBOARD_WRITE_FILE_FMT, destination.path.native());
         if (message.empty())
         {
             message = LoadStringResource(nullptr, IDS_PREFS_KEYBOARD_WRITE_FILE_FALLBACK);
         }
+        if (! retainedBackup.empty())
+        {
+            message.append(L"\r\n");
+            message.append(retainedBackup.native());
+        }
         ShowDialogAlert(dlg, HOST_ALERT_ERROR, LoadStringResource(nullptr, IDS_CAPTION_ERROR), message);
         return;
+    }
+    if (! retainedBackup.empty())
+    {
+        ShowDialogAlert(dlg, HOST_ALERT_WARNING, LoadStringResource(nullptr, IDS_CAPTION_WARNING), retainedBackup.native());
     }
 }
 

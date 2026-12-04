@@ -3288,92 +3288,181 @@ int wmain(int argc, wchar_t** argv)
         return 2;
     }
 
+    struct SqliteProfileCaseCatalogEntry final
+    {
+        std::wstring_view name;
+        TestDesktopInteraction interaction = TestDesktopInteraction::Noninteractive;
+        bool compiledInProfile             = false;
+        std::wstring_view skipReason;
+    };
+
+#if defined(_DEBUG)
+#if defined(__SANITIZE_ADDRESS__)
+    constexpr bool kSqliteHasDebugCases      = true;
+    constexpr bool kSqliteHasNonAsanCases    = false;
+    constexpr std::wstring_view kProfileName = L"ASan Debug";
+#else
+    constexpr bool kSqliteHasDebugCases      = true;
+    constexpr bool kSqliteHasNonAsanCases    = true;
+    constexpr std::wstring_view kProfileName = L"Debug";
+#endif
+#else
+    constexpr bool kSqliteHasDebugCases      = false;
+    constexpr bool kSqliteHasNonAsanCases    = false;
+    constexpr std::wstring_view kProfileName = L"Release";
+#endif
+
+    constexpr std::array<SqliteProfileCaseCatalogEntry, 13> kCaseCatalog{{
+        {L"TestListTables", TestDesktopInteraction::Noninteractive, true, L""},
+        {L"TestPagedReads", TestDesktopInteraction::Noninteractive, true, L""},
+        {L"TestSortedPagedReads", TestDesktopInteraction::Noninteractive, true, L""},
+        {L"TestReadOnlyQueries", TestDesktopInteraction::Noninteractive, true, L""},
+        {L"TestSnapshotConnectionBoundsCancellationAndSanitization", TestDesktopInteraction::Noninteractive, true, L""},
+        {L"TestLocalWalSnapshotVirtualLimitsAndStaleScavenging", TestDesktopInteraction::Noninteractive, true, L""},
+        {L"TestViewerWindowUsesDxUiHostWithNoVisibleChildControls", TestDesktopInteraction::Noninteractive, true, L""},
+        {L"TestViewerWindowLongRunScrollingStaysBounded", TestDesktopInteraction::Noninteractive, kSqliteHasDebugCases, L"debug-only"},
+        {L"TestViewerWindowLongRunOpenCloseStaysStable", TestDesktopInteraction::Noninteractive, kSqliteHasDebugCases, L"debug-only"},
+        {L"TestViewerWindowPagingAndSortFlows", TestDesktopInteraction::Noninteractive, kSqliteHasDebugCases, L"debug-only"},
+        {L"TestViewerWindowSelectionPatternSurvivesPagingAndSortFlows",
+         TestDesktopInteraction::Noninteractive,
+         kSqliteHasNonAsanCases,
+         kSqliteHasDebugCases ? L"non-asan-only" : L"debug-only"},
+        {L"TestViewerWindowThemeCycleKeepsGridLegible", TestDesktopInteraction::Noninteractive, kSqliteHasDebugCases, L"debug-only"},
+        {L"TestViewerWindowTabTraversalMatchesExpectedOrder", TestDesktopInteraction::RequiresActivation, kSqliteHasDebugCases, L"debug-only"},
+    }};
+
+    const auto matchesSelection = [&](std::wstring_view testName, TestDesktopInteraction interaction) noexcept
+    {
+        if (! filter.empty())
+        {
+            return filter == testName;
+        }
+        if (requestedGroup == RequestedTestGroup::Noninteractive)
+        {
+            return interaction == TestDesktopInteraction::Noninteractive;
+        }
+        if (requestedGroup == RequestedTestGroup::Interactive)
+        {
+            return interaction == TestDesktopInteraction::RequiresActivation;
+        }
+        return true;
+    };
+
+    size_t registeredInSelection           = 0u;
+    size_t executedInSelection             = 0u;
+    size_t passedInSelection               = 0u;
+    size_t failedInSelection               = 0u;
+    size_t intentionallySkippedInSelection = 0u;
+    for (const auto& entry : kCaseCatalog)
+    {
+        if (! matchesSelection(entry.name, entry.interaction))
+        {
+            continue;
+        }
+        ++registeredInSelection;
+        if (! entry.compiledInProfile)
+        {
+            ++intentionallySkippedInSelection;
+            std::wcout << std::format(L"[  SKIPPED ] {} (reason={})\n", entry.name, entry.skipReason) << std::flush;
+        }
+    }
+
     bool success         = true;
     bool ranAnyTest      = false;
     const auto shouldRun = [&](std::wstring_view testName, TestDesktopInteraction interaction) noexcept
     {
-        bool selected = false;
-        if (! filter.empty())
+        const bool selected = matchesSelection(testName, interaction);
+        ranAnyTest          = ranAnyTest || selected;
+        return selected;
+    };
+
+    const auto recordExecution = [&](bool ok) noexcept
+    {
+        ++executedInSelection;
+        if (ok)
         {
-            selected = filter == testName;
-        }
-        else if (requestedGroup == RequestedTestGroup::Noninteractive)
-        {
-            selected = interaction == TestDesktopInteraction::Noninteractive;
-        }
-        else if (requestedGroup == RequestedTestGroup::Interactive)
-        {
-            selected = interaction == TestDesktopInteraction::RequiresActivation;
+            ++passedInSelection;
         }
         else
         {
-            selected = true;
+            ++failedInSelection;
         }
-        ranAnyTest = ranAnyTest || selected;
-        return selected;
+        success = ok && success;
     };
 
     if (shouldRun(L"TestListTables", TestDesktopInteraction::Noninteractive))
     {
-        success = runNamedSourceTest(L"TestListTables", TestListTables) && success;
+        recordExecution(runNamedSourceTest(L"TestListTables", TestListTables));
     }
     if (shouldRun(L"TestPagedReads", TestDesktopInteraction::Noninteractive))
     {
-        success = runNamedSourceTest(L"TestPagedReads", TestPagedReads) && success;
+        recordExecution(runNamedSourceTest(L"TestPagedReads", TestPagedReads));
     }
     if (shouldRun(L"TestSortedPagedReads", TestDesktopInteraction::Noninteractive))
     {
-        success = runNamedSourceTest(L"TestSortedPagedReads", TestSortedPagedReads) && success;
+        recordExecution(runNamedSourceTest(L"TestSortedPagedReads", TestSortedPagedReads));
     }
     if (shouldRun(L"TestReadOnlyQueries", TestDesktopInteraction::Noninteractive))
     {
-        success = runNamedSourceTest(L"TestReadOnlyQueries", TestReadOnlyQueries) && success;
+        recordExecution(runNamedSourceTest(L"TestReadOnlyQueries", TestReadOnlyQueries));
     }
     if (shouldRun(L"TestSnapshotConnectionBoundsCancellationAndSanitization", TestDesktopInteraction::Noninteractive))
     {
-        success =
-            runNamedSourceTest(L"TestSnapshotConnectionBoundsCancellationAndSanitization", TestSnapshotConnectionBoundsCancellationAndSanitization) && success;
+        recordExecution(
+            runNamedSourceTest(L"TestSnapshotConnectionBoundsCancellationAndSanitization", TestSnapshotConnectionBoundsCancellationAndSanitization));
     }
     if (shouldRun(L"TestLocalWalSnapshotVirtualLimitsAndStaleScavenging", TestDesktopInteraction::Noninteractive))
     {
-        success = runNamedViewerTest(L"TestLocalWalSnapshotVirtualLimitsAndStaleScavenging", TestLocalWalSnapshotVirtualLimitsAndStaleScavenging) && success;
+        recordExecution(runNamedViewerTest(L"TestLocalWalSnapshotVirtualLimitsAndStaleScavenging", TestLocalWalSnapshotVirtualLimitsAndStaleScavenging));
     }
     if (shouldRun(L"TestViewerWindowUsesDxUiHostWithNoVisibleChildControls", TestDesktopInteraction::Noninteractive))
     {
-        success =
-            runNamedViewerTest(L"TestViewerWindowUsesDxUiHostWithNoVisibleChildControls", TestViewerWindowUsesDxUiHostWithNoVisibleChildControls) && success;
+        recordExecution(runNamedViewerTest(L"TestViewerWindowUsesDxUiHostWithNoVisibleChildControls", TestViewerWindowUsesDxUiHostWithNoVisibleChildControls));
     }
 #ifdef _DEBUG
     if (shouldRun(L"TestViewerWindowLongRunScrollingStaysBounded", TestDesktopInteraction::Noninteractive))
     {
-        success = runNamedViewerTest(L"TestViewerWindowLongRunScrollingStaysBounded", TestViewerWindowLongRunScrollingStaysBounded) && success;
+        recordExecution(runNamedViewerTest(L"TestViewerWindowLongRunScrollingStaysBounded", TestViewerWindowLongRunScrollingStaysBounded));
     }
     if (shouldRun(L"TestViewerWindowLongRunOpenCloseStaysStable", TestDesktopInteraction::Noninteractive))
     {
-        success = runNamedViewerTest(L"TestViewerWindowLongRunOpenCloseStaysStable", TestViewerWindowLongRunOpenCloseStaysStable) && success;
+        recordExecution(runNamedViewerTest(L"TestViewerWindowLongRunOpenCloseStaysStable", TestViewerWindowLongRunOpenCloseStaysStable));
     }
     if (shouldRun(L"TestViewerWindowPagingAndSortFlows", TestDesktopInteraction::Noninteractive))
     {
-        success = runNamedViewerTest(L"TestViewerWindowPagingAndSortFlows", TestViewerWindowPagingAndSortFlows) && success;
+        recordExecution(runNamedViewerTest(L"TestViewerWindowPagingAndSortFlows", TestViewerWindowPagingAndSortFlows));
     }
 #if ! defined(__SANITIZE_ADDRESS__)
     if (shouldRun(L"TestViewerWindowSelectionPatternSurvivesPagingAndSortFlows", TestDesktopInteraction::Noninteractive))
     {
-        success =
-            runNamedViewerTest(L"TestViewerWindowSelectionPatternSurvivesPagingAndSortFlows", TestViewerWindowSelectionPatternSurvivesPagingAndSortFlows) &&
-            success;
+        recordExecution(
+            runNamedViewerTest(L"TestViewerWindowSelectionPatternSurvivesPagingAndSortFlows", TestViewerWindowSelectionPatternSurvivesPagingAndSortFlows));
     }
 #endif
     if (shouldRun(L"TestViewerWindowThemeCycleKeepsGridLegible", TestDesktopInteraction::Noninteractive))
     {
-        success = runNamedViewerTest(L"TestViewerWindowThemeCycleKeepsGridLegible", TestViewerWindowThemeCycleKeepsGridLegible) && success;
+        recordExecution(runNamedViewerTest(L"TestViewerWindowThemeCycleKeepsGridLegible", TestViewerWindowThemeCycleKeepsGridLegible));
     }
     if (shouldRun(kTabTraversalTestName, TestDesktopInteraction::RequiresActivation))
     {
         activationBlocker.Stop();
-        success = runNamedViewerTest(L"TestViewerWindowTabTraversalMatchesExpectedOrder", TestViewerWindowTabTraversalMatchesExpectedOrder) && success;
+        recordExecution(runNamedViewerTest(L"TestViewerWindowTabTraversalMatchesExpectedOrder", TestViewerWindowTabTraversalMatchesExpectedOrder));
     }
 #endif
+
+    const std::wstring_view groupLabel = requestedGroup == RequestedTestGroup::Noninteractive ? L"noninteractive"
+                                         : requestedGroup == RequestedTestGroup::Interactive  ? L"interactive"
+                                                                                              : L"all";
+    std::wcout << std::format(
+                      L"ViewerSqliteTests coverage (profile={}, group={}): registered={}, executed={}, passed={}, failed={}, intentionally_skipped={}.\n",
+                      kProfileName,
+                      groupLabel,
+                      registeredInSelection,
+                      executedInSelection,
+                      passedInSelection,
+                      failedInSelection,
+                      intentionallySkippedInSelection)
+               << std::flush;
 
     if (! ranAnyTest)
     {

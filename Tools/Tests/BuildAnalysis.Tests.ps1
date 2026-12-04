@@ -50,4 +50,12 @@ Describe 'Isolated native code analysis' {
             $env:CI_NATIVE_BUILDS_DISABLED = $previous
         }
     }
+
+    It 'reports the actual MSBuild target for -Analyze instead of a synthetic Analyze target' {
+        $script = Get-Content -LiteralPath $rootBuild -Raw
+        $script | Should Match '\$analysisTarget\s*=\s*if\s*\(\$null\s*-ne\s*\$unionSelection\)'
+        $script | Should Match 'Analyze \(MSBuild target: \$analysisTarget\)'
+        $script | Should Match 'MSBuild target: \$analysisTarget'
+        $script | Should Match '"/t:\$analysisTarget"'
+    }
 }

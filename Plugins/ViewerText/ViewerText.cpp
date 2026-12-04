@@ -6259,13 +6259,26 @@ void ViewerText::DrawLoadingOverlay(ID2D1HwndRenderTarget* target, ID2D1SolidCol
 
 void ViewerText::ShowInlineAlert(InlineAlertSeverity severity, UINT titleId, UINT messageId) noexcept
 {
+    ShowInlineAlert(severity, titleId, messageId, {});
+}
+
+void ViewerText::ShowInlineAlert(InlineAlertSeverity severity, UINT titleId, UINT messageId, std::wstring_view detail) noexcept
+{
     if (! _hostAlerts)
     {
         return;
     }
 
-    const std::wstring title   = LoadStringResource(g_hInstance, titleId);
-    const std::wstring message = LoadStringResource(g_hInstance, messageId);
+    const std::wstring title = LoadStringResource(g_hInstance, titleId);
+    std::wstring message     = LoadStringResource(g_hInstance, messageId);
+    if (! detail.empty())
+    {
+        if (! message.empty())
+        {
+            message.append(L"\r\n");
+        }
+        message.append(detail);
+    }
     if (message.empty())
     {
         return;
@@ -8344,8 +8357,14 @@ std::optional<ViewerText::SaveAsResult> ViewerText::ShowSaveAsDialog(HWND hwnd) 
         static_cast<void>(customize->SetSelectedControlItem(kEncodingComboId, initialEncodingSelection));
     }
 
+    const std::wstring errorCaption = LoadStringResource(g_hInstance, IDS_VIEWERTEXT_CAPTION_ERROR);
+    const std::wstring errorPrefix  = LoadStringResource(g_hInstance, IDS_VIEWERTEXT_ERR_SAVE_FAILED);
+    const Common::Files::GuardedSaveDialogOptions guardOptions{
+        .errorCaption       = errorCaption.empty() ? nullptr : errorCaption.c_str(),
+        .errorMessagePrefix = errorPrefix.empty() ? nullptr : errorPrefix.c_str(),
+    };
     Common::Files::GuardedSaveSelection selection;
-    if (FAILED(Common::Files::ShowGuardedSaveDialog(*dialog.get(), hwnd, selection)))
+    if (FAILED(Common::Files::ShowGuardedSaveDialog(*dialog.get(), hwnd, selection, &guardOptions)))
     {
         return std::nullopt;
     }
@@ -8377,8 +8396,13 @@ void ViewerText::CommandOpen(HWND hwnd)
 HRESULT ViewerText::SaveAsToPath(const std::filesystem::path& destinationPath,
                                  UINT encodingSelection,
                                  const std::optional<Common::Files::LocalFileVersion>& acceptedVersion,
-                                 SaveAsFault injectedFault) noexcept
+                                 SaveAsFault injectedFault,
+                                 std::filesystem::path* outRetainedBackup) noexcept
 {
+    if (outRetainedBackup)
+    {
+        outRetainedBackup->clear();
+    }
     if (_currentPath.empty() || destinationPath.empty())
     {
         return E_INVALIDARG;
@@ -8800,6 +8824,10 @@ HRESULT ViewerText::SaveAsToPath(const std::filesystem::path& destinationPath,
     if (! retainedBackup.empty())
     {
         Debug::Warning(L"ViewerText retained the previous version of '{}' at '{}'.", normalizedDestination.c_str(), retainedBackup.c_str());
+        if (outRetainedBackup)
+        {
+            *outRetainedBackup = std::move(retainedBackup);
+        }
     }
     return result;
 }
@@ -8829,18 +8857,23 @@ void ViewerText::CommandSaveAs(HWND hwnd)
         return;
     }
 
-    const HRESULT saveHr = SaveAsToPath(destination.value().path, encodingSelection, destination.value().acceptedVersion);
+    std::filesystem::path retainedBackup;
+    const HRESULT saveHr = SaveAsToPath(destination.value().path, encodingSelection, destination.value().acceptedVersion, SaveAsFault::None, &retainedBackup);
     if (saveHr == HRESULT_FROM_WIN32(ERROR_BUSY))
     {
-        ShowInlineAlert(InlineAlertSeverity::Error, IDS_VIEWERTEXT_CAPTION_ERROR, IDS_VIEWERTEXT_ERR_SAVE_LOADING);
+        ShowInlineAlert(InlineAlertSeverity::Error, IDS_VIEWERTEXT_CAPTION_ERROR, IDS_VIEWERTEXT_ERR_SAVE_LOADING, retainedBackup.native());
     }
     else if (saveHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && encodingSelection != IDM_VIEWER_ENCODING_SAVE_KEEP_ORIGINAL)
     {
-        ShowInlineAlert(InlineAlertSeverity::Error, IDS_VIEWERTEXT_CAPTION_ERROR, IDS_VIEWERTEXT_ERR_SAVE_STREAM_CONVERT);
+        ShowInlineAlert(InlineAlertSeverity::Error, IDS_VIEWERTEXT_CAPTION_ERROR, IDS_VIEWERTEXT_ERR_SAVE_STREAM_CONVERT, retainedBackup.native());
     }
     else if (FAILED(saveHr))
     {
-        ShowInlineAlert(InlineAlertSeverity::Error, IDS_VIEWERTEXT_CAPTION_ERROR, IDS_VIEWERTEXT_ERR_SAVE_FAILED);
+        ShowInlineAlert(InlineAlertSeverity::Error, IDS_VIEWERTEXT_CAPTION_ERROR, IDS_VIEWERTEXT_ERR_SAVE_FAILED, retainedBackup.native());
+    }
+    else if (! retainedBackup.empty())
+    {
+        ShowInlineAlert(InlineAlertSeverity::Warning, IDS_VIEWERTEXT_NAME, 0u, retainedBackup.native());
     }
 }
 
