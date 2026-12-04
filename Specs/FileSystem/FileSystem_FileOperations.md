@@ -131,20 +131,23 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     A corroborated regular source uses the existing provider conditional Delete, which checks its
     accepted facts on the deleting handle. The live-output interlock still controls source mutation.
     A failed or unverified comparison keeps the source. A missing or indeterminate receipt ends the
-    attempt without replay. Apply to all covers Delete source only for eligible later colliding
-    regular-file pairs whose size and date match. Size and date compare metadata.
+    attempt without replay. Apply to all remembers Delete source when both files in the
+    displayed pair have the same known size. It covers later eligible same-size regular-file
+    pairs in the same repeat scope, regardless of modification time. Each pair still needs
+    the ordinary Delete source offer and its distinctness and revalidation checks.
     Native merge records child renames and source-only removals independently. Existing destination
     files stay unchanged after source-only removal. All-discard through guarded empty-root cleanup
     records NotPublished and Removed. A skipped child retains its source root and any confirmed
     sibling effects. A committed child rename retains definite publication even when a separate
     source-only removal is indeterminate.
 13b. **Contextual collision rules** (I68 D-2). A regular-file collision can offer task-wide
-    rules for its observed pair. Replace all older applies when the incoming file is newer.
-    Replace all smaller applies when it is larger. Skip all with the same size and date applies
-    when both observations match. An eligible Move also offers Delete source for all with the
-    same size and date. The rule requires its ordinary item action and the facts the rule compares.
-    Read-only occupants, links, folders, type mismatches and the equal-size one-hour DST class
-    are outside the rules. Timestamps within two seconds count as the same date.
+    rules for its observed pair. Replace targets older, newer, smaller or larger destination
+    files relative to their sources. Skip covers matching size and date. On eligible Moves,
+    Delete source targets older, newer, smaller or larger source files relative to their
+    destinations. It also offers a same-size rule and a narrower same-size-and-date rule.
+    The rule requires its ordinary item action and the facts it compares. The rules apply to
+    regular writable collisions. An equal-size one-hour difference qualifies for the size-only
+    Delete source rule. Date rules use the displayed comparison class and two-second tolerance.
     The two same-size-and-date rules replace one another. Direct repeat choices retain their
     own eligibility and cache. The arbiter evaluates every eligible active rule before the
     checkbox cache. Agreeing rules apply once and credit the first match in display order.
@@ -159,7 +162,7 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     `Task::SeedPresetCollisionPolicy` writes it on the task's conflict arbiter before the first
     collision, and it never changes during the task. `Skip` and `Keep both` decide, without a
     question, every collision of two regular files whose scope could take an Apply-to-all answer, a
-    read-only occupant included. `Replace older` is the `Replace all older` policy of 13b, set from
+    read-only occupant included. `Replace older` is the `Replace all older destinations` policy of 13b, set from
     the start. A preset decides an item only where its item action is offered for that pair; every
     other collision asks, and a link, a folder, a type mismatch and a pair whose kinds are unknown
     always ask. The preset is consulted where the 13b policies are, before the remembered

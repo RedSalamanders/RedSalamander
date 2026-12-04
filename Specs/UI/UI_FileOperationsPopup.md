@@ -2353,16 +2353,18 @@ after `Permanently delete` is a skipped item with a Warning when either file cou
 
 Delete source follows Skip when offered. Additional task-wide rules follow the ordinary
 actions in a regular-file collision. One extra action appears directly before Cancel.
-Two or more go under More..., grouped in this order.
+Two or more go under **Collision rules...**, grouped in this order.
 
-1. Replace all older and Replace all smaller.
+1. Replace destinations that are older, newer, smaller or larger than their sources.
 2. Skip all with the same size and date.
-3. Delete source for all with the same size and date on an eligible Move.
+3. Delete sources that are older, newer, smaller or larger than their destinations,
+   or that match their destination's size or both size and date, on an eligible Move.
 
 The engine offers a rule when the displayed pair matches its comparison and the matching
 ordinary action is available. The rule has task scope independent of the checkbox. Cancel
 remains rightmost, the default and the Escape action. The decision mirror uses the same
-actions, group order, generation and confirmation rules as the popup.
+actions, group order, generation and confirmation rules as the popup. Both surfaces
+show the checkbox's same-size scope in the question when Delete source can repeat.
 
 Agreeing rules apply once. A disagreement opens a fresh question even when a direct
 checkbox choice is remembered. The Issues pane counts accepted applications by their

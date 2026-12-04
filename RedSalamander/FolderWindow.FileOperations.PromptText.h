@@ -34,6 +34,7 @@ struct ConflictPromptTextFacts final
     bool readOnlyDeleteOffered      = false;
     bool sourceIsDirectory          = false;
     bool skipAllOffered             = false;
+    bool repeatDeleteSourceOffered  = false;
     std::wstring_view sourcePath;
     std::wstring_view destinationPath;
     std::wstring_view sourceName;

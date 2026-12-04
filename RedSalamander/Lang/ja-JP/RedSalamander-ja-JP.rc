@@ -485,7 +485,7 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "移動元の削除をすべてに適用できるのは、両方のファイルのサイズと日時が同じ場合のみです。"
+    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "すべてに適用を選ぶと、この移動処理でサイズが同じ組み合わせの移動元を削除します。更新日時は異なっていてもかまいません。"
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "コピーしました。移動先で公開済みの項目を正確に識別できないため、移動元を保持しました。"
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "コピーしました。名前、サイズ、日時を読み取れないため、移動元を保持しました。"
     IDS_FILEOPS_RETAINED_SOURCE_AUTHORITY "コピーしました。正確に識別できないため、移動元を保持しました。"
@@ -517,8 +517,16 @@ BEGIN
     IDS_FMT_FILEOPS_TERMINAL_ALREADY_THERE "{0:L} 件は既に存在し、移動元を削除しました"
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN "ファイルは移動先に既に存在します。ごみ箱に移動できなかったため、移動元のファイルは保持されました。"
     IDS_FILEOPS_CONFLICT_BTN_SKIP_SAME_SIZE_AND_DATE "サイズと日付が同じものをすべてスキップ"
-    IDS_FILEOPS_CONFLICT_BTN_REPLACE_OLDER "古いものをすべて置き換え"
-    IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER "小さいファイルをすべて置換"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_OLDER "古い宛先ファイルをすべて置換"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER "小さい宛先ファイルをすべて置換"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_NEWER "新しい宛先ファイルをすべて置換"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_LARGER "大きい宛先ファイルをすべて置換"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_OLDER "古い移動元ファイルをすべて削除"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_NEWER "新しい移動元ファイルをすべて削除"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SMALLER "小さい移動元ファイルをすべて削除"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER "大きい移動元ファイルをすべて削除"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE "宛先と同じサイズの移動元をすべて削除"
+    IDS_FILEOPS_CONFLICT_BTN_RULES "競合ルール..."
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE "サイズと日時が同じファイルの移動元をすべて削除"
     IDS_FILEOPS_KEEP_AWAKE_REASON "ファイルのコピー、移動、削除"
     IDS_FILEOPS_RETAINED_SOURCE_CHANGED_BY_NAME "コピーしました。コピー後に移動元が変更されたため、移動元を保持しました。この場所はファイルを識別できないため、移動元は名前、サイズ、日付で確認されました。"

@@ -604,8 +604,15 @@ std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, Co
         case ConflictAction::DiscardSource: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE);
         case ConflictAction::SkipSameSizeAndDate: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_SKIP_SAME_SIZE_AND_DATE);
         case ConflictAction::ReplaceOlder: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_OLDER);
+        case ConflictAction::ReplaceNewer: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_NEWER);
         case ConflictAction::ReplaceSmaller: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER);
+        case ConflictAction::ReplaceLarger: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_LARGER);
+        case ConflictAction::DiscardSourceOlder: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_OLDER);
+        case ConflictAction::DiscardSourceNewer: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_NEWER);
+        case ConflictAction::DiscardSourceSmaller: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SMALLER);
+        case ConflictAction::DiscardSourceLarger: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER);
         case ConflictAction::DiscardSourceSameSizeAndDate: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE);
+        case ConflictAction::DiscardSourceSameSize: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE);
         case ConflictAction::Skip:
             // I63 D-5: on a Move, the Recycle-refusal question is about the source; skipping it keeps the source.
             return LoadStringResource(nullptr,

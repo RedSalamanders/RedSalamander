@@ -1954,6 +1954,7 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
         }
         else
         {
+            example.operation      = FILESYSTEM_MOVE;
             auto& prompt           = example.conflict;
             prompt.active          = true;
             prompt.generation      = 1u;
@@ -1968,11 +1969,10 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
             prompt.sourceMetadata.sizeBytes                                   = 512ull * 1024ull * 1024ull;
             prompt.sourceMetadata.lastWriteTime                               = 134'338'680'000'000'000ll;
             prompt.destinationMetadata                                        = prompt.sourceMetadata;
-            prompt.destinationMetadata.sizeBytes                              = 480ull * 1024ull * 1024ull;
             prompt.destinationMetadata.lastWriteTime -= 864'000'000'000ll;
             expectedStatus = IDS_FILEOPS_STATUS_WAITING_FOR_DECISION;
         }
-        renderer->DebugSetVisualScenario({example}, false, true);
+        renderer->DebugSetVisualScenario({example}, false, true, scene == 5u);
         PlaceFileOpsGalleryWindow(popup.get(), monitors.front(), 900, scene == 5u ? 660 : 460);
         popupSnapshot        = {};
         popupSnapshot.taskId = example.taskId;
@@ -1982,18 +1982,23 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
             // Conflict cards communicate status through the decision body, with
             // no duplicate chip. Assert the surface the product actually paints.
             valid = popupSnapshot.conflictWaitingForDecisionVisible && popupSnapshot.conflictPromptVisibleWithoutClipping &&
+                    popupSnapshot.conflictMoreVisible && popupSnapshot.conflictApplyToAllHasDiscardSourceHelp && popupSnapshot.conflictPrimaryLabelsFit &&
                     ! popupSnapshot.taskStatusChipActuallyPainted && valid;
         }
         else
             valid = popupSnapshot.taskCountsText == expectedCounts && popupSnapshot.taskStatusChipPaintedTextFits &&
                     popupSnapshot.taskStatusChipPaintedText == LoadStringResource(nullptr, expectedStatus) && valid;
         if (! valid)
-            AppendLog(std::format(L"DocumentationPrivacy: scene={} counts='{}' status='{}' chipFits={} conflictFits={}",
-                                  additionalNames[scene],
-                                  popupSnapshot.taskCountsText,
-                                  popupSnapshot.taskStatusChipPaintedText,
-                                  popupSnapshot.taskStatusChipPaintedTextFits,
-                                  popupSnapshot.conflictPromptVisibleWithoutClipping));
+            AppendLog(
+                std::format(L"DocumentationPrivacy: scene={} counts='{}' status='{}' chipFits={} conflictFits={} ruleMenu={} scopeHelp={} actionLabelsFit={}",
+                            additionalNames[scene],
+                            popupSnapshot.taskCountsText,
+                            popupSnapshot.taskStatusChipPaintedText,
+                            popupSnapshot.taskStatusChipPaintedTextFits,
+                            popupSnapshot.conflictPromptVisibleWithoutClipping,
+                            popupSnapshot.conflictMoreVisible,
+                            popupSnapshot.conflictApplyToAllHasDiscardSourceHelp,
+                            popupSnapshot.conflictPrimaryLabelsFit));
         if (! valid || ! capture(popup.get(), additionalNames[scene]))
             return false;
     }

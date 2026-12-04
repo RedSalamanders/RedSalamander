@@ -786,6 +786,13 @@ enum class ConflictAction : uint8_t
     ReplaceOlder,
     ReplaceSmaller,
     DiscardSourceSameSizeAndDate,
+    ReplaceNewer,
+    ReplaceLarger,
+    DiscardSourceOlder,
+    DiscardSourceNewer,
+    DiscardSourceSmaller,
+    DiscardSourceLarger,
+    DiscardSourceSameSize,
 };
 
 enum class ConflictItemKind : uint8_t
@@ -1754,7 +1761,8 @@ struct FolderWindow::FileOperationState
         {
             uint64_t generation = 0u;
             std::optional<size_t> sourceItemIndex;
-            static constexpr size_t kMaxActions = 8u;
+            // Five primary actions, Retry, and up to four date and size rules.
+            static constexpr size_t kMaxActions = 10u;
 
             struct ItemMetadata
             {
@@ -1845,6 +1853,13 @@ struct FolderWindow::FileOperationState
                 ReplaceSmaller,
                 SkipSameSizeAndDate,
                 DiscardSameSizeAndDate,
+                ReplaceNewer,
+                ReplaceLarger,
+                DiscardOlder,
+                DiscardNewer,
+                DiscardSmaller,
+                DiscardLarger,
+                DiscardSameSize,
                 Count,
             };
             std::array<uint64_t, static_cast<size_t>(Policy::Count)> policyGenerations{};

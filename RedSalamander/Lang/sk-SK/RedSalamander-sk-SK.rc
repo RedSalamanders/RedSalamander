@@ -485,7 +485,7 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Odstránenie zdroja sa použije pre všetky iba vtedy, ak majú oba súbory rovnakú veľkosť a dátum."
+    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Použiť na všetky zopakuje odstránenie zdroja pri dvojiciach rovnakej veľkosti v tomto presune. Dátumy sa môžu líšiť."
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "Skopírované; zdroj ponechaný, pretože cieľ nemôže uchovať presnú identitu zverejnenej položky."
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "Skopírované; zdroj ponechaný, pretože nemožno prečítať jeho názov, veľkosť a dátumy."
     IDS_FILEOPS_RETAINED_SOURCE_AUTHORITY "Skopírované; zdroj ponechaný, pretože jeho presná identita nie je dostupná."
@@ -517,8 +517,16 @@ BEGIN
     IDS_FMT_FILEOPS_TERMINAL_ALREADY_THERE "{0:L} už existuje, zdroj odstránený"
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN "Súbor už existuje v cieli. Zdroj bol ponechaný, pretože ho nebolo možné presunúť do Koša."
     IDS_FILEOPS_CONFLICT_BTN_SKIP_SAME_SIZE_AND_DATE "Preskočiť všetky s rovnakou veľkosťou a dátumom"
-    IDS_FILEOPS_CONFLICT_BTN_REPLACE_OLDER "Nahradiť všetky staršie"
-    IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER "Nahradiť všetky menšie"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_OLDER "Nahradiť všetky staršie cieľové súbory"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER "Nahradiť všetky menšie cieľové súbory"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_NEWER "Nahradiť všetky novšie cieľové súbory"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_LARGER "Nahradiť všetky väčšie cieľové súbory"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_OLDER "Odstrániť všetky staršie zdrojové súbory"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_NEWER "Odstrániť všetky novšie zdrojové súbory"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SMALLER "Odstrániť všetky menšie zdrojové súbory"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER "Odstrániť všetky väčšie zdrojové súbory"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE "Odstrániť všetky zdrojové súbory rovnakej veľkosti ako cieľ"
+    IDS_FILEOPS_CONFLICT_BTN_RULES "Pravidlá konfliktov..."
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE "Odstrániť zdroj pri všetkých s rovnakou veľkosťou a dátumom"
     IDS_FILEOPS_KEEP_AWAKE_REASON "Kopírovanie, presúvanie alebo odstraňovanie súborov"
     IDS_FILEOPS_RETAINED_SOURCE_CHANGED_BY_NAME "Skopírované; zdroj zostal zachovaný, pretože sa po skopírovaní zmenil. Toto umiestnenie nevie identifikovať súbory, preto bol zdroj overený podľa názvu, veľkosti a dátumov."
