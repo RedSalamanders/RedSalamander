@@ -146,6 +146,8 @@ std::wstring BuildConflictPromptQuestion(const ConflictPromptTextFacts& facts)
         question = std::format(L"{0}\r\n\r\n{1}", question, LoadStringResource(nullptr, IDS_FILEOPS_REPEAT_CACHE_FULL));
     else if (facts.repeatUnavailableReason == static_cast<uint8_t>(ConflictRepeatUnavailableReason::UnqualifiedDestination))
         question = std::format(L"{0}\r\n\r\n{1}", question, LoadStringResource(nullptr, IDS_FILEOPS_SKIP_ALL_UNQUALIFIED));
+    if (facts.repeatDeleteSourceOffered)
+        question = std::format(L"{0}\r\n\r\n{1}", question, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP));
     return question;
 }
 

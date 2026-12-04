@@ -168,7 +168,7 @@ If a destination cannot keep both a file's EFS encryption and its sparse allocat
 both effects in one question before writing the file's contents. For Move, **Copy and keep source**
 writes the destination copy and keeps the original encrypted file.
 
-When you **move** a file and a file with the same name already exists at the destination, **Delete source** keeps the existing file as it is, copies nothing, and sends the file you were moving to the Recycle Bin. When offered, **Delete source** appears after **Skip** for a single file or a file in a folder merge. RedSalamander checks both files again before removing the source. If either file changed or could not be verified, it keeps the source. This is how to finish a move that was interrupted or run before: the items already at the destination only lose their source. When the question says **Same size and date**, you can tick **Apply to all**. The checkbox covers later eligible file pairs with the same size and date. Size and date are compared, not the content.
+When you **move** a file and a file with the same name already exists at the destination, **Delete source** keeps the existing file as it is, copies nothing, and sends the file you were moving to the Recycle Bin. When offered, **Delete source** appears after **Skip** for a single file or a file in a folder merge. RedSalamander checks both files again before removing the source. If either file changed, could not be verified, or is the same file under another name, it keeps the source. When both files have the same size, tick **Apply to all** to repeat **Delete source** for later eligible same-size pairs in this Move. Modification dates can differ. The size comparison uses file metadata.
 
 For a move from the native C: volume to a direct SMB destination, **Delete source** requires the destination to be registered for separate storage. The registration covers a verified directory and its descendants. [Configure verified SMB destinations](SettingsFile.md#verified-smb-destinations).
 
@@ -176,7 +176,13 @@ When RedSalamander knows Recycle is unavailable at the source, it offers **Perma
 
 When a file with the same name already exists, the question shows the size and date of both files and how they compare: the file being copied or moved is **Newer** or **Older**, **Larger** or **Smaller** than the existing one, and the existing file's line says the opposite. When both have the same size and date, one line says **Same size and date** instead. This compares size and date only, not the content of the files. Dates within two seconds of each other count as the same, because some disks store dates only that precisely. **One hour apart, same size** appears when the two dates differ by exactly one hour: some disks and servers shift file times when daylight-saving time changes, so the files may be the same.
 
-**Rules for an interrupted copy or move.** Choose **Replace all older** when the incoming file is newer, **Replace all smaller** when it is larger, or **Skip all with the same size and date** when both facts match. An eligible Move also offers **Delete source for all with the same size and date**. The rule answers this pair and applies to eligible pairs later in the task. Select **More...** when there are two or more rules for the displayed pair. A conflicting pair of rules brings up a fresh question. The **Issues** pane shows how many times each rule was applied. The finished task card shows the actual operation results. Skipping during a Move keeps the source.
+**Collision rules.** A rule answers the displayed pair and applies to matching pairs later in the task. If several rules fit the displayed pair, open **Collision rules...** to choose.
+
+- **Replace** rules replace destination files that are older, newer, smaller or larger than their sources.
+- **Skip all with the same size and date** skips pairs with both facts in common. Skipping during a Move keeps the source.
+- **Delete source** rules keep the destination file. In an eligible Move, you can delete sources by their age or size relative to their destinations, by matching size, or by matching both size and date.
+
+Each rule checks its comparison on every pair. When rules disagree, RedSalamander asks again. The **Issues** pane counts the times each rule applied. The finished task card reports the actual operation results.
 
 ![Destination-exists decision with synthetic file metadata](res/file-operations-conflict.png)
 

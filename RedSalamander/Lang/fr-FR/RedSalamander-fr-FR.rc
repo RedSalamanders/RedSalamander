@@ -485,7 +485,7 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Supprimer la source ne s’applique à tous que si les deux fichiers ont la même taille et la même date."
+    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Appliquer à tous répète la suppression de la source pour les paires de même taille dans ce déplacement. Les dates peuvent différer."
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "Copié ; source conservée car la destination ne peut pas garantir l’identité de l’objet publié."
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "Copié ; source conservée car son nom, sa taille et ses dates n’ont pas pu être lus."
     IDS_FILEOPS_RETAINED_SOURCE_AUTHORITY "Copié ; source conservée car son identité exacte n’est pas disponible."
@@ -1433,8 +1433,16 @@ BEGIN
     IDS_FMT_FILEOPS_TERMINAL_ALREADY_THERE "{0:L} déjà présent(s), source supprimée"
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN "Le fichier existe déjà à la destination. La source a été conservée, car elle n’a pas pu être mise à la Corbeille."
     IDS_FILEOPS_CONFLICT_BTN_SKIP_SAME_SIZE_AND_DATE "Ignorer tous ceux de même taille et même date"
-    IDS_FILEOPS_CONFLICT_BTN_REPLACE_OLDER "Remplacer tous les plus anciens"
-    IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER "Remplacer tous les fichiers plus petits"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_OLDER "Remplacer tous les fichiers de destination plus anciens"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER "Remplacer tous les fichiers de destination plus petits"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_NEWER "Remplacer tous les fichiers de destination plus récents"
+    IDS_FILEOPS_CONFLICT_BTN_REPLACE_LARGER "Remplacer tous les fichiers de destination plus grands"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_OLDER "Supprimer tous les fichiers sources plus anciens"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_NEWER "Supprimer tous les fichiers sources plus récents"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SMALLER "Supprimer tous les fichiers sources plus petits"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER "Supprimer tous les fichiers sources plus grands"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE "Supprimer toutes les sources de même taille que la destination"
+    IDS_FILEOPS_CONFLICT_BTN_RULES "Règles de conflit..."
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE "Supprimer les sources de même taille et date"
     IDS_FILEOPS_KEEP_AWAKE_REASON "Copie, déplacement ou suppression de fichiers"
     IDS_FILEOPS_RETAINED_SOURCE_CHANGED_BY_NAME "Copié ; source conservée, car elle a changé après la copie. Cet emplacement ne peut pas identifier les fichiers ; la source a donc été vérifiée par nom, taille et dates."

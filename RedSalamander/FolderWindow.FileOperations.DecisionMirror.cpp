@@ -75,6 +75,7 @@ struct MirrorPrompt final
     bool readOnlyDeleteOffered      = false;
     bool sourceIsDirectory          = false;
     bool skipAllOffered             = false;
+    bool discardSourceOffered       = false;
     std::wstring sourcePath;
     std::wstring destinationPath;
     std::wstring consentDetail;
@@ -108,32 +109,33 @@ struct MirrorPrompt final
 [[nodiscard]] FileOperations::ConflictPromptTextFacts PromptTextFacts(const MirrorPrompt& prompt) noexcept
 {
     FileOperations::ConflictPromptTextFacts facts{};
-    facts.operation               = prompt.operation;
-    facts.bucket                  = static_cast<uint8_t>(prompt.bucket);
-    facts.status                  = prompt.status;
-    facts.attemptCount            = prompt.attemptCount;
-    facts.overlapProblem          = prompt.overlapProblem;
-    facts.overlapTaskId           = prompt.overlapTaskId;
-    facts.repeatUnavailableReason = prompt.repeatUnavailableReason;
-    facts.readOnlyDeleteOffered   = prompt.readOnlyDeleteOffered;
-    facts.sourceIsDirectory       = prompt.sourceIsDirectory;
-    facts.skipAllOffered          = prompt.skipAllOffered;
-    facts.sourcePath              = prompt.sourcePath;
-    facts.destinationPath         = prompt.destinationPath;
-    facts.sourceName              = prompt.sourceName;
-    facts.sourceParentPath        = prompt.sourceParentPath;
-    facts.destinationName         = prompt.destinationName;
-    facts.destinationParentPath   = prompt.destinationParentPath;
-    facts.consentDetail           = prompt.consentDetail;
-    facts.consentNote             = prompt.consentNote;
-    facts.factItemCountKnown      = prompt.factItemCountKnown;
-    facts.factItemCount           = prompt.factItemCount;
-    facts.factBytesKnown          = prompt.factBytesKnown;
-    facts.factBytes               = prompt.factBytes;
-    facts.sourceItem              = prompt.sourceItem;
-    facts.destinationItem         = prompt.destinationItem;
-    facts.dateRelation            = prompt.dateRelation;
-    facts.sizeRelation            = prompt.sizeRelation;
+    facts.operation                 = prompt.operation;
+    facts.bucket                    = static_cast<uint8_t>(prompt.bucket);
+    facts.status                    = prompt.status;
+    facts.attemptCount              = prompt.attemptCount;
+    facts.overlapProblem            = prompt.overlapProblem;
+    facts.overlapTaskId             = prompt.overlapTaskId;
+    facts.repeatUnavailableReason   = prompt.repeatUnavailableReason;
+    facts.readOnlyDeleteOffered     = prompt.readOnlyDeleteOffered;
+    facts.sourceIsDirectory         = prompt.sourceIsDirectory;
+    facts.skipAllOffered            = prompt.skipAllOffered;
+    facts.repeatDeleteSourceOffered = prompt.applyToAllEligible && prompt.discardSourceOffered;
+    facts.sourcePath                = prompt.sourcePath;
+    facts.destinationPath           = prompt.destinationPath;
+    facts.sourceName                = prompt.sourceName;
+    facts.sourceParentPath          = prompt.sourceParentPath;
+    facts.destinationName           = prompt.destinationName;
+    facts.destinationParentPath     = prompt.destinationParentPath;
+    facts.consentDetail             = prompt.consentDetail;
+    facts.consentNote               = prompt.consentNote;
+    facts.factItemCountKnown        = prompt.factItemCountKnown;
+    facts.factItemCount             = prompt.factItemCount;
+    facts.factBytesKnown            = prompt.factBytesKnown;
+    facts.factBytes                 = prompt.factBytes;
+    facts.sourceItem                = prompt.sourceItem;
+    facts.destinationItem           = prompt.destinationItem;
+    facts.dateRelation              = prompt.dateRelation;
+    facts.sizeRelation              = prompt.sizeRelation;
     return facts;
 }
 
@@ -315,6 +317,7 @@ struct FolderWindow::FileOperationState::DecisionMirror final
         const auto offered          = std::span(prompt.actions.data(), std::min(prompt.actionCount, prompt.actions.size()));
         out.readOnlyDeleteOffered   = std::ranges::find(offered, ConflictAction::DeleteReadOnly) != offered.end();
         out.skipAllOffered          = std::ranges::find(offered, ConflictAction::SkipAll) != offered.end();
+        out.discardSourceOffered    = std::ranges::find(offered, ConflictAction::DiscardSource) != offered.end();
         out.sourcePath              = prompt.sourcePath;
         out.destinationPath         = prompt.destinationPath;
         out.consentDetail           = prompt.consentDetail;
@@ -669,7 +672,7 @@ struct FolderWindow::FileOperationState::DecisionMirror final
         // The engine's published primary actions in order (the popup's presentation-only rule): the
         // published default carries the initial focus ring, so Enter submits it.
         if (prompt.overflowActionCount > 0u)
-            model.buttons.push_back(AlertButton{.id = kMoreButtonId, .label = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE), .primary = false});
+            model.buttons.push_back(AlertButton{.id = kMoreButtonId, .label = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES), .primary = false});
         for (size_t index = 0u; index < prompt.primaryActionCount; ++index)
         {
             const ConflictAction action = prompt.primaryActions[index];

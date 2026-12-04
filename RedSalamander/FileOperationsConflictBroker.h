@@ -20,11 +20,16 @@ struct Decision final
 [[nodiscard]] constexpr Task::ConflictAction ContextualAnswer(Task::ConflictAction action) noexcept
 {
     using Action = Task::ConflictAction;
-    if (action == Action::ReplaceOlder || action == Action::ReplaceSmaller)
+    if (action == Action::ReplaceOlder || action == Action::ReplaceNewer || action == Action::ReplaceSmaller || action == Action::ReplaceLarger)
         return Action::Overwrite;
     if (action == Action::SkipSameSizeAndDate)
         return Action::Skip;
-    return action == Action::DiscardSourceSameSizeAndDate ? Action::DiscardSource : Action::None;
+    if (action == Action::DiscardSourceSameSizeAndDate || action == Action::DiscardSourceSameSize || action == Action::DiscardSourceOlder ||
+        action == Action::DiscardSourceNewer || action == Action::DiscardSourceSmaller || action == Action::DiscardSourceLarger)
+    {
+        return Action::DiscardSource;
+    }
+    return Action::None;
 }
 
 void ResetLocked(Task::ConflictArbiter& arbiter) noexcept;

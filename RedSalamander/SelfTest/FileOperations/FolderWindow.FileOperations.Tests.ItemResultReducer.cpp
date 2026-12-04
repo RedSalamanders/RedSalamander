@@ -2824,24 +2824,37 @@ struct KeepAwakeSelfTestApi final
                     if (const auto prompt = TryGetConflictPromptCopy(&task);
                         prompt.has_value() && prompt->generation != answeredGeneration && ! prompt->metadataLoading && prompt->buttonsPublishable)
                     {
-                        const bool sameSizeAndDate      = prompt->comparison.date == FileOperations::ConflictDateRelation::Same &&
-                                                          prompt->comparison.size == FileOperations::ConflictSizeRelation::Same;
-                        const bool incomingNewer        = prompt->comparison.date == FileOperations::ConflictDateRelation::Newer;
-                        const bool offersSkipSame       = listed(prompt->actions, prompt->actionCount, Action::SkipSameSizeAndDate);
-                        const bool offersReplaceOlder   = listed(prompt->actions, prompt->actionCount, Action::ReplaceOlder);
-                        const bool offersReplaceSmaller = listed(prompt->actions, prompt->actionCount, Action::ReplaceSmaller);
-                        const bool incomingLarger       = prompt->comparison.size == FileOperations::ConflictSizeRelation::Larger;
-                        const bool more                 = incomingNewer && incomingLarger;
-                        if (offersSkipSame != sameSizeAndDate || offersReplaceOlder != incomingNewer || offersReplaceSmaller != incomingLarger ||
-                            listed(prompt->primaryActions, prompt->primaryActionCount, Action::SkipSameSizeAndDate) != offersSkipSame ||
-                            listed(prompt->primaryActions, prompt->primaryActionCount, Action::ReplaceOlder) != (offersReplaceOlder && ! more) ||
-                            listed(prompt->primaryActions, prompt->primaryActionCount, Action::ReplaceSmaller) != (offersReplaceSmaller && ! more) ||
-                            prompt->overflowActionCount != (more ? 2u : 0u) || prompt->defaultAction != Action::Cancel ||
+                        const bool sameSizeAndDate = prompt->comparison.date == FileOperations::ConflictDateRelation::Same &&
+                                                     prompt->comparison.size == FileOperations::ConflictSizeRelation::Same;
+                        const bool incomingNewer   = prompt->comparison.date == FileOperations::ConflictDateRelation::Newer;
+                        const bool offersSkipSame  = listed(prompt->actions, prompt->actionCount, Action::SkipSameSizeAndDate);
+                        const bool incomingOlder   = prompt->comparison.date == FileOperations::ConflictDateRelation::Older;
+                        const bool incomingLarger  = prompt->comparison.size == FileOperations::ConflictSizeRelation::Larger;
+                        const bool incomingSmaller = prompt->comparison.size == FileOperations::ConflictSizeRelation::Smaller;
+                        const std::array expectedRules{
+                            std::pair{Action::SkipSameSizeAndDate, sameSizeAndDate},
+                            std::pair{Action::ReplaceOlder, incomingNewer},
+                            std::pair{Action::ReplaceNewer, incomingOlder},
+                            std::pair{Action::ReplaceSmaller, incomingLarger},
+                            std::pair{Action::ReplaceLarger, incomingSmaller},
+                        };
+                        const size_t matchingRules =
+                            static_cast<size_t>(std::ranges::count_if(expectedRules, [](const auto& entry) noexcept { return entry.second; }));
+                        const bool menu             = matchingRules > 1u;
+                        const bool correctPlacement = std::ranges::all_of(expectedRules,
+                                                                          [&](const auto& entry) noexcept
+                        {
+                            const auto [action, expected] = entry;
+                            return listed(prompt->actions, prompt->actionCount, action) == expected &&
+                                   listed(prompt->primaryActions, prompt->primaryActionCount, action) == (expected && ! menu) &&
+                                   listed(prompt->overflowActions, prompt->overflowActionCount, action) == (expected && menu);
+                        });
+                        if (! correctPlacement || prompt->overflowActionCount != (menu ? matchingRules : 0u) || prompt->defaultAction != Action::Cancel ||
                             prompt->escapeAction != Action::Cancel)
                             offersMatchPairs.store(false, std::memory_order_release);
                         const bool takeSkipSame = offersSkipSame && scenario.chooseSkipSame && ! skipSameChosen;
-                        const bool takeOlder    = offersReplaceOlder && scenario.chooseReplaceOlder && ! replaceOlderChosen;
-                        const bool takeSmaller  = offersReplaceSmaller && scenario.chooseReplaceSmaller && ! replaceSmallerChosen && ! takeOlder;
+                        const bool takeOlder    = incomingNewer && scenario.chooseReplaceOlder && ! replaceOlderChosen;
+                        const bool takeSmaller  = incomingLarger && scenario.chooseReplaceSmaller && ! replaceSmallerChosen && ! takeOlder;
                         const Action answer     = takeSkipSame         ? Action::SkipSameSizeAndDate
                                                   : takeOlder          ? Action::ReplaceOlder
                                                   : takeSmaller        ? Action::ReplaceSmaller
@@ -3041,14 +3054,17 @@ struct KeepAwakeSelfTestApi final
     };
     struct Scenario final
     {
-        const wchar_t* name    = L"";
-        Shape shape            = Shape::DeletePermanently;
-        bool knownUnavailable  = false;
-        bool useContextualRule = false;
+        const wchar_t* name   = L"";
+        Shape shape           = Shape::DeletePermanently;
+        bool knownUnavailable = false;
+        Action contextualRule = Action::None;
+        bool differentDates   = false;
     };
     static constexpr std::array kScenarios{
         Scenario{L"delete-permanently", Shape::DeletePermanently},
-        Scenario{L"delete-permanently-with-contextual-rule", Shape::DeletePermanently, false, true},
+        Scenario{L"delete-permanently-with-contextual-rule", Shape::DeletePermanently, false, Action::DiscardSourceSameSizeAndDate},
+        Scenario{L"delete-permanently-with-same-size-checkbox", Shape::DeletePermanently, false, Action::None, true},
+        Scenario{L"delete-permanently-with-same-size-rule", Shape::DeletePermanently, false, Action::DiscardSourceSameSize, true},
         Scenario{L"keep-oversized-source", Shape::KeepOversizedSources},
         Scenario{L"source-changed", Shape::SourceChanged},
         Scenario{L"destination-is-source", Shape::DestinationIsSource},
@@ -3073,6 +3089,7 @@ struct KeepAwakeSelfTestApi final
     const std::string sourceBytes(64u, 's');
     const std::string destinationBytes(64u, 'd');
     const std::string changedBytes(101u, 'x');
+    const std::string differentSizeBytes(48u, 'd');
     const auto holds = [&io](const std::filesystem::path& path, const std::string& expected) noexcept
     {
         std::string actual;
@@ -3090,15 +3107,18 @@ struct KeepAwakeSelfTestApi final
         const auto destinationFolder = caseRoot / L"destination";
         if (! RecreateEmptyDirectory(sourceFolder) || ! RecreateEmptyDirectory(destinationFolder))
             return false;
-        // Same size and same date, so a Delete source given for all also covers the second file.
+        // The size rule repeats even if the second pair reverses which file is newer.
         std::vector<std::filesystem::path> sources;
-        const size_t fileCount = twoFiles ? 2u : 1u;
+        const size_t fileCount = scenario.differentDates ? 3u : twoFiles ? 2u : 1u;
         for (size_t index = 0u; index < fileCount; ++index)
         {
-            const auto source      = sourceFolder / std::format(L"reel-{:02}.bin", index);
-            const auto destination = destinationFolder / source.filename();
-            if (! WriteFileTextFsIo(io, source, sourceBytes) || ! WriteFileTextFsIo(io, destination, destinationBytes) || ! setLastWriteTime(source, kTicks) ||
-                ! setLastWriteTime(destination, kTicks))
+            const auto source              = sourceFolder / std::format(L"reel-{:02}.bin", index);
+            const auto destination         = destinationFolder / source.filename();
+            constexpr uint64_t kDayTicks   = 864'000'000'000ull;
+            const uint64_t destinationTime = ! scenario.differentDates ? kTicks : index == 0u ? kTicks - kDayTicks : kTicks + kDayTicks;
+            const auto& occupantBytes      = index == 2u ? differentSizeBytes : destinationBytes;
+            if (! WriteFileTextFsIo(io, source, sourceBytes) || ! WriteFileTextFsIo(io, destination, occupantBytes) || ! setLastWriteTime(source, kTicks) ||
+                ! setLastWriteTime(destination, destinationTime))
                 return false;
             sources.push_back(source);
         }
@@ -3110,7 +3130,7 @@ struct KeepAwakeSelfTestApi final
                 return value;
             return std::nullopt;
         };
-        const std::wstring sourcePaths = twoFiles ? std::format(L"{}|{}", sources.front().native(), sources.back().native()) : sources.front().native();
+        const std::wstring sourcePaths = twoFiles ? std::format(L"{}|{}", sources.front().native(), sources[1].native()) : sources.front().native();
         const RedSalamander::TestSupport::ScopedEnvironmentVariable recycleUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_PATH",
                                                                                        replacement(! scenario.knownUnavailable && ! oversized, sourcePaths));
         const RedSalamander::TestSupport::ScopedEnvironmentVariable knownUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_CAPABILITY_UNAVAILABLE_PATH",
@@ -3143,7 +3163,7 @@ struct KeepAwakeSelfTestApi final
         task._sourcePluginId        = endpoint.pluginId;
         task._sourcePluginShortId   = L"file";
         task._sourceInstanceContext = endpoint.instanceId;
-        task._perItemMaxConcurrency = twoFiles ? 2u : 1u;
+        task._perItemMaxConcurrency = twoFiles && ! scenario.differentDates ? 2u : 1u;
         for (const auto& source : sources)
         {
             task._sourcePaths.push_back(source);
@@ -3184,8 +3204,8 @@ struct KeepAwakeSelfTestApi final
                         prompt.has_value() && prompt->generation != answeredGeneration && ! prompt->metadataLoading && prompt->buttonsPublishable)
                     {
                         const bool question = prompt->deferredConsent;
-                        Action answer       = scenario.useContextualRule ? Action::DiscardSourceSameSizeAndDate : Action::DiscardSource;
-                        bool applyToAll     = twoFiles && ! scenario.useContextualRule;
+                        Action answer       = scenario.contextualRule == Action::None ? Action::DiscardSource : scenario.contextualRule;
+                        bool applyToAll     = twoFiles && scenario.contextualRule == Action::None;
                         if (question)
                         {
                             const auto expectedBucket =
@@ -3221,13 +3241,21 @@ struct KeepAwakeSelfTestApi final
                             answer     = oversized ? Action::Skip : scenario.shape == Shape::CancelQuestion ? Action::Cancel : Action::PermanentDelete;
                             applyToAll = false;
                         }
+                        else if (scenario.differentDates && prompt->sourcePath == sources.back().native())
+                        {
+                            answer     = Action::Skip;
+                            applyToAll = false;
+                        }
                         if (! listed(prompt->actions, prompt->actionCount, answer))
                         {
                             answersOffered.store(false, std::memory_order_release);
                             answer     = Action::Cancel;
                             applyToAll = false;
                         }
-                        if (task.SubmitConflictDecision(prompt->generation, answer, applyToAll))
+                        if (applyToAll && scenario.differentDates && ! prompt->applyToAllChecked)
+                            task.ToggleConflictApplyToAllChecked(prompt->generation);
+                        const std::optional<bool> repeat = scenario.differentDates ? std::nullopt : std::optional<bool>{applyToAll};
+                        if (task.SubmitConflictDecision(prompt->generation, answer, repeat))
                         {
                             answeredGeneration = prompt->generation;
                             (question ? questionAnswers : collisionAnswers).fetch_add(1u, std::memory_order_acq_rel);
@@ -3253,13 +3281,20 @@ struct KeepAwakeSelfTestApi final
             case Shape::DeletePermanently:
             {
                 bool all = true;
-                for (const auto& source : sources)
+                for (size_t index = 0u; index < sources.size(); ++index)
                 {
+                    const auto& source = sources[index];
+                    if (index == 2u)
+                    {
+                        all = all && holds(source, sourceBytes) && holds(destinationFolder / source.filename(), differentSizeBytes);
+                        continue;
+                    }
                     std::error_code error;
                     all = all && ! std::filesystem::exists(source, error) && ! error && holds(destinationFolder / source.filename(), destinationBytes);
                 }
                 outcome = all && grantCount == 1u && summary.alreadyThereSourceRemovedCount == 2u && summary.removedSourceCount == 2u &&
-                          summary.publishedItemCount == 0u && summary.failedItemCount == 0u && finalHr == S_OK;
+                          summary.publishedItemCount == 0u && summary.failedItemCount == 0u &&
+                          (scenario.differentDates ? summary.skippedItemCount == 1u && ! task.CancelRequestedDurable() : finalHr == S_OK);
                 break;
             }
             case Shape::KeepOversizedSources:
@@ -3292,10 +3327,12 @@ struct KeepAwakeSelfTestApi final
                 break;
             }
         }
-        const unsigned int expectedQuestions = oversized ? 2u : 1u;
+        const unsigned int expectedQuestions  = oversized ? 2u : 1u;
+        const unsigned int expectedCollisions = scenario.differentDates ? 2u : 1u;
         const bool prompts = answersOffered.load(std::memory_order_acquire) && questionShape.load(std::memory_order_acquire) &&
-                             questionAnswers.load(std::memory_order_acquire) == expectedQuestions && collisionAnswers.load(std::memory_order_acquire) == 1u &&
-                             task._perf.consentPromptCount == expectedQuestions && task._perf.conflictPromptCount == 1u;
+                             questionAnswers.load(std::memory_order_acquire) == expectedQuestions &&
+                             collisionAnswers.load(std::memory_order_acquire) == expectedCollisions && task._perf.consentPromptCount == expectedQuestions &&
+                             task._perf.conflictPromptCount == expectedCollisions;
         const bool matches = prompts && outcome;
         AppendLog(std::format(L"Delete source without a Recycle Bin {}: execute=0x{:08X} final=0x{:08X} collisions={} questions={} consents={} offered={} "
                               L"questionShape={} intervened={} grants={} alreadyThere={} removed={} retained={} skipped={} failed={} passed={}",

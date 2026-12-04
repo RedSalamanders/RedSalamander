@@ -1055,6 +1055,8 @@ void NoteFlyoutOpening([[maybe_unused]] std::span<const DxUi::MenuFlyoutItem> it
 using ConflictAction = FolderWindow::FileOperationState::Task::ConflictAction;
 using ConflictBucket = FolderWindow::FileOperationState::Task::ConflictBucket;
 
+static_assert(FileOperationsPopupInternal::TaskSnapshot::kMaxConflictActions == FolderWindow::FileOperationState::Task::ConflictPromptState::kMaxActions);
+
 float MeasureWrappedTextHeight(IDWriteFactory* factory, IDWriteTextFormat* format, std::wstring_view text, float maxWidth, float fallbackLineHeight) noexcept;
 
 // I35 R8.3: the card and the decision mirror share one prompt text (FolderWindow.FileOperations.PromptText).
@@ -1070,22 +1072,24 @@ float MeasureWrappedTextHeight(IDWriteFactory* factory, IDWriteTextFormat* forma
     const auto offeredActions     = std::span(conflict.actions.data(), std::min(conflict.actionCount, conflict.actions.size()));
     facts.readOnlyDeleteOffered   = std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::DeleteReadOnly)) != offeredActions.end();
     facts.skipAllOffered          = std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::SkipAll)) != offeredActions.end();
-    facts.attemptCount            = conflict.attemptCount;
-    facts.overlapProblem          = conflict.overlapProblem;
-    facts.overlapTaskId           = conflict.overlapTaskId;
-    facts.sourcePath              = conflict.sourcePath;
-    facts.destinationPath         = conflict.destinationPath;
-    facts.sourceName              = conflict.sourceName;
-    facts.sourceParentPath        = conflict.sourceParentPath;
-    facts.destinationName         = conflict.destinationName;
-    facts.destinationParentPath   = conflict.destinationParentPath;
-    facts.consentDetail           = conflict.consentDetail;
-    facts.consentNote             = conflict.consentNote;
-    facts.factItemCountKnown      = conflict.factItemCountKnown;
-    facts.factItemCount           = conflict.factItemCount;
-    facts.factBytesKnown          = conflict.factBytesKnown;
-    facts.factBytes               = conflict.factBytes;
-    const auto itemFacts          = [](const FileOperationsPopupInternal::TaskSnapshot::ConflictPromptSnapshot::ItemMetadata& metadata) noexcept
+    facts.repeatDeleteSourceOffered =
+        conflict.applyToAllEligible && std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::DiscardSource)) != offeredActions.end();
+    facts.attemptCount          = conflict.attemptCount;
+    facts.overlapProblem        = conflict.overlapProblem;
+    facts.overlapTaskId         = conflict.overlapTaskId;
+    facts.sourcePath            = conflict.sourcePath;
+    facts.destinationPath       = conflict.destinationPath;
+    facts.sourceName            = conflict.sourceName;
+    facts.sourceParentPath      = conflict.sourceParentPath;
+    facts.destinationName       = conflict.destinationName;
+    facts.destinationParentPath = conflict.destinationParentPath;
+    facts.consentDetail         = conflict.consentDetail;
+    facts.consentNote           = conflict.consentNote;
+    facts.factItemCountKnown    = conflict.factItemCountKnown;
+    facts.factItemCount         = conflict.factItemCount;
+    facts.factBytesKnown        = conflict.factBytesKnown;
+    facts.factBytes             = conflict.factBytes;
+    const auto itemFacts        = [](const FileOperationsPopupInternal::TaskSnapshot::ConflictPromptSnapshot::ItemMetadata& metadata) noexcept
     {
         return FileOperations::ConflictPromptItemFacts{
             .available     = metadata.available,
@@ -6054,24 +6058,24 @@ void FileOperationsPopupInternal::FileOperationsPopupState::DebugSetVisualScenar
             prompt.decisionScope.sourceKind =
                 prompt.sourceMetadata.isDirectory ? FileOperations::ConflictItemKind::Directory : FileOperations::ConflictItemKind::RegularFile;
             const bool readOnlyDelete = task.operation == FILESYSTEM_DELETE && prompt.bucket == FileOperations::ConflictClass::ReadOnlyRegularFile;
-            DebugBuildFileOpsVisualConflictPolicyForSelfTest(
-                prompt, task.conflict.destinationMetadata.available, readOnlyDelete, task.operation, allowDiscardSource);
-            CopyPublishedConflictPolicy(prompt, task.conflict);
             // A synthetic scene has no engine prompt: compare its two items as the engine would.
             if ((prompt.bucket == FileOperations::ConflictClass::RegularFileExists ||
                  prompt.bucket == FileOperations::ConflictClass::ReadOnlyRegularFileExists) &&
                 task.conflict.sourceMetadata.available && task.conflict.destinationMetadata.available && ! task.conflict.sourceMetadata.isDirectory &&
                 ! task.conflict.destinationMetadata.isDirectory && ! task.conflict.sourceMetadata.isLink && ! task.conflict.destinationMetadata.isLink)
             {
-                const FileOperations::ConflictItemComparison comparison = FileOperations::CompareConflictItems(task.conflict.sourceMetadata.sizeKnown,
-                                                                                                               task.conflict.sourceMetadata.sizeBytes,
-                                                                                                               task.conflict.sourceMetadata.lastWriteTime,
-                                                                                                               task.conflict.destinationMetadata.sizeKnown,
-                                                                                                               task.conflict.destinationMetadata.sizeBytes,
-                                                                                                               task.conflict.destinationMetadata.lastWriteTime);
-                task.conflict.dateRelation                              = static_cast<uint8_t>(comparison.date);
-                task.conflict.sizeRelation                              = static_cast<uint8_t>(comparison.size);
+                prompt.comparison          = FileOperations::CompareConflictItems(task.conflict.sourceMetadata.sizeKnown,
+                                                                                  task.conflict.sourceMetadata.sizeBytes,
+                                                                                  task.conflict.sourceMetadata.lastWriteTime,
+                                                                                  task.conflict.destinationMetadata.sizeKnown,
+                                                                                  task.conflict.destinationMetadata.sizeBytes,
+                                                                                  task.conflict.destinationMetadata.lastWriteTime);
+                task.conflict.dateRelation = static_cast<uint8_t>(prompt.comparison.date);
+                task.conflict.sizeRelation = static_cast<uint8_t>(prompt.comparison.size);
             }
+            DebugBuildFileOpsVisualConflictPolicyForSelfTest(
+                prompt, task.conflict.destinationMetadata.available, readOnlyDelete, task.operation, allowDiscardSource);
+            CopyPublishedConflictPolicy(prompt, task.conflict);
         }
         auto& history                            = _rates[task.taskId];
         history.initialized                      = true;
@@ -7973,7 +7977,7 @@ std::wstring FileOperationsPopupInternal::FileOperationsPopupState::HostedContro
         case PopupHitTest::Kind::TaskShowLog: return LoadStringResource(nullptr, IDS_FILEOP_BTN_SHOW_LOG);
         case PopupHitTest::Kind::TaskExportIssues: return LoadStringResource(nullptr, IDS_FILEOP_BTN_EXPORT_ISSUES);
         case PopupHitTest::Kind::TaskCompletedMore: return L"\u2026";
-        case PopupHitTest::Kind::TaskConflictMore: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE);
+        case PopupHitTest::Kind::TaskConflictMore: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES);
         case PopupHitTest::Kind::TaskConflictInspectSource: return LoadStringResource(nullptr, IDS_FILEOPS_INSPECTION_SOURCE);
         case PopupHitTest::Kind::TaskConflictInspectDestination: return LoadStringResource(nullptr, IDS_FILEOPS_INSPECTION_DESTINATION);
         case PopupHitTest::Kind::TaskConflictToggleApplyToAll:
@@ -8022,7 +8026,7 @@ std::wstring FileOperationsPopupInternal::FileOperationsPopupState::HostedContro
     {
         return LoadStringResource(nullptr, IDS_FILEOPS_QUEUE_MOVE_DOWN);
     }
-    if (hit.kind == PopupHitTest::Kind::TaskCompletedMore || hit.kind == PopupHitTest::Kind::TaskConflictMore)
+    if (hit.kind == PopupHitTest::Kind::TaskCompletedMore)
     {
         return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE);
     }
@@ -8252,7 +8256,7 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::MeasureConflictAc
         labels[index + (hasMore ? 1u : 0u)] =
             ConflictActionText(ConflictActionFromRaw(task.conflict.primaryActions[index]), static_cast<ConflictBucket>(task.conflict.bucket), task.operation);
     if (hasMore)
-        labels[0] = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE);
+        labels[0] = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES);
     auto* format = _controlsHost.GetTextFormat(DxUi::FontRole::Body,
                                                DWRITE_TEXT_ALIGNMENT_CENTER,
                                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
