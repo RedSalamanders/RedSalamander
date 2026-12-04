@@ -128,7 +128,7 @@ the STOP conditions in section 9.
 
 | ID | Question | Owner | Remaining work |
 |---|---|---|---|
-| R-D1 | Qualify `Delete source` on identity-less Managed sources | Transferred to [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) | I68 owns proven distinctness and the source-removal authority. Qualification remains open there. |
+| R-D1 | Qualify `Delete source` when Local binding reports Unsupported | Resolved in [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) | The same-share probe requires enforceable sharing and verifies both opened regular files. SMB can use accepted corroboration. Managed cross-root removal requires a verified native-device distinction. Unproved views keep the source. |
 
 ### 3.4 Decisions I63 implemented on its recommendation
 
@@ -613,8 +613,8 @@ a thing the I63 text required, the item says "not confirmed in the I63 log".
   the existing reservoirs; B6.3 says a policy skip keeps its facts, so a policy skip that carries none is
   a gap against I63's own contract. Check the contract text first and either fix the code or amend the
   text.
-- [ ] RB5 `Delete source` without item identity. Transferred to [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) with R-D1. Completion requires the identity-less source variants and proven distinctness.
-- [ ] RB6 Non-Local and same-root Native Move `Delete source` scope. Transferred to [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md). It qualifies eligible non-Local Managed routes and same-root Native Move regular-file collisions, including eligible same-share SMB, with the repeat scope approved under I68.
+- [x] RB5 `Delete source` without item identity. [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) qualified the controlled same-share SMB probe and the provider's corroborated source removal. Managed cross-volume proof and cross-view alias refusals are recorded there.
+- [x] RB6 Native Move `Delete source` scope. [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) qualified Local selected roots and merge children, including live same-share SMB, with same-size-and-date repeat. Non-Local routes without independent proof and removal authority keep the source.
 - [ ] RB7 *Partly done 2026-11-11: the Issues "Problem" text of the no-Recycle-Bin question row now is
   the question the card asked (`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`), not "Recycle Bin
   delete failed." The question's Cancel now cancels the task at once and is remembered, so no waiting
@@ -888,7 +888,7 @@ delivered change carries one `Changes/` fragment with one top-level bullet; run
 Recommended order:
 
 1. **Decisions first.** Ask G-D1 to G-D5 (section 3) and RX1. G-D2 and G-D4 must be answered
-   before any slice G code. I68 owns R-D1, RB5 and RB6.
+   before any slice G code. [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) records the qualification of R-D1, RB5 and RB6.
 2. **Residual quick fixes.** RA1, RA3, RB7, RB8, RD2, RE1, RE2, RE3, RG2, and the
    stale-entry fix RF9. Each is small and independent.
 3. **Slice G**, in the order G0, G2 with the answer path (testable with the existing prompt tests), then
