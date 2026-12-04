@@ -128,8 +128,10 @@ post-release check.
 ## Regression proof
 
 `Tools/Tests/BuildReproducibility.Tests.ps1` owns the source and behavior contracts for the manifest, missing-file
-failure, clean extraction, vcpkg identity, ARM64 gate, and ASan workflow. A real x64 package closeout must also run
-the packaged app and `PluginContractTests.exe --package-smoke` from the fresh extraction.
+failure, clean extraction, vcpkg identity, ARM64 gate, and ASan workflow. The compiler-free extraction fixture
+supplies captured help through the contained-process mock and checks both launcher aliases, their switches, and
+the working directory outside the package. Real x64 package closeout also runs the packaged app, both launcher
+help probes, and `PluginContractTests.exe --package-smoke` from the fresh extraction.
 
 Each shipped module linked to DxUi includes its `<module>.DxUi.json` sidecar. Staging
 validates the exact product pin and module hash against the attested source receipt;
