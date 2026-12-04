@@ -15043,12 +15043,12 @@ enum class SmbRecycleWitness : uint8_t
             return false;
 
         const auto aliasStatus = ProbeLoopbackShare(localRoot);
-        const auto aliasRoot   = LoopbackShareAlias(localRoot);
-        std::error_code fileError;
         if (aliasStatus == LoopbackShareStatus::Refused)
             return reject(L"the loopback alias was outside the marked sandbox");
         if (aliasStatus == LoopbackShareStatus::Reachable)
         {
+            const auto aliasRoot = LoopbackShareAlias(localRoot);
+            std::error_code fileError;
             // Even a registration for this alias must be vetoed. Both paths refer to the same file.
             const auto alias = readRegistration(aliasRoot);
             if (! alias.has_value())

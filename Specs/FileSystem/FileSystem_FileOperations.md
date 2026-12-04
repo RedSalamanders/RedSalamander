@@ -2547,7 +2547,9 @@ identityless replacement control requires publication with a retained source and
 On registered disjoint native volumes, a normal admitted Managed Move offers `Delete source` and the
 control verifies unchanged destination bytes, source recycling and a typed removal without publication.
 `FileOps_SmbMixedMove` checks the production proof on one registered SMB share and confirms withholding
-for mixed Local/SMB endpoints, a synthetic unqualified SMB view and an unsupported provider pair.
+for unregistered Local/SMB pairs, a synthetic unqualified SMB view and an unsupported provider pair.
+With an attested independent NAS export and the native C: sandbox, it also verifies checked Recycle
+of the C: source and retention after a same-file alias or a changed NAS occupant.
 See [Performance Validation](../Testing/Testing_PerformanceValidation.md#local-cross-root-destructive-distinctness)
 for the probe counts and timing witnesses.
 The established same-path case runs before this cross-alias probe: within one qualified root,
