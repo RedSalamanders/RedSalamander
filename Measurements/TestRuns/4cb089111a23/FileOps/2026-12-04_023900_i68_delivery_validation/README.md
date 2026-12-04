@@ -27,3 +27,22 @@ the call to `Assert-RSPortableLauncherHelp`. The corrected group passed all 11
 checks in `20261204T013152Z-58576-e3060115c7cc4d5d8926a114ebac472b`.
 [PR #502](https://github.com/RedSalamanders/RedSalamander/pull/502) verifies both
 launcher names and switches, and the working directory outside the extraction.
+
+## Corrected local PrePush
+
+Run `20261204T015508Z-11728-c133c23b898c41bd8b2728d057d2bf60` used x64 Release
+at `96070c4c5bc7048d5725ecc744722ba88e83916e`. Its comparison base was
+`f81e5af6f093f90ec45360ca4980880ec763a306`, the approved changelog fold, and
+Fresh PrePush executed all 14 noninteractive entries. Snapshot
+`e59e4e56e661dc2a548f04cad37d9a4be14fd67833d325e856bf1ecf2ddc7d28` and
+final re-attested receipt
+`dcddb24205402b2ae0fe8a189aae83c3a1712f0ac6481d33f5903230612ec249` bind the run.
+Both Release builds finished with zero warnings and errors.
+
+The change verdict was `PASSED` with 1,847 passed, 0 failed and 32 skipped.
+All 1,547 tooling cases and 35 build-toolchain cases passed. The 32 Compare
+Directories skips retain their reasons in the original result. The repository
+verdict was `NOT_EVALUATED` with exit 2 and four local desktop entries pending.
+The v2 and v1 results SHA-256 values are
+`8d6c40015f5c43194690e1f8b6ca5228235d680b3e2d80b33ce6170e50d6fc44` and
+`d442cd5595d53263568d13d1a3acb6c2103def3761b8a292e1bae5ec76ae3354`.
