@@ -326,6 +326,9 @@ matched probe counts for the noncolliding Native legs.
 
 ## 7. Verification and closeout
 
+[Local profile evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_021000_i68_native_profiles/README.md) records the
+focused x64 Debug and ASan Debug passes and the ARM64 Release build.
+
 - Register each new case in the owning suite and any applicable family and native inventory.
   Verify each File Operations case is reachable through `kFileOpsFamilyDefinitions` and
   appears in the family's results. Use `test.ps1 -Explain` and affected test-enabled x64
