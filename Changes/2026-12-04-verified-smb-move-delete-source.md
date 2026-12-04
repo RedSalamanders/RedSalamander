@@ -1,1 +1,0 @@
-- Offer Delete source for regular-file Move collisions from native C: to a verified independent SMB destination. Recheck both files before recycling the source, retain the source on same-file aliases or changed authority, and preserve the existing destination.
