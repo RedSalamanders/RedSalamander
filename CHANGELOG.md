@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Offer Delete source for regular-file Move collisions from native C: to a verified independent SMB destination. Recheck both files before recycling the source, retain the source on same-file aliases or changed authority, and preserve the existing destination.
 - Archive the I68 File Operations plan with collision, SMB Delete, and desktop test evidence.
 - Exercise both portable launcher help calls in the compiler-free packaging fixture using the contained process mock.
 - File Operations offers Delete source for eligible Native Move collisions and folder-merge
