@@ -46,3 +46,49 @@ verdict was `NOT_EVALUATED` with exit 2 and four local desktop entries pending.
 The v2 and v1 results SHA-256 values are
 `8d6c40015f5c43194690e1f8b6ca5228235d680b3e2d80b33ce6170e50d6fc44` and
 `d442cd5595d53263568d13d1a3acb6c2103def3761b8a292e1bae5ec76ae3354`.
+
+## Hosted x64 Release
+
+[Manual native qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/47236789084/job/144718406812)
+executed the integrated I68 product code at `4fafd8a31a82ebe63acab9261b73d09dd5104a55`.
+The native run was `20261204T013655Z-9612-a63f1699a6ff48cebf4dd66e23c2fe0d`,
+snapshot `1a0eb61697af29881832fa65ede327c8bcfe6a698f1b433603fd8507b3b4fb15`,
+build receipt `caf81956fecbd4d4480df4824d6dbab4025adadcef221e7946192f9102556aee`.
+The GitHub evidence artifact `15804512538` has SHA-256
+`eb148f866fce1c9e13a4b6bcc97c3687349abcfea461eb2efcb5f990bad06387`.
+
+| Entry | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Commands | 965 | 0 | 5 |
+| File Operations | 294 | 0 | 36 |
+| Whole hosted run | 3,074 | 1 | 73 |
+
+The six focused Commands witnesses for metadata and actions, stale presentation,
+comparison rows, close and Escape, hosted decision keys and mirror focus passed.
+
+| Commands case | Result |
+| --- | --- |
+| `cmd_pane_fileops_conflict_prompt_metadata_and_actions` | Passed |
+| `cmd_pane_fileops_conflict_rejects_stale_same_task_presentation` | Passed |
+| `cmd_pane_fileops_conflict_comparison_rows` | Passed |
+| `cmd_pane_fileops_conflict_close_hides_escape_cancels_snapshot` | Passed |
+| `cmd_pane_fileops_conflict_hosted_decision_keys` | Passed |
+| `cmd_pane_fileops_decision_mirror_real_focus` | Passed |
+
+File Operations included passing `FileOps_ReviewRemediationContracts` and
+`FileOps_RepeatDecisionContracts`. The hosted runner skipped the three live SMB
+witnesses because `path.smb.primary` was unconfigured. The registered local share
+supplied those witnesses in the D-4, D-5 and integrated Release archives.
+
+The hosted run retains its `FAILED` verdict. Its only failing case was the
+packaged-launcher fixture. The later local PrePush verified the correction in
+[PR #502](https://github.com/RedSalamanders/RedSalamander/pull/502). The source
+range through #502 preserves the I68 product code. The canonical v2 results
+and case-history SHA-256 values are
+`39d7178b4995ca9f3ce034d63494ff85da361c303fa0d2b6332d60fc3c5c5f22` and
+`7937b4c946065e5c099f36bc993587e77e6d09a5b806b4707d458c3891418f4b`.
+
+The plan's ARM64 evidence is its successful test-enabled Release cross-build.
+[Hosted ARM64 runtime qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/47236789084/job/144718407392)
+was in progress at closeout. Main's paired production Release qualification
+follows the [hosted CI contract](../../../../../Specs/Build/Build_UnifiedCI.md).
