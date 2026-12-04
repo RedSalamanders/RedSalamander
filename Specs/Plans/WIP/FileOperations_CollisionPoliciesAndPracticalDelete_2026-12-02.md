@@ -259,6 +259,10 @@ The owned revision fixture writes new bytes to the same file ID and restores the
 size and date. The replacement and missing-destination controls exercise the same veto
 with an armed checkbox choice.
 
+[D-3 validation evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_011700_i68_d3_native_move/README.md) records the
+Native receipt outcomes, retained-source controls, live same-share corroboration and
+matched probe counts for the noncolliding Native legs.
+
 - Place the direct `Delete source` action after Skip on eligible Managed and same-root
   Native file collisions. Include eligible same-share SMB and both selected-root and
   directory-merge Native paths. Use D-1 for each pair. Preserve eligibility for the direct

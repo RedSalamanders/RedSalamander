@@ -4864,7 +4864,9 @@ Specs\TestRuns\local_scratch
         # at its definition and its single temporal/operation-boundary call site; all I/O-contract failures use
         # the role-aware decorator above.
         ([regex]::Matches($bridge, 'ConsumeBridgeFailNextFileCopyForSelfTest')).Count | Should Be 2
-        ([regex]::Matches($bridge, 'MaybeInjectBridgeCreateDirectoryRaceForSelfTest')).Count | Should Be 2
+        ([regex]::Matches($bridge, 'MaybeInjectDestinationFileRaceForSelfTest')).Count | Should Be 3
+        $bridge | Should Match 'MaybeInjectDestinationFileRaceForSelfTest\(destinationIo,\s*destinationPath,\s*L"REDSALAMANDER_FILEOPS_BRIDGE_CREATE_DIRECTORY_RACE_PATH"\)'
+        $bridge | Should Match 'MaybeInjectDestinationFileRaceForSelfTest\(\s*\*fileSystemIo\.get\(\),\s*destinationItemText,\s*L"REDSALAMANDER_FILEOPS_NATIVE_MOVE_FILE_COLLISION_PATH"\)'
         $bridge | Should Not Match 'MaybeMutateBridgeDestinationBeforeMoveCleanupForSelfTest'
 
         $curl | Should Match 'CurlUploadFromFile\(destinationConn,\s*stagedRemotePath'

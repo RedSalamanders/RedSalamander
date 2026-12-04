@@ -477,6 +477,8 @@ Managed cleanup plus a pre-existing external writer that forces a successful Cop
 downgrade before source deletion can be armed. Source-contract tests require the bridge to receive
 both qualified endpoints and the Managed-only cleanup permission. The cross-root native probe
 uses those endpoint tuples to separate same-root proof from the native-device check.
+The source contracts bind the shared owned-file race injector to both the bridge directory
+creation case and the Native Move file-collision case using their distinct path settings.
 Every complete provider document also contains Boolean `operations.createDirectory` and positive
 `names.maxComponentUtf16`. File Operations provider-matrix coverage queries the concrete parent and
 candidate with `FILESYSTEM_CREATE_DIRECTORY`, proves Local and Dummy admission, rejects read-only
