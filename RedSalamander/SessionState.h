@@ -1,5 +1,15 @@
 #pragma once
 
+#ifdef ENABLE_TESTS
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
@@ -35,4 +45,11 @@ void UpdateActiveFileSystemPluginIdsAndOperation(std::initializer_list<std::wstr
 
 // Exposed for diagnostics and crash-quarantine.
 [[nodiscard]] std::filesystem::path GetSessionStatePath() noexcept;
+
+#ifdef ENABLE_TESTS
+[[nodiscard]] HRESULT WriteMarkerFileToPathForTest(const std::filesystem::path& path,
+                                                   const std::vector<std::wstring>& pluginIds,
+                                                   OperationKind operation) noexcept;
+[[nodiscard]] std::optional<State> TryReadFromPathForTest(const std::filesystem::path& path) noexcept;
+#endif
 } // namespace SessionState

@@ -11045,22 +11045,25 @@ case SelfTestState::Step::C0_CurlCopyTraversalTruth:
 case SelfTestState::Step::C0_CurlEntryLookupTruth:
 case SelfTestState::Step::C0_CurlImapListingTruth:
 case SelfTestState::Step::C0_CurlImapTransportTruth:
+case SelfTestState::Step::C0_CurlRenameContracts:
 {
+    const bool renameContracts = state.step == SelfTestState::Step::C0_CurlRenameContracts;
     const bool imapTransport   = state.step == SelfTestState::Step::C0_CurlImapTransportTruth;
     const bool imapListing     = state.step == SelfTestState::Step::C0_CurlImapListingTruth;
     const bool entryLookup     = state.step == SelfTestState::Step::C0_CurlEntryLookupTruth;
     const bool copyTraversal   = state.step == SelfTestState::Step::C0_CurlCopyTraversalTruth;
-    const bool replyLoss       = state.step == SelfTestState::Step::C0_CurlCommittedMutationResponseLost;
-    const bool partialTree     = state.step == SelfTestState::Step::C0_CurlPartialTreeFailure;
-    const bool lateListing     = state.step == SelfTestState::Step::C0_CurlNativeDeleteLateListing;
-    const bool traversalBounds = state.step == SelfTestState::Step::C0_CurlDeleteTraversalBounds;
-    const bool directorySize   = state.step == SelfTestState::Step::C0_CurlDirectorySizeTruth;
     const bool movePreflight   = state.step == SelfTestState::Step::C0_CurlMovePreflightTruth;
+    const bool directorySize   = state.step == SelfTestState::Step::C0_CurlDirectorySizeTruth;
+    const bool traversalBounds = state.step == SelfTestState::Step::C0_CurlDeleteTraversalBounds;
+    const bool lateListing     = state.step == SelfTestState::Step::C0_CurlNativeDeleteLateListing;
+    const bool partialTree     = state.step == SelfTestState::Step::C0_CurlPartialTreeFailure;
+    const bool replyLoss       = state.step == SelfTestState::Step::C0_CurlCommittedMutationResponseLost;
     if (state.stepState == 0u)
     {
         FARPROC address      = nullptr;
         const HRESULT loadHr = SelfTest::LoadPluginSelfTestExport(kPluginIdFtp,
-                                                                  imapTransport     ? "RedSalamanderCurlImapTransportTruthForSelfTest"
+                                                                  renameContracts   ? "RedSalamanderCurlRenameContractsForSelfTest"
+                                                                  : imapTransport   ? "RedSalamanderCurlImapTransportTruthForSelfTest"
                                                                   : imapListing     ? "RedSalamanderCurlImapListingTruthForSelfTest"
                                                                   : entryLookup     ? "RedSalamanderCurlEntryLookupTruthForSelfTest"
                                                                   : copyTraversal   ? "RedSalamanderCurlCopyTraversalTruthForSelfTest"
@@ -11106,7 +11109,8 @@ case SelfTestState::Step::C0_CurlImapTransportTruth:
     }
     state.c0CurlWorker.join();
     state.c0CurlModule.reset();
-    const unsigned int expectedChecks = imapTransport     ? 15u
+    const unsigned int expectedChecks = renameContracts   ? 24u
+                                        : imapTransport   ? 15u
                                         : imapListing     ? 369u
                                         : entryLookup     ? 310u
                                         : copyTraversal   ? 142u
@@ -11118,7 +11122,8 @@ case SelfTestState::Step::C0_CurlImapTransportTruth:
                                         : replyLoss       ? 49u
                                                           : 29u;
     AppendLog(std::format(L"C0 Curl {}: {} passed, {} failed, hr=0x{:08X}; expected {} checks.",
-                          imapTransport     ? L"IMAP transport truth"
+                          renameContracts   ? L"rename contracts"
+                          : imapTransport   ? L"IMAP transport truth"
                           : imapListing     ? L"IMAP listing truth"
                           : entryLookup     ? L"entry lookup truth"
                           : copyTraversal   ? L"Copy traversal truth"
@@ -11143,7 +11148,8 @@ case SelfTestState::Step::C0_CurlImapTransportTruth:
         return true;
     }
     NextStep(state,
-             imapTransport     ? SelfTestState::Step::R3_1_IdentityLessReplaceDummy
+             renameContracts   ? SelfTestState::Step::R3_1_IdentityLessReplaceDummy
+             : imapTransport   ? SelfTestState::Step::C0_CurlRenameContracts
              : imapListing     ? SelfTestState::Step::C0_CurlImapTransportTruth
              : entryLookup     ? SelfTestState::Step::C0_CurlImapListingTruth
              : copyTraversal   ? SelfTestState::Step::C0_CurlEntryLookupTruth

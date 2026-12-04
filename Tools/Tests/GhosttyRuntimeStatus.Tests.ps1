@@ -258,4 +258,24 @@ Describe 'Ghostty runtime read-only observation status' {
         Test-Json -Json (ConvertTo-Json $report -Depth 30) -SchemaFile $statusSchemaPath -ErrorAction SilentlyContinue |
             Should Be $false
     }
+
+    It 'binds the authorized CVE-2024-56803 disposition to the exact lock SHA-256 and fails closed on mismatch' {
+        $dispositionPath = Join-Path $repoRoot 'External\TerminalEngine\GhosttyAdvisoryDispositions.v1.json'
+        $dispositionSchemaPath = Join-Path $repoRoot 'Specs\Terminal\GhosttyAdvisoryDispositions.schema.json'
+        $lockPath = Join-Path $repoRoot 'External\TerminalEngine\GhosttyRuntimeLock.v1.json'
+        $lockSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $lockPath).Hash.ToLowerInvariant()
+        $dispositionRaw = Get-Content -LiteralPath $dispositionPath -Raw
+        Test-Json -Json $dispositionRaw -SchemaFile $dispositionSchemaPath | Should Be $true
+
+        $exactMap = Read-RSGhosttyAdvisoryDispositions -RepoRoot $repoRoot -LockSha256 $lockSha256 -UpstreamCommit $lockedCommit
+        (Resolve-RSGhosttyAdvisoryDisposition -Identifier 'CVE-2024-56803' -Dispositions $exactMap) | Should Be 'not-affected'
+        (Resolve-RSGhosttyAdvisoryDisposition -Identifier 'GHSA-5hcq-3j4q-4v6p' -Dispositions $exactMap) | Should Be 'not-affected'
+        (Resolve-RSGhosttyAdvisoryDisposition -Identifier 'CVE-2099-00001' -Dispositions $exactMap) | Should Be 'affected'
+
+        $wrongHashMap = Read-RSGhosttyAdvisoryDispositions -RepoRoot $repoRoot -LockSha256 ('0' * 64) -UpstreamCommit $lockedCommit
+        (Resolve-RSGhosttyAdvisoryDisposition -Identifier 'CVE-2024-56803' -Dispositions $wrongHashMap) | Should Be 'affected'
+
+        $wrongCommitMap = Read-RSGhosttyAdvisoryDispositions -RepoRoot $repoRoot -LockSha256 $lockSha256 -UpstreamCommit ('f' * 40)
+        (Resolve-RSGhosttyAdvisoryDisposition -Identifier 'CVE-2024-56803' -Dispositions $wrongCommitMap) | Should Be 'affected'
+    }
 }

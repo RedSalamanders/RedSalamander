@@ -1296,8 +1296,13 @@ INT_PTR CompareDirectoriesWindow::OnOptionsCommand([[maybe_unused]] HWND dlg, WP
                 {
                     const std::filesystem::path settingsPath = Common::Settings::GetSettingsPath(kSettingsAppId);
                     const std::wstring title                 = LoadStringResource(nullptr, IDS_CAPTION_ERROR);
-                    const std::wstring message =
+                    std::wstring message =
                         FormatStringResource(nullptr, IDS_FMT_SETTINGS_SAVE_FAILED, settingsPath.wstring(), static_cast<unsigned long>(saveHr));
+                    if (! _settings->persistence.lastRetainedBackupPath.empty())
+                    {
+                        message.append(L"\r\n\r\n");
+                        message.append(_settings->persistence.lastRetainedBackupPath.native());
+                    }
                     ShowDialogAlert(dlg, HOST_ALERT_ERROR, title, message);
                     return TRUE;
                 }

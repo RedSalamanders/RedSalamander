@@ -163,12 +163,64 @@ function Read-RSGhosttyStatusFixture {
     }
 }
 
+function Read-RSGhosttyAdvisoryDispositions {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$LockSha256,
+        [Parameter(Mandatory = $true)][string]$UpstreamCommit
+    )
+
+    $repoRoot = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')
+    $path = Join-Path $repoRoot 'External\TerminalEngine\GhosttyAdvisoryDispositions.v1.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        return @{}
+    }
+
+    $schemaPath = Join-Path $repoRoot 'Specs\Terminal\GhosttyAdvisoryDispositions.schema.json'
+    $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+    if (-not (Test-Json -Json $raw -SchemaFile $schemaPath -ErrorAction Stop)) {
+        throw 'Ghostty advisory disposition ledger failed schema validation.'
+    }
+
+    $ledger = $raw | ConvertFrom-Json -Depth 20 -NoEnumerate -DateKind String
+    if ([string]$ledger.lockSha256 -cne $LockSha256 -or [string]$ledger.upstreamCommit -cne $UpstreamCommit) {
+        # Fail closed when the lock changes without refreshing the reviewed advisory ledger.
+        return @{}
+    }
+
+    $map = @{}
+    foreach ($entry in @($ledger.dispositions)) {
+        $id = [string]$entry.identifier
+        $disposition = [string]$entry.disposition
+        $map[$id] = $disposition
+        foreach ($alias in @($entry.aliases)) {
+            $map[[string]$alias] = $disposition
+        }
+    }
+    return $map
+}
+
+function Resolve-RSGhosttyAdvisoryDisposition {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Identifier,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][hashtable]$Dispositions
+    )
+
+    if ($Dispositions.ContainsKey($Identifier) -and [string]$Dispositions[$Identifier] -ceq 'not-affected') {
+        return 'not-affected'
+    }
+    return 'affected'
+}
+
 function Get-RSGhosttyStatusRealObservation {
     param(
         [Parameter(Mandatory = $true)][ValidateSet('Online', 'Candidate')][string]$Mode,
         [Parameter(Mandatory = $true)][string]$LockedCommit,
         [AllowNull()][string]$CandidateCommit,
-        [Parameter(Mandatory = $true)][DateTime]$AttemptedUtc
+        [Parameter(Mandatory = $true)][DateTime]$AttemptedUtc,
+        [hashtable]$Dispositions = @{}
     )
 
     $attempts = [Collections.Generic.List[object]]::new()
@@ -238,11 +290,12 @@ function Get-RSGhosttyStatusRealObservation {
         }
         if ($null -ne $osv.Value) {
             $advisories = @($vulnerabilities | ForEach-Object {
+                    $advisoryId = [string]$_.id
                     [ordered]@{
                         source = 'osv'
-                        identifier = [string]$_.id
-                        url = if (@($_.references).Count -gt 0 -and [string]$_.references[0].url -match '^https://') { [string]$_.references[0].url } else { "https://osv.dev/vulnerability/$($_.id)" }
-                        disposition = 'affected'
+                        identifier = $advisoryId
+                        url = if (@($_.references).Count -gt 0 -and [string]$_.references[0].url -match '^https://') { [string]$_.references[0].url } else { "https://osv.dev/vulnerability/$advisoryId" }
+                        disposition = Resolve-RSGhosttyAdvisoryDisposition -Identifier $advisoryId -Dispositions $Dispositions
                         retrievedUtc = Get-RSGhosttyStatusUtcText $AttemptedUtc
                     }
                 })
@@ -267,7 +320,8 @@ function Get-RSGhosttyStatusRealObservation {
 function Get-RSGhosttyStatusAdvisoryObservation {
     param(
         [Parameter(Mandatory = $true)][pscustomobject]$Lock,
-        [Parameter(Mandatory = $true)][DateTime]$AttemptedUtc
+        [Parameter(Mandatory = $true)][DateTime]$AttemptedUtc,
+        [hashtable]$Dispositions = @{}
     )
 
     $lockedCommit = [string]$Lock.upstream.commit
@@ -282,11 +336,12 @@ function Get-RSGhosttyStatusAdvisoryObservation {
     }
     if ($null -ne $osv.Value) {
         $advisories = @($vulnerabilities | ForEach-Object {
+                $advisoryId = [string]$_.id
                 [ordered]@{
                     source = 'osv'
-                    identifier = [string]$_.id
-                    url = if (@($_.references).Count -gt 0 -and [string]$_.references[0].url -match '^https://') { [string]$_.references[0].url } else { "https://osv.dev/vulnerability/$($_.id)" }
-                    disposition = 'affected'
+                    identifier = $advisoryId
+                    url = if (@($_.references).Count -gt 0 -and [string]$_.references[0].url -match '^https://') { [string]$_.references[0].url } else { "https://osv.dev/vulnerability/$advisoryId" }
+                    disposition = Resolve-RSGhosttyAdvisoryDisposition -Identifier $advisoryId -Dispositions $Dispositions
                     retrievedUtc = Get-RSGhosttyStatusUtcText $AttemptedUtc
                 }
             })
@@ -343,6 +398,7 @@ function New-RSGhosttyRuntimeStatusReport {
         throw "Current source commit '$sourceCommit' does not match the required release binding '$ExpectedSourceCommit'."
     }
 
+    $dispositions = Read-RSGhosttyAdvisoryDispositions -RepoRoot $repoRoot -LockSha256 $lockSha256 -UpstreamCommit ([string]$lock.upstream.commit)
     $generatedText = Get-RSGhosttyStatusUtcText $GeneratedUtc
     $networkAttempts = @()
     $observed = $null
@@ -392,12 +448,12 @@ function New-RSGhosttyRuntimeStatusReport {
         }
     }
     elseif ($AdvisoryOnly) {
-        $advisoryObservation = Get-RSGhosttyStatusAdvisoryObservation -Lock $lock -AttemptedUtc $GeneratedUtc
+        $advisoryObservation = Get-RSGhosttyStatusAdvisoryObservation -Lock $lock -AttemptedUtc $GeneratedUtc -Dispositions $dispositions
         $networkAttempts = @($advisoryObservation.Attempts)
         $observed = $advisoryObservation.Value
     }
     else {
-        $real = Get-RSGhosttyStatusRealObservation -Mode $Mode -LockedCommit ([string]$lock.upstream.commit) -CandidateCommit $CandidateCommit -AttemptedUtc $GeneratedUtc
+        $real = Get-RSGhosttyStatusRealObservation -Mode $Mode -LockedCommit ([string]$lock.upstream.commit) -CandidateCommit $CandidateCommit -AttemptedUtc $GeneratedUtc -Dispositions $dispositions
         $networkAttempts = @($real.Attempts)
         $observed = $real.Value
     }
@@ -541,4 +597,6 @@ function Write-RSGhosttyRuntimeStatusReport {
 
 Export-ModuleMember -Function @(
     'New-RSGhosttyRuntimeStatusReport',
-    'Write-RSGhosttyRuntimeStatusReport')
+    'Write-RSGhosttyRuntimeStatusReport',
+    'Read-RSGhosttyAdvisoryDispositions',
+    'Resolve-RSGhosttyAdvisoryDisposition')

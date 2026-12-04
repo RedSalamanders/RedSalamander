@@ -883,6 +883,8 @@ struct SettingsPersistenceState
     std::optional<SettingsFileStamp> expectedFileStamp;
     SettingsSavePermission savePermission = SettingsSavePermission::Automatic;
     int64_t sourceSchemaVersion           = 16;
+    std::filesystem::path lastRetainedBackupPath;
+    bool lastRetainedBackupPublished = false;
 };
 
 struct Settings
@@ -956,6 +958,8 @@ struct SettingsLoadRecoveryInfo
     bool backedUp                    = false;
     std::vector<SettingsSectionRecoveryInfo> sectionRecoveries;
     std::vector<ConnectionProfileIdMigration> connectionProfileIdMigrations;
+    std::filesystem::path retainedBackupPath;
+    bool restoredFromInterruptedSave = false;
 };
 
 COMMON_API std::filesystem::path GetSettingsPath(std::wstring_view appId) noexcept;
@@ -982,6 +986,10 @@ COMMON_API void DebugUseFixedSettingsBackupTimestampForTest(bool enabled) noexce
 COMMON_API void DebugSetSettingsGuardedPublishHookForTest(void (*hook)(const std::filesystem::path&) noexcept) noexcept;
 // Test-only hook after observing a vacant profile name, before checking its recovery record.
 COMMON_API void DebugSetSettingsMissingNameHookForTest(void (*hook)(const std::filesystem::path&) noexcept) noexcept;
+// Test-only hook to fail the next FileRenameInfoEx attempt inside Common.dll settings backup/save transactions.
+COMMON_API void DebugFailNextSettingsRenameExForTest(HRESULT hr) noexcept;
+// Test-only hook to fail the next post-commit guarded backup deletion inside Common.dll settings saves.
+COMMON_API void DebugFailNextSettingsGuardedBackupDeleteForTest() noexcept;
 #endif
 
 // Returns:

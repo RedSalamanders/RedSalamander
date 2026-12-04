@@ -34,12 +34,18 @@ void NavigationView::RenderPathSection()
     auto refreshActiveEditHost = wil::scope_exit([this] { RefreshActiveEditHostAfterParentPaint(); });
     auto endDraw               = wil::scope_exit([&]
     {
-        const HRESULT hrEnd = _d2dContext->EndDraw();
+        HRESULT hrEnd = _d2dContext->EndDraw();
+#ifdef ENABLE_TESTS
+        if (const std::optional<HRESULT> forcedEnd = DebugConsumeNextRenderFailure(DebugRenderFailurePoint::EndDraw); forcedEnd.has_value())
+        {
+            hrEnd = forcedEnd.value();
+        }
+#endif
         if (FAILED(hrEnd))
         {
-            if (hrEnd == D2DERR_RECREATE_TARGET)
+            if (IsDeviceLossHResult(hrEnd))
             {
-                DiscardD2DResources();
+                HandleSwapChainDeviceLoss(L"NavigationView::RenderPathSection::EndDraw", hrEnd);
                 return;
             }
 

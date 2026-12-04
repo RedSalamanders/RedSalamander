@@ -34,11 +34,6 @@ NavigationViewSharedDeviceResources& GetNavigationViewSharedDeviceResources() no
 
 std::mutex g_navigationViewSharedDeviceResourcesMutex;
 
-[[nodiscard]] bool NavigationPresentRequiresResourceDiscard(HRESULT hr) noexcept
-{
-    return hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_INVALID_CALL;
-}
-
 [[nodiscard]] bool EnsureNavigationViewSharedDeviceResources(NavigationViewSharedDeviceResources& resources) noexcept
 {
     HRESULT hr = S_OK;
@@ -109,6 +104,11 @@ std::mutex g_navigationViewSharedDeviceResourcesMutex;
     return true;
 }
 } // namespace
+
+bool NavigationView::IsDeviceLossHResult(HRESULT hr) noexcept
+{
+    return DxUi::IsDeviceLossHResult(hr) || hr == DXGI_ERROR_INVALID_CALL;
+}
 
 void NavigationView::WarmSharedDeviceResources() noexcept
 {
@@ -384,11 +384,16 @@ void NavigationView::DiscardD2DResources()
 {
     InvalidateBreadcrumbLayoutCache();
 
-    wil::com_ptr<ID2D1Device> oldD2DDevice = _d2dDevice;
+    wil::com_ptr<ID3D11Device> oldD3DDevice         = _d3dDevice;
+    wil::com_ptr<ID3D11DeviceContext> oldD3DContext = _d3dContext;
+    wil::com_ptr<ID2D1Device> oldD2DDevice          = _d2dDevice;
+
+    if (_d2dContext)
+    {
+        _d2dContext->SetTarget(nullptr);
+    }
 
     _d2dTarget          = nullptr;
-    _swapChain          = nullptr;
-    _hasPresented       = false; // Reset flag when discarding swap chain
     _textBrush          = nullptr;
     _separatorBrush     = nullptr;
     _hoverBrush         = nullptr;
@@ -398,15 +403,63 @@ void NavigationView::DiscardD2DResources()
     _backgroundBrushD2D = nullptr;
     _menuIconBitmapD2D  = nullptr; // Clear menu icon bitmap
     _d2dContext         = nullptr;
-    _d2dDevice          = nullptr;
-    _d3dContext         = nullptr;
-    _d3dDevice          = nullptr;
-    _pathFormat         = nullptr;
-    _separatorFormat    = nullptr;
-    _dwriteFactory      = nullptr;
-    _d2dFactory         = nullptr;
+    _swapChain          = nullptr;
+    _hasPresented       = false; // Reset flag when discarding swap chain
+
+    // Flush the shared D3D11 device context after releasing D2D targets and the Flip swap chain
+    // so DXGI releases the HWND swap-chain association even if a sibling pane holds the shared device.
+    if (oldD3DContext)
+    {
+        oldD3DContext->ClearState();
+        oldD3DContext->Flush();
+    }
+
+    _d2dDevice       = nullptr;
+    _d3dContext      = nullptr;
+    _d3dDevice       = nullptr;
+    _pathFormat      = nullptr;
+    _separatorFormat = nullptr;
+    _dwriteFactory   = nullptr;
+    _d2dFactory      = nullptr;
+    oldD3DContext    = nullptr;
+
+    {
+        std::lock_guard lock(g_navigationViewSharedDeviceResourcesMutex);
+        NavigationViewSharedDeviceResources& shared = GetNavigationViewSharedDeviceResources();
+        if ((oldD3DDevice && shared.d3dDevice.get() == oldD3DDevice.get()) || (oldD2DDevice && shared.d2dDevice.get() == oldD2DDevice.get()))
+        {
+            shared.d2dDevice  = nullptr;
+            shared.d3dContext = nullptr;
+            shared.d3dDevice  = nullptr;
+        }
+    }
 
     IconCache::GetInstance().ClearDeviceCache(oldD2DDevice.get());
+}
+
+void NavigationView::HandleSwapChainDeviceLoss(std::wstring_view operation, HRESULT failureHr) noexcept
+{
+    DiscardD2DResources();
+#ifdef ENABLE_TESTS
+    ++_debugDeviceLossRecoveryCount;
+    const bool discardedResources =
+        _d2dTarget == nullptr && _swapChain == nullptr && _d2dContext == nullptr && _d2dDevice == nullptr && _d3dDevice == nullptr && _d3dContext == nullptr;
+    if (discardedResources)
+    {
+        ++_debugDeviceLossDiscardedResourcesCount;
+    }
+    Debug::Info(L"[NavigationView] Recovered from swap-chain device loss operation={} hr=0x{:08X} discarded={}",
+                operation,
+                static_cast<unsigned long>(failureHr),
+                discardedResources ? L"yes" : L"no");
+#else
+    static_cast<void>(operation);
+    static_cast<void>(failureHr);
+#endif
+    if (_hWnd)
+    {
+        InvalidateRect(_hWnd.get(), nullptr, FALSE);
+    }
 }
 
 void NavigationView::UpdateMenuIconBitmap()
@@ -552,12 +605,18 @@ void NavigationView::RenderDriveSection()
     _d2dContext->BeginDraw();
     auto endDraw = wil::scope_exit([&]
     {
-        const HRESULT hrEnd = _d2dContext->EndDraw();
+        HRESULT hrEnd = _d2dContext->EndDraw();
+#ifdef ENABLE_TESTS
+        if (const std::optional<HRESULT> forcedEnd = DebugConsumeNextRenderFailure(DebugRenderFailurePoint::EndDraw); forcedEnd.has_value())
+        {
+            hrEnd = forcedEnd.value();
+        }
+#endif
         if (FAILED(hrEnd))
         {
-            if (hrEnd == D2DERR_RECREATE_TARGET)
+            if (IsDeviceLossHResult(hrEnd))
             {
-                DiscardD2DResources();
+                HandleSwapChainDeviceLoss(L"NavigationView::RenderDriveSection::EndDraw", hrEnd);
                 return;
             }
 
@@ -660,12 +719,18 @@ void NavigationView::RenderHistorySection()
     _d2dContext->BeginDraw();
     auto endDraw = wil::scope_exit([&]
     {
-        const HRESULT hrEnd = _d2dContext->EndDraw();
+        HRESULT hrEnd = _d2dContext->EndDraw();
+#ifdef ENABLE_TESTS
+        if (const std::optional<HRESULT> forcedEnd = DebugConsumeNextRenderFailure(DebugRenderFailurePoint::EndDraw); forcedEnd.has_value())
+        {
+            hrEnd = forcedEnd.value();
+        }
+#endif
         if (FAILED(hrEnd))
         {
-            if (hrEnd == D2DERR_RECREATE_TARGET)
+            if (IsDeviceLossHResult(hrEnd))
             {
-                DiscardD2DResources();
+                HandleSwapChainDeviceLoss(L"NavigationView::RenderHistorySection::EndDraw", hrEnd);
                 return;
             }
 
@@ -743,12 +808,18 @@ void NavigationView::RenderDiskInfoSection()
     _d2dContext->BeginDraw();
     auto endDraw = wil::scope_exit([&]
     {
-        const HRESULT hrEnd = _d2dContext->EndDraw();
+        HRESULT hrEnd = _d2dContext->EndDraw();
+#ifdef ENABLE_TESTS
+        if (const std::optional<HRESULT> forcedEnd = DebugConsumeNextRenderFailure(DebugRenderFailurePoint::EndDraw); forcedEnd.has_value())
+        {
+            hrEnd = forcedEnd.value();
+        }
+#endif
         if (FAILED(hrEnd))
         {
-            if (hrEnd == D2DERR_RECREATE_TARGET)
+            if (IsDeviceLossHResult(hrEnd))
             {
-                DiscardD2DResources();
+                HandleSwapChainDeviceLoss(L"NavigationView::RenderDiskInfoSection::EndDraw", hrEnd);
                 return;
             }
 
@@ -958,18 +1029,28 @@ void NavigationView::Present(std::optional<RECT*> dirtyRect)
     if (! _hasPresented)
     {
         // First present must be a regular Present without dirty rects
-        hr            = _swapChain->Present(0, 0);
-        _hasPresented = true;
+#ifdef ENABLE_TESTS
+        const std::optional<HRESULT> forcedPresent = DebugConsumeNextRenderFailure(DebugRenderFailurePoint::Present);
+        if (forcedPresent.has_value())
+        {
+            hr = forcedPresent.value();
+        }
+        else
+#endif
+        {
+            hr            = _swapChain->Present(0, 0);
+            _hasPresented = true;
+        }
         TraceNavigationViewMenuDiagnostics(
             L"navigation.present", L"hwnd={:#x} action=present-first hr={:#x}", reinterpret_cast<uintptr_t>(_hWnd.get()), static_cast<unsigned int>(hr));
         if (FAILED(hr))
         {
             Debug::Error(L"[NavigationView] Present failed (hr=0x{:08X})", static_cast<unsigned long>(hr));
         }
-        if (NavigationPresentRequiresResourceDiscard(hr))
+        if (IsDeviceLossHResult(hr))
         {
             Debug::Info(L"[NavigationView] Recreating D2D resources");
-            DiscardD2DResources();
+            HandleSwapChainDeviceLoss(L"NavigationView::Present", hr);
         }
         return;
     }
@@ -981,7 +1062,17 @@ void NavigationView::Present(std::optional<RECT*> dirtyRect)
         params.DirtyRectsCount = 1;
         params.pDirtyRects     = dirtyRect.value();
     }
-    hr = _swapChain->Present1(0, 0, &params);
+#ifdef ENABLE_TESTS
+    const std::optional<HRESULT> forcedPresent1 = DebugConsumeNextRenderFailure(DebugRenderFailurePoint::Present);
+    if (forcedPresent1.has_value())
+    {
+        hr = forcedPresent1.value();
+    }
+    else
+#endif
+    {
+        hr = _swapChain->Present1(0, 0, &params);
+    }
     if (dirtyRect)
     {
         const RECT rect = *dirtyRect.value();
@@ -1003,10 +1094,10 @@ void NavigationView::Present(std::optional<RECT*> dirtyRect)
     {
         Debug::Error(L"[NavigationView] Present1 failed (hr=0x{:08X})", static_cast<unsigned long>(hr));
     }
-    if (NavigationPresentRequiresResourceDiscard(hr))
+    if (IsDeviceLossHResult(hr))
     {
         Debug::Info(L"[NavigationView] Recreating D2D resources");
-        DiscardD2DResources();
+        HandleSwapChainDeviceLoss(L"NavigationView::Present1", hr);
     }
 }
 

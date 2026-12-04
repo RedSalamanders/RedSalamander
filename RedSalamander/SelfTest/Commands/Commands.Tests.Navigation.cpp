@@ -182,6 +182,177 @@ void DirectoryCacheEnsureLoadedPrewaitHookForSelfTest(void* context) noexcept
         gate->timedOut.store(true, std::memory_order_release);
 }
 
+[[nodiscard]] bool TestDirectoryCacheProviderGenerationContracts(CaseState& state,
+                                                                 DirectoryInfoCache& cache,
+                                                                 const std::filesystem::path& root,
+                                                                 const wil::com_ptr<IFileSystem>& base) noexcept
+{
+    const auto genFolder  = root / L"provider-generation-contracts";
+    const auto raceFolder = root / L"provider-race-contracts";
+    if (! state.Require(base && SelfTest::EnsureDirectory(genFolder) && SelfTest::WriteTextFile(genFolder / L"item.txt", "gen") &&
+                            SelfTest::EnsureDirectory(raceFolder) && SelfTest::WriteTextFile(raceFolder / L"race.txt", "race"),
+                        L"Could not seed fixtures for DirectoryInfoCache provider generation tests."))
+    {
+        return false;
+    }
+
+    // 1. A strong COM reference alone must not grant admission to an unregistered provider.
+    std::atomic_uint32_t unregCalls{0u};
+    wil::com_ptr<IFileSystem> unregProvider = CreateBatchRenameCountingReadDirectoryFileSystem(base, &unregCalls);
+    if (! state.Require(unregProvider != nullptr, L"Could not create unregistered provider test fixture."))
+    {
+        return false;
+    }
+    {
+        auto denied = cache.BorrowDirectoryInfo(unregProvider.get(), genFolder, DirectoryInfoCache::BorrowMode::AllowEnumerate);
+        state.Require(denied.Status() == DirectoryInfoCache::kNoRegisteredProviderHr && denied.Status() != E_POINTER && denied.Get() == nullptr &&
+                          unregCalls.load(std::memory_order_acquire) == 0u,
+                      std::format(L"Unregistered provider borrow must return kNoRegisteredProviderHr (0x{:08X}), got 0x{:08X} with calls={}.",
+                                  static_cast<unsigned long>(DirectoryInfoCache::kNoRegisteredProviderHr),
+                                  static_cast<unsigned long>(denied.Status()),
+                                  unregCalls.load(std::memory_order_acquire)));
+    }
+
+    // Registering then unregistering revokes admission cleanly without calling the provider.
+    cache.RegisterProvider(unregProvider.get(), L"selftest/rs10-unregistered", L"file", genFolder.native());
+    cache.UnregisterProvider(unregProvider.get());
+    {
+        auto revoked = cache.BorrowDirectoryInfo(unregProvider.get(), genFolder, DirectoryInfoCache::BorrowMode::AllowEnumerate);
+        state.Require(revoked.Status() == DirectoryInfoCache::kNoRegisteredProviderHr && revoked.Get() == nullptr &&
+                          unregCalls.load(std::memory_order_acquire) == 0u,
+                      L"Unregistered provider after unregister must be rejected before invoking ReadDirectoryInfo.");
+    }
+
+    // 2. Distinguish no-provider (kNoRegisteredProviderHr) from an E_POINTER returned by a registered provider.
+    std::atomic_uint32_t epCalls{0u};
+    wil::com_ptr<IFileSystem> epProvider = CreateBatchRenameFailingReadDirectoryFileSystem(base, &epCalls, E_POINTER);
+    if (! state.Require(epProvider != nullptr, L"Could not create failing provider fixture."))
+    {
+        return false;
+    }
+    cache.RegisterProvider(epProvider.get(), L"selftest/rs10-epointer", L"file", genFolder.native());
+    const auto unregisterEp = wil::scope_exit([&]() noexcept { cache.UnregisterProvider(epProvider.get()); });
+    {
+        auto failed = cache.BorrowDirectoryInfo(epProvider.get(), genFolder, DirectoryInfoCache::BorrowMode::AllowEnumerate);
+        state.Require(failed.Status() == E_POINTER && failed.Status() != DirectoryInfoCache::kNoRegisteredProviderHr && failed.Get() == nullptr &&
+                          epCalls.load(std::memory_order_acquire) == 1u,
+                      std::format(L"Provider-returned E_POINTER must be preserved distinctly from no-provider; got 0x{:08X}, calls={}.",
+                                  static_cast<unsigned long>(failed.Status()),
+                                  epCalls.load(std::memory_order_acquire)));
+    }
+
+    // 3. Refresh/unregister during an in-flight ReadDirectoryInfo returns kNoRegisteredProviderHr and lets a new registration succeed cleanly.
+    wil::unique_handle raceReady(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    wil::unique_handle raceRelease(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (! state.Require(raceReady && raceRelease, L"Could not create events for unregister race test."))
+    {
+        return false;
+    }
+    std::atomic_uint32_t raceCalls{0u};
+    auto* const raceWrapper = new (std::nothrow) BatchRenameCountingReadDirectoryFileSystem(base, &raceCalls);
+    if (! state.Require(raceWrapper != nullptr, L"Could not allocate race provider wrapper."))
+    {
+        return false;
+    }
+    wil::com_ptr<IFileSystem> raceProvider;
+    raceProvider.attach(raceWrapper);
+    raceWrapper->SetReadDirectoryInfoSnapshotGate(raceReady.get(), raceRelease.get());
+    cache.RegisterProvider(raceProvider.get(), L"selftest/rs10-race", L"file", raceFolder.native());
+    const auto cleanupRaceRelease = wil::scope_exit([&]() noexcept { SetEvent(raceRelease.get()); });
+    const auto unregisterRace     = wil::scope_exit([&]() noexcept { cache.UnregisterProvider(raceProvider.get()); });
+
+    HRESULT raceStatus = E_PENDING;
+    std::jthread raceThread([&]() noexcept
+    {
+        [[maybe_unused]] const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+        auto borrowed                   = cache.BorrowDirectoryInfo(raceProvider.get(), raceFolder, DirectoryInfoCache::BorrowMode::AllowEnumerate);
+        raceStatus                      = borrowed.Status();
+    });
+    const auto raceGateHit = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+        return WaitForSingleObject(raceReady.get(), 0u) == WAIT_OBJECT_0;
+    }, {.timeout = SelfTest::Scale(std::chrono::milliseconds{3000}), .operationName = L"RS-10 unregister race read"});
+    if (! state.Require(raceGateHit.conditionMet, L"Unregister-race provider did not enter ReadDirectoryInfo."))
+    {
+        SetEvent(raceRelease.get());
+        raceThread.join();
+        return false;
+    }
+    cache.UnregisterProvider(raceProvider.get());
+    SetEvent(raceRelease.get());
+    raceThread.join();
+    state.Require(
+        raceStatus == DirectoryInfoCache::kNoRegisteredProviderHr,
+        std::format(L"In-flight borrow across UnregisterProvider must return kNoRegisteredProviderHr; got 0x{:08X}.", static_cast<unsigned long>(raceStatus)));
+
+    std::atomic_uint32_t cleanCalls{0u};
+    wil::com_ptr<IFileSystem> cleanProvider = CreateBatchRenameCountingReadDirectoryFileSystem(base, &cleanCalls);
+    if (! state.Require(cleanProvider != nullptr, L"Could not create post-unregister clean provider."))
+    {
+        return false;
+    }
+    cache.RegisterProvider(cleanProvider.get(), L"selftest/rs10-race", L"file", raceFolder.native());
+    const auto unregisterClean = wil::scope_exit([&]() noexcept { cache.UnregisterProvider(cleanProvider.get()); });
+    {
+        auto cleanBorrow = cache.BorrowDirectoryInfo(cleanProvider.get(), raceFolder, DirectoryInfoCache::BorrowMode::AllowEnumerate);
+        state.Require(cleanBorrow.Status() == S_OK && cleanBorrow.Get() != nullptr && cleanCalls.load(std::memory_order_acquire) == 1u,
+                      std::format(L"Clean enumeration after unregister must succeed; hr=0x{:08X}, calls={}.",
+                                  static_cast<unsigned long>(cleanBorrow.Status()),
+                                  cleanCalls.load(std::memory_order_acquire)));
+    }
+
+    // 4. Context change (e.g. ZIP mount change) bumps provider generation and rejects the stale in-flight read without blocking the new context.
+    wil::unique_handle zipReady(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    wil::unique_handle zipRelease(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (! state.Require(zipReady && zipRelease, L"Could not create events for context-change generation test."))
+    {
+        return false;
+    }
+    std::atomic_uint32_t zipCalls{0u};
+    auto* const zipWrapper = new (std::nothrow) BatchRenameCountingReadDirectoryFileSystem(base, &zipCalls);
+    if (! state.Require(zipWrapper != nullptr, L"Could not allocate context-change provider wrapper."))
+    {
+        return false;
+    }
+    wil::com_ptr<IFileSystem> zipProvider;
+    zipProvider.attach(zipWrapper);
+    zipWrapper->SetReadDirectoryInfoSnapshotGate(zipReady.get(), zipRelease.get());
+    cache.RegisterProvider(zipProvider.get(), L"selftest/rs10-zip", L"7z", raceFolder.native());
+    const auto cleanupZipRelease = wil::scope_exit([&]() noexcept { SetEvent(zipRelease.get()); });
+    const auto unregisterZip     = wil::scope_exit([&]() noexcept { cache.UnregisterProvider(zipProvider.get()); });
+
+    HRESULT zipOldStatus = E_PENDING;
+    std::jthread zipThread([&]() noexcept
+    {
+        [[maybe_unused]] const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+        auto borrowed                   = cache.BorrowDirectoryInfo(zipProvider.get(), raceFolder, DirectoryInfoCache::BorrowMode::AllowEnumerate);
+        zipOldStatus                    = borrowed.Status();
+    });
+    const auto zipGateHit = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+        return WaitForSingleObject(zipReady.get(), 0u) == WAIT_OBJECT_0;
+    }, {.timeout = SelfTest::Scale(std::chrono::milliseconds{3000}), .operationName = L"RS-10 zip context change read"});
+    if (! state.Require(zipGateHit.conditionMet, L"Context-change provider did not enter ReadDirectoryInfo."))
+    {
+        SetEvent(zipRelease.get());
+        zipThread.join();
+        return false;
+    }
+    cache.RegisterProvider(zipProvider.get(), L"selftest/rs10-zip", L"7z", genFolder.native());
+    SetEvent(zipRelease.get());
+    zipThread.join();
+    state.Require(
+        zipOldStatus == DirectoryInfoCache::kNoRegisteredProviderHr,
+        std::format(L"In-flight borrow across context change must return kNoRegisteredProviderHr; got 0x{:08X}.", static_cast<unsigned long>(zipOldStatus)));
+    {
+        auto zipNewBorrow = cache.BorrowDirectoryInfo(zipProvider.get(), genFolder, DirectoryInfoCache::BorrowMode::AllowEnumerate);
+        state.Require(zipNewBorrow.Status() == S_OK && zipNewBorrow.Get() != nullptr && zipCalls.load(std::memory_order_acquire) == 2u,
+                      std::format(L"Clean enumeration after context change must succeed under new generation; hr=0x{:08X}, calls={}.",
+                                  static_cast<unsigned long>(zipNewBorrow.Status()),
+                                  zipCalls.load(std::memory_order_acquire)));
+    }
+
+    return state.failure.empty();
+}
+
 [[nodiscard]] bool TestDirectoryCacheTaskContextMutation(CaseState& state,
                                                          DirectoryInfoCache& cache,
                                                          const std::filesystem::path& root,
@@ -558,7 +729,8 @@ void DirectoryCacheEnsureLoadedPrewaitHookForSelfTest(void* context) noexcept
         blockedBorrowStatus == HRESULT_FROM_WIN32(ERROR_CANCELLED),
         std::format(L"The stopped legacy cache borrow returned 0x{:08X}, expected ERROR_CANCELLED.", static_cast<unsigned long>(blockedBorrowStatus)));
     state.Require(blockedCalls.load(std::memory_order_acquire) == 1u, L"The stopped legacy cache borrow must issue exactly one provider call.");
-    return TestDirectoryCacheTaskContextMutation(state, cache, root, base) && state.failure.empty();
+    return TestDirectoryCacheProviderGenerationContracts(state, cache, root, base) && TestDirectoryCacheTaskContextMutation(state, cache, root, base) &&
+           state.failure.empty();
 }
 
 [[nodiscard]] bool TestNaturalNameSortingContracts(CaseState& state) noexcept
@@ -11897,7 +12069,9 @@ struct OwnedMenuSessionEscapeResult
         return false;
     const auto root           = suiteRoot / L"breadcrumb-natural-sorting";
     DirectoryInfoCache& cache = DirectoryInfoCache::GetInstance();
-    const auto cleanup        = wil::scope_exit([&]() noexcept
+    cache.RegisterProvider(fileSystem.get(), plugin->id, plugin->shortId, {});
+    const auto unregisterProvider = wil::scope_exit([&]() noexcept { cache.UnregisterProvider(fileSystem.get()); });
+    const auto cleanup            = wil::scope_exit([&]() noexcept
     {
         static_cast<void>(SelfTest::RemoveAll(root));
         cache.NotifyPathDeleted(fileSystem.get(), root);

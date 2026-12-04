@@ -7543,6 +7543,30 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
             return 2;
         }
     }
+#ifdef ENABLE_TESTS
+    else if (! hasArg(L"--selftest-list-cases"))
+    {
+        std::error_code selfTestCrashError;
+        const auto leaf                   = std::format(L"pid-{}-{}", GetCurrentProcessId(), GetTickCount64());
+        const auto selfTestCrashDirectory = RedSalamander::TestSupport::AcquireTestDirectory({.harnessSegment      = L"selftest-crashes",
+                                                                                              .leafSegment         = leaf,
+                                                                                              .fallbackRunIdPrefix = L"selftest-crashes",
+                                                                                              .kind = RedSalamander::TestSupport::TestDirectoryKind::Artifacts,
+                                                                                              .cleanExisting = false},
+                                                                                             selfTestCrashError);
+        if (! selfTestCrashError && ! selfTestCrashDirectory.empty())
+        {
+            static_cast<void>(CrashHandler::InstallForProbe(selfTestCrashDirectory));
+        }
+    }
+    const auto cleanupSelfTestCrashDir = wil::scope_exit([interactiveStartup]() noexcept
+    {
+        if (! interactiveStartup)
+        {
+            CrashHandler::ReleaseCleanSelfTestDirectory();
+        }
+    });
+#endif
 
     ConfigureHostServices(g_folderWindow, g_hFolderWindow, g_settings);
     if (hasArg(L"--etw"))
@@ -7870,7 +7894,9 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
 
     if (interactiveStartup)
     {
-        CrashQuarantine::OfferPreviousCrashRecovery(g_settings);
+        CrashQuarantine::OfferPreviousCrashRecovery(g_settings, [](Common::Settings::Settings& updated) noexcept -> HRESULT {
+            return SettingsHotReload::SaveSettingsAndSchema(kAppId, updated);
+        }, Common::Settings::GetSettingsPath(kAppId));
     }
 
 #ifdef ENABLE_TESTS
@@ -7905,6 +7931,11 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
                 message.append(FormatStringResource(
                     nullptr, IDS_FMT_SETTINGS_SAVE_FAILED, settingsRecovery.settingsPath.wstring(), static_cast<unsigned long>(migrationSaveHr)));
             }
+            if (! g_settings.persistence.lastRetainedBackupPath.empty())
+            {
+                message.append(L"\r\n\r\n");
+                message.append(g_settings.persistence.lastRetainedBackupPath.native());
+            }
             MessageBoxCenteredText(nullptr, message, title, MB_OK | MB_ICONWARNING);
         }
     }
@@ -7921,9 +7952,23 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
             const HRESULT replaceHr = SettingsHotReload::ReplaceBlockedSettingsAndSchema(kAppId, g_settings, backupPath);
             if (FAILED(replaceHr))
             {
-                const std::wstring failure =
+                std::wstring failure =
                     FormatStringResource(nullptr, IDS_FMT_SETTINGS_SAVE_FAILED, settingsRecovery.settingsPath.wstring(), static_cast<unsigned long>(replaceHr));
+                if (! g_settings.persistence.lastRetainedBackupPath.empty())
+                {
+                    failure.append(L"\r\n\r\n");
+                    failure.append(g_settings.persistence.lastRetainedBackupPath.native());
+                }
                 MessageBoxCenteredText(nullptr, failure, title, MB_OK | MB_ICONERROR);
+            }
+            else if (! g_settings.persistence.lastRetainedBackupPath.empty())
+            {
+                const std::wstring noticeTitle   = LoadStringResource(nullptr, IDS_CAPTION_SETTINGS_RESTORED_DEFAULTS);
+                const std::wstring noticeMessage = FormatStringResource(nullptr,
+                                                                        IDS_FMT_SETTINGS_RESTORED_DEFAULTS_BACKUP,
+                                                                        settingsRecovery.settingsPath.wstring(),
+                                                                        g_settings.persistence.lastRetainedBackupPath.wstring());
+                MessageBoxCenteredText(nullptr, noticeMessage, noticeTitle, MB_OK | MB_ICONWARNING);
             }
         }
     }
@@ -7939,6 +7984,13 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
                                        settingsRecovery.backupPath.wstring())
                 : FormatStringResource(
                       nullptr, IDS_FMT_SETTINGS_RESTORED_DEFAULTS_BACKUP, settingsRecovery.settingsPath.wstring(), settingsRecovery.backupPath.wstring());
+        MessageBoxCenteredText(nullptr, message, title, MB_OK | MB_ICONWARNING);
+    }
+    else if (! anySelfTest && ! settingsRecovery.retainedBackupPath.empty())
+    {
+        const std::wstring title   = LoadStringResource(nullptr, IDS_CAPTION_SETTINGS_RESTORED_DEFAULTS);
+        const std::wstring message = FormatStringResource(
+            nullptr, IDS_FMT_SETTINGS_RESTORED_DEFAULTS_BACKUP, settingsRecovery.settingsPath.wstring(), settingsRecovery.retainedBackupPath.wstring());
         MessageBoxCenteredText(nullptr, message, title, MB_OK | MB_ICONWARNING);
     }
 

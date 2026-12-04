@@ -2213,6 +2213,7 @@ struct MakeFileListCompletedPayload final
     uint64_t outputElapsedUs = 0u;
     uint64_t totalElapsedUs  = 0u;
     HRESULT hr               = S_OK;
+    std::filesystem::path retainedBackupPath;
 };
 
 struct MakeFileListProgressState final
@@ -2962,14 +2963,23 @@ void AppendMakeFileListCsvRow(std::wstring& output, const std::vector<std::wstri
 
 [[nodiscard]] HRESULT CommitGuardedUserFile(Common::Files::LocalFileTransaction& transaction,
                                             const std::optional<Common::Files::LocalFileVersion>& acceptedVersion,
-                                            std::optional<uint64_t> expectedSize   = std::nullopt,
-                                            wil::unique_hfile* retainedPublication = nullptr) noexcept
+                                            std::optional<uint64_t> expectedSize     = std::nullopt,
+                                            wil::unique_hfile* retainedPublication   = nullptr,
+                                            std::filesystem::path* outRetainedBackup = nullptr) noexcept
 {
+    if (outRetainedBackup)
+    {
+        outRetainedBackup->clear();
+    }
     std::filesystem::path retainedBackup;
     const HRESULT result = transaction.CommitGuarded(acceptedVersion, retainedBackup, expectedSize, retainedPublication);
     if (! retainedBackup.empty())
     {
         Debug::Warning(L"Retained the previous version of '{}' at '{}'.", transaction.TargetPath().c_str(), retainedBackup.c_str());
+        if (outRetainedBackup)
+        {
+            *outRetainedBackup = std::move(retainedBackup);
+        }
     }
     return result;
 }
@@ -2977,8 +2987,13 @@ void AppendMakeFileListCsvRow(std::wstring& output, const std::vector<std::wstri
 [[nodiscard]] HRESULT WriteMakeFileListUtf8File(const std::filesystem::path& path,
                                                 const std::optional<Common::Files::LocalFileVersion>& acceptedVersion,
                                                 std::string_view bytes,
-                                                const std::stop_token& stopToken) noexcept
+                                                const std::stop_token& stopToken,
+                                                std::filesystem::path* outRetainedBackup = nullptr) noexcept
 {
+    if (outRetainedBackup)
+    {
+        outRetainedBackup->clear();
+    }
     if (stopToken.stop_requested())
     {
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -3001,7 +3016,7 @@ void AppendMakeFileListCsvRow(std::wstring& output, const std::vector<std::wstri
     {
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
-    return CommitGuardedUserFile(transaction, acceptedVersion, static_cast<uint64_t>(bytes.size()));
+    return CommitGuardedUserFile(transaction, acceptedVersion, static_cast<uint64_t>(bytes.size()), nullptr, outRetainedBackup);
 }
 
 [[nodiscard]] const wchar_t* MakeFileListFormatDetail(Common::Settings::MakeFileListFormat format) noexcept
@@ -3089,8 +3104,14 @@ void AppendMakeFileListCsvRow(std::wstring& output, const std::vector<std::wstri
     {
         static_cast<void>(dialog->SetFolder(folder.get()));
     }
+    const std::wstring errorCaption = LoadStringResource(nullptr, IDS_CAPTION_ERROR);
+    const std::wstring errorPrefix  = LoadStringResource(nullptr, IDS_CMD_MAKE_FILE_LIST);
+    const Common::Files::GuardedSaveDialogOptions guardOptions{
+        .errorCaption       = errorCaption.empty() ? nullptr : errorCaption.c_str(),
+        .errorMessagePrefix = errorPrefix.empty() ? nullptr : errorPrefix.c_str(),
+    };
     Common::Files::GuardedSaveSelection result;
-    if (FAILED(Common::Files::ShowGuardedSaveDialog(*dialog.get(), owner, result)))
+    if (FAILED(Common::Files::ShowGuardedSaveDialog(*dialog.get(), owner, result, &guardOptions)))
     {
         return std::nullopt;
     }
@@ -7348,11 +7369,12 @@ struct PackTreeBindings final
 [[nodiscard]] HRESULT CommitPackedArchive(Common::Files::LocalFileTransaction& transaction,
                                           const std::optional<Common::Files::LocalFileVersion>& acceptedVersion,
                                           std::wstring_view format,
-                                          wil::unique_hfile* retainedPublication) noexcept
+                                          wil::unique_hfile* retainedPublication,
+                                          std::filesystem::path* outRetainedBackup = nullptr) noexcept
 {
     Debug::Perf::Scope publish(L"archive.pack.publish_us");
     publish.SetDetail(format);
-    const HRESULT status = CommitGuardedUserFile(transaction, acceptedVersion, std::nullopt, retainedPublication);
+    const HRESULT status = CommitGuardedUserFile(transaction, acceptedVersion, std::nullopt, retainedPublication, outRetainedBackup);
     publish.SetHr(status);
     return status;
 }
@@ -7501,7 +7523,10 @@ struct PackTreeBindings final
     if (SUCCEEDED(result.hr))
         result.hr = checkpoint(ArchiveWorkCheckpoint::BeforePublish);
     if (SUCCEEDED(result.hr))
-        result.hr = CommitPackedArchive(transaction, acceptedVersion, L"zip", retainedPublication);
+    {
+        result.hr                      = CommitPackedArchive(transaction, acceptedVersion, L"zip", retainedPublication, &result.retainedBackupPath);
+        result.retainedBackupPublished = SUCCEEDED(result.hr) && ! result.retainedBackupPath.empty();
+    }
     return result;
 }
 
@@ -7698,9 +7723,10 @@ public:
 
     [[nodiscard]] HRESULT Commit(const std::optional<Common::Files::LocalFileVersion>& acceptedVersion,
                                  std::wstring_view format,
-                                 wil::unique_hfile* retainedPublication) noexcept
+                                 wil::unique_hfile* retainedPublication,
+                                 std::filesystem::path* outRetainedBackup = nullptr) noexcept
     {
-        return CommitPackedArchive(_transaction, acceptedVersion, format, retainedPublication);
+        return CommitPackedArchive(_transaction, acceptedVersion, format, retainedPublication, outRetainedBackup);
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** outObject) noexcept override
@@ -8097,7 +8123,10 @@ private:
 
     result.hr = checkpoint(ArchiveWorkCheckpoint::BeforePublish);
     if (SUCCEEDED(result.hr))
-        result.hr = outputStream->Commit(acceptedVersion, packer.extensionNoDot, retainedPublication);
+    {
+        result.hr                      = outputStream->Commit(acceptedVersion, packer.extensionNoDot, retainedPublication, &result.retainedBackupPath);
+        result.retainedBackupPublished = SUCCEEDED(result.hr) && ! result.retainedBackupPath.empty();
+    }
     if (FAILED(result.hr))
         return result;
 
@@ -8352,9 +8381,14 @@ private:
                                                 const std::filesystem::path& targetPath,
                                                 ArchiveExistingTargetPolicy conflictPolicy,
                                                 const ArchiveCheckpoint& checkpoint,
-                                                uint32_t& outCrc32) noexcept
+                                                uint32_t& outCrc32,
+                                                std::filesystem::path* outRetainedBackup = nullptr) noexcept
 {
     outCrc32 = 0u;
+    if (outRetainedBackup)
+    {
+        outRetainedBackup->clear();
+    }
     Common::Files::LocalFileTransaction transaction;
     std::optional<Common::Files::LocalFileVersion> acceptedVersion;
     HRESULT transactionHr = CreateLocalArchiveOutput(targetPath, conflictPolicy, transaction, acceptedVersion);
@@ -8391,8 +8425,9 @@ private:
     }
 
     RETURN_IF_FAILED(checkpoint(ArchiveWorkCheckpoint::BeforePublish));
-    transactionHr = conflictPolicy == ArchiveExistingTargetPolicy::Replace ? CommitGuardedUserFile(transaction, acceptedVersion, entry.uncompressedSize)
-                                                                           : transaction.Commit(entry.uncompressedSize);
+    transactionHr = conflictPolicy == ArchiveExistingTargetPolicy::Replace
+                        ? CommitGuardedUserFile(transaction, acceptedVersion, entry.uncompressedSize, nullptr, outRetainedBackup)
+                        : transaction.Commit(entry.uncompressedSize);
     if (FAILED(transactionHr))
     {
         return conflictPolicy == ArchiveExistingTargetPolicy::Skip && IsArchiveTargetExistsFailure(transactionHr) ? S_FALSE : transactionHr;
@@ -8620,11 +8655,16 @@ public:
         return S_OK;
     }
 
-    HRESULT Commit() noexcept
+    HRESULT Commit(std::filesystem::path* outRetainedBackup = nullptr) noexcept
     {
+        if (outRetainedBackup)
+        {
+            outRetainedBackup->clear();
+        }
         RETURN_IF_FAILED(_checkpoint(ArchiveWorkCheckpoint::BeforePublish));
-        return _conflictPolicy == ArchiveExistingTargetPolicy::Replace ? CommitGuardedUserFile(_transaction, _acceptedVersion, _bytesWritten)
-                                                                       : _transaction.Commit(_bytesWritten);
+        return _conflictPolicy == ArchiveExistingTargetPolicy::Replace
+                   ? CommitGuardedUserFile(_transaction, _acceptedVersion, _bytesWritten, nullptr, outRetainedBackup)
+                   : _transaction.Commit(_bytesWritten);
     }
 
     [[nodiscard]] uint64_t BytesWritten() const noexcept
@@ -8902,9 +8942,25 @@ public:
                     _activeEntry = nullptr;
                     return sizeHr;
                 }
-                const HRESULT commitHr = _activeFileStream->Commit();
+                std::filesystem::path entryRetainedBackup;
+                const HRESULT commitHr = _activeFileStream->Commit(&entryRetainedBackup);
+                if (! entryRetainedBackup.empty())
+                {
+                    if (FAILED(commitHr) || _result.retainedBackupPath.empty())
+                    {
+                        _result.retainedBackupPath      = std::move(entryRetainedBackup);
+                        _result.retainedBackupPublished = SUCCEEDED(commitHr);
+                    }
+                }
                 if (FAILED(commitHr))
                 {
+                    if (_conflictPolicy == ArchiveExistingTargetPolicy::Skip && IsArchiveTargetExistsFailure(commitHr))
+                    {
+                        ++_result.skippedConflictCount;
+                        _activeFileStream.reset();
+                        _activeEntry = nullptr;
+                        return S_OK;
+                    }
                     _resultHr = commitHr;
                     _activeFileStream.reset();
                     _activeEntry = nullptr;
@@ -9425,7 +9481,13 @@ private:
             }
 
             uint32_t crc32 = 0u;
-            result.hr      = ExtractStoredZipFileEntry(archiveFile, entry, dataOffset, targetPath, conflictPolicy, checkpoint, crc32);
+            std::filesystem::path entryRetainedBackup;
+            result.hr = ExtractStoredZipFileEntry(archiveFile, entry, dataOffset, targetPath, conflictPolicy, checkpoint, crc32, &entryRetainedBackup);
+            if (! entryRetainedBackup.empty() && (FAILED(result.hr) || result.retainedBackupPath.empty()))
+            {
+                result.retainedBackupPath      = std::move(entryRetainedBackup);
+                result.retainedBackupPublished = SUCCEEDED(result.hr);
+            }
             if (result.hr == S_FALSE)
             {
                 ++result.skippedConflictCount;
@@ -9700,11 +9762,16 @@ LRESULT FolderWindow::OnMakeFileListCompleted(LPARAM lp) noexcept
                                  payload->options.outputTarget == Common::Settings::MakeFileListOutputTarget::File ? payload->options.outputFile.wstring()
                                                                                                                    : payload->currentFolder.wstring(),
                                  static_cast<unsigned long>(static_cast<uint32_t>(hr)));
+        if (! payload->retainedBackupPath.empty())
+        {
+            finalTask.doneSummary.append(L"\r\n");
+            finalTask.doneSummary.append(payload->retainedBackupPath.native());
+        }
         static_cast<void>(CreateOrUpdateInformationalTask(finalTask));
 
-        const std::wstring message = payload->options.outputTarget == Common::Settings::MakeFileListOutputTarget::File
-                                         ? finalTask.doneSummary
-                                         : LoadStringResource(nullptr, IDS_MSG_SELECTION_SAVE_CLIPBOARD_FAILED);
+        std::wstring message = payload->options.outputTarget == Common::Settings::MakeFileListOutputTarget::File
+                                   ? finalTask.doneSummary
+                                   : LoadStringResource(nullptr, IDS_MSG_SELECTION_SAVE_CLIPBOARD_FAILED);
         ShowMakeFileListOverlay(*this, payload->pane, FolderView::OverlaySeverity::Error, message, hr);
     }
     else
@@ -9714,13 +9781,20 @@ LRESULT FolderWindow::OnMakeFileListCompleted(LPARAM lp) noexcept
             _settings->makeFileList = payload->options;
         }
 
-        finalTask.doneSummary = FormatStringResource(nullptr,
-                                                     IDS_FMT_MAKE_FILE_LIST_COMPLETED,
-                                                     MakeFileListFormatDetail(payload->options.format),
-                                                     static_cast<unsigned long long>(payload->entryCount),
-                                                     payload->outputTarget);
+        finalTask.doneSummary                = FormatStringResource(nullptr,
+                                                                    IDS_FMT_MAKE_FILE_LIST_COMPLETED,
+                                                                    MakeFileListFormatDetail(payload->options.format),
+                                                                    static_cast<unsigned long long>(payload->entryCount),
+                                                                    payload->outputTarget);
+        FolderView::OverlaySeverity severity = FolderView::OverlaySeverity::Information;
+        if (! payload->retainedBackupPath.empty())
+        {
+            finalTask.doneSummary.append(L"\r\n");
+            finalTask.doneSummary.append(payload->retainedBackupPath.native());
+            severity = FolderView::OverlaySeverity::Warning;
+        }
         static_cast<void>(CreateOrUpdateInformationalTask(finalTask));
-        ShowMakeFileListOverlay(*this, payload->pane, FolderView::OverlaySeverity::Information, finalTask.doneSummary, S_OK);
+        ShowMakeFileListOverlay(*this, payload->pane, severity, finalTask.doneSummary, S_OK);
     }
 
     Debug::Perf::Emit(L"makeFileList.total_us",
@@ -12628,6 +12702,7 @@ void FolderWindow::CommandMakeFileList(Pane pane)
 
         uint64_t outputElapsedUs = 0u;
         std::wstring outputTarget;
+        std::filesystem::path retainedBackup;
         if (SUCCEEDED(operationHr))
         {
             if (stopToken.stop_requested())
@@ -12637,7 +12712,7 @@ void FolderWindow::CommandMakeFileList(Pane pane)
             else if (options.outputTarget == Common::Settings::MakeFileListOutputTarget::File)
             {
                 const auto outputStartedAt = std::chrono::steady_clock::now();
-                operationHr                = WriteMakeFileListUtf8File(options.outputFile, acceptedVersion, outputUtf8, stopToken);
+                operationHr                = WriteMakeFileListUtf8File(options.outputFile, acceptedVersion, outputUtf8, stopToken, &retainedBackup);
                 if (operationHr == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) && stopToken.stop_requested())
                 {
                     operationHr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -12654,20 +12729,21 @@ void FolderWindow::CommandMakeFileList(Pane pane)
 
         if (ownerHwnd && IsWindow(ownerHwnd) != FALSE)
         {
-            auto completed             = std::make_unique<MakeFileListCompletedPayload>();
-            completed->pane            = pane;
-            completed->taskId          = taskId;
-            completed->title           = title;
-            completed->options         = options;
-            completed->currentFolder   = root;
-            completed->clipboardText   = std::move(clipboardText);
-            completed->outputTarget    = std::move(outputTarget);
-            completed->entryCount      = static_cast<uint64_t>(entries.size());
-            completed->collectFailures = collectFailures;
-            completed->outputBytes     = static_cast<uint64_t>(outputUtf8.size());
-            completed->outputElapsedUs = outputElapsedUs;
-            completed->totalElapsedUs  = Debug::Perf::ElapsedUs(totalStartedAt);
-            completed->hr              = operationHr;
+            auto completed                = std::make_unique<MakeFileListCompletedPayload>();
+            completed->pane               = pane;
+            completed->taskId             = taskId;
+            completed->title              = title;
+            completed->options            = options;
+            completed->currentFolder      = root;
+            completed->clipboardText      = std::move(clipboardText);
+            completed->outputTarget       = std::move(outputTarget);
+            completed->entryCount         = static_cast<uint64_t>(entries.size());
+            completed->collectFailures    = collectFailures;
+            completed->outputBytes        = static_cast<uint64_t>(outputUtf8.size());
+            completed->outputElapsedUs    = outputElapsedUs;
+            completed->totalElapsedUs     = Debug::Perf::ElapsedUs(totalStartedAt);
+            completed->hr                 = operationHr;
+            completed->retainedBackupPath = std::move(retainedBackup);
             static_cast<void>(PostMessagePayload(ownerHwnd, WndMsg::kMakeFileListCompleted, 0, std::move(completed)));
         }
     });
@@ -12889,16 +12965,18 @@ void FolderWindow::CommandPack(Pane pane)
     const auto recordDebugResult = [this](const ArchiveOperationResult& operationResult)
     {
         ArchiveCommandDebugResult debugResult{};
-        debugResult.operation            = L"pack";
-        debugResult.hr                   = operationResult.hr;
-        debugResult.archivePath          = operationResult.archivePath;
-        debugResult.destinationPath      = operationResult.destinationPath;
-        debugResult.entryCount           = operationResult.entryCount;
-        debugResult.bytesProcessed       = operationResult.bytesProcessed;
-        debugResult.skippedConflictCount = operationResult.skippedConflictCount;
-        debugResult.entries              = operationResult.entries;
-        debugResult.stageRemovedByHandle = operationResult.stageRemovedByHandle;
-        _debugLastArchiveCommandResult   = std::move(debugResult);
+        debugResult.operation               = L"pack";
+        debugResult.hr                      = operationResult.hr;
+        debugResult.archivePath             = operationResult.archivePath;
+        debugResult.destinationPath         = operationResult.destinationPath;
+        debugResult.retainedBackupPath      = operationResult.retainedBackupPath;
+        debugResult.retainedBackupPublished = operationResult.retainedBackupPublished;
+        debugResult.entryCount              = operationResult.entryCount;
+        debugResult.bytesProcessed          = operationResult.bytesProcessed;
+        debugResult.skippedConflictCount    = operationResult.skippedConflictCount;
+        debugResult.entries                 = operationResult.entries;
+        debugResult.stageRemovedByHandle    = operationResult.stageRemovedByHandle;
+        _debugLastArchiveCommandResult      = std::move(debugResult);
     };
 #endif
 
@@ -13145,9 +13223,16 @@ void FolderWindow::CommandPack(Pane pane)
             if (completed.hr == HRESULT_FROM_WIN32(ERROR_CANCELLED))
                 return;
 
-            const std::wstring message = completed.outputInsideSource ? LoadStringResource(nullptr, IDS_MSG_ARCHIVE_OUTPUT_INSIDE_SOURCE)
-                                                                      : ArchiveFailureMessage(IDS_FMT_ARCHIVE_PACK_FAILED, completed.archivePath, completed.hr);
-            ShowArchiveOverlay(*this, pane, IDS_CMD_PACK, FolderView::OverlaySeverity::Warning, message, completed.hr);
+            std::wstring message = completed.outputInsideSource ? LoadStringResource(nullptr, IDS_MSG_ARCHIVE_OUTPUT_INSIDE_SOURCE)
+                                                                : ArchiveFailureMessage(IDS_FMT_ARCHIVE_PACK_FAILED, completed.archivePath, completed.hr);
+            FolderView::OverlaySeverity severity = FolderView::OverlaySeverity::Warning;
+            if (! completed.retainedBackupPath.empty())
+            {
+                message.append(L"\r\n");
+                message.append(completed.retainedBackupPath.native());
+                severity = FolderView::OverlaySeverity::Error;
+            }
+            ShowArchiveOverlay(*this, pane, IDS_CMD_PACK, severity, message, completed.hr);
             return;
         }
 
@@ -13222,12 +13307,15 @@ void FolderWindow::CommandPack(Pane pane)
             }
         }
 
-        ShowArchiveOverlay(*this,
-                           pane,
-                           IDS_CMD_PACK,
-                           FolderView::OverlaySeverity::Information,
-                           FormatStringResource(nullptr, IDS_FMT_ARCHIVE_PACK_COMPLETED, completed.archivePath.wstring(), completed.entryCount),
-                           S_OK);
+        std::wstring completionMessage = FormatStringResource(nullptr, IDS_FMT_ARCHIVE_PACK_COMPLETED, completed.archivePath.wstring(), completed.entryCount);
+        FolderView::OverlaySeverity completionSeverity = FolderView::OverlaySeverity::Information;
+        if (! completed.retainedBackupPath.empty())
+        {
+            completionMessage.append(L"\r\n");
+            completionMessage.append(completed.retainedBackupPath.native());
+            completionSeverity = FolderView::OverlaySeverity::Warning;
+        }
+        ShowArchiveOverlay(*this, pane, IDS_CMD_PACK, completionSeverity, completionMessage, S_OK);
     });
 }
 
@@ -13353,16 +13441,18 @@ void FolderWindow::CommandUnpack(Pane pane)
     const auto recordDebugResult = [this](const ArchiveOperationResult& operationResult)
     {
         ArchiveCommandDebugResult debugResult{};
-        debugResult.operation            = L"unpack";
-        debugResult.hr                   = operationResult.hr;
-        debugResult.archivePath          = operationResult.archivePath;
-        debugResult.destinationPath      = operationResult.destinationPath;
-        debugResult.entryCount           = operationResult.entryCount;
-        debugResult.bytesProcessed       = operationResult.bytesProcessed;
-        debugResult.skippedConflictCount = operationResult.skippedConflictCount;
-        debugResult.entries              = operationResult.entries;
-        debugResult.stageRemovedByHandle = operationResult.stageRemovedByHandle;
-        _debugLastArchiveCommandResult   = std::move(debugResult);
+        debugResult.operation               = L"unpack";
+        debugResult.hr                      = operationResult.hr;
+        debugResult.archivePath             = operationResult.archivePath;
+        debugResult.destinationPath         = operationResult.destinationPath;
+        debugResult.retainedBackupPath      = operationResult.retainedBackupPath;
+        debugResult.retainedBackupPublished = operationResult.retainedBackupPublished;
+        debugResult.entryCount              = operationResult.entryCount;
+        debugResult.bytesProcessed          = operationResult.bytesProcessed;
+        debugResult.skippedConflictCount    = operationResult.skippedConflictCount;
+        debugResult.entries                 = operationResult.entries;
+        debugResult.stageRemovedByHandle    = operationResult.stageRemovedByHandle;
+        _debugLastArchiveCommandResult      = std::move(debugResult);
     };
 #endif
 
@@ -13576,11 +13666,18 @@ void FolderWindow::CommandUnpack(Pane pane)
         {
             if (completed.hr == HRESULT_FROM_WIN32(ERROR_CANCELLED))
                 return;
-            const std::wstring message = completed.sourceChanged ? LoadStringResource(nullptr, IDS_FILEOPS_DIAG_SOURCE_CHANGED)
-                                         : completed.hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)
-                                             ? LoadStringResource(nullptr, IDS_MSG_ARCHIVE_UNSUPPORTED_FORMAT)
-                                             : ArchiveFailureMessage(IDS_FMT_ARCHIVE_UNPACK_FAILED, completed.archivePath, completed.hr);
-            ShowArchiveOverlay(*this, pane, IDS_CMD_UNPACK, FolderView::OverlaySeverity::Warning, message, completed.hr);
+            std::wstring message                 = completed.sourceChanged ? LoadStringResource(nullptr, IDS_FILEOPS_DIAG_SOURCE_CHANGED)
+                                                   : completed.hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)
+                                                       ? LoadStringResource(nullptr, IDS_MSG_ARCHIVE_UNSUPPORTED_FORMAT)
+                                                       : ArchiveFailureMessage(IDS_FMT_ARCHIVE_UNPACK_FAILED, completed.archivePath, completed.hr);
+            FolderView::OverlaySeverity severity = FolderView::OverlaySeverity::Warning;
+            if (! completed.retainedBackupPath.empty())
+            {
+                message.append(L"\r\n");
+                message.append(completed.retainedBackupPath.native());
+                severity = FolderView::OverlaySeverity::Error;
+            }
+            ShowArchiveOverlay(*this, pane, IDS_CMD_UNPACK, severity, message, completed.hr);
             return;
         }
 
@@ -13621,14 +13718,17 @@ void FolderWindow::CommandUnpack(Pane pane)
                 RefreshFolderViewIfPathMatches(cleanupState.folderView, archivePath.parent_path());
         }
 
-        ShowArchiveOverlay(*this,
-                           pane,
-                           IDS_CMD_UNPACK,
-                           FolderView::OverlaySeverity::Information,
-                           sources.size() == 1u
-                               ? FormatStringResource(nullptr, IDS_FMT_ARCHIVE_UNPACK_COMPLETED, completed.entryCount, completed.archivePath.wstring())
-                               : FormatStringResource(nullptr, IDS_FMT_ARCHIVE_UNPACK_COMPLETED_MULTIPLE, completed.entryCount, sources.size()),
-                           S_OK);
+        std::wstring completionMessage =
+            sources.size() == 1u ? FormatStringResource(nullptr, IDS_FMT_ARCHIVE_UNPACK_COMPLETED, completed.entryCount, completed.archivePath.wstring())
+                                 : FormatStringResource(nullptr, IDS_FMT_ARCHIVE_UNPACK_COMPLETED_MULTIPLE, completed.entryCount, sources.size());
+        FolderView::OverlaySeverity completionSeverity = FolderView::OverlaySeverity::Information;
+        if (! completed.retainedBackupPath.empty())
+        {
+            completionMessage.append(L"\r\n");
+            completionMessage.append(completed.retainedBackupPath.native());
+            completionSeverity = FolderView::OverlaySeverity::Warning;
+        }
+        ShowArchiveOverlay(*this, pane, IDS_CMD_UNPACK, completionSeverity, completionMessage, S_OK);
     });
 }
 
@@ -14978,3 +15078,133 @@ void FolderWindow::CommandChangeCase(Pane pane)
         }
     });
 }
+
+#ifdef ENABLE_TESTS
+bool FolderWindow::DebugVerifyPackAncestorBindingMeasurementAndQuotaRefusal(const std::filesystem::path& tempRoot,
+                                                                            IFileSystem* fileSystem,
+                                                                            std::wstring& failure) noexcept
+{
+    failure.clear();
+    if (! fileSystem || tempRoot.empty())
+    {
+        failure = L"Pack ancestor-binding test requires a valid temp root and file-system provider.";
+        return false;
+    }
+
+    const std::filesystem::path fixtureRoot = tempRoot / L"pack_ancestor_binding_probe";
+    std::error_code ec;
+    std::filesystem::remove_all(fixtureRoot, ec);
+    ec.clear();
+
+    std::filesystem::path deepDir = fixtureRoot / L"root_dir";
+    for (int depth = 0; depth < 5; ++depth)
+    {
+        deepDir /= std::format(L"level_{}", depth);
+    }
+    if (! std::filesystem::create_directories(deepDir, ec) && ! std::filesystem::is_directory(deepDir, ec))
+    {
+        failure = std::format(L"Failed to create nested Pack ancestor-binding directory '{}'.", deepDir.wstring());
+        return false;
+    }
+
+    const std::filesystem::path sampleFile = deepDir / L"payload.txt";
+    {
+        wil::unique_hfile hFile(CreateFileW(sampleFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (! hFile)
+        {
+            failure = std::format(L"Failed to create nested Pack ancestor-binding sample '{}'.", sampleFile.wstring());
+            return false;
+        }
+        static constexpr char kBytes[] = "pack-ancestor-binding";
+        DWORD written                  = 0u;
+        if (WriteFile(hFile.get(), kBytes, static_cast<DWORD>(sizeof(kBytes) - 1u), &written, nullptr) == FALSE || written != sizeof(kBytes) - 1u)
+        {
+            failure = L"Failed to write nested Pack ancestor-binding sample bytes.";
+            return false;
+        }
+    }
+
+    const auto cleanupFixture = wil::scope_exit([&]() noexcept
+    {
+        std::error_code removeEc;
+        std::filesystem::remove_all(fixtureRoot, removeEc);
+    });
+
+    const std::filesystem::path rootEntryPath = fixtureRoot / L"root_dir";
+    std::vector<std::filesystem::path> rootSources{rootEntryPath};
+    const ArchiveCheckpoint noopCheckpoint = [](ArchiveWorkCheckpoint) noexcept -> HRESULT { return S_OK; };
+
+    FileOperations::ArchiveCleanupReceipt roots{};
+    roots.fileSystem        = fileSystem;
+    roots.pluginId          = L"builtin/file-system";
+    const HRESULT captureHr = CaptureArchiveCleanupSources(roots, rootSources, L"archive.pack.cleanup_capture_us", true);
+    if (FAILED(captureHr))
+    {
+        failure = std::format(L"CaptureArchiveCleanupSources failed for Pack ancestor-binding probe: hr=0x{:08X}.", static_cast<unsigned long>(captureHr));
+        return false;
+    }
+
+    FileOperations::ArchiveTaskRequest request{};
+    request.targetPath  = fixtureRoot / L"probe.zip";
+    request.format      = L"zip";
+    request.storedZip   = true;
+    request.overwrite   = true;
+    request.deleteAfter = true;
+    request.cleanup     = std::make_shared<const FileOperations::ArchiveCleanupReceipt>(roots);
+    ArchiveSourceInventory inventory;
+    const auto prepareStartedAt = std::chrono::steady_clock::now();
+    const HRESULT prepareHr     = PreparePackInventory(rootSources, request.targetPath, request, noopCheckpoint, inventory);
+    const uint64_t prepareUs    = Debug::Perf::ElapsedUs(prepareStartedAt);
+    if (FAILED(prepareHr) || ! inventory.complete || inventory.entries.empty())
+    {
+        failure = std::format(L"PreparePackInventory failed for Pack ancestor-binding probe: hr=0x{:08X}, entries={}.",
+                              static_cast<unsigned long>(prepareHr),
+                              inventory.entries.size());
+        return false;
+    }
+
+    PackTreeBindings bindings;
+    const auto bindStartedAt = std::chrono::steady_clock::now();
+    const HRESULT bindHr     = BindPackTree(inventory, roots, noopCheckpoint, nullptr, bindings);
+    const uint64_t bindUs    = Debug::Perf::ElapsedUs(bindStartedAt);
+    Debug::Perf::Emit(L"archive.pack.cleanup_tree_capture_us", L"probe", bindUs, bindings.entries.size(), bindings.ancestors.size(), bindHr);
+    Debug::Info(L"[PackAncestorProbe] prepareUs={} bindUs={} entries={} ancestors={} hr=0x{:08X}",
+                prepareUs,
+                bindUs,
+                bindings.entries.size(),
+                bindings.ancestors.size(),
+                static_cast<unsigned long>(bindHr));
+
+    if (bindHr != S_OK || bindings.entries.size() != inventory.entries.size() || bindings.ancestors.empty())
+    {
+        failure = std::format(L"BindPackTree failed or missed ancestor bindings: hr=0x{:08X}, entries={}/{}, ancestors={}.",
+                              static_cast<unsigned long>(bindHr),
+                              bindings.entries.size(),
+                              inventory.entries.size(),
+                              bindings.ancestors.size());
+        return false;
+    }
+
+    // Verify the explicit 4,096 binding cap refuses oversized inventories deterministically with ERROR_NOT_ENOUGH_QUOTA.
+    ArchiveSourceInventory oversizedInventory;
+    oversizedInventory.complete = true;
+    oversizedInventory.entries.resize(kMaxPackCleanupBindings + 1u);
+    PackTreeBindings oversizedBindings;
+    const HRESULT quotaHr = BindPackTree(oversizedInventory, roots, noopCheckpoint, nullptr, oversizedBindings);
+    if (quotaHr != HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) || ! oversizedBindings.entries.empty() || ! oversizedBindings.ancestors.empty())
+    {
+        failure = std::format(L"BindPackTree did not refuse >{} bindings with ERROR_NOT_ENOUGH_QUOTA: hr=0x{:08X}.",
+                              kMaxPackCleanupBindings,
+                              static_cast<unsigned long>(quotaHr));
+        return false;
+    }
+
+    if (! std::filesystem::exists(sampleFile, ec))
+    {
+        failure = L"Pack ancestor-binding probe unexpectedly removed source fixture.";
+        return false;
+    }
+
+    return true;
+}
+#endif

@@ -1216,6 +1216,7 @@ Environment variables may select alternate test inputs such as profile names, bu
 - If a self-test process exits early, crashes, or writes only partial artifacts, `Tools/Run-AllTests.ps1` must report the runner failure from the available JSON/trace data instead of failing its own parser.
 - If a self-test crashes while a case is in flight, the SEH path must write a partial aggregate `last_run\results.json` that marks that in-flight case with status `crashed`; the runner must treat `crashed` as failure evidence.
 - Debug self-test builds expose `--selftest-crash-case=NAME` solely for crash-signal proof. When the exact matching case starts, the harness raises `EXCEPTION_ACCESS_VIOLATION` after recording the in-flight case, so reviewers can verify partial `results.json` preservation without waiting for a real crash.
+- Ordinary in-product self-test runs (excluding `--selftest-list-cases`) install the isolated crash-handler store via `CrashHandler::InstallForProbe` under their governed `<TestRoot>\runs\<runId>\artifacts\selftest-crashes\<leaf>` directory so an unexpected fault leaves one minidump + `last_crash.txt` (or `.failure.txt` receipt) with the original fault exit code without mutating `%LOCALAPPDATA%\RedSalamander\Crashes`. Clean non-crashing exits remove the unused leaf folder via `CrashHandler::ReleaseCleanSelfTestDirectory`.
 - Debug self-test builds expose `--selftest-flaky-proof-case=NAME` and `--selftest-order-proof-case=NAME` solely for classifier proof. The flaky proof hook fails the named case in suite context and lets exact-case plus shuffle-triage retries pass, proving the runner labels it blocking `FLAKY`. The order proof hook fails the named case in suite/shuffle context and lets exact-case retry pass, proving shuffle triage labels it blocking `REGRESSION` instead of `FLAKY`. Commands, CompareDirectories, and FileOperations must carry explicit classifier proof suite/shuffle context when their seeded/repeated execution plans replay exact case names internally.
 - Debug self-test builds expose `--selftest-repeat=N` for repeat-in-process flake reproduction. `N`
   is clamped to `[1, 100]`, suite and aggregate JSON record `repeat_count`, and repeated case rows
@@ -2117,6 +2118,11 @@ the same synchronous reporter and counter path as the pointer overload.
   `--group=noninteractive` and `--group=interactive` entry points; exact
   focus-independent ViewerPE cases automatically install the guard, and a
   no-activation request for an activation-required case fails closed.
+  ViewerSqliteTests prints a profile-aware coverage ledger (`registered`,
+  `executed`, `passed`, `failed`, and `intentionally_skipped` with per-case
+  `[  SKIPPED ]` reasons such as `debug-only` in Release `--group=interactive`
+  or `non-asan-only` in ASan Debug) so zero-compiled-interactive builds record
+  intentional skips explicitly rather than hiding behind a silent pass.
   ViewerPE accepts one exact registered case name alongside either group to
   run that case through its fresh-process parent. Unknown names and names in
   the other activation class fail before launching a child. Group selection

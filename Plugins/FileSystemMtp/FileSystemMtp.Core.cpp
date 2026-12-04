@@ -24,6 +24,7 @@
 #include "FileSystemMtpResources.h"
 #include "HandleIo.h"
 #include "Helpers.h"
+#include "LocalFileTransaction.h"
 #include "YyjsonHelpers.h"
 
 extern HINSTANCE g_hInstance;
@@ -831,38 +832,21 @@ HRESULT CommitDeviceSourceOverwriteWithTempSwap(IMtpBackend& backend,
         return E_INVALIDARG;
     }
 
-    const std::wstring temp = target + L".tmp";
-    wil::unique_hfile file(CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (! file)
+    Common::Files::LocalFileTransaction transaction;
+    HRESULT hr = Common::Files::LocalFileTransaction::Create(
+        std::filesystem::path(target), Common::Files::ExistingTargetPolicy::Replace, true, transaction, L".mtp-journal-");
+    if (FAILED(hr))
     {
-        return HRESULT_FROM_WIN32(GetLastError());
+        return hr;
     }
 
-    const HRESULT writeHr = Common::HandleIo::WriteAll(file.get(), bytes.data(), bytes.size());
-    if (FAILED(writeHr))
+    hr = transaction.Write(bytes);
+    if (FAILED(hr))
     {
-        file.reset();
-        DeleteFileW(temp.c_str());
-        return writeHr;
+        return hr;
     }
 
-    if (FlushFileBuffers(file.get()) == 0)
-    {
-        const DWORD error = GetLastError();
-        file.reset();
-        DeleteFileW(temp.c_str());
-        return HRESULT_FROM_WIN32(error);
-    }
-
-    file.reset();
-    if (MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0)
-    {
-        const DWORD error = GetLastError();
-        DeleteFileW(temp.c_str());
-        return HRESULT_FROM_WIN32(error);
-    }
-
-    return S_OK;
+    return transaction.Commit(bytes.size());
 }
 
 [[nodiscard]] bool IsMissingItemHr(HRESULT hr) noexcept
@@ -879,11 +863,28 @@ HRESULT CommitDeviceSourceOverwriteWithTempSwap(IMtpBackend& backend,
         return E_INVALIDARG;
     }
 
-    wil::unique_hfile file(CreateFileW(
-        target.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    const std::wstring extendedTarget = Common::Paths::ToExtendedWin32Path(target);
+    wil::unique_hfile file(CreateFileW(extendedTarget.c_str(),
+                                       GENERIC_READ,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                       nullptr,
+                                       OPEN_EXISTING,
+                                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                       nullptr));
     if (! file)
     {
         return HRESULT_FROM_WIN32(GetLastError());
+    }
+
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    if (GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) == FALSE)
+    {
+        const DWORD error = GetLastError();
+        return HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_READ_FAULT : error);
+    }
+    if ((attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u)
+    {
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
 
     uint64_t fileSize    = 0u;
@@ -2028,6 +2029,71 @@ void NotifyOverwriteJournalInjectedForSelfTest(std::wstring_view deviceIdentity)
     // the generation invalidation performed by production journal writers so the absent
     // cache cannot hide that externally staged fixture.
     static_cast<void>(BeginOverwriteJournalWrite(deviceIdentity));
+}
+
+HRESULT RunJournalAtomicWriteContractForSelfTest(const std::filesystem::path& directoryPath, unsigned int& outPassed, unsigned int& outFailed) noexcept
+{
+    outPassed         = 0u;
+    outFailed         = 0u;
+    const auto record = [&](bool condition) noexcept
+    {
+        if (condition)
+        {
+            ++outPassed;
+        }
+        else
+        {
+            ++outFailed;
+        }
+    };
+
+    std::error_code ec;
+    if (directoryPath.empty() || ! std::filesystem::exists(directoryPath, ec) || ec)
+    {
+        return E_INVALIDARG;
+    }
+
+    const std::filesystem::path target         = directoryPath / L"mtp-journal.json";
+    const std::filesystem::path foreignSibling = directoryPath / L"mtp-journal.json.tmp";
+    const auto hasOwnedTempSibling             = [&]() noexcept
+    {
+        std::error_code iterEc;
+        for (std::filesystem::directory_iterator it(directoryPath, iterEc), end; ! iterEc && it != end; it.increment(iterEc))
+        {
+            if (it->path().filename().wstring().starts_with(L".mtp-journal-"))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    {
+        wil::unique_hfile foreign(CreateFileW(foreignSibling.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        record(static_cast<bool>(foreign) && SUCCEEDED(Common::HandleIo::WriteAll(foreign.get(), "foreign-tmp", 11u)));
+    }
+
+    // 1. Atomic write succeeds, reads back, and leaves pre-existing <target>.tmp untouched.
+    std::string readBack;
+    record(SUCCEEDED(WriteUtf8FileAtomic(target.native(), R"json({"v":1})json")) && SUCCEEDED(ReadUtf8File(target.native(), readBack)) &&
+           readBack == R"json({"v":1})json" && SUCCEEDED(ReadUtf8File(foreignSibling.native(), readBack)) && readBack == "foreign-tmp" &&
+           ! hasOwnedTempSibling());
+
+    // 2. Write, flush, and publish failures preserve previous valid journal and foreign .tmp sibling.
+    Common::Files::Testing::FailNextLocalFileTransactionWrite(HRESULT_FROM_WIN32(ERROR_WRITE_FAULT));
+    record(WriteUtf8FileAtomic(target.native(), R"json({"v":2})json") == HRESULT_FROM_WIN32(ERROR_WRITE_FAULT) &&
+           SUCCEEDED(ReadUtf8File(target.native(), readBack)) && readBack == R"json({"v":1})json" && ! hasOwnedTempSibling());
+
+    Common::Files::Testing::FailNextLocalFileTransactionFlush(HRESULT_FROM_WIN32(ERROR_IO_DEVICE));
+    record(WriteUtf8FileAtomic(target.native(), R"json({"v":3})json") == HRESULT_FROM_WIN32(ERROR_IO_DEVICE) &&
+           SUCCEEDED(ReadUtf8File(target.native(), readBack)) && readBack == R"json({"v":1})json" && ! hasOwnedTempSibling());
+
+    Common::Files::Testing::FailNextLocalFileTransactionPublish(HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION));
+    record(WriteUtf8FileAtomic(target.native(), R"json({"v":4})json") == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) &&
+           SUCCEEDED(ReadUtf8File(target.native(), readBack)) && readBack == R"json({"v":1})json" &&
+           SUCCEEDED(ReadUtf8File(foreignSibling.native(), readBack)) && readBack == "foreign-tmp" && ! hasOwnedTempSibling());
+
+    return outFailed == 0u ? S_OK : S_FALSE;
 }
 #endif
 

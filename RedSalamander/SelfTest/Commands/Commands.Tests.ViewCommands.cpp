@@ -21212,31 +21212,52 @@ struct FolderViewDummyPluginHandles
         return false;
     }
 
-    const WndMsg::ViewerSpacePerfDebugSnapshot d2dRecovered = recovered;
-    const auto forceDxgiMode                                = static_cast<WPARAM>(WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceRemoved);
-    state.Require(SendMessageW(probe.hwnd, WndMsg::kViewerSpaceDebugForceRendererFault, forceDxgiMode, 0) != FALSE,
-                  L"ViewerSpace forced DXGI device-removed debug hook was not accepted.");
-    InvalidateRect(probe.hwnd, nullptr, FALSE);
-    PumpPendingMessages();
-
-    WndMsg::ViewerSpacePerfDebugSnapshot dxgiRecovered{};
-    state.Require(WaitForViewerSpacePerfSnapshot(probe.hwnd,
-                                                 dxgiRecovered,
-                                                 [&](const WndMsg::ViewerSpacePerfDebugSnapshot& snapshot) noexcept
+    struct ViewerSpaceFaultExpectation final
     {
-        return snapshot.rendererMode == WndMsg::ViewerSpacePerfRendererMode::DeviceContext && snapshot.hasRenderTarget && snapshot.lastPaintUs > 0u &&
-               snapshot.rendererDeviceCreateCount > d2dRecovered.rendererDeviceCreateCount && snapshot.swapChainWidthPx > 0u && snapshot.swapChainHeightPx > 0u;
-    },
-                                                 SelfTest::Scale(5000ms)),
-                  std::format(L"ViewerSpace renderer did not recover after forced DXGI_ERROR_DEVICE_REMOVED. mode={}, hasTarget={}, paintUs={}, "
-                              L"beforeCreates={}, afterCreates={}, failureStage={}, failureHr=0x{:08X}.",
-                              static_cast<unsigned int>(dxgiRecovered.rendererMode),
-                              dxgiRecovered.hasRenderTarget ? 1 : 0,
-                              dxgiRecovered.lastPaintUs,
-                              d2dRecovered.rendererDeviceCreateCount,
-                              dxgiRecovered.rendererDeviceCreateCount,
-                              dxgiRecovered.rendererFailureStage,
-                              dxgiRecovered.rendererFailureHr));
+        WndMsg::ViewerSpaceRendererFaultDebugMode mode;
+        const wchar_t* label;
+    };
+    const std::array<ViewerSpaceFaultExpectation, 3> dxgiFaults{{
+        {WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceRemoved, L"DXGI_ERROR_DEVICE_REMOVED"},
+        {WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceReset, L"DXGI_ERROR_DEVICE_RESET"},
+        {WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceHung, L"DXGI_ERROR_DEVICE_HUNG"},
+    }};
+
+    WndMsg::ViewerSpacePerfDebugSnapshot currentBaseline = recovered;
+    for (const auto& fault : dxgiFaults)
+    {
+        const auto forceDxgiMode = static_cast<WPARAM>(fault.mode);
+        state.Require(SendMessageW(probe.hwnd, WndMsg::kViewerSpaceDebugForceRendererFault, forceDxgiMode, 0) != FALSE,
+                      std::format(L"ViewerSpace forced {} debug hook was not accepted.", fault.label));
+        InvalidateRect(probe.hwnd, nullptr, FALSE);
+        PumpPendingMessages();
+
+        WndMsg::ViewerSpacePerfDebugSnapshot dxgiRecovered{};
+        state.Require(WaitForViewerSpacePerfSnapshot(probe.hwnd,
+                                                     dxgiRecovered,
+                                                     [&](const WndMsg::ViewerSpacePerfDebugSnapshot& snapshot) noexcept
+        {
+            return snapshot.rendererMode == WndMsg::ViewerSpacePerfRendererMode::DeviceContext && snapshot.hasRenderTarget && snapshot.lastPaintUs > 0u &&
+                   snapshot.rendererDeviceCreateCount > currentBaseline.rendererDeviceCreateCount && snapshot.swapChainWidthPx > 0u &&
+                   snapshot.swapChainHeightPx > 0u;
+        },
+                                                     SelfTest::Scale(5000ms)),
+                      std::format(L"ViewerSpace renderer did not recover after forced {}. mode={}, hasTarget={}, paintUs={}, "
+                                  L"beforeCreates={}, afterCreates={}, failureStage={}, failureHr=0x{:08X}.",
+                                  fault.label,
+                                  static_cast<unsigned int>(dxgiRecovered.rendererMode),
+                                  dxgiRecovered.hasRenderTarget ? 1 : 0,
+                                  dxgiRecovered.lastPaintUs,
+                                  currentBaseline.rendererDeviceCreateCount,
+                                  dxgiRecovered.rendererDeviceCreateCount,
+                                  dxgiRecovered.rendererFailureStage,
+                                  dxgiRecovered.rendererFailureHr));
+        if (! state.failure.empty())
+        {
+            return false;
+        }
+        currentBaseline = dxgiRecovered;
+    }
 
     return state.failure.empty();
 }
@@ -28596,11 +28617,14 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
         std::wstring_view currentName;
         size_t itemCount = 0u;
         std::optional<FolderView::CurrentResolutionReason> reason{};
-        size_t selectedCount = 0u;
+        size_t selectedCount           = 0u;
+        uint32_t expectedOrdinal       = 0u;
+        uint32_t capturedOrdinal       = 0u;
+        uint32_t redundantEnumerations = 0u;
     };
 
-    // Capture the first completed repair on the UI thread. A later refresh
-    // can record the surviving identity before the pumping wait returns.
+    // Capture the first completed repair on the UI thread (at expectedOrdinal) and count any later
+    // redundant refresh separately so a redundant request can never spoof the primary repair witness.
     CurrentRepairWitness filterRepairWitness{.currentName = L"c.txt", .itemCount = 3u};
     CurrentRepairWitness hiddenRepairWitness{.currentName = L"z.txt", .itemCount = 2u};
     CurrentRepairWitness* activeRepair = nullptr;
@@ -28610,16 +28634,24 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
     {
         if (OrdinalString::EqualsNoCase(folder.generic_wstring(), root.generic_wstring()))
         {
-            if (activeRepair && ! activeRepair->reason)
+            const uint32_t ordinal = enumerationCount.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+            if (activeRepair)
             {
-                const auto completed = g_folderWindow.DebugGetFocusSelectionStateSnapshot(FolderWindow::Pane::Left);
-                if (completed.itemCount == activeRepair->itemCount && completed.currentDisplayName == activeRepair->currentName)
+                if (! activeRepair->reason)
                 {
-                    activeRepair->reason        = completed.resolutionReason;
-                    activeRepair->selectedCount = completed.selectedCount;
+                    const auto completed = g_folderWindow.DebugGetFocusSelectionStateSnapshot(FolderWindow::Pane::Left);
+                    if (completed.itemCount == activeRepair->itemCount && completed.currentDisplayName == activeRepair->currentName)
+                    {
+                        activeRepair->reason          = completed.resolutionReason;
+                        activeRepair->selectedCount   = completed.selectedCount;
+                        activeRepair->capturedOrdinal = ordinal;
+                    }
+                }
+                else
+                {
+                    ++activeRepair->redundantEnumerations;
                 }
             }
-            enumerationCount.fetch_add(1u, std::memory_order_release);
         }
     });
     const auto clearEnumerationCallback = wil::scope_exit([&]() noexcept { g_folderWindow.SetPaneEnumerationCompletedCallback(FolderWindow::Pane::Left, {}); });
@@ -28771,8 +28803,9 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
     refresh(4u, L"z.txt", L"filter/hide repair fixture population");
     g_folderWindow.SetSort(FolderWindow::Pane::Left, FolderView::SortBy::Name, FolderView::SortDirection::Ascending);
     state.Require(g_folderWindow.DebugFocusItemByDisplayName(FolderWindow::Pane::Left, L"b.log"), L"Could not focus b.log before filter repair.");
-    const uint32_t beforeFilter = enumerationCount.load(std::memory_order_acquire);
-    activeRepair                = std::addressof(filterRepairWitness);
+    const uint32_t beforeFilter         = enumerationCount.load(std::memory_order_acquire);
+    filterRepairWitness.expectedOrdinal = beforeFilter + 1u;
+    activeRepair                        = std::addressof(filterRepairWitness);
     g_folderWindow.SetNameFilterState(FolderWindow::Pane::Left, FolderView::NameFilterState{.enabled = true, .text = L"*.txt"}, true);
     state.Require(WaitForAtomicAtLeast(enumerationCount, beforeFilter + 1u, SelfTest::Scale(10000ms)), L"Filter repair enumeration did not complete.");
     state.Require(WaitForFolderViewItemCount(FolderWindow::Pane::Left, 3u, SelfTest::Scale(10000ms)) &&
@@ -28780,19 +28813,25 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
                   L"Filtering the current item did not choose the next item in resulting UI order.");
     const auto filteredRepair        = requireInvariant(L"c.txt", 3u, L"filter-removal successor");
     activeRepair                     = nullptr;
-    const std::wstring filterWitness = std::format(L"FolderView filter repair: observed={} reason={} latestReason={} enumerations={} beforeFilter={}.",
+    const std::wstring filterWitness = std::format(L"FolderView filter repair: observed={} reason={} latestReason={} expectedOrdinal={} capturedOrdinal={} "
+                                                   L"redundantEnumerations={} enumerations={} beforeFilter={}.",
                                                    filterRepairWitness.reason.has_value(),
                                                    static_cast<uint32_t>(filterRepairWitness.reason.value_or(FolderView::CurrentResolutionReason::Unresolved)),
                                                    static_cast<uint32_t>(filteredRepair.resolutionReason),
+                                                   filterRepairWitness.expectedOrdinal,
+                                                   filterRepairWitness.capturedOrdinal,
+                                                   filterRepairWitness.redundantEnumerations,
                                                    enumerationCount.load(std::memory_order_acquire),
                                                    beforeFilter);
     SelfTest::AppendSelfTestTrace(filterWitness);
-    state.Require(filterRepairWitness.reason == FolderView::CurrentResolutionReason::GenericSuccessor,
-                  std::format(L"Filter removal did not report GenericSuccessor. {}", filterWitness));
+    state.Require(filterRepairWitness.reason == FolderView::CurrentResolutionReason::GenericSuccessor &&
+                      filterRepairWitness.capturedOrdinal == filterRepairWitness.expectedOrdinal,
+                  std::format(L"Filter removal did not capture required primary enumeration as GenericSuccessor. {}", filterWitness));
 
     g_folderWindow.SetPaneSelectionByDisplayNamePredicate(FolderWindow::Pane::Left, [](std::wstring_view name) noexcept { return name == L"c.txt"; }, true);
-    const uint32_t beforeHide = enumerationCount.load(std::memory_order_acquire);
-    activeRepair              = std::addressof(hiddenRepairWitness);
+    const uint32_t beforeHide           = enumerationCount.load(std::memory_order_acquire);
+    hiddenRepairWitness.expectedOrdinal = beforeHide + 1u;
+    activeRepair                        = std::addressof(hiddenRepairWitness);
     g_folderWindow.CommandSelectionHideSelectedNames(FolderWindow::Pane::Left);
     state.Require(WaitForAtomicAtLeast(enumerationCount, beforeHide + 1u, SelfTest::Scale(10000ms)), L"Hide Selected repair enumeration did not complete.");
     state.Require(WaitForFolderViewItemCount(FolderWindow::Pane::Left, 2u, SelfTest::Scale(10000ms)) &&
@@ -28800,16 +28839,20 @@ void AppendFolderViewOverlayMetricPresenceJson(std::wstring& out, const std::vec
                   L"Hiding the selected current item did not choose the next resulting visible item.");
     const auto hiddenRepair = requireInvariant(L"z.txt", 2u, L"hidden-name successor");
     activeRepair            = nullptr;
-    state.Require(
-        hiddenRepairWitness.reason == FolderView::CurrentResolutionReason::GenericSuccessor && hiddenRepairWitness.selectedCount == 0u,
-        std::format(L"Hidden current transition mismatch: observed={} reason={} expected={} selected={} latestReason={} enumerations={} beforeHide={}.",
-                    hiddenRepairWitness.reason.has_value(),
-                    static_cast<uint32_t>(hiddenRepairWitness.reason.value_or(FolderView::CurrentResolutionReason::Unresolved)),
-                    static_cast<uint32_t>(FolderView::CurrentResolutionReason::GenericSuccessor),
-                    hiddenRepairWitness.selectedCount,
-                    static_cast<uint32_t>(hiddenRepair.resolutionReason),
-                    enumerationCount.load(std::memory_order_acquire),
-                    beforeHide));
+    state.Require(hiddenRepairWitness.reason == FolderView::CurrentResolutionReason::GenericSuccessor && hiddenRepairWitness.selectedCount == 0u &&
+                      hiddenRepairWitness.capturedOrdinal == hiddenRepairWitness.expectedOrdinal,
+                  std::format(L"Hidden current transition mismatch: observed={} reason={} expected={} selected={} expectedOrdinal={} capturedOrdinal={} "
+                              L"redundantEnumerations={} latestReason={} enumerations={} beforeHide={}.",
+                              hiddenRepairWitness.reason.has_value(),
+                              static_cast<uint32_t>(hiddenRepairWitness.reason.value_or(FolderView::CurrentResolutionReason::Unresolved)),
+                              static_cast<uint32_t>(FolderView::CurrentResolutionReason::GenericSuccessor),
+                              hiddenRepairWitness.selectedCount,
+                              hiddenRepairWitness.expectedOrdinal,
+                              hiddenRepairWitness.capturedOrdinal,
+                              hiddenRepairWitness.redundantEnumerations,
+                              static_cast<uint32_t>(hiddenRepair.resolutionReason),
+                              enumerationCount.load(std::memory_order_acquire),
+                              beforeHide));
     state.Require(hiddenRepair.selectedCount == 0u,
                   std::format(L"Hidden current repair selected its replacement: selected={} reason={}.",
                               hiddenRepair.selectedCount,
@@ -34196,15 +34239,72 @@ template <typename Body> [[nodiscard]] bool RunFolderViewActivationPressCase(HWN
         return false;
     }
 
-    const FolderView::RenderingDebugSnapshot beforeEndDraw = g_folderWindow.DebugGetPaneRenderingSnapshot(FolderWindow::Pane::Left);
-    assertRecovered(FolderView::DebugRenderFailurePoint::EndDraw, DXGI_ERROR_DEVICE_REMOVED, L"EndDraw", beforeEndDraw);
+    struct LossCodeSpec final
+    {
+        HRESULT hr;
+        const wchar_t* label;
+    };
+    const std::array<LossCodeSpec, 4> lossCodes{{
+        {D2DERR_RECREATE_TARGET, L"D2DERR_RECREATE_TARGET"},
+        {DXGI_ERROR_DEVICE_REMOVED, L"DXGI_ERROR_DEVICE_REMOVED"},
+        {DXGI_ERROR_DEVICE_RESET, L"DXGI_ERROR_DEVICE_RESET"},
+        {DXGI_ERROR_DEVICE_HUNG, L"DXGI_ERROR_DEVICE_HUNG"},
+    }};
+
+    for (const auto& lossCode : lossCodes)
+    {
+        const FolderView::RenderingDebugSnapshot beforeEndDraw = g_folderWindow.DebugGetPaneRenderingSnapshot(FolderWindow::Pane::Left);
+        assertRecovered(FolderView::DebugRenderFailurePoint::EndDraw, lossCode.hr, std::format(L"EndDraw ({})", lossCode.label), beforeEndDraw);
+        if (! state.failure.empty())
+        {
+            return false;
+        }
+
+        const FolderView::RenderingDebugSnapshot beforePresent = g_folderWindow.DebugGetPaneRenderingSnapshot(FolderWindow::Pane::Left);
+        assertRecovered(FolderView::DebugRenderFailurePoint::Present, lossCode.hr, std::format(L"Present ({})", lossCode.label), beforePresent);
+        if (! state.failure.empty())
+        {
+            return false;
+        }
+    }
+
+    state.Require(g_folderWindow.DebugWarmPaneNavigationRendering(FolderWindow::Pane::Left),
+                  L"Failed to warm initial NavigationView swap-chain rendering before device-loss injection.");
     if (! state.failure.empty())
     {
         return false;
     }
 
-    const FolderView::RenderingDebugSnapshot beforePresent = g_folderWindow.DebugGetPaneRenderingSnapshot(FolderWindow::Pane::Left);
-    assertRecovered(FolderView::DebugRenderFailurePoint::Present, DXGI_ERROR_DEVICE_REMOVED, L"Present", beforePresent);
+    for (const auto& lossCode : lossCodes)
+    {
+        for (const auto point : {NavigationView::DebugRenderFailurePoint::EndDraw, NavigationView::DebugRenderFailurePoint::Present})
+        {
+            const wchar_t* const pointLabel = point == NavigationView::DebugRenderFailurePoint::EndDraw ? L"EndDraw" : L"Present";
+            NavigationViewDebugSnapshot navBefore{};
+            state.Require(g_folderWindow.DebugGetNavigationViewSnapshot(FolderWindow::Pane::Left, navBefore),
+                          L"Failed to capture NavigationView baseline snapshot before device-loss injection.");
+            g_folderWindow.DebugForcePaneNavigationRenderFailure(FolderWindow::Pane::Left, point, lossCode.hr);
+            state.Require(g_folderWindow.DebugWarmPaneNavigationRendering(FolderWindow::Pane::Left),
+                          std::format(L"NavigationView swap-chain recovery failed after {} {}.", pointLabel, lossCode.label));
+            NavigationViewDebugSnapshot navAfter{};
+            state.Require(g_folderWindow.DebugGetNavigationViewSnapshot(FolderWindow::Pane::Left, navAfter) && navAfter.hasD2DTarget && navAfter.hasSwapChain &&
+                              navAfter.deviceLossRecoveryCount == navBefore.deviceLossRecoveryCount + 1u &&
+                              navAfter.deviceLossDiscardedResourcesCount == navBefore.deviceLossDiscardedResourcesCount + 1u,
+                          std::format(L"NavigationView device-loss counters/targets mismatch after {} {}: hasTarget={} hasSwap={} rec={}->{} disc={}->{}.",
+                                      pointLabel,
+                                      lossCode.label,
+                                      navAfter.hasD2DTarget ? 1 : 0,
+                                      navAfter.hasSwapChain ? 1 : 0,
+                                      navBefore.deviceLossRecoveryCount,
+                                      navAfter.deviceLossRecoveryCount,
+                                      navBefore.deviceLossDiscardedResourcesCount,
+                                      navAfter.deviceLossDiscardedResourcesCount));
+            if (! state.failure.empty())
+            {
+                return false;
+            }
+        }
+    }
 
     return state.failure.empty();
 }

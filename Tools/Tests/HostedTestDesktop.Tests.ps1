@@ -777,6 +777,69 @@ Describe 'Hosted Default desktop entry lifetime' {
             $exception.ToString() | Should Match 'seeded WSL authorization failure'
             $exception.ToString() | Should Match 'seeded restore failure'
         }
+        It 'triggers retirement when extra diagnostic output precedes a trailing or typed native exit code' {
+            $result = Invoke-RSTestBlock {
+                Invoke-RSWithHostedDefaultDesktop {
+                    'diag-line-1'
+                    'diag-line-2'
+                    0
+                }
+            }
+            $result.Succeeded | Should Be $true
+            @($result.Output).Count | Should Be 3
+            ($global:rsDefaultDesktopTest.Events -join ',') |
+                Should Be 'stock-preparation,create,process-scope,retire-process-scope,stock-retirement-0,restore'
+
+            $global:rsDefaultDesktopTest.Events.Clear()
+            $typed = Invoke-RSTestBlock {
+                Invoke-RSWithHostedDefaultDesktop {
+                    0
+                    'noise-after-raw-int'
+                    New-RSHostedDesktopActionResult -NativeExitCode 1 -Output @('native-detail')
+                }
+            }
+            $typed.Succeeded | Should Be $true
+            ($global:rsDefaultDesktopTest.Events -join ',') |
+                Should Be 'stock-preparation,create,process-scope,retire-process-scope,stock-retirement-1,restore'
+        }
+        It 'skips retirement when action output is ambiguous or throws after diagnostic output' {
+            $ambiguous = Invoke-RSTestBlock { Invoke-RSWithHostedDefaultDesktop { 0; 'trailing-text' } }
+            $ambiguous.Succeeded | Should Be $true
+            Assert-MockCalled Invoke-RSHostedArm64StockRetirement -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+
+            $thrown = Invoke-RSTestBlock { Invoke-RSWithHostedDefaultDesktop { 'diag'; throw 'native job failed' } }
+            $thrown.Succeeded | Should Be $false
+            $thrown.Error.Exception.Message | Should Match 'native job failed'
+            Assert-MockCalled Invoke-RSHostedArm64StockRetirement -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+        }
+    }
+    It 'distinguishes hidden live windows from terminated processes and cloaked Search in Retired semantics' {
+        InModuleScope HostedTestDesktop { Initialize-RSHostedStockSurfaceNative }
+        # Hidden live WslStartup window whose process is still alive must NOT count as retired
+        [RedSalamander.Testing.HostedStockSurface]::EvaluateRetirementState('WslStartup', $true, $true, $false, $false, $false, $false) | Should Be $false
+        [RedSalamander.Testing.HostedStockSurface]::EvaluateRetirementState('WslStartup', $false, $false, $false, $false, $false, $false) | Should Be $false
+        # Destroyed window AND exited WSL process DOES count as retired
+        [RedSalamander.Testing.HostedStockSurface]::EvaluateRetirementState('WslStartup', $false, $false, $false, $false, $false, $true) | Should Be $true
+        # Account window merely hidden while alive does NOT count as retired; destroyed window or exited process does
+        [RedSalamander.Testing.HostedStockSurface]::EvaluateRetirementState('Account', $true, $true, $false, $false, $false, $false) | Should Be $false
+        [RedSalamander.Testing.HostedStockSurface]::EvaluateRetirementState('Account', $false, $false, $false, $false, $false, $false) | Should Be $true
+        # Search window hidden or DWM cloaked while non-foreground counts as retired
+        [RedSalamander.Testing.HostedStockSurface]::EvaluateRetirementState('Search', $true, $true, $false, $true, $true, $false) | Should Be $true
+    }
+    It 'leaves an unrelated or mismatched foreground surface unclosed during stock retirement' {
+        InModuleScope HostedTestDesktop {
+            $mockForeground = New-Object psobject
+            $mockForeground | Add-Member ScriptMethod Matches { param($w,$p,$t) $false }
+            $mockDesktop = New-Object psobject
+            $mockDesktop | Add-Member ScriptMethod ReadForeignRetirementForeground { $mockForeground }.GetNewClosure()
+            $unrelatedSurface = New-Object psobject -Property @{ Kind='Unknown'; Window=1L; Process=100; Thread=200 }
+            $unrelatedSurface | Add-Member ScriptMethod Dispose { $global:rsDefaultDesktopTest.Events.Add('surface-disposed') }
+            Mock Get-RSHostedStockSurface { return $unrelatedSurface }.GetNewClosure() -ModuleName HostedTestDesktop
+            Mock Invoke-RSHostedStockClose { $global:rsDefaultDesktopTest.Events.Add('unexpected-close') } -ModuleName HostedTestDesktop
+            Invoke-RSHostedArm64StockRetirement -Desktop $mockDesktop -Preparation ([pscustomobject]@{ TestRoot='T:\r'; Directory='T:\r\d'; SourceHead=('a'*40); StartupWsl=$null }) -NativeExitCode 0
+            Assert-MockCalled Invoke-RSHostedStockClose -ModuleName HostedTestDesktop -Scope It -Times 0 -Exactly
+            ($global:rsDefaultDesktopTest.Events -join ',') | Should Be 'surface-disposed'
+        }
     }
     It 'records retirement after action return and retains a distinct refusal phase' {
         Mock Write-Host { $global:rsDefaultDesktopTest.DiagnosticText.Add(($Object -join ' ')) } -ModuleName HostedTestDesktop

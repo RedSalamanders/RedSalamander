@@ -334,12 +334,16 @@ void DirectoryInfoCache::Shutdown() noexcept
         {
             const std::shared_ptr<Entry>& entry = pair.second;
             StopWatcherLocked(entry, watchersToStop);
+            if (entry)
+            {
+                entry->cv.notify_all();
+            }
         }
 
         _entries.clear();
         _lru.clear();
         _contexts.clear();
-        _providerContexts.clear();
+        _providerRegistrations.clear();
 
         _currentBytes = 0;
         _cacheHits    = 0;
@@ -632,10 +636,10 @@ std::optional<DirectoryInfoCache::ContextKey> DirectoryInfoCache::ResolveContext
 
     {
         std::lock_guard lock(_mutex);
-        const auto it = _providerContexts.find(fileSystem);
-        if (it != _providerContexts.end())
+        const auto it = _providerRegistrations.find(fileSystem);
+        if (it != _providerRegistrations.end())
         {
-            return it->second;
+            return it->second.context;
         }
     }
 
@@ -680,13 +684,15 @@ void DirectoryInfoCache::RegisterProvider(IFileSystem* fileSystem,
                 context.isFilePlugin ? L"true" : L"false");
 
     std::vector<std::unique_ptr<FolderWatcher>> watchersToStop;
+    uint64_t registeredGeneration = 0u;
     {
         std::lock_guard lock(_mutex);
 
-        const auto current = _providerContexts.find(fileSystem);
-        if (current != _providerContexts.end() && ContextKeyEq{}(current->second, context))
+        const auto current = _providerRegistrations.find(fileSystem);
+        if (current != _providerRegistrations.end() && ContextKeyEq{}(current->second.context, context))
         {
-            auto ctxIt = _contexts.find(context);
+            registeredGeneration = current->second.generation;
+            auto ctxIt           = _contexts.find(context);
             if (ctxIt != _contexts.end())
             {
                 ctxIt->second.providers[fileSystem] = fileSystem;
@@ -695,15 +701,21 @@ void DirectoryInfoCache::RegisterProvider(IFileSystem* fileSystem,
             {
                 ContextState state{};
                 state.key                   = context;
+                state.generation            = registeredGeneration;
                 state.providers[fileSystem] = fileSystem;
                 _contexts.emplace(state.key, std::move(state));
             }
+            Debug::Info(L"DirectoryInfoCache: RegisterProvider (idempotent) fs={} pluginId='{}' instanceContext='{}' gen={}",
+                        static_cast<const void*>(fileSystem),
+                        context.pluginId,
+                        context.instanceContext.empty() ? std::wstring_view(L"<none>") : std::wstring_view(context.instanceContext),
+                        registeredGeneration);
             return;
         }
 
-        if (current != _providerContexts.end())
+        if (current != _providerRegistrations.end())
         {
-            auto ctxIt = _contexts.find(current->second);
+            auto ctxIt = _contexts.find(current->second.context);
             if (ctxIt != _contexts.end())
             {
                 ctxIt->second.providers.erase(fileSystem);
@@ -713,19 +725,35 @@ void DirectoryInfoCache::RegisterProvider(IFileSystem* fileSystem,
                 }
                 else
                 {
+                    ctxIt->second.generation = _nextProviderGeneration++;
+                    for (const auto& [key, entry] : _entries)
+                    {
+                        if (entry && ContextKeyEq{}(key.context, ctxIt->first))
+                        {
+                            entry->cv.notify_all();
+                        }
+                    }
                     RestartContextWatchersLocked(ctxIt->first, watchersToStop);
                 }
             }
-            _providerContexts.erase(current);
+            _providerRegistrations.erase(current);
         }
 
-        ContextState& state           = _contexts.try_emplace(context).first->second;
-        state.key                     = context;
-        state.providers[fileSystem]   = fileSystem;
-        _providerContexts[fileSystem] = context;
+        registeredGeneration               = _nextProviderGeneration++;
+        ContextState& state                = _contexts.try_emplace(context).first->second;
+        state.key                          = context;
+        state.generation                   = registeredGeneration;
+        state.providers[fileSystem]        = fileSystem;
+        _providerRegistrations[fileSystem] = ProviderRegistration{.context = context, .generation = registeredGeneration};
 
         UpdateWatchersLocked(watchersToStop);
     }
+
+    Debug::Info(L"DirectoryInfoCache: RegisterProvider registered fs={} pluginId='{}' instanceContext='{}' gen={}",
+                static_cast<const void*>(fileSystem),
+                context.pluginId,
+                context.instanceContext.empty() ? std::wstring_view(L"<none>") : std::wstring_view(context.instanceContext),
+                registeredGeneration);
 
     for (auto& watcher : watchersToStop)
     {
@@ -744,32 +772,55 @@ void DirectoryInfoCache::UnregisterProvider(IFileSystem* fileSystem) noexcept
     }
 
     std::vector<std::unique_ptr<FolderWatcher>> watchersToStop;
+    ContextKey removedContext{};
+    uint64_t removedGeneration = 0u;
+    bool removed               = false;
     {
         std::lock_guard lock(_mutex);
-        const auto providerIt = _providerContexts.find(fileSystem);
-        if (providerIt == _providerContexts.end())
+        const auto providerIt = _providerRegistrations.find(fileSystem);
+        if (providerIt == _providerRegistrations.end())
         {
+            Debug::Info(L"DirectoryInfoCache: UnregisterProvider skipped (not registered) fs={}", static_cast<const void*>(fileSystem));
             return;
         }
 
-        const ContextKey context = providerIt->second;
-        _providerContexts.erase(providerIt);
+        removedContext    = providerIt->second.context;
+        removedGeneration = providerIt->second.generation;
+        removed           = true;
+        _providerRegistrations.erase(providerIt);
 
-        auto ctxIt = _contexts.find(context);
+        auto ctxIt = _contexts.find(removedContext);
         if (ctxIt != _contexts.end())
         {
             ctxIt->second.providers.erase(fileSystem);
             if (ctxIt->second.providers.empty())
             {
-                ClearContextLocked(context, watchersToStop);
+                ClearContextLocked(removedContext, watchersToStop);
             }
             else
             {
-                RestartContextWatchersLocked(context, watchersToStop);
+                ctxIt->second.generation = _nextProviderGeneration++;
+                for (const auto& [key, entry] : _entries)
+                {
+                    if (entry && ContextKeyEq{}(key.context, removedContext))
+                    {
+                        entry->cv.notify_all();
+                    }
+                }
+                RestartContextWatchersLocked(removedContext, watchersToStop);
             }
         }
 
         UpdateWatchersLocked(watchersToStop);
+    }
+
+    if (removed)
+    {
+        Debug::Info(L"DirectoryInfoCache: UnregisterProvider unregistered fs={} pluginId='{}' instanceContext='{}' gen={}",
+                    static_cast<const void*>(fileSystem),
+                    removedContext.pluginId,
+                    removedContext.instanceContext.empty() ? std::wstring_view(L"<none>") : std::wstring_view(removedContext.instanceContext),
+                    removedGeneration);
     }
 
     for (auto& watcher : watchersToStop)
@@ -1250,7 +1301,7 @@ void DirectoryInfoCache::ClearContextLocked(const ContextKey& context, std::vect
     {
         for (const auto& [providerPtr, _provider] : ctxIt->second.providers)
         {
-            _providerContexts.erase(providerPtr);
+            _providerRegistrations.erase(providerPtr);
         }
     }
 
@@ -1273,6 +1324,7 @@ void DirectoryInfoCache::ClearContextLocked(const ContextKey& context, std::vect
                 _lru.erase(entry->lruIt);
                 entry->lruItValid = false;
             }
+            entry->cv.notify_all();
         }
 
         it = _entries.erase(it);
@@ -1284,12 +1336,29 @@ void DirectoryInfoCache::ClearContextLocked(const ContextKey& context, std::vect
     }
 }
 
-wil::com_ptr<IFileSystem> DirectoryInfoCache::ResolveProviderLocked(const ContextKey& context, IFileSystem* preferredFileSystem) const noexcept
+wil::com_ptr<IFileSystem> DirectoryInfoCache::ResolveProviderLocked(const ContextKey& context,
+                                                                    IFileSystem* preferredFileSystem,
+                                                                    uint64_t requiredGeneration) const noexcept
 {
+    if (requiredGeneration != 0u)
+    {
+        if (! preferredFileSystem)
+        {
+            return nullptr;
+        }
+        const auto providerIt = _providerRegistrations.find(preferredFileSystem);
+        if (providerIt != _providerRegistrations.end() && providerIt->second.generation == requiredGeneration &&
+            ContextKeyEq{}(providerIt->second.context, context))
+        {
+            return preferredFileSystem;
+        }
+        return nullptr;
+    }
+
     if (preferredFileSystem)
     {
-        const auto providerIt = _providerContexts.find(preferredFileSystem);
-        if (providerIt != _providerContexts.end() && ContextKeyEq{}(providerIt->second, context))
+        const auto providerIt = _providerRegistrations.find(preferredFileSystem);
+        if (providerIt != _providerRegistrations.end() && ContextKeyEq{}(providerIt->second.context, context))
         {
             return preferredFileSystem;
         }
@@ -1679,12 +1748,8 @@ void DirectoryInfoCache::MaybeEvictLocked(std::vector<std::unique_ptr<FolderWatc
     }
 }
 
-HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, BorrowMode mode) noexcept
-{
-    return EnsureLoaded(entry, mode, std::stop_token{});
-}
-
-HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, BorrowMode mode, std::stop_token stopToken) noexcept
+HRESULT DirectoryInfoCache::EnsureLoaded(
+    const std::shared_ptr<Entry>& entry, BorrowMode mode, std::stop_token stopToken, IFileSystem* admittedFileSystem, uint64_t admittedGeneration) noexcept
 {
     if (! entry)
     {
@@ -1698,6 +1763,10 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
 
     if (stopToken.stop_requested())
     {
+        Debug::Info(L"DirectoryInfoCache: BorrowCancelled (before wait) fs={} gen={} path='{}'",
+                    static_cast<const void*>(admittedFileSystem),
+                    admittedGeneration,
+                    entry->key.path);
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
 
@@ -1724,6 +1793,16 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
 
         TouchLocked(entry);
 
+        if (admittedGeneration != 0u && ! ResolveProviderLocked(entry->key.context, admittedFileSystem, admittedGeneration))
+        {
+            Debug::Warning(L"DirectoryInfoCache: ProviderLookup invalidated (unregistered before load) fs={} pluginId='{}' gen={} path='{}'",
+                           static_cast<const void*>(admittedFileSystem),
+                           entry->key.context.pluginId,
+                           admittedGeneration,
+                           entry->key.path);
+            return kNoRegisteredProviderHr;
+        }
+
         if (entry->info && ! entry->dirty)
         {
             ++_cacheHits;
@@ -1742,12 +1821,17 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
 
         if (stopToken.stop_requested())
         {
+            Debug::Info(L"DirectoryInfoCache: BorrowCancelled (during wait check) fs={} gen={} path='{}'",
+                        static_cast<const void*>(admittedFileSystem),
+                        admittedGeneration,
+                        entry->key.path);
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
 
         if (entry->loading)
         {
-            while (! stopToken.stop_requested() && entry->loading)
+            while (! stopToken.stop_requested() && entry->loading &&
+                   (admittedGeneration == 0u || ResolveProviderLocked(entry->key.context, admittedFileSystem, admittedGeneration) != nullptr))
             {
 #ifdef ENABLE_TESTS
                 if (_ensureLoadedPrewaitHookForSelfTest != nullptr)
@@ -1759,6 +1843,10 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
             }
             if (stopToken.stop_requested())
             {
+                Debug::Info(L"DirectoryInfoCache: BorrowCancelled (woken while waiting) fs={} gen={} path='{}'",
+                            static_cast<const void*>(admittedFileSystem),
+                            admittedGeneration,
+                            entry->key.path);
                 return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             }
             continue;
@@ -1781,21 +1869,33 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
             MaybeEvictLocked(watchersToStop);
             entry->cv.notify_all();
         }
+        Debug::Info(L"DirectoryInfoCache: BorrowCancelled (pre-read) fs={} gen={} path='{}'",
+                    static_cast<const void*>(admittedFileSystem),
+                    admittedGeneration,
+                    entry->key.path);
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
 
-    // Perform enumeration outside the cache lock.
+    // Perform enumeration outside the cache lock using only a still-registered provider matching the admitted generation.
     wil::com_ptr_nothrow<IFileSystem> fileSystem;
     {
         std::lock_guard lock(_mutex);
-        fileSystem = ResolveProviderLocked(entry->key.context);
+        fileSystem = ResolveProviderLocked(entry->key.context, admittedFileSystem, admittedGeneration);
     }
 
     wil::com_ptr_nothrow<IFilesInformation> info;
     Debug::Perf::Scope perf(L"DirectoryInfoCache.ReadDirectoryInfo");
     perf.SetDetail(entry->key.path);
 
-    HRESULT hr = E_POINTER;
+    HRESULT hr                  = kNoRegisteredProviderHr;
+    const bool providerResolved = static_cast<bool>(fileSystem);
+    Debug::Info(L"DirectoryInfoCache: ProviderLookup fs={} pluginId='{}' instanceContext='{}' gen={} resolved={} path='{}'",
+                static_cast<const void*>(admittedFileSystem),
+                entry->key.context.pluginId,
+                entry->key.context.instanceContext.empty() ? std::wstring_view(L"<none>") : std::wstring_view(entry->key.context.instanceContext),
+                admittedGeneration,
+                providerResolved ? L"true" : L"false",
+                entry->key.path);
     if (fileSystem)
     {
         [[maybe_unused]] const Common::SynchronousIoCancelWatch::Scope cancelSynchronousIo(
@@ -1831,19 +1931,42 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
     }
     perf.SetValue0(entryBytes);
 
+    bool invalidatedPostRead = false;
     {
         std::vector<std::unique_ptr<FolderWatcher>> watchersToStop;
         std::lock_guard lock(_mutex);
         entry->loading = false;
 
-        if (FAILED(hr))
+        const bool stillValid = admittedGeneration == 0u || ResolveProviderLocked(entry->key.context, admittedFileSystem, admittedGeneration) != nullptr;
+        if (! stillValid)
+        {
+            invalidatedPostRead  = true;
+            entry->refreshPosted = false;
+            Debug::Warning(
+                L"DirectoryInfoCache: ProviderReadComplete discarded (unregistered or context-changed during read) fs={} gen={} providerHr=0x{:08X} path='{}'",
+                static_cast<const void*>(admittedFileSystem),
+                admittedGeneration,
+                static_cast<unsigned long>(hr),
+                entry->key.path);
+        }
+        else if (FAILED(hr))
         {
             // Keep old snapshot if it exists, but mark it dirty so callers can try again later.
-            Debug::Warning(L"DirectoryInfoCache: enumeration failed for '{}' (hr=0x{:08X})", entry->key.path, static_cast<unsigned long>(hr));
+            Debug::Warning(L"DirectoryInfoCache: ProviderReadComplete failed fs={} gen={} resolved={} hr=0x{:08X} path='{}'",
+                           static_cast<const void*>(admittedFileSystem),
+                           admittedGeneration,
+                           providerResolved ? L"true" : L"false",
+                           static_cast<unsigned long>(hr),
+                           entry->key.path);
             entry->refreshPosted = false;
         }
         else
         {
+            Debug::Info(L"DirectoryInfoCache: ProviderReadComplete succeeded fs={} gen={} bytes={} path='{}'",
+                        static_cast<const void*>(admittedFileSystem),
+                        admittedGeneration,
+                        entryBytes,
+                        entry->key.path);
             const uint64_t oldBytes = entry->bytes;
             entry->info             = std::move(info);
             entry->bytes            = entryBytes;
@@ -1876,6 +1999,11 @@ HRESULT DirectoryInfoCache::EnsureLoaded(const std::shared_ptr<Entry>& entry, Bo
     if (stopToken.stop_requested())
     {
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    }
+
+    if (invalidatedPostRead)
+    {
+        return kNoRegisteredProviderHr;
     }
 
     return hr;
@@ -1919,12 +2047,44 @@ DirectoryInfoCache::Borrowed DirectoryInfoCache::BorrowDirectoryInfo(IFileSystem
         return result;
     }
 
-    const auto keyOpt = MakeKey(fileSystem, folder);
+    if (! fileSystem)
+    {
+        result._status = E_INVALIDARG;
+        return result;
+    }
+
+    ContextKey context{};
+    uint64_t admittedGeneration = 0u;
+    {
+        std::lock_guard lock(_mutex);
+        const auto regIt = _providerRegistrations.find(fileSystem);
+        if (regIt == _providerRegistrations.end())
+        {
+            Debug::Warning(L"DirectoryInfoCache: BorrowAdmission rejected (unregistered provider) fs={} folder='{}' hr=0x{:08X}",
+                           static_cast<const void*>(fileSystem),
+                           folder.native(),
+                           static_cast<unsigned long>(kNoRegisteredProviderHr));
+            result._status = kNoRegisteredProviderHr;
+            return result;
+        }
+        context            = regIt->second.context;
+        admittedGeneration = regIt->second.generation;
+    }
+
+    const auto keyOpt = MakeKey(context, folder);
     if (! keyOpt)
     {
         result._status = E_INVALIDARG;
         return result;
     }
+
+    Debug::Info(L"DirectoryInfoCache: BorrowAdmission accepted fs={} pluginId='{}' instanceContext='{}' gen={} path='{}' mode={}",
+                static_cast<const void*>(fileSystem),
+                context.pluginId,
+                context.instanceContext.empty() ? std::wstring_view(L"<none>") : std::wstring_view(context.instanceContext),
+                admittedGeneration,
+                keyOpt->path,
+                mode == BorrowMode::CacheOnly ? L"CacheOnly" : L"AllowEnumerate");
 
     std::shared_ptr<Entry> entry;
     {
@@ -1935,7 +2095,7 @@ DirectoryInfoCache::Borrowed DirectoryInfoCache::BorrowDirectoryInfo(IFileSystem
     }
 
     result._entry  = entry;
-    result._status = EnsureLoaded(entry, mode, stopToken);
+    result._status = EnsureLoaded(entry, mode, stopToken, fileSystem, admittedGeneration);
 
     if (result._status != S_OK)
     {

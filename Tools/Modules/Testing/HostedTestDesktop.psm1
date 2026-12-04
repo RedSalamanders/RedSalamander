@@ -1340,15 +1340,39 @@ namespace RedSalamander.Testing {
                 transferred=true;return result;
             } finally { if(!transferred)p.Dispose(); }
         }
+        private bool ProcessExited() {
+            if(process==null || process.IsInvalid)return false;
+            long created,exited,kernel,user;
+            return GetProcessTimes(process,out created,out exited,out kernel,out user) && exited!=0;
+        }
+        public static bool EvaluateRetirementState(string kind,bool windowExists,bool sameOwner,bool isForeground,bool windowVisible,bool dwmCloaked,bool processExited) {
+            if(kind=="Search"){
+                return !windowExists || (sameOwner && !isForeground && (!windowVisible || dwmCloaked));
+            }
+            if(kind=="WslStartup"){
+                return !windowExists && processExited;
+            }
+            return !windowExists || processExited;
+        }
         private bool Retired() {
-            if(!IsWindow(window))return true;
+            bool windowExists=IsWindow(window);
+            bool processExited=ProcessExited();
+            if(!windowExists){
+                return EvaluateRetirementState(Kind,false,false,false,false,false,processExited);
+            }
             uint pid;uint tid=GetWindowThreadProcessId(window,out pid);
-            if(pid!=Process || tid!=Thread || GetForegroundWindow()==window)return false;
+            bool sameOwner=pid==Process && tid==Thread;
+            bool isForeground=GetForegroundWindow()==window;
+            if(!sameOwner || isForeground)return false;
             bool hidden=!IsWindowVisible(window);
-            if(!hidden && Kind=="Search"){uint mask;int hr=DwmGetWindowAttribute(window,14,out mask,sizeof(uint));hidden=hr>=0 && mask==2u;}
-            if(!hidden)return false;
-            if(!IsWindow(window))return true;
-            tid=GetWindowThreadProcessId(window,out pid);return pid==Process && tid==Thread && GetForegroundWindow()!=window;
+            bool cloaked=false;
+            if(!hidden && Kind=="Search"){uint mask;int hr=DwmGetWindowAttribute(window,14,out mask,sizeof(uint));cloaked=hr>=0 && mask==2u;}
+            if(!EvaluateRetirementState(Kind,true,sameOwner,isForeground,!hidden,cloaked,processExited))return false;
+            if(!IsWindow(window)){
+                return EvaluateRetirementState(Kind,false,false,false,false,false,ProcessExited());
+            }
+            tid=GetWindowThreadProcessId(window,out pid);
+            return EvaluateRetirementState(Kind,true,pid==Process && tid==Thread,GetForegroundWindow()==window,!hidden,cloaked,ProcessExited());
         }
         public void RequestClose() {
             RequireHostedArm64();RequireDefault(Thread);
@@ -2089,6 +2113,38 @@ function Write-RSHostedLifecycleDiagnostic {
     }
 }
 
+function New-RSHostedDesktopActionResult {
+    <#
+    .SYNOPSIS
+        Wraps a native job exit code for hosted desktop invocation alongside diagnostic output.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][int]$NativeExitCode,
+        [AllowNull()][object[]]$Output = @()
+    )
+    [pscustomobject]@{
+        PSTypeName     = 'RedSalamander.Testing.HostedDesktopActionResult'
+        NativeExitCode = [int]$NativeExitCode
+        Output         = @($Output)
+    }
+}
+
+function Resolve-RSHostedActionNativeExitCode {
+    param([AllowNull()]$ActionResult)
+    if ($null -eq $ActionResult) { return $null }
+    if ($ActionResult -is [int]) { return $ActionResult }
+    $items = @($ActionResult)
+    $typed = @($items | Where-Object {
+        $null -ne $_ -and $_.PSObject -and ($_.PSObject.TypeNames -contains 'RedSalamander.Testing.HostedDesktopActionResult')
+    })
+    if ($typed.Count -eq 1) { return [int]$typed[0].NativeExitCode }
+    if ($typed.Count -gt 1) { return $null }
+    $ints = @($items | Where-Object { $_ -is [int] })
+    if ($ints.Count -eq 1 -and $items[-1] -is [int]) { return [int]$ints[0] }
+    return $null
+}
+
 function Invoke-RSWithHostedDefaultDesktop {
     <#
     .SYNOPSIS
@@ -2166,6 +2222,7 @@ function Invoke-RSWithHostedDefaultDesktop {
         $processScope = New-RSHostedDesktopProcessScope -Name $desktop.Name
         Write-RSHostedLifecycleDiagnostic -Stage 'action-start'
         $result = & $Action
+        $nativeExitCode = Resolve-RSHostedActionNativeExitCode -ActionResult $result
         Write-RSHostedLifecycleDiagnostic -Stage 'action-returned'
     } catch {
         $actionError = $_
@@ -2185,9 +2242,9 @@ function Invoke-RSWithHostedDefaultDesktop {
                     try { if ($null -ne $processScope) { $processScope.Dispose() } } catch { $scopeRestoreError = $_ }
                     if ($null -ne $stockPreparation -and $null -ne $desktop -and $null -ne $processScope -and
                         $null -eq $actionError -and $null -eq $scopeRestoreError -and $null -eq $beforeRetirementDiagnosticError -and
-                        $result -is [int] -and $result -in @(0,1)) {
+                        $null -ne $nativeExitCode -and $nativeExitCode -in @(0,1)) {
                         try {
-                            Invoke-RSHostedArm64StockRetirement -Desktop $desktop -Preparation $stockPreparation -NativeExitCode $result
+                            Invoke-RSHostedArm64StockRetirement -Desktop $desktop -Preparation $stockPreparation -NativeExitCode $nativeExitCode
                         } catch { $stockRetirementError = $_ }
                     }
                 } finally { if ($null -ne $desktop) { $desktop.Dispose() } }
@@ -2309,4 +2366,4 @@ function Invoke-RSWithHostedTestDesktop {
     if ($null -ne $restoreError) { throw $restoreError }
 }
 
-Export-ModuleMember -Function Invoke-RSWithHostedTestDesktop, Get-RSHostedDesktopDiagnostics, Invoke-RSWithHostedDefaultDesktop, Get-RSHostedInputDesktopRequest, Get-RSHostedStockPreparationRequest, Initialize-RSHostedArm64WslPackage, Set-RSHostedConsoleHostDelegation
+Export-ModuleMember -Function Invoke-RSWithHostedTestDesktop, Get-RSHostedDesktopDiagnostics, Invoke-RSWithHostedDefaultDesktop, Get-RSHostedInputDesktopRequest, Get-RSHostedStockPreparationRequest, Initialize-RSHostedArm64WslPackage, Set-RSHostedConsoleHostDelegation, New-RSHostedDesktopActionResult

@@ -1,0 +1,24 @@
+{
+  "dispositions": [
+    {
+      "aliases": [
+        "GHSA-5hcq-3j4q-4v6p"
+      ],
+      "ancestryEvidence": "GitHub compare 25a4a89ee3d31e35148d7e75064214efe2a057a1...83fb95624b0439ee660c2679b43b38c8b63769cd returned status=ahead (ahead_by=9881, behind_by=0). OSV cve-osv-conversion tracks only the release/1.0.x cherry-pick 108cacb17ed8990840cd14abfce43d8ed8503ca1, causing false-positive matching against 1.4.0 main history.",
+      "disposition": "not-affected",
+      "fixMainCommit": "25a4a89ee3d31e35148d7e75064214efe2a057a1",
+      "fixPrUrl": "https://github.com/ghostty-org/ghostty/pull/3908",
+      "fixedRelease": "1.0.1",
+      "identifier": "CVE-2024-56803",
+      "rationale": "Upstream fix (title-report CSI 21 t default-off gate in PR #3908, Ghostty v1.0.1) is a direct ancestor of the locked 1.4.0 source commit, and RedSalamander compiles only libghostty-vt without Ghostty desktop shell title-report handlers.",
+      "reviewedUtc": "2026-12-04T20:54:00Z",
+      "vendorAdvisoryUrl": "https://github.com/ghostty-org/ghostty/security/advisories/GHSA-5hcq-3j4q-4v6p"
+    }
+  ],
+  "formatId": "red-salamander-ghostty-advisory-dispositions",
+  "lockPath": "External/TerminalEngine/GhosttyRuntimeLock.v1.json",
+  "lockSha256": "dfd2d6bdf1b9006615b25e9ee75a50320da521ed2c252653d5febbd489b8b147",
+  "schemaVersion": 1,
+  "upstreamCommit": "83fb95624b0439ee660c2679b43b38c8b63769cd",
+  "upstreamVersion": "1.4.0"
+}

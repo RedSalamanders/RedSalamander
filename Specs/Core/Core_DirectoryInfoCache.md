@@ -29,12 +29,14 @@ Each entry is keyed by:
 - normalized `instanceContext`
 - normalized folder path
 
-`IFileSystem*` is only a provider handle. `RegisterProvider(...)` and `UnregisterProvider(...)` maintain the mapping from one or more live COM objects to a logical context.
+`IFileSystem*` is only a provider handle. `RegisterProvider(...)` and `UnregisterProvider(...)` maintain the mapping from one or more live COM objects to a logical context alongside a monotonic provider registration generation (`generation` advances on each new registration or context change).
 
 This means:
 
 - two panes using different COM instances for the same plugin and mount context still share cache and watch state
 - a context is cleared only when its last registered provider disappears
+- `BorrowDirectoryInfo(...)` admits only actively registered providers (a strong `IFileSystem*` reference alone does not grant admission to an unregistered provider, which fails with `DirectoryInfoCache::kNoRegisteredProviderHr` / `ERROR_NOT_READY`, distinct from a provider-returned `HRESULT` such as `E_POINTER`); in-flight reads re-verify the admitted provider and generation before calling `ReadDirectoryInfo` and before publishing into cache, discarding snapshots whose provider was unregistered or re-contexted during the read
+- pane attachment and teardown (`FolderWindow`) register providers before attaching `FolderView`/`NavigationView`, cancel and join pending enumeration before unregistering a previous provider, and release COM instances before unloading plugin `HMODULE`s
 
 ### Path normalization
 

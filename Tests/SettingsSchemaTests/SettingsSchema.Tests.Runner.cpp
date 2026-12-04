@@ -30,6 +30,7 @@
 #include <wil/resource.h>
 #pragma warning(pop)
 
+#include "Common.Tests.SandboxPath.h"
 #include "LocalFileTransaction.h"
 #include "PathUtils.h"
 #include "PluginConfiguration.h"
@@ -39,6 +40,7 @@
 #include "TestSupport/TestSupport.Tests.ChildProcess.h"
 #include "TestSupport/TestSupport.Tests.FailureReports.h"
 #include "Version.h"
+#include <winioctl.h>
 
 namespace
 {
@@ -849,9 +851,15 @@ void TestInterruptedSettingsSave(const std::filesystem::path& executablePath, bo
         if (mode == L"winner")
         {
             Check(WriteTestBytes(canonical, kRestartWinner), L"settings restart with winner: outside settings become canonical", success);
-            Check(LoadSettings(appId, loaded) == S_OK && ReadTestBytes(canonical) == kRestartWinner && ReadTestBytes(backup) == kRestartPrevious &&
-                      ! hasRecord(),
-                  L"settings restart with winner: preserve both files and retire the record",
+            Check(LoadSettings(appId, loaded) == S_OK && ReadTestBytes(canonical) == kRestartWinner && ReadTestBytes(backup) == kRestartPrevious && hasRecord(),
+                  L"settings restart with winner: recovery-unaware load preserves both files and keeps pending metadata",
+                  success);
+            SettingsLoadRecoveryInfo winnerRecovery{};
+            Check(LoadSettingsWithRecoveryInfo(appId, loaded, &winnerRecovery) == S_OK &&
+                      Common::Paths::NormalizedWindowsPathEqualsNoCase(Common::Paths::ToExtendedWin32Path(winnerRecovery.retainedBackupPath.native()),
+                                                                       backup.native()) &&
+                      ReadTestBytes(canonical) == kRestartWinner && ReadTestBytes(backup) == kRestartPrevious && ! hasRecord(),
+                  L"settings restart with winner: LoadSettingsWithRecoveryInfo attributes retained backup and retires pending record",
                   success);
         }
         else if (mode == L"foreign-backup")
@@ -1428,6 +1436,300 @@ void TestSettingsStoreRecoveryBackupCas(bool& success)
           L"settings recovery CAS: collision handling preserves both the existing backup and diagnosed source",
           success);
 }
+
+[[nodiscard]] bool CreateSettingsJunctionForTest(const std::filesystem::path& junctionPath, const std::filesystem::path& targetDir) noexcept
+{
+    std::error_code ec;
+    if (! Common::Testing::RequireSandboxedLinkTarget(junctionPath, targetDir, ec))
+    {
+        return false;
+    }
+    std::filesystem::create_directories(junctionPath, ec);
+    if (ec)
+    {
+        return false;
+    }
+    const std::filesystem::path targetAbs = std::filesystem::absolute(targetDir, ec);
+    if (ec || targetAbs.empty())
+    {
+        return false;
+    }
+
+    std::wstring printTarget = targetAbs.wstring();
+    if (printTarget.back() != L'\\' && printTarget.back() != L'/')
+    {
+        printTarget.push_back(L'\\');
+    }
+    const std::wstring substitute = L"\\??\\" + printTarget;
+
+    struct MountReparseHeader
+    {
+        ULONG reparseTag;
+        USHORT reparseDataLength;
+        USHORT reserved;
+        USHORT substituteNameOffset;
+        USHORT substituteNameLength;
+        USHORT printNameOffset;
+        USHORT printNameLength;
+    };
+
+    const size_t substituteBytes = substitute.size() * sizeof(wchar_t);
+    const size_t printBytes      = printTarget.size() * sizeof(wchar_t);
+    const size_t dataBytes       = 8u + substituteBytes + sizeof(wchar_t) + printBytes + sizeof(wchar_t);
+    const size_t totalBytes      = 8u + dataBytes;
+    if (dataBytes > (std::numeric_limits<USHORT>::max)() || totalBytes > MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
+    {
+        return false;
+    }
+
+    std::vector<std::byte> buffer(totalBytes);
+    auto* header                 = reinterpret_cast<MountReparseHeader*>(buffer.data());
+    header->reparseTag           = IO_REPARSE_TAG_MOUNT_POINT;
+    header->reparseDataLength    = static_cast<USHORT>(dataBytes);
+    header->reserved             = 0u;
+    header->substituteNameOffset = 0u;
+    header->substituteNameLength = static_cast<USHORT>(substituteBytes);
+    header->printNameOffset      = static_cast<USHORT>(substituteBytes + sizeof(wchar_t));
+    header->printNameLength      = static_cast<USHORT>(printBytes);
+
+    std::byte* pathBuf = buffer.data() + sizeof(MountReparseHeader);
+    std::memcpy(pathBuf, substitute.data(), substituteBytes);
+    std::memcpy(pathBuf + substituteBytes + sizeof(wchar_t), printTarget.data(), printBytes);
+
+    const std::wstring extendedJunction = Common::Paths::ToExtendedWin32Path(junctionPath.native());
+    wil::unique_hfile handle(
+        CreateFileW(extendedJunction.c_str(), GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    if (! handle)
+    {
+        return false;
+    }
+    DWORD ignored = 0u;
+    return DeviceIoControl(handle.get(), FSCTL_SET_REPARSE_POINT, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr, 0u, &ignored, nullptr) != FALSE;
+}
+
+void TestSettingsReparseAndGuardedBackupContracts(bool& success)
+{
+    using namespace Common::Settings;
+    if (GetEnvironmentVariableW(L"REDSALAMANDER_TEST_ROOT", nullptr, 0) == 0)
+    {
+        Check(false, L"settings reparse/backup contracts: a governed test root is required", success);
+        return;
+    }
+
+    const std::wstring baseAppId = std::format(L"SettingsGuardContracts-{}-{}", GetCurrentProcessId(), GetTickCount64());
+
+    // 1. Unsupported rename variants vs E_ACCESSDENIED during guarded backup.
+    {
+        const std::wstring appId            = baseAppId + L"-Rename";
+        const auto settingsPath             = GetSettingsPath(appId);
+        const auto cleanup                  = wil::scope_exit([&]() noexcept { CleanupSettingsTestArtifacts(appId); });
+        constexpr std::string_view kBadJson = "{ rename fallback fixture";
+        Check(WriteTestBytes(settingsPath, kBadJson), L"settings backup rename: fixture is written", success);
+        SettingsFileStamp stamp{};
+        Check(TryGetSettingsFileStamp(appId, stamp) == S_OK, L"settings backup rename: stamp captured", success);
+
+        DebugFailNextSettingsRenameExForTest(E_ACCESSDENIED);
+        std::filesystem::path deniedBackup;
+        Check(BackupSettingsForExplicitReplacement(appId, stamp, deniedBackup) == E_ACCESSDENIED && deniedBackup.empty() &&
+                  ReadTestBytes(settingsPath) == kBadJson,
+              L"settings backup rename: E_ACCESSDENIED refuses legacy fallback and preserves canonical file",
+              success);
+
+        DebugFailNextSettingsRenameExForTest(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+        std::filesystem::path fallbackBackup;
+        Check(BackupSettingsForExplicitReplacement(appId, stamp, fallbackBackup) == S_OK && ! fallbackBackup.empty() &&
+                  ReadTestBytes(fallbackBackup) == kBadJson &&
+                  GetFileAttributesW(Common::Paths::ToExtendedWin32Path(settingsPath.native()).c_str()) == INVALID_FILE_ATTRIBUTES,
+              L"settings backup rename: unsupported FileRenameInfoEx falls back to FileRenameInfo",
+              success);
+    }
+
+    // 2. Share denial preserves original malformed file and requires explicit replacement.
+    {
+        const std::wstring appId            = baseAppId + L"-ShareDenied";
+        const auto settingsPath             = GetSettingsPath(appId);
+        const auto cleanup                  = wil::scope_exit([&]() noexcept { CleanupSettingsTestArtifacts(appId); });
+        constexpr std::string_view kBadJson = "{ share denial fixture";
+        Check(WriteTestBytes(settingsPath, kBadJson), L"settings backup share denial: fixture is written", success);
+        const std::wstring extendedSettings = Common::Paths::ToExtendedWin32Path(settingsPath.native());
+        wil::unique_hfile lockHolder(
+            CreateFileW(extendedSettings.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        Check(static_cast<bool>(lockHolder), L"settings backup share denial: external handle without FILE_SHARE_DELETE acquired", success);
+        Settings recovered{};
+        SettingsLoadRecoveryInfo recovery{};
+        Check(LoadSettingsWithRecoveryInfo(appId, recovered, &recovery) == S_FALSE && ! recovery.backedUp && recovery.backupPath.empty() &&
+                  recovered.persistence.savePermission == SettingsSavePermission::ExplicitReplacementRequired && ReadTestBytes(settingsPath) == kBadJson,
+              L"settings backup share denial: preserves original file and marks ExplicitReplacementRequired",
+              success);
+    }
+
+    // 3. Changed target during explicit replacement snapshots the diagnosed bytes without touching winner.
+    {
+        const std::wstring appId          = baseAppId + L"-ChangedTarget";
+        const auto settingsPath           = GetSettingsPath(appId);
+        const auto cleanup                = wil::scope_exit([&]() noexcept { CleanupSettingsTestArtifacts(appId); });
+        constexpr std::string_view kBadV1 = "{ diagnosed v1 invalid";
+        Check(WriteTestBytes(settingsPath, kBadV1), L"settings backup changed target: v1 written", success);
+        SettingsFileStamp v1Stamp{};
+        Check(TryGetSettingsFileStamp(appId, v1Stamp) == S_OK, L"settings backup changed target: v1 stamp captured", success);
+
+        const auto staging = settingsPath.parent_path() / std::format(L"{}.v2.stage", appId);
+        Check(WriteTestBytes(staging, kRestartWinner) && ReplacePathWithPosixRename(staging, settingsPath),
+              L"settings backup changed target: competitor installs v2 at canonical path",
+              success);
+        std::filesystem::path snapshotBackup;
+        Check(BackupSettingsForExplicitReplacement(appId, v1Stamp, snapshotBackup) == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && snapshotBackup.empty() &&
+                  ReadTestBytes(settingsPath) == kRestartWinner,
+              L"settings backup changed target: returns revision mismatch and preserves winner without overwriting",
+              success);
+    }
+
+    // 4. Reparse-point target parity across reads, stamps, and saves (preserves junction & target).
+    {
+        const std::wstring appId            = baseAppId + L"-Reparse";
+        const auto settingsPath             = GetSettingsPath(appId);
+        const std::filesystem::path dirRoot = settingsPath.parent_path() / std::format(L"{}-target", appId);
+        const std::filesystem::path marker  = dirRoot / L"marker.txt";
+        std::error_code ec;
+        std::filesystem::create_directories(dirRoot, ec);
+        const auto cleanup = wil::scope_exit([&]() noexcept
+        {
+            std::error_code cleanEc;
+            RemoveDirectoryW(Common::Paths::ToExtendedWin32Path(settingsPath.native()).c_str());
+            std::filesystem::remove_all(dirRoot, cleanEc);
+            CleanupSettingsTestArtifacts(appId);
+        });
+        Check(WriteTestBytes(marker, "target marker") && CreateSettingsJunctionForTest(settingsPath, dirRoot),
+              L"settings reparse target: junction created at canonical settings path",
+              success);
+
+        SettingsFileStamp reparseStamp{};
+        Check(TryGetSettingsFileStamp(appId, reparseStamp) == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+              L"settings reparse target: stamp query rejects reparse point",
+              success);
+
+        Settings reparseSettings{};
+        SettingsLoadRecoveryInfo reparseRecovery{};
+        Check(LoadSettingsWithRecoveryInfo(appId, reparseSettings, &reparseRecovery) == S_FALSE &&
+                  reparseRecovery.reason == SettingsLoadRecoveryReason::ReadFailed && reparseRecovery.hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) &&
+                  reparseRecovery.usedDefaults && ! reparseRecovery.backedUp &&
+                  reparseSettings.persistence.savePermission == SettingsSavePermission::ExplicitReplacementRequired,
+              L"settings reparse target: LoadSettingsWithRecoveryInfo refuses reparse point without deleting it",
+              success);
+
+        Settings freshCreator{};
+        Check(SaveSettingsValuesOnly(appId, reparseSettings) == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
+                  SaveSettingsValuesOnly(appId, freshCreator) != S_OK,
+              L"settings reparse target: SaveSettings refuses to replace junction",
+              success);
+        const DWORD attrs = GetFileAttributesW(Common::Paths::ToExtendedWin32Path(settingsPath.native()).c_str());
+        Check(attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && ReadTestBytes(marker) == "target marker",
+              L"settings reparse target: junction and its target remain intact",
+              success);
+    }
+
+    // 5. Exhausted backup names (100 collisions under fixed UTC timestamp) returns ERROR_CANNOT_MAKE.
+    {
+        const std::wstring appId            = baseAppId + L"-Exhausted";
+        const auto settingsPath             = GetSettingsPath(appId);
+        const auto cleanup                  = wil::scope_exit([&]() noexcept { CleanupSettingsTestArtifacts(appId); });
+        constexpr std::string_view kBadJson = "{ exhausted backup names";
+        Check(WriteTestBytes(settingsPath, kBadJson), L"settings backup exhausted: source written", success);
+        SettingsFileStamp stamp{};
+        Check(TryGetSettingsFileStamp(appId, stamp) == S_OK, L"settings backup exhausted: stamp captured", success);
+
+        const std::filesystem::path baseBackup = settingsPath.parent_path() / std::format(L"{}.bad.20000101T000000Z", settingsPath.filename().wstring());
+        bool seededAll                         = WriteTestBytes(baseBackup, "0");
+        for (int i = 1; seededAll && i < 100; ++i)
+        {
+            std::filesystem::path nth = baseBackup;
+            nth += std::format(L".{}", i);
+            seededAll = WriteTestBytes(nth, "n");
+        }
+        Check(seededAll, L"settings backup exhausted: all 100 candidate slots pre-occupied", success);
+        DebugUseFixedSettingsBackupTimestampForTest(true);
+        const auto restoreStamp = wil::scope_exit([]() noexcept { DebugUseFixedSettingsBackupTimestampForTest(false); });
+        std::filesystem::path exhaustedBackup;
+        Check(BackupSettingsForExplicitReplacement(appId, stamp, exhaustedBackup) == HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE) && exhaustedBackup.empty() &&
+                  ReadTestBytes(settingsPath) == kBadJson,
+              L"settings backup exhausted: returns ERROR_CANNOT_MAKE and preserves original file",
+              success);
+    }
+
+    // 6. Published save with retained backup keeps .save-pending and populates persistence + restart recovery paths.
+    {
+        const std::wstring appId = baseAppId + L"-RetainedPublished";
+        const auto settingsPath  = GetSettingsPath(appId);
+        const auto cleanup       = wil::scope_exit([&]() noexcept { CleanupSettingsTestArtifacts(appId); });
+        Check(WriteTestBytes(settingsPath, kRestartPrevious), L"settings retained published: initial canonical seeded", success);
+
+        Settings settings{};
+        Check(LoadSettingsWithRecoveryInfo(appId, settings, nullptr) == S_OK, L"settings retained published: initial settings loaded", success);
+
+        DebugFailNextSettingsGuardedBackupDeleteForTest();
+        settings.mainMenu.emplace().menuBarVisible = false;
+        Check(SaveSettingsValuesOnly(appId, settings) == S_OK && ! settings.persistence.lastRetainedBackupPath.empty() &&
+                  settings.persistence.lastRetainedBackupPublished && ReadTestBytes(settings.persistence.lastRetainedBackupPath) == kRestartPrevious,
+              L"settings retained published: save reports exact retained backup path and published=true",
+              success);
+
+        auto recordPath = settingsPath;
+        recordPath += L".save-pending";
+        const auto hasRecord = [&]() noexcept
+        { return GetFileAttributesW(Common::Paths::ToExtendedWin32Path(recordPath.native()).c_str()) != INVALID_FILE_ATTRIBUTES; };
+        Check(hasRecord(), L"settings retained published: .save-pending record kept while backup survives", success);
+
+        Settings reloadedNoRecovery{};
+        Check(
+            LoadSettings(appId, reloadedNoRecovery) == S_OK && hasRecord(), L"settings retained published: recovery-unaware load keeps .save-pending", success);
+
+        SettingsLoadRecoveryInfo recovery{};
+        Settings reloadedWithRecovery{};
+        Check(LoadSettingsWithRecoveryInfo(appId, reloadedWithRecovery, &recovery) == S_OK &&
+                  recovery.retainedBackupPath == settings.persistence.lastRetainedBackupPath && ! hasRecord() &&
+                  ReadTestBytes(recovery.retainedBackupPath) == kRestartPrevious,
+              L"settings retained published: LoadSettingsWithRecoveryInfo attributes retained backup and retires .save-pending",
+              success);
+    }
+
+    // 7. Failed save with competing creation retains backup, reports retainedBackupPublished=false, and restart attributes it.
+    {
+        const std::wstring appId = baseAppId + L"-CompetitorRetained";
+        const auto settingsPath  = GetSettingsPath(appId);
+        const auto cleanup       = wil::scope_exit([&]() noexcept { CleanupSettingsTestArtifacts(appId); });
+        Check(WriteTestBytes(settingsPath, kRestartPrevious), L"settings competitor retained: initial canonical seeded", success);
+
+        Settings settings{};
+        Check(LoadSettingsWithRecoveryInfo(appId, settings, nullptr) == S_OK, L"settings competitor retained: initial settings loaded", success);
+
+        static constexpr std::string_view kCompetitor = kRestartWinner;
+        DebugSetSettingsGuardedPublishHookForTest([](const std::filesystem::path& path) noexcept
+        {
+            const std::wstring ext = Common::Paths::ToExtendedWin32Path(path.native());
+            wil::unique_hfile file(CreateFileW(ext.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+            if (file)
+            {
+                DWORD written = 0u;
+                static_cast<void>(WriteFile(file.get(), kCompetitor.data(), static_cast<DWORD>(kCompetitor.size()), &written, nullptr));
+            }
+        });
+        const auto clearHook = wil::scope_exit([]() noexcept { DebugSetSettingsGuardedPublishHookForTest(nullptr); });
+
+        settings.mainMenu.emplace().menuBarVisible = false;
+        Check(SaveSettingsValuesOnly(appId, settings) == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && ! settings.persistence.lastRetainedBackupPath.empty() &&
+                  ! settings.persistence.lastRetainedBackupPublished && ReadTestBytes(settingsPath) == kRestartWinner &&
+                  ReadTestBytes(settings.persistence.lastRetainedBackupPath) == kRestartPrevious,
+              L"settings competitor retained: failed restore reports retained backup path and published=false",
+              success);
+
+        SettingsLoadRecoveryInfo recovery{};
+        Settings restarted{};
+        Check(LoadSettingsWithRecoveryInfo(appId, restarted, &recovery) == S_OK && recovery.retainedBackupPath == settings.persistence.lastRetainedBackupPath &&
+                  ReadTestBytes(settingsPath) == kRestartWinner && ReadTestBytes(recovery.retainedBackupPath) == kRestartPrevious,
+              L"settings competitor retained: restart attributes retained backup while preserving competitor",
+              success);
+    }
+}
 #endif
 
 void TestFileOperationParallelLimitSettings(bool& success)
@@ -1941,6 +2243,7 @@ int wmain(int argc, wchar_t** argv)
     TestSettingsProfileMigration(success);
     TestSettingsStoreRecoveryBackupCas(success);
     TestSettingsSaveDestinationRace(success);
+    TestSettingsReparseAndGuardedBackupContracts(success);
 #endif
     TestConnectionProfileIdentityGuards(success);
     TestFileOperationParallelLimitSettings(success);

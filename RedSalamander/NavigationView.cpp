@@ -1571,6 +1571,10 @@ bool NavigationView::DebugGetSnapshot(NavigationViewDebugSnapshot& out) const no
     out.debugLastDoubleClickLocalX        = _debugLastDoubleClickLocalX;
     out.debugLastDoubleClickLocalY        = _debugLastDoubleClickLocalY;
     out.debugLastExitEditAccepted         = _debugLastExitEditAccepted;
+    out.hasD2DTarget                      = _d2dTarget != nullptr;
+    out.hasSwapChain                      = _swapChain != nullptr;
+    out.deviceLossRecoveryCount           = _debugDeviceLossRecoveryCount;
+    out.deviceLossDiscardedResourcesCount = _debugDeviceLossDiscardedResourcesCount;
     out.debugLastEnterEditAbortReason     = _debugLastEnterEditAbortReason;
     out.debugLastExitEditReason           = _debugLastExitEditReason;
     if (! _segments.empty() && ! _segments.back().isEllipsis)
@@ -1825,6 +1829,52 @@ bool NavigationView::DebugFocusRegion(FocusRegion region) noexcept
     SetFocusRegion(region);
     SetFocus(_hWnd.get());
     return GetFocus() == _hWnd.get();
+}
+
+void NavigationView::DebugForceNextRenderFailure(DebugRenderFailurePoint point, HRESULT hr) noexcept
+{
+    _debugNextRenderFailure = DebugRenderFailure{.point = point, .hr = hr};
+}
+
+std::optional<HRESULT> NavigationView::DebugConsumeNextRenderFailure(DebugRenderFailurePoint point) noexcept
+{
+    if (! _debugNextRenderFailure.has_value() || _debugNextRenderFailure->point != point)
+    {
+        return std::nullopt;
+    }
+
+    const HRESULT forcedHr = _debugNextRenderFailure->hr;
+    _debugNextRenderFailure.reset();
+    return forcedHr;
+}
+
+bool NavigationView::DebugWarmRendering() noexcept
+{
+    if (! _hWnd || IsWindow(_hWnd.get()) == FALSE)
+    {
+        return false;
+    }
+
+    if (_clientSize.cx <= 0 || _clientSize.cy <= 0)
+    {
+        RECT clientRect{};
+        if (GetClientRect(_hWnd.get(), &clientRect) != FALSE && clientRect.right > clientRect.left && clientRect.bottom > clientRect.top)
+        {
+            OnSize(static_cast<UINT>(clientRect.right - clientRect.left), static_cast<UINT>(clientRect.bottom - clientRect.top));
+        }
+    }
+
+    _deferPresent      = false;
+    _queuedPresentFull = false;
+    _queuedPresentDirtyRect.reset();
+    RenderPathSection();
+    if (! _d2dContext || ! _d2dTarget || ! _swapChain)
+    {
+        // A forced or real device-loss on the first render pass discards resources;
+        // run the recovery render pass so the swap chain and D2D target rebuild cleanly.
+        RenderPathSection();
+    }
+    return _d2dContext != nullptr && _d2dTarget != nullptr && _swapChain != nullptr;
 }
 
 #endif

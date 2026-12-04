@@ -45,6 +45,7 @@ struct ExportCompletion final
 {
     HRESULT status = E_FAIL;
     std::shared_ptr<const uint8_t> lifetime;
+    std::filesystem::path retainedBackupPath;
 };
 } // namespace
 
@@ -160,8 +161,13 @@ void ViewerSpace::ExportCurrentView(bool csv) noexcept
     static_cast<void>(dialog->SetFileTypes(1u, &filter));
     static_cast<void>(dialog->SetDefaultExtension(csv ? L"csv" : L"json"));
     static_cast<void>(dialog->SetFileName(csv ? L"ViewerSpace.csv" : L"ViewerSpace.json"));
+    const std::wstring errorPrefix = LoadStringResource(g_hInstance, IDS_VIEWERSPACE_EXPORT_IO_ERROR);
+    const Common::Files::GuardedSaveDialogOptions guardOptions{
+        .errorCaption       = title.empty() ? nullptr : title.c_str(),
+        .errorMessagePrefix = errorPrefix.empty() ? nullptr : errorPrefix.c_str(),
+    };
     Common::Files::GuardedSaveSelection selection;
-    status = Common::Files::ShowGuardedSaveDialog(*dialog.get(), _hWnd.get(), selection);
+    status = Common::Files::ShowGuardedSaveDialog(*dialog.get(), _hWnd.get(), selection, &guardOptions);
     if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED))
         return;
     if (FAILED(status) || ! _hWnd || ! _workspaceLifetime)
@@ -396,6 +402,7 @@ void CALLBACK ViewerSpace::WorkspaceExportCallback(PTP_CALLBACK_INSTANCE instanc
     }
 #endif
     HRESULT status = E_FAIL;
+    std::filesystem::path completionRetainedBackup;
     try
     {
         Common::Files::LocalFileTransaction transaction;
@@ -481,6 +488,7 @@ void CALLBACK ViewerSpace::WorkspaceExportCallback(PTP_CALLBACK_INSTANCE instanc
                 if (! retainedBackup.empty())
                 {
                     Debug::Warning(L"ViewerSpace retained the previous version of '{}' at '{}'.", job->outputPath, retainedBackup.c_str());
+                    completionRetainedBackup = std::move(retainedBackup);
                 }
             }
         }
@@ -495,9 +503,10 @@ void CALLBACK ViewerSpace::WorkspaceExportCallback(PTP_CALLBACK_INSTANCE instanc
         Debug::Error(L"ViewerSpace export failed while formatting its frozen snapshot.");
         status = E_FAIL;
     }
-    auto completion      = std::make_unique<ExportCompletion>();
-    completion->status   = status;
-    completion->lifetime = job->lifetime;
+    auto completion                = std::make_unique<ExportCompletion>();
+    completion->status             = status;
+    completion->lifetime           = job->lifetime;
+    completion->retainedBackupPath = std::move(completionRetainedBackup);
     static_cast<void>(PostMessagePayload(job->owner, kWorkspaceExportCompleted, 0u, std::move(completion)));
 }
 
@@ -508,9 +517,12 @@ void ViewerSpace::HandleWorkspaceExportCompletion(HWND hwnd, LPARAM token) noexc
         return;
     if (FAILED(completion->status))
         Debug::Warning(L"ViewerSpace export could not publish its destination: 0x{:08X}", static_cast<uint32_t>(completion->status));
-    ShowWorkspaceMessage(static_cast<UINT>(SUCCEEDED(completion->status)                                    ? IDS_VIEWERSPACE_EXPORT_DONE
-                                           : completion->status == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) ? IDS_VIEWERSPACE_EXPORT_LIMIT
-                                                                                                            : IDS_VIEWERSPACE_EXPORT_IO_ERROR));
+    const UINT stringId = static_cast<UINT>(SUCCEEDED(completion->status)                                    ? IDS_VIEWERSPACE_EXPORT_DONE
+                                            : completion->status == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) ? IDS_VIEWERSPACE_EXPORT_LIMIT
+                                                                                                             : IDS_VIEWERSPACE_EXPORT_IO_ERROR);
+    const HostAlertSeverity severity =
+        SUCCEEDED(completion->status) ? (completion->retainedBackupPath.empty() ? HOST_ALERT_INFO : HOST_ALERT_WARNING) : HOST_ALERT_ERROR;
+    ShowWorkspaceMessage(stringId, severity, completion->retainedBackupPath.native());
 }
 
 uint32_t ViewerSpace::ItemCategory(const ResolvedItem& item) const noexcept
@@ -1102,14 +1114,27 @@ void ViewerSpace::OpenFolderInOtherPane() noexcept
 
 void ViewerSpace::ShowWorkspaceMessage(UINT stringId) noexcept
 {
+    ShowWorkspaceMessage(stringId, HOST_ALERT_INFO, {});
+}
+
+void ViewerSpace::ShowWorkspaceMessage(UINT stringId, HostAlertSeverity severity, std::wstring_view detail) noexcept
+{
     if (! _hostAlerts)
         return;
-    const std::wstring message = LoadStringResource(g_hInstance, stringId);
+    std::wstring message = LoadStringResource(g_hInstance, stringId);
+    if (! detail.empty())
+    {
+        if (! message.empty())
+        {
+            message.append(L"\r\n");
+        }
+        message.append(detail);
+    }
     HostAlertRequest request{};
     request.sizeBytes    = sizeof(request);
     request.scope        = HOST_ALERT_SCOPE_WINDOW;
     request.modality     = HOST_ALERT_MODELESS;
-    request.severity     = HOST_ALERT_INFO;
+    request.severity     = severity;
     request.targetWindow = _hWnd.get();
     request.message      = message.c_str();
     request.closable     = TRUE;

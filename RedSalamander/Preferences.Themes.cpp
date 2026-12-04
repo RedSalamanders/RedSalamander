@@ -31,6 +31,7 @@
 #include "D2DHdcPaint.h"
 #include "Helpers.h"
 #include "HostServices.h"
+#include "LocalFileTransaction.h"
 #include "UiMetrics.h"
 #include "WindowMessages.h"
 #include "resource.h"
@@ -645,6 +646,37 @@ void ShowDialogAlert(HWND dlg, HostAlertSeverity severity, const std::wstring& t
     }
     base.append(L".theme.json5");
     return base;
+}
+
+[[nodiscard]] bool TryBrowseThemeSaveFile(HWND owner, std::wstring_view suggestedFileName, Common::Files::GuardedSaveSelection& outSelection) noexcept
+{
+    outSelection = {};
+
+#ifdef ENABLE_TESTS
+    {
+        std::scoped_lock lock(g_debugThemeBrowseResultMutex);
+        if (g_debugNextThemeBrowseResult.has_value())
+        {
+            const DebugThemeBrowseResult result = *g_debugNextThemeBrowseResult;
+            g_debugNextThemeBrowseResult.reset();
+            if (result.kind == DebugThemeBrowseResultKind::Cancel || result.path.empty())
+            {
+                return false;
+            }
+
+            if (FAILED(Common::Files::ObserveLocalFileDestination(result.path, outSelection.acceptedVersion)))
+            {
+                return false;
+            }
+            outSelection.path = result.path;
+            return true;
+        }
+    }
+#endif
+
+    const std::wstring filter             = LoadStringResource(nullptr, IDS_PREFS_THEMES_FILE_FILTER);
+    const std::filesystem::path themesDir = TryGetThemesDirectory();
+    return PrefsFile::ShowGuardedExportDialog(owner, filter, L"json5", suggestedFileName, themesDir, IDS_PREFS_THEMES_ERROR_WRITE_FILE, outSelection);
 }
 
 [[nodiscard]] bool TryBrowseThemeFile(HWND owner, bool saving, std::wstring_view suggestedFileName, std::filesystem::path& outPath) noexcept
@@ -2008,8 +2040,8 @@ void SaveThemeToFile(HWND host, PreferencesDialogState& state) noexcept
     }
 
     const std::wstring suggested = MakeSuggestedThemeFileName(def->id, def->name);
-    std::filesystem::path path;
-    if (! TryBrowseThemeFile(dlg, true, suggested, path))
+    Common::Files::GuardedSaveSelection destination{};
+    if (! TryBrowseThemeSaveFile(dlg, suggested, destination))
     {
         return;
     }
@@ -2021,10 +2053,25 @@ void SaveThemeToFile(HWND host, PreferencesDialogState& state) noexcept
         return;
     }
 
-    if (! PrefsFile::TryWriteFileFromString(path, json))
+    std::filesystem::path retainedBackup;
+    const HRESULT writeHr = PrefsFile::WriteGuardedFileFromString(destination.path, destination.acceptedVersion, json, &retainedBackup);
+    if (FAILED(writeHr))
     {
-        ShowDialogAlert(dlg, HOST_ALERT_ERROR, LoadStringResource(nullptr, IDS_CAPTION_ERROR), LoadStringResource(nullptr, IDS_PREFS_THEMES_ERROR_WRITE_FILE));
+        std::wstring message = LoadStringResource(nullptr, IDS_PREFS_THEMES_ERROR_WRITE_FILE);
+        if (! retainedBackup.empty())
+        {
+            if (! message.empty())
+            {
+                message.append(L"\r\n");
+            }
+            message.append(retainedBackup.native());
+        }
+        ShowDialogAlert(dlg, HOST_ALERT_ERROR, LoadStringResource(nullptr, IDS_CAPTION_ERROR), message);
         return;
+    }
+    if (! retainedBackup.empty())
+    {
+        ShowDialogAlert(dlg, HOST_ALERT_WARNING, LoadStringResource(nullptr, IDS_CAPTION_WARNING), retainedBackup.native());
     }
 }
 } // namespace

@@ -31,11 +31,19 @@ selected graph and must not receive a second preceding Clean pass.
 ## Diagnostic code analysis
 
 Use `build.ps1 -Analyze` to enable MSVC code analysis on first-party
-C++ sources. Configuration, platform, project selection and the MSBuild
-worker limit use the ordinary source build arguments. Prepare the same
-pinned dependencies as for an ordinary build. The command accepts an
-explicit diagnostic build number and uses 1 by default without updating
-the ordinary build's version state.
+C++ sources (`/p:RSAnalysisRunId`, which enables `PREfast`). It resolves and
+reports the actual MSBuild target (`Build` for solution builds or the selected
+project/union `MSBuildTarget`) rather than invoking a synthetic `Analyze`
+target. Configuration, platform, project selection and the MSBuild worker limit
+use the ordinary source build arguments. Prepare the same pinned dependencies as
+for an ordinary build. The command accepts an explicit diagnostic build number
+and uses 1 by default without updating the ordinary build's version state.
+
+First-party member-naming conformance (RedHome H-27 / CI-04) is validated in
+compiler-free PR CI via `.ci-engine/Tools/Test-MemberNaming.ps1 -Root .` against
+the repository-root `.clang-tidy`, while semantic Clang-Tidy translation-unit
+checks run explicitly via `-CompilationDatabaseDirectory` and `-Source` when a
+native compilation database is supplied.
 
 Each run starts with fresh application, plugin, language and intermediate
 outputs under `.build/analysis/<run-id>/`. MSBuild verifies containment

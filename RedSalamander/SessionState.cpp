@@ -1,6 +1,6 @@
-#include "SessionState.h"
-
 #include "Framework.h"
+
+#include "SessionState.h"
 
 #include <atomic>
 #include <cstddef>
@@ -16,6 +16,7 @@
 
 #include "AppDataPaths.h"
 #include "Helpers.h"
+#include "LocalFileTransaction.h"
 
 namespace SessionState
 {
@@ -94,23 +95,6 @@ std::vector<std::wstring> g_lastActiveFileSystemPluginIds;
     return base / kCompanyDirName;
 }
 
-[[nodiscard]] HRESULT EnsureDirectoryExists(const std::filesystem::path& dir) noexcept
-{
-    if (dir.empty())
-    {
-        return E_INVALIDARG;
-    }
-
-    std::error_code ec;
-    if (std::filesystem::exists(dir, ec))
-    {
-        return S_OK;
-    }
-
-    std::filesystem::create_directories(dir, ec);
-    return ec ? HRESULT_FROM_WIN32(static_cast<DWORD>(ec.value())) : S_OK;
-}
-
 [[nodiscard]] std::wstring_view OperationToText(OperationKind op) noexcept
 {
     switch (op)
@@ -140,31 +124,11 @@ std::vector<std::wstring> g_lastActiveFileSystemPluginIds;
     return OperationKind::Unknown;
 }
 
-void WriteMarkerFileLocked(const std::vector<std::wstring>& pluginIds, OperationKind op) noexcept
+[[nodiscard]] HRESULT WriteMarkerFileToPath(const std::filesystem::path& path, const std::vector<std::wstring>& pluginIds, OperationKind op) noexcept
 {
-    const std::filesystem::path dir  = GetSessionStateDirectory();
-    const std::filesystem::path path = dir.empty() ? std::filesystem::path{} : (dir / kSessionFileName);
     if (path.empty())
     {
-        return;
-    }
-
-    if (FAILED(EnsureDirectoryExists(dir)))
-    {
-        return;
-    }
-
-    wil::unique_handle file(CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (! file)
-    {
-        return;
-    }
-
-    const wchar_t bom = 0xFEFF;
-    DWORD written     = 0;
-    if (! WriteFile(file.get(), &bom, sizeof(bom), &written, nullptr))
-    {
-        return;
+        return E_INVALIDARG;
     }
 
     std::wstring content;
@@ -202,13 +166,48 @@ void WriteMarkerFileLocked(const std::vector<std::wstring>& pluginIds, Operation
     content.append(OperationToText(op));
     content.append(L"\r\n");
 
-    const DWORD bytes = static_cast<DWORD>(content.size() * sizeof(wchar_t));
-    if (bytes > 0)
+    constexpr uint64_t kMaxSessionStateBytes = 256ull * 1024ull;
+    const uint64_t contentBytes              = static_cast<uint64_t>(content.size()) * sizeof(wchar_t);
+    const uint64_t totalBytes                = sizeof(wchar_t) + contentBytes;
+    if (contentBytes > kMaxSessionStateBytes - sizeof(wchar_t))
     {
-        static_cast<void>(WriteFile(file.get(), content.data(), bytes, &written, nullptr));
+        return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
     }
 
-    static_cast<void>(FlushFileBuffers(file.get()));
+    Common::Files::LocalFileTransaction transaction;
+    HRESULT hr = Common::Files::LocalFileTransaction::Create(path, Common::Files::ExistingTargetPolicy::Replace, true, transaction, L".session-state-");
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    const wchar_t bom = 0xFEFF;
+    hr                = transaction.Write(&bom, sizeof(bom));
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+    if (contentBytes > 0u)
+    {
+        hr = transaction.Write(content.data(), static_cast<size_t>(contentBytes));
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+    }
+    return transaction.Commit(totalBytes);
+}
+
+void WriteMarkerFileLocked(const std::vector<std::wstring>& pluginIds, OperationKind op) noexcept
+{
+    const std::filesystem::path dir  = GetSessionStateDirectory();
+    const std::filesystem::path path = dir.empty() ? std::filesystem::path{} : (dir / kSessionFileName);
+    if (path.empty())
+    {
+        return;
+    }
+
+    static_cast<void>(WriteMarkerFileToPath(path, pluginIds, op));
 }
 
 [[nodiscard]] std::optional<std::wstring> ReadUtf16File(const std::filesystem::path& path) noexcept
@@ -218,39 +217,39 @@ void WriteMarkerFileLocked(const std::vector<std::wstring>& pluginIds, Operation
         return std::nullopt;
     }
 
-    wil::unique_handle file(CreateFileW(
-        path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    const std::wstring extendedPath = Common::Paths::ToExtendedWin32Path(path.native());
+    wil::unique_handle file(CreateFileW(extendedPath.c_str(),
+                                        GENERIC_READ,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr,
+                                        OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                        nullptr));
     if (! file)
     {
         return std::nullopt;
     }
 
-    LARGE_INTEGER size{};
-    if (GetFileSizeEx(file.get(), &size) == 0)
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    if (GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) == FALSE ||
+        (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u)
     {
         return std::nullopt;
     }
 
-    if (size.QuadPart <= 0 || (size.QuadPart % 2) != 0)
-    {
-        return std::nullopt;
-    }
-
-    const uint64_t bytes = static_cast<uint64_t>(size.QuadPart);
-    if (bytes > (std::numeric_limits<size_t>::max)())
+    constexpr uint64_t kMaxSessionStateBytes = 256ull * 1024ull;
+    uint64_t bytes                           = 0u;
+    if (FAILED(Common::HandleIo::GetFileSizeBounded(file.get(), kMaxSessionStateBytes, bytes)) || bytes < sizeof(wchar_t) || (bytes % sizeof(wchar_t)) != 0u)
     {
         return std::nullopt;
     }
 
     std::wstring buffer;
-    buffer.resize(static_cast<size_t>(bytes / 2u), L'\0');
-
-    DWORD readBytes = 0;
-    if (ReadFile(file.get(), buffer.data(), static_cast<DWORD>(bytes), &readBytes, nullptr) == 0)
+    buffer.resize(static_cast<size_t>(bytes / sizeof(wchar_t)), L'\0');
+    if (FAILED(Common::HandleIo::ReadExact(file.get(), buffer.data(), static_cast<size_t>(bytes))))
     {
         return std::nullopt;
     }
-    buffer.resize(static_cast<size_t>(readBytes / 2u));
 
     if (! buffer.empty() && buffer.front() == 0xFEFF)
     {
@@ -282,54 +281,8 @@ void WriteMarkerFileLocked(const std::vector<std::wstring>& pluginIds, Operation
     }
     return text;
 }
-} // namespace
-
-std::filesystem::path GetSessionStatePath() noexcept
+std::optional<State> TryReadFromPath(const std::filesystem::path& path) noexcept
 {
-    const std::filesystem::path dir = GetSessionStateDirectory();
-    return dir.empty() ? std::filesystem::path{} : (dir / kSessionFileName);
-}
-
-void Clear() noexcept
-{
-    const std::filesystem::path path = GetSessionStatePath();
-    if (path.empty())
-    {
-        return;
-    }
-
-    std::error_code ec;
-    static_cast<void>(std::filesystem::remove(path, ec));
-
-    std::scoped_lock lock(g_mutex);
-    g_lastActiveFileSystemPluginIds.clear();
-    g_lastOperation.store(OperationKind::Unknown, std::memory_order_release);
-}
-
-void UpdateActiveFileSystemPluginIdsAndOperation(std::initializer_list<std::wstring_view> pluginIds, OperationKind operation) noexcept
-{
-    std::vector<std::wstring> normalized = NormalizePluginIds(pluginIds);
-
-    std::scoped_lock lock(g_mutex);
-    const bool pluginsChanged    = ! EqualNoCase(normalized, g_lastActiveFileSystemPluginIds);
-    const OperationKind previous = g_lastOperation.load(std::memory_order_acquire);
-    const bool operationChanged  = previous != operation;
-    if (! pluginsChanged && ! operationChanged)
-    {
-        return;
-    }
-
-    if (pluginsChanged)
-    {
-        g_lastActiveFileSystemPluginIds = std::move(normalized);
-    }
-    g_lastOperation.store(operation, std::memory_order_release);
-    WriteMarkerFileLocked(g_lastActiveFileSystemPluginIds, operation);
-}
-
-std::optional<State> TryRead() noexcept
-{
-    const std::filesystem::path path = GetSessionStatePath();
     if (path.empty())
     {
         return std::nullopt;
@@ -387,4 +340,65 @@ std::optional<State> TryRead() noexcept
 
     return state;
 }
+} // namespace
+
+std::filesystem::path GetSessionStatePath() noexcept
+{
+    const std::filesystem::path dir = GetSessionStateDirectory();
+    return dir.empty() ? std::filesystem::path{} : (dir / kSessionFileName);
+}
+
+void Clear() noexcept
+{
+    const std::filesystem::path path = GetSessionStatePath();
+    if (path.empty())
+    {
+        return;
+    }
+
+    std::error_code ec;
+    static_cast<void>(std::filesystem::remove(path, ec));
+
+    std::scoped_lock lock(g_mutex);
+    g_lastActiveFileSystemPluginIds.clear();
+    g_lastOperation.store(OperationKind::Unknown, std::memory_order_release);
+}
+
+void UpdateActiveFileSystemPluginIdsAndOperation(std::initializer_list<std::wstring_view> pluginIds, OperationKind operation) noexcept
+{
+    std::vector<std::wstring> normalized = NormalizePluginIds(pluginIds);
+
+    std::scoped_lock lock(g_mutex);
+    const bool pluginsChanged    = ! EqualNoCase(normalized, g_lastActiveFileSystemPluginIds);
+    const OperationKind previous = g_lastOperation.load(std::memory_order_acquire);
+    const bool operationChanged  = previous != operation;
+    if (! pluginsChanged && ! operationChanged)
+    {
+        return;
+    }
+
+    if (pluginsChanged)
+    {
+        g_lastActiveFileSystemPluginIds = std::move(normalized);
+    }
+    g_lastOperation.store(operation, std::memory_order_release);
+    WriteMarkerFileLocked(g_lastActiveFileSystemPluginIds, operation);
+}
+
+std::optional<State> TryRead() noexcept
+{
+    return TryReadFromPath(GetSessionStatePath());
+}
+
+#ifdef ENABLE_TESTS
+HRESULT WriteMarkerFileToPathForTest(const std::filesystem::path& path, const std::vector<std::wstring>& pluginIds, OperationKind operation) noexcept
+{
+    return WriteMarkerFileToPath(path, pluginIds, operation);
+}
+
+std::optional<State> TryReadFromPathForTest(const std::filesystem::path& path) noexcept
+{
+    return TryReadFromPath(path);
+}
+#endif
 } // namespace SessionState

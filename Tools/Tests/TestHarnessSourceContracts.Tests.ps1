@@ -160,8 +160,8 @@ Describe 'Product documentation capture fixtures' {
         $eligibility = [regex]::Match($runner, '(?ms)^bool CommandsSelfTest::CanRunWithoutActivation\(.*?^\}')
         $eligibility.Success | Should Be $true
         foreach ($name in @('cmd_directory_cache_invalidation_during_enumeration_is_retained', 'folderView_drop_integrity_guards',
-                'cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation', 'cmd_pane_batchRename_admission_worker_owned_cancellable',
-                'main_menu_information_architecture')) {
+                'cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation', 'cmd_guarded_output_and_unpack_policy_contracts',
+                'cmd_pane_batchRename_admission_worker_owned_cancellable', 'main_menu_information_architecture')) {
             $eligibility.Value | Should Match ([regex]::Escape('name == L"' + $name + '"'))
         }
         $eligibility.Value | Should Match 'name == kSettingsSaveQueueCase && GetSettingsSaveChildMode\(\) != SettingsSaveChildMode::None'
@@ -5861,7 +5861,8 @@ Specs\TestRuns\local_scratch
         $transaction | Should Match 'FILE_RENAME_FLAG_POSIX_SEMANTICS\s*\|[\s\S]{0,100}FILE_RENAME_FLAG_REPLACE_IF_EXISTS'
         $transaction | Should Match 'RenameOwnedFile\(FileRenameInfoEx'
         $transaction | Should Match 'RenameOwnedFile\(FileRenameInfo,'
-        $transaction | Should Match 'SetFileInformationByHandle\(_file\.get\(\),\s*informationClass'
+        $transaction | Should Match 'SetFileRenameInfoByHandle\(_file\.get\(\),\s*informationClass'
+        $transaction | Should Match 'SetFileInformationByHandle\(file,\s*informationClass'
         $transaction | Should Not Match 'MoveFileExW|DeleteFileW'
         $transaction | Should Match '~LocalFileTransaction\(\)\s+noexcept[\s\S]{0,80}Abort\(\);'
         $transaction | Should Match 'FileDispositionInfoEx'
@@ -5871,7 +5872,7 @@ Specs\TestRuns\local_scratch
         $transaction | Should Match 'FailNextLocalFileTransactionPublish'
 
         $commands | Should Match 'WriteMakeFileListUtf8File[\s\S]{0,1300}LocalFileTransaction::Create'
-        $commands | Should Match 'CommitGuardedUserFile\(transaction,\s*acceptedVersion,\s*static_cast<uint64_t>\(bytes\.size\(\)\)\)'
+        $commands | Should Match 'CommitGuardedUserFile\(transaction,\s*acceptedVersion,\s*static_cast<uint64_t>\(bytes\.size\(\)\),\s*nullptr,\s*outRetainedBackup\)'
         $transaction | Should Match 'CommitGuarded[\s\S]{0,750}_policy\s*=\s*ExistingTargetPolicy::FailIfExists'
         $commands | Should Not Match 'WriteMakeFileListUtf8File[\s\S]{0,900}CREATE_ALWAYS'
     }
@@ -5909,10 +5910,10 @@ Specs\TestRuns\local_scratch
         $commands | Should Match 'BuildArchiveConflictPolicyComboItems[\s\S]{0,260}IDS_ARCHIVE_UNPACK_CONFLICT_SKIP[\s\S]{0,180}IDS_ARCHIVE_UNPACK_CONFLICT_REPLACE'
         $commands | Should Match '_conflictPolicyCombo->SetSelectedIndex\(0u\)'
         $commands | Should Match 'ClassifyArchiveTarget[\s\S]{0,900}ArchiveTargetDecision::Skip'
-        $commands | Should Match 'ExtractStoredZipFileEntry[\s\S]{0,1000}CreateLocalArchiveOutput\(targetPath, conflictPolicy, transaction, acceptedVersion\)'
+        $commands | Should Match 'ExtractStoredZipFileEntry[\s\S]{0,1200}CreateLocalArchiveOutput\(targetPath, conflictPolicy, transaction, acceptedVersion\)'
         $commands | Should Match 'SevenZipExtractFileOutStream[\s\S]{0,1600}CreateLocalArchiveOutput\(targetPath, conflictPolicy, transaction, acceptedVersion\)'
-        $commands | Should Match 'CommitGuardedUserFile\(transaction, acceptedVersion, entry\.uncompressedSize\)'
-        $commands | Should Match 'CommitGuardedUserFile\(_transaction, _acceptedVersion, _bytesWritten\)'
+        $commands | Should Match 'CommitGuardedUserFile\(transaction,\s*acceptedVersion,\s*entry\.uncompressedSize,\s*nullptr,\s*outRetainedBackup\)'
+        $commands | Should Match 'CommitGuardedUserFile\(_transaction,\s*_acceptedVersion,\s*_bytesWritten,\s*nullptr,\s*outRetainedBackup\)'
         $commands | Should Match 'skippedConflictCount'
 
         $settingsSelftest | Should Match 'Unpack skip-existing policy should preserve existing destination file'
@@ -5945,7 +5946,8 @@ Specs\TestRuns\local_scratch
         $store | Should Match 'value\s*>\s*\(std::numeric_limits<uint32_t>::max\)\(\)'
         $store | Should Match 'TryUtf8FromUtf16Strict[\s\S]{0,240}ERROR_NO_UNICODE_TRANSLATION'
         $store | Should Match 'sourcePreserved[\s\S]{0,1000}SettingsSavePermission::ExplicitReplacementRequired'
-        $store | Should Match 'std::filesystem::exists\(std::filesystem::path\(Common::Paths::ToExtendedWin32Path\(candidate\.native\(\)\)\),\s*ec\)'
+        $store | Should Match 'FormatBackupCandidatePath'
+        $store | Should Match 'LocalFileTransaction::RenameBoundFileIfFree\(renameFile\.get\(\),\s*candidate\)'
 
         $hotReload | Should Match 'struct StampLineage[\s\S]{0,300}std::vector<std::optional<Common::Settings::SettingsFileStamp>>\s+sources[\s\S]{0,120}committed'
         $hotReload | Should Match 'expected\s*==\s*lineage->second\.committed\s*\|\|\s*ContainsSourceStamp\(lineage->second,\s*expected\)'
@@ -6386,6 +6388,8 @@ $script:RSTestExposureAllowlist = @(
         Why = 'Writes a mount-point reparse buffer for a search alias junction.' }
     [pscustomobject]@{ Path = 'RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Runner.cpp'; Anchor = 'bool TryCreateJunction\('; Guard = 'RequireSandboxedLinkTarget\(junctionPath, targetDirectoryPath'
         Why = 'FileOps junction fixtures; the guard runs before the junction path is cleared.' }
+    [pscustomobject]@{ Path = 'Tests/SettingsSchemaTests/SettingsSchema.Tests.Runner.cpp'; Anchor = 'bool CreateSettingsJunctionForTest\('; Guard = 'RequireSandboxedLinkTarget\(junctionPath, targetDir'
+        Why = 'Settings reparse-point refusal fixture; junction and target both remain inside the governed sandbox.' }
     [pscustomobject]@{ Path = 'RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Runner.cpp'; Anchor = 'bool DefineSandboxedSubstDrive\('; Guard = 'RequireSandboxedExposureTarget\(directory'
         Why = 'No-broadcast SUBST drive naming one sandbox directory.' }
     [pscustomobject]@{ Path = 'RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Runner.cpp'; Anchor = 'void RemoveSandboxedSubstDrive\('; Guard = 'DDD_REMOVE_DEFINITION \| DDD_EXACT_MATCH_ON_REMOVE'

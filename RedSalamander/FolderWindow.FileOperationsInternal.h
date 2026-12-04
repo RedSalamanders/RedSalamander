@@ -432,6 +432,8 @@ struct ArchiveOperationResult final
 #endif
     std::filesystem::path archivePath;
     std::filesystem::path destinationPath;
+    std::filesystem::path retainedBackupPath;
+    bool retainedBackupPublished  = false;
     uint64_t entryCount           = 0u;
     uint64_t bytesProcessed       = 0u;
     uint64_t skippedConflictCount = 0u;

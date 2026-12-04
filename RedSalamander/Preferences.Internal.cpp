@@ -16,9 +16,12 @@
 #include <uxtheme.h>
 
 #include "FileSystemPluginManager.h"
+#include "GuardedSaveDialog.h"
+#include "LocalFileTransaction.h"
 #include "UiMetrics.h"
 #include "ViewerPluginManager.h"
 #include "WindowMessages.h"
+#include "resource.h"
 
 namespace
 {
@@ -1080,25 +1083,149 @@ bool TryReadFileToString(const std::filesystem::path& path, std::string& out) no
     return true;
 }
 
-bool TryWriteFileFromString(const std::filesystem::path& path, std::string_view text) noexcept
+HRESULT WriteGuardedFileFromString(const std::filesystem::path& path,
+                                   const std::optional<Common::Files::LocalFileVersion>& acceptedVersion,
+                                   std::string_view text,
+                                   std::filesystem::path* outRetainedBackup) noexcept
 {
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    if (! file)
+    if (outRetainedBackup)
+    {
+        outRetainedBackup->clear();
+    }
+    if (path.empty())
+    {
+        return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+    }
+
+    Common::Files::LocalFileTransaction transaction;
+    const auto policy = acceptedVersion.has_value() ? Common::Files::ExistingTargetPolicy::Replace : Common::Files::ExistingTargetPolicy::FailIfExists;
+    HRESULT hr        = Common::Files::LocalFileTransaction::Create(path, policy, false, transaction, L".rsprefs-");
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = transaction.Write(text);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    std::filesystem::path retainedBackup;
+    hr = transaction.CommitGuarded(acceptedVersion, retainedBackup, text.size());
+    if (! retainedBackup.empty())
+    {
+        Debug::Warning(L"Preferences retained the previous version of '{}' at '{}'.", path.c_str(), retainedBackup.c_str());
+        if (outRetainedBackup)
+        {
+            *outRetainedBackup = std::move(retainedBackup);
+        }
+    }
+    return hr;
+}
+
+bool ShowGuardedExportDialog(HWND owner,
+                             std::wstring_view doubleNulFilter,
+                             std::wstring_view defaultExt,
+                             std::wstring_view suggestedFileName,
+                             const std::filesystem::path& initialDir,
+                             UINT errorPrefixId,
+                             Common::Files::GuardedSaveSelection& outSelection) noexcept
+{
+    outSelection = {};
+
+    const HRESULT coinitHr  = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool shouldUninit = SUCCEEDED(coinitHr);
+    if (FAILED(coinitHr) && coinitHr != RPC_E_CHANGED_MODE)
+    {
+        return false;
+    }
+    [[maybe_unused]] const auto coUninit = wil::scope_exit([&]() noexcept
+    {
+        if (shouldUninit)
+        {
+            CoUninitialize();
+        }
+    });
+
+    wil::com_ptr_nothrow<IFileSaveDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()))) || ! dialog)
     {
         return false;
     }
 
-    if (! text.empty())
+    DWORD options = 0;
+    static_cast<void>(dialog->GetOptions(&options));
+    options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT;
+    static_cast<void>(dialog->SetOptions(options));
+
+    if (! defaultExt.empty())
     {
-        file.write(text.data(), static_cast<std::streamsize>(text.size()));
-        if (! file)
+        const std::wstring extCopy(defaultExt);
+        static_cast<void>(dialog->SetDefaultExtension(extCopy.c_str()));
+    }
+    if (! suggestedFileName.empty())
+    {
+        const std::wstring nameCopy(suggestedFileName);
+        static_cast<void>(dialog->SetFileName(nameCopy.c_str()));
+    }
+    if (! initialDir.empty())
+    {
+        wil::com_ptr_nothrow<IShellItem> folderItem;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initialDir.c_str(), nullptr, IID_PPV_ARGS(folderItem.put()))) && folderItem)
         {
-            return false;
+            static_cast<void>(dialog->SetFolder(folderItem.get()));
         }
     }
 
-    file.flush();
-    return static_cast<bool>(file);
+    std::vector<std::wstring> filterStorage;
+    std::vector<COMDLG_FILTERSPEC> filterSpecs;
+    size_t pos = 0u;
+    while (pos < doubleNulFilter.size())
+    {
+        const size_t labelEnd = doubleNulFilter.find(L'\0', pos);
+        if (labelEnd == std::wstring_view::npos || labelEnd == pos)
+        {
+            break;
+        }
+        const size_t specStart = labelEnd + 1u;
+        if (specStart >= doubleNulFilter.size())
+        {
+            break;
+        }
+        const size_t specEnd          = doubleNulFilter.find(L'\0', specStart);
+        const std::wstring_view label = doubleNulFilter.substr(pos, labelEnd - pos);
+        const std::wstring_view pattern =
+            specEnd == std::wstring_view::npos ? doubleNulFilter.substr(specStart) : doubleNulFilter.substr(specStart, specEnd - specStart);
+        if (pattern.empty())
+        {
+            break;
+        }
+        filterStorage.emplace_back(label);
+        filterStorage.emplace_back(pattern);
+        if (specEnd == std::wstring_view::npos)
+        {
+            break;
+        }
+        pos = specEnd + 1u;
+    }
+    if (! filterStorage.empty())
+    {
+        filterSpecs.reserve(filterStorage.size() / 2u);
+        for (size_t i = 0u; i + 1u < filterStorage.size(); i += 2u)
+        {
+            filterSpecs.push_back(COMDLG_FILTERSPEC{.pszName = filterStorage[i].c_str(), .pszSpec = filterStorage[i + 1u].c_str()});
+        }
+        static_cast<void>(dialog->SetFileTypes(static_cast<UINT>(filterSpecs.size()), filterSpecs.data()));
+    }
+
+    const std::wstring caption = LoadStringResource(nullptr, IDS_CAPTION_ERROR);
+    const std::wstring prefix  = errorPrefixId != 0u ? LoadStringResource(nullptr, errorPrefixId) : std::wstring{};
+    const Common::Files::GuardedSaveDialogOptions guardOptions{
+        .errorCaption       = caption.empty() ? nullptr : caption.c_str(),
+        .errorMessagePrefix = prefix.empty() ? nullptr : prefix.c_str(),
+    };
+    return SUCCEEDED(Common::Files::ShowGuardedSaveDialog(*dialog.get(), owner, outSelection, &guardOptions));
 }
 } // namespace PrefsFile
 

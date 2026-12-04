@@ -14153,6 +14153,7 @@ struct StoredZipDeclaredEntryForCommandSelfTest
     return state.failure.empty();
 }
 
+[[nodiscard]] HRESULT CreateDirectoryJunctionForCommandsSelfTest(const std::filesystem::path& junctionPath, const std::filesystem::path& targetPath) noexcept;
 [[nodiscard]] bool WriteDeflatedZipFixtureForUnpackSelfTest(const std::filesystem::path& archivePath) noexcept;
 
 [[nodiscard]] bool TestArchiveCommandsPackUnpackZipRoundTripAndValidation(HWND mainWindow, CaseState& state) noexcept
@@ -15286,6 +15287,365 @@ struct StoredZipDeclaredEntryForCommandSelfTest
     const std::filesystem::path artifactPath = SelfTest::GetPerfArtifactPath(L"archive_commands_metrics.json");
     const bool artifactWriteOk               = ! artifactPath.empty() && SelfTest::WriteTextFile(artifactPath, perfArtifactText);
     state.Require(artifactWriteOk && SelfTest::PathExists(artifactPath), L"Failed to write archive command perf artifact.");
+
+    return state.failure.empty();
+}
+
+[[nodiscard]] bool TestGuardedOutputAndUnpackPolicyContracts(HWND mainWindow, CaseState& state) noexcept
+{
+    using namespace std::chrono_literals;
+
+    if (! mainWindow || IsWindow(mainWindow) == FALSE)
+    {
+        state.Require(false, L"Main window handle invalid for guarded output and unpack policy contract tests.");
+        return false;
+    }
+
+    const std::filesystem::path suiteRoot = SelfTest::GetTempRoot(SelfTest::SelfTestSuite::Commands);
+    state.Require(! suiteRoot.empty(), L"SelfTest temp root unavailable.");
+    if (suiteRoot.empty())
+    {
+        return false;
+    }
+
+    const std::filesystem::path root       = suiteRoot / L"work" / (L"guarded_unpack_contracts_" + NewGuidText());
+    const std::filesystem::path outputRoot = root / L"archives";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const auto cleanRoot = wil::scope_exit([&]() noexcept
+    {
+        std::error_code removeEc;
+        std::filesystem::remove_all(root, removeEc);
+    });
+    state.Require(SelfTest::EnsureDirectory(outputRoot), L"Failed to create guarded contract archive folder.");
+    if (! state.failure.empty())
+    {
+        return false;
+    }
+
+    const std::optional<std::filesystem::path> leftBefore = g_folderWindow.GetCurrentPath(FolderWindow::Pane::Left);
+    const std::wstring leftPluginBefore                   = std::wstring(g_folderWindow.GetFileSystemPluginId(FolderWindow::Pane::Left));
+    const auto restoreState                               = wil::scope_exit([&]
+    {
+        g_folderWindow.DebugClearArchiveCommandOptionsForTest();
+        static_cast<void>(g_folderWindow.SetFileSystemPluginForPane(FolderWindow::Pane::Left, leftPluginBefore));
+        if (leftBefore.has_value())
+        {
+            g_folderWindow.SetFolderPath(FolderWindow::Pane::Left, leftBefore.value());
+        }
+    });
+
+    state.Require(SUCCEEDED(g_folderWindow.SetFileSystemPluginForPane(FolderWindow::Pane::Left, L"builtin/file-system")),
+                  L"Failed to set local file-system plugin for guarded unpack contracts.");
+    g_folderWindow.SetFolderPath(FolderWindow::Pane::Left, outputRoot);
+    g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
+    state.Require(WaitForPanePath(FolderWindow::Pane::Left, outputRoot, SelfTest::Scale(3000ms)), L"Failed to navigate to guarded contract archive folder.");
+
+    const auto waitForArchiveResult = [&]() noexcept
+    {
+        std::optional<FolderWindow::ArchiveCommandDebugResult> result;
+        const auto completed = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            result = g_folderWindow.DebugGetLastArchiveCommandResultForTest();
+            return result.has_value();
+        },
+            {.timeout = SelfTest::Scale(5000ms), .operationName = L"Archive worker completion"});
+        state.Require(completed.conditionMet, L"The archive command must report its result after worker completion.");
+        return result;
+    };
+
+    // RS-03: SessionState staged writes and reparse-point read rejection.
+    {
+        const std::filesystem::path sessionDir  = root / L"session-state-atomic";
+        const std::filesystem::path sessionPath = sessionDir / L"session_state.txt";
+        state.Require(SelfTest::EnsureDirectory(sessionDir), L"Create directory for SessionState atomic contract tests.");
+
+        const std::vector<std::wstring> initialPlugins{L"builtin/file-system"};
+        const std::vector<std::wstring> updatedPlugins{L"builtin/file-system", L"builtin/file-system-dummy"};
+        const HRESULT initHr = SessionState::WriteMarkerFileToPathForTest(sessionPath, initialPlugins, SessionState::OperationKind::Browse);
+        state.Require(SUCCEEDED(initHr), std::format(L"Initial SessionState marker write should succeed; hr=0x{:08X}.", static_cast<unsigned long>(initHr)));
+
+        const auto initialLoaded = SessionState::TryReadFromPathForTest(sessionPath);
+        state.Require(initialLoaded.has_value() && initialLoaded->lastOperation == SessionState::OperationKind::Browse &&
+                          initialLoaded->activeFileSystemPluginIds == initialPlugins,
+                      L"SessionState round-trip should read back the initial plugins and operation.");
+
+        const auto hasSessionTempSibling = [&]() noexcept -> bool
+        {
+            std::error_code dirEc;
+            for (const auto& entry : std::filesystem::directory_iterator(sessionDir, dirEc))
+            {
+                if (entry.path().filename().wstring().find(L".session-state-") != std::wstring::npos)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        struct FailureInjectSpec
+        {
+            std::wstring_view label;
+            void (*arm)(HRESULT) noexcept;
+            HRESULT errorHr;
+        };
+        const std::array<FailureInjectSpec, 3> stages{{
+            {L"write", &Common::Files::Testing::FailNextLocalFileTransactionWrite, HRESULT_FROM_WIN32(ERROR_DISK_FULL)},
+            {L"flush", &Common::Files::Testing::FailNextLocalFileTransactionFlush, HRESULT_FROM_WIN32(ERROR_WRITE_FAULT)},
+            {L"publish", &Common::Files::Testing::FailNextLocalFileTransactionPublish, HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)},
+        }};
+        for (const auto& stage : stages)
+        {
+            stage.arm(stage.errorHr);
+            const HRESULT failHr = SessionState::WriteMarkerFileToPathForTest(sessionPath, updatedPlugins, SessionState::OperationKind::Compare);
+            const auto afterFail = SessionState::TryReadFromPathForTest(sessionPath);
+            state.Require(failHr == stage.errorHr && afterFail.has_value() && afterFail->lastOperation == SessionState::OperationKind::Browse &&
+                              afterFail->activeFileSystemPluginIds == initialPlugins && ! hasSessionTempSibling(),
+                          std::format(L"SessionState failure at {} must preserve previous marker and clean staged temp.", stage.label));
+        }
+
+        const std::filesystem::path sessionLink = sessionDir / L"session_link_junction";
+        state.Require(SUCCEEDED(CreateDirectoryJunctionForCommandsSelfTest(sessionLink, sessionDir)),
+                      L"Create sandboxed directory junction to verify SessionState rejects reparse-point reads.");
+        const auto cleanSessionLink = wil::scope_exit([&]() noexcept { static_cast<void>(RemoveDirectoryW(sessionLink.c_str())); });
+        const auto linkRead         = SessionState::TryReadFromPathForTest(sessionLink);
+        state.Require(! linkRead.has_value(), L"SessionState reader must refuse reparse-point marker targets.");
+    }
+
+    // RS-03: Preferences guarded export (conflict revision mismatch, absent-target race, and staged cleanup).
+    {
+        const std::filesystem::path prefsDir    = root / L"prefs-guarded-export";
+        const std::filesystem::path prefsTarget = prefsDir / L"shortcuts-export.json5";
+        state.Require(SelfTest::EnsureDirectory(prefsDir), L"Create directory for Preferences guarded export contract tests.");
+        state.Require(SelfTest::WriteTextFile(prefsTarget, "{\"v\":1}"), L"Seed baseline Preferences export target.");
+
+        std::optional<Common::Files::LocalFileVersion> observedExisting;
+        const HRESULT observeExistingHr = Common::Files::ObserveLocalFileDestination(prefsTarget, observedExisting);
+        state.Require(SUCCEEDED(observeExistingHr) && observedExisting.has_value(), L"Observe existing Preferences export target revision.");
+
+        // Inject write failure before commit -> original preserved and no temp leftovers.
+        Common::Files::Testing::FailNextLocalFileTransactionWrite(HRESULT_FROM_WIN32(ERROR_DISK_FULL));
+        std::filesystem::path retainedBackup;
+        const HRESULT writeFailHr = PrefsFile::WriteGuardedFileFromString(prefsTarget, observedExisting, "{\"v\":2}", &retainedBackup);
+        const auto hasPrefsTemp   = [&]() noexcept -> bool
+        {
+            std::error_code dirEc;
+            for (const auto& entry : std::filesystem::directory_iterator(prefsDir, dirEc))
+            {
+                if (entry.path().filename().wstring().find(L".rsprefs-") != std::wstring::npos)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+        state.Require(writeFailHr == HRESULT_FROM_WIN32(ERROR_DISK_FULL) && retainedBackup.empty() && ! hasPrefsTemp() &&
+                          ReadUtf8TextFileForCommandSelfTest(prefsTarget) == L"{\"v\":1}",
+                      L"Preferences guarded export write failure must preserve prior file without leaving temp files.");
+
+        // Competing writer mutates destination after observation -> ERROR_REVISION_MISMATCH preserves winner.
+        state.Require(SelfTest::WriteTextFile(prefsTarget, "{\"winner\":true}"), L"Simulate competing mutation before Preferences guarded publish.");
+        retainedBackup.clear();
+        const HRESULT raceHr = PrefsFile::WriteGuardedFileFromString(prefsTarget, observedExisting, "{\"loser\":true}", &retainedBackup);
+        state.Require(raceHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && retainedBackup.empty() && ! hasPrefsTemp() &&
+                          ReadUtf8TextFileForCommandSelfTest(prefsTarget) == L"{\"winner\":true}",
+                      L"Preferences guarded export must fail with ERROR_REVISION_MISMATCH and keep the competing file intact.");
+
+        // Absent target raced before Create(..., FailIfExists) -> ERROR_FILE_EXISTS preserves competitor.
+        const std::filesystem::path absentTarget = prefsDir / L"theme-export.theme.json5";
+        std::optional<Common::Files::LocalFileVersion> observedAbsent;
+        const HRESULT observeAbsentHr = Common::Files::ObserveLocalFileDestination(absentTarget, observedAbsent);
+        state.Require(SUCCEEDED(observeAbsentHr) && ! observedAbsent.has_value(), L"Observe absent Preferences theme export target.");
+        state.Require(SelfTest::WriteTextFile(absentTarget, "{\"createdByCompetitor\":true}"), L"Simulate competing creation before absent publish.");
+        retainedBackup.clear();
+        const HRESULT absentRaceHr = PrefsFile::WriteGuardedFileFromString(absentTarget, observedAbsent, "{\"mine\":true}", &retainedBackup);
+        state.Require(absentRaceHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) && retainedBackup.empty() && ! hasPrefsTemp() &&
+                          ReadUtf8TextFileForCommandSelfTest(absentTarget) == L"{\"createdByCompetitor\":true}",
+                      L"Preferences guarded export must fail with ERROR_FILE_EXISTS on absent-target creation race.");
+    }
+
+    // RS-05: Archive Unpack Replace job policy + per-entry worker CommitGuarded & late Skip contracts (stored ZIP and 7-Zip deflated ZIP).
+    for (const bool deflated : {false, true})
+    {
+        const std::wstring prefix               = deflated ? L"rs05-deflated" : L"rs05-stored";
+        const std::wstring zipName              = prefix + L".zip";
+        const std::filesystem::path rs05Archive = outputRoot / zipName;
+        const bool createdZip                   = deflated ? WriteDeflatedZipFixtureForUnpackSelfTest(rs05Archive)
+                                                           : WriteStoredZipFixtureForCommandSelfTest(rs05Archive, "alpha.txt", 0x0800u, "archive-payload");
+        state.Require(createdZip && ForceRefreshPaneForCommandSelfTest(mainWindow, FolderWindow::Pane::Left, SelfTest::Scale(3000ms)) &&
+                          WaitForPaneItems(FolderWindow::Pane::Left, {zipName}, SelfTest::Scale(3000ms)) &&
+                          g_folderWindow.DebugFocusItemByDisplayName(FolderWindow::Pane::Left, zipName),
+                      std::format(L"{} RS-05 setup needs a focused archive in the source pane.", prefix));
+        g_folderWindow.SetPaneSelectionByDisplayNamePredicate(FolderWindow::Pane::Left, [&](std::wstring_view name) noexcept { return name == zipName; });
+
+        // a) Destination mutated after job policy selection (overwrite=true) and before worker runs -> replaces cleanly.
+        {
+            const std::filesystem::path dest = root / (prefix + L"-policy-replace");
+            const std::filesystem::path file = dest / L"alpha.txt";
+            state.Require(SelfTest::EnsureDirectory(dest) && SelfTest::WriteTextFile(file, "before-policy"),
+                          std::format(L"{} scenario (a) seed initial destination.", prefix));
+            FolderWindow::ArchiveCommandDebugOptions opts{};
+            opts.destinationPath = dest;
+            opts.overwrite       = true;
+            // Mutate between choosing Replace job policy and dispatching worker admission.
+            state.Require(SelfTest::WriteTextFile(file, "mutated-before-worker"), std::format(L"{} scenario (a) mutate destination.", prefix));
+            g_folderWindow.DebugSetNextArchiveCommandOptionsForTest(opts);
+            state.Require(DebugDispatchShortcutCommand(mainWindow, L"cmd/pane/unpack"), std::format(L"{} scenario (a) dispatch unpack.", prefix));
+            const auto res               = waitForArchiveResult();
+            const std::wstring extracted = ReadUtf8TextFileForCommandSelfTest(file);
+            state.Require(res.has_value() && SUCCEEDED(res->hr) && res->skippedConflictCount == 0u && ! extracted.empty() &&
+                              extracted != L"mutated-before-worker" && extracted != L"before-policy",
+                          std::format(L"{} RS-05(a): Replace job policy must cleanly replace pre-admission mutations.", prefix));
+        }
+
+        // b) Competing mutation after worker observation under Replace -> ERROR_REVISION_MISMATCH preserves competitor.
+        {
+            const std::filesystem::path dest = root / (prefix + L"-worker-mutate-race");
+            const std::filesystem::path file = dest / L"alpha.txt";
+            state.Require(SelfTest::EnsureDirectory(dest) && SelfTest::WriteTextFile(file, "worker-observed"),
+                          std::format(L"{} scenario (b) seed destination before worker.", prefix));
+            using FolderWindowFileOperationsStateInternal::g_fileOpsUnpackBeforePublishPausePoint;
+            auto& gate = g_fileOpsUnpackBeforePublishPausePoint;
+            state.Require(gate.ArmForSource(rs05Archive.native()), std::format(L"{} scenario (b) arm unpack pause point.", prefix));
+            const auto releaseGate = wil::scope_exit([&]() noexcept { gate.Release(); });
+
+            FolderWindow::ArchiveCommandDebugOptions opts{};
+            opts.destinationPath = dest;
+            opts.overwrite       = true;
+            g_folderWindow.DebugSetNextArchiveCommandOptionsForTest(opts);
+            state.Require(DebugDispatchShortcutCommand(mainWindow, L"cmd/pane/unpack"), std::format(L"{} scenario (b) dispatch unpack.", prefix));
+            const auto paused = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept { return gate.HasEntered(); },
+                                                                              {.timeout = SelfTest::Scale(4000ms), .operationName = L"RS-05(b) unpack pause"});
+            state.Require(paused.conditionMet, std::format(L"{} scenario (b) must pause before publish.", prefix));
+            state.Require(SelfTest::WriteTextFile(file, "competing-writer"), std::format(L"{} scenario (b) mutate observed target.", prefix));
+            gate.Release();
+
+            const auto res = waitForArchiveResult();
+            state.Require(
+                res.has_value() && res->hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && ReadUtf8TextFileForCommandSelfTest(file) == L"competing-writer",
+                std::format(L"{} RS-05(b): competing mutation after worker observation must fail ERROR_REVISION_MISMATCH and keep competitor.", prefix));
+        }
+
+        // c) Competing creation after absent worker observation under Replace -> ERROR_REVISION_MISMATCH preserves competitor.
+        {
+            const std::filesystem::path dest = root / (prefix + L"-worker-create-replace-race");
+            const std::filesystem::path file = dest / L"alpha.txt";
+            state.Require(SelfTest::EnsureDirectory(dest) && ! SelfTest::PathExists(file), std::format(L"{} scenario (c) prepare empty destination.", prefix));
+            using FolderWindowFileOperationsStateInternal::g_fileOpsUnpackBeforePublishPausePoint;
+            auto& gate = g_fileOpsUnpackBeforePublishPausePoint;
+            state.Require(gate.ArmForSource(rs05Archive.native()), std::format(L"{} scenario (c) arm unpack pause point.", prefix));
+            const auto releaseGate = wil::scope_exit([&]() noexcept { gate.Release(); });
+
+            FolderWindow::ArchiveCommandDebugOptions opts{};
+            opts.destinationPath = dest;
+            opts.overwrite       = true;
+            g_folderWindow.DebugSetNextArchiveCommandOptionsForTest(opts);
+            state.Require(DebugDispatchShortcutCommand(mainWindow, L"cmd/pane/unpack"), std::format(L"{} scenario (c) dispatch unpack.", prefix));
+            const auto paused = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept { return gate.HasEntered(); },
+                                                                              {.timeout = SelfTest::Scale(4000ms), .operationName = L"RS-05(c) unpack pause"});
+            state.Require(paused.conditionMet, std::format(L"{} scenario (c) must pause before publish.", prefix));
+            state.Require(SelfTest::WriteTextFile(file, "competing-create-replace"), std::format(L"{} scenario (c) create competing file.", prefix));
+            gate.Release();
+
+            const auto res = waitForArchiveResult();
+            state.Require(res.has_value() && res->hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
+                              ReadUtf8TextFileForCommandSelfTest(file) == L"competing-create-replace",
+                          std::format(L"{} RS-05(c): competing creation after absent observation under Replace must fail ERROR_REVISION_MISMATCH.", prefix));
+        }
+
+        // d) Competing creation after absent worker observation under Skip -> skips conflict and preserves competitor.
+        {
+            const std::filesystem::path dest = root / (prefix + L"-worker-create-skip-race");
+            const std::filesystem::path file = dest / L"alpha.txt";
+            state.Require(SelfTest::EnsureDirectory(dest) && ! SelfTest::PathExists(file), std::format(L"{} scenario (d) prepare empty destination.", prefix));
+            using FolderWindowFileOperationsStateInternal::g_fileOpsUnpackBeforePublishPausePoint;
+            auto& gate = g_fileOpsUnpackBeforePublishPausePoint;
+            state.Require(gate.ArmForSource(rs05Archive.native()), std::format(L"{} scenario (d) arm unpack pause point.", prefix));
+            const auto releaseGate = wil::scope_exit([&]() noexcept { gate.Release(); });
+
+            FolderWindow::ArchiveCommandDebugOptions opts{};
+            opts.destinationPath = dest;
+            opts.overwrite       = false;
+            g_folderWindow.DebugSetNextArchiveCommandOptionsForTest(opts);
+            state.Require(DebugDispatchShortcutCommand(mainWindow, L"cmd/pane/unpack"), std::format(L"{} scenario (d) dispatch unpack.", prefix));
+            const auto paused = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept { return gate.HasEntered(); },
+                                                                              {.timeout = SelfTest::Scale(4000ms), .operationName = L"RS-05(d) unpack pause"});
+            state.Require(paused.conditionMet, std::format(L"{} scenario (d) must pause before publish.", prefix));
+            state.Require(SelfTest::WriteTextFile(file, "competing-create-skip"), std::format(L"{} scenario (d) create competing file.", prefix));
+            gate.Release();
+
+            const auto res = waitForArchiveResult();
+            state.Require(res.has_value() && SUCCEEDED(res->hr) && res->skippedConflictCount == 1u &&
+                              ReadUtf8TextFileForCommandSelfTest(file) == L"competing-create-skip",
+                          std::format(L"{} RS-05(d): competing creation under Skip must record skipped conflict and keep competitor.", prefix));
+        }
+    }
+
+    // RS-13: AlertOverlay modifier and system-key witness under non-activating blocker.
+    {
+        std::wstring alertWitnessFailure;
+        const bool alertWitnessOk = RedSalamander::Ui::DebugVerifyAlertOverlayModifierAndSysKeyWitness(mainWindow, alertWitnessFailure);
+        state.Require(alertWitnessOk && alertWitnessFailure.empty(),
+                      alertWitnessFailure.empty() ? L"AlertOverlay modifier and system-key witness failed." : alertWitnessFailure);
+    }
+
+    // RS-09: Pack ancestor-binding measurement and 4,096-binding quota refusal check, plus
+    // swap-chain device-loss recovery across D2DERR_RECREATE_TARGET, DEVICE_REMOVED, DEVICE_RESET, and DEVICE_HUNG.
+    {
+        std::wstring packProbeFailure;
+        const auto localFs     = g_folderWindow.GetFileSystem(FolderWindow::Pane::Left);
+        const bool packProbeOk = FolderWindow::DebugVerifyPackAncestorBindingMeasurementAndQuotaRefusal(root, localFs.get(), packProbeFailure);
+        state.Require(packProbeOk && packProbeFailure.empty(),
+                      packProbeFailure.empty() ? L"Pack ancestor-binding measurement and quota refusal probe failed." : packProbeFailure);
+
+        state.Require(g_folderWindow.DebugWarmPaneNavigationRendering(FolderWindow::Pane::Left) &&
+                          g_folderWindow.DebugWarmPaneRendering(FolderWindow::Pane::Left),
+                      L"Failed to warm swap-chain renderers for RS-09 non-activating device-loss check.");
+
+        struct LossCodeSpec final
+        {
+            HRESULT hr;
+            const wchar_t* label;
+        };
+        const std::array<LossCodeSpec, 4> lossCodes{{
+            {D2DERR_RECREATE_TARGET, L"D2DERR_RECREATE_TARGET"},
+            {DXGI_ERROR_DEVICE_REMOVED, L"DXGI_ERROR_DEVICE_REMOVED"},
+            {DXGI_ERROR_DEVICE_RESET, L"DXGI_ERROR_DEVICE_RESET"},
+            {DXGI_ERROR_DEVICE_HUNG, L"DXGI_ERROR_DEVICE_HUNG"},
+        }};
+
+        for (const auto& lossCode : lossCodes)
+        {
+            for (const auto point : {FolderView::DebugRenderFailurePoint::EndDraw, FolderView::DebugRenderFailurePoint::Present})
+            {
+                const FolderView::RenderingDebugSnapshot before = g_folderWindow.DebugGetPaneRenderingSnapshot(FolderWindow::Pane::Left);
+                g_folderWindow.DebugForcePaneNextRenderFailure(FolderWindow::Pane::Left, point, lossCode.hr);
+                state.Require(g_folderWindow.DebugWarmPaneRendering(FolderWindow::Pane::Left),
+                              std::format(L"FolderView failed to recover after {}.", lossCode.label));
+                PumpPendingMessages();
+                const FolderView::RenderingDebugSnapshot after = g_folderWindow.DebugGetPaneRenderingSnapshot(FolderWindow::Pane::Left);
+                state.Require(after.hasD2DTarget && after.deviceLossRecoveryCount == before.deviceLossRecoveryCount + 1u &&
+                                  after.deviceLossDiscardedResourcesCount == before.deviceLossDiscardedResourcesCount + 1u,
+                              std::format(L"FolderView device-loss recovery mismatch for {}.", lossCode.label));
+            }
+
+            for (const auto point : {NavigationView::DebugRenderFailurePoint::EndDraw, NavigationView::DebugRenderFailurePoint::Present})
+            {
+                NavigationViewDebugSnapshot navBefore{};
+                state.Require(g_folderWindow.DebugGetNavigationViewSnapshot(FolderWindow::Pane::Left, navBefore),
+                              L"Failed to capture NavigationView baseline snapshot.");
+                g_folderWindow.DebugForcePaneNavigationRenderFailure(FolderWindow::Pane::Left, point, lossCode.hr);
+                state.Require(g_folderWindow.DebugWarmPaneNavigationRendering(FolderWindow::Pane::Left),
+                              std::format(L"NavigationView failed to recover after {}.", lossCode.label));
+                NavigationViewDebugSnapshot navAfter{};
+                state.Require(g_folderWindow.DebugGetNavigationViewSnapshot(FolderWindow::Pane::Left, navAfter) && navAfter.hasD2DTarget &&
+                                  navAfter.hasSwapChain && navAfter.deviceLossRecoveryCount == navBefore.deviceLossRecoveryCount + 1u &&
+                                  navAfter.deviceLossDiscardedResourcesCount == navBefore.deviceLossDiscardedResourcesCount + 1u,
+                              std::format(L"NavigationView device-loss recovery mismatch for {}.", lossCode.label));
+            }
+        }
+    }
 
     return state.failure.empty();
 }
@@ -19839,6 +20199,9 @@ void RunSettingsCommandsSelfTestCases(HWND mainWindow, const SelfTest::SelfTestO
     });
     SelfTest::RunCase(options, suite, L"cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation", [=](CaseState& state) noexcept {
         return TestArchiveCommandsPackUnpackZipRoundTripAndValidation(mainWindow, state);
+    });
+    SelfTest::RunCase(options, suite, L"cmd_guarded_output_and_unpack_policy_contracts", [=](CaseState& state) noexcept {
+        return TestGuardedOutputAndUnpackPolicyContracts(mainWindow, state);
     });
     SelfTest::RunCase(options, suite, L"pane_view_options_toggle_file_extensions_navigation_filter_bar", [=](CaseState& state) noexcept {
         return TestPaneViewOptionsToggleFileExtensionsNavigationAndFilterBar(mainWindow, state);

@@ -142,18 +142,22 @@ struct NavigationViewDebugSnapshot
     std::wstring fullPathPopupAncestorTargetText;
     std::wstring currentEditText;
     std::wstring currentEditHelpText;
-    uint64_t debugEnterEditAttemptCount    = 0;
-    uint64_t debugEnterEditSuccessCount    = 0;
-    uint64_t debugEnterEditAbortCount      = 0;
-    uint64_t debugExitEditCount            = 0;
-    uint64_t debugDoubleClickActivateCount = 0;
-    uint64_t debugKeyboardActivateCount    = 0;
-    bool debugLastDoubleClickOnLastSegment = false;
-    bool debugLastDoubleClickInWhitespace  = false;
-    POINT debugLastDoubleClickPoint        = {};
-    float debugLastDoubleClickLocalX       = 0.0f;
-    float debugLastDoubleClickLocalY       = 0.0f;
-    bool debugLastExitEditAccepted         = false;
+    uint64_t debugEnterEditAttemptCount        = 0;
+    uint64_t debugEnterEditSuccessCount        = 0;
+    uint64_t debugEnterEditAbortCount          = 0;
+    uint64_t debugExitEditCount                = 0;
+    uint64_t debugDoubleClickActivateCount     = 0;
+    uint64_t debugKeyboardActivateCount        = 0;
+    bool debugLastDoubleClickOnLastSegment     = false;
+    bool debugLastDoubleClickInWhitespace      = false;
+    POINT debugLastDoubleClickPoint            = {};
+    float debugLastDoubleClickLocalX           = 0.0f;
+    float debugLastDoubleClickLocalY           = 0.0f;
+    bool debugLastExitEditAccepted             = false;
+    bool hasD2DTarget                          = false;
+    bool hasSwapChain                          = false;
+    uint64_t deviceLossRecoveryCount           = 0;
+    uint64_t deviceLossDiscardedResourcesCount = 0;
     std::wstring debugLastEnterEditAbortReason;
     std::wstring debugLastExitEditReason;
 };
@@ -232,7 +236,15 @@ public:
     static constexpr int kHeight = 24; // DIP at 96 DPI
 
 #ifdef ENABLE_TESTS
+    enum class DebugRenderFailurePoint : uint8_t
+    {
+        EndDraw = 1,
+        Present = 2,
+    };
+
     [[nodiscard]] bool DebugGetSnapshot(NavigationViewDebugSnapshot& out) const noexcept;
+    void DebugForceNextRenderFailure(DebugRenderFailurePoint point, HRESULT hr) noexcept;
+    [[nodiscard]] bool DebugWarmRendering() noexcept;
     [[nodiscard]] bool DebugFocusRegion(FocusRegion region) noexcept;
     [[nodiscard]] bool DebugPostCurrentEditSuggestResultForSelfTest();
     [[nodiscard]] static bool DebugSortEditSuggestNamesForSelfTest(std::vector<std::wstring>& names);
@@ -378,8 +390,10 @@ private:
     uint64_t _pathEditBlurSuppressUntilTickMs = 0;
 
     // Direct2D rendering for all sections
+    [[nodiscard]] static bool IsDeviceLossHResult(HRESULT hr) noexcept;
     void EnsureD2DResources();
     void DiscardD2DResources();
+    void HandleSwapChainDeviceLoss(std::wstring_view operation, HRESULT failureHr) noexcept;
     void RenderDriveSection();    // Render menu button
     void RenderPathSection();     // Render Breadcrumb
     void RenderHistorySection();  // Render History button
@@ -748,6 +762,17 @@ private:
     bool _debugLastExitEditAccepted         = false;
     std::wstring _debugLastEnterEditAbortReason;
     std::wstring _debugLastExitEditReason;
+
+    struct DebugRenderFailure final
+    {
+        DebugRenderFailurePoint point = DebugRenderFailurePoint::EndDraw;
+        HRESULT hr                    = S_OK;
+    };
+
+    std::optional<DebugRenderFailure> _debugNextRenderFailure;
+    uint64_t _debugDeviceLossRecoveryCount           = 0;
+    uint64_t _debugDeviceLossDiscardedResourcesCount = 0;
+    [[nodiscard]] std::optional<HRESULT> DebugConsumeNextRenderFailure(DebugRenderFailurePoint point) noexcept;
 #endif
 
     // Disk data

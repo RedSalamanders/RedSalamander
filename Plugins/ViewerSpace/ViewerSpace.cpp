@@ -64,6 +64,11 @@ namespace
 constexpr UINT_PTR kTimerAnimationId = 1;
 constexpr UINT kAnimationIntervalMs  = 16;
 
+[[nodiscard]] bool IsViewerSpaceDeviceLossHResult(HRESULT hr) noexcept
+{
+    return DxUi::IsDeviceLossHResult(hr);
+}
+
 constexpr int kHostFolderViewItemContextMenuResourceId = IDR_FOLDERVIEW_ITEM_CONTEXT;
 
 constexpr UINT kCmdTreemapContextFocusInPane = 0xC100u;
@@ -3201,7 +3206,8 @@ LRESULT ViewerSpace::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept
         case WndMsg::kViewerSpaceDebugForceRendererFault:
         {
             const auto mode = static_cast<WndMsg::ViewerSpaceRendererFaultDebugMode>(wp);
-            if (mode != WndMsg::ViewerSpaceRendererFaultDebugMode::D2DRecreateTarget && mode != WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceRemoved)
+            if (mode != WndMsg::ViewerSpaceRendererFaultDebugMode::D2DRecreateTarget && mode != WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceRemoved &&
+                mode != WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceReset && mode != WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceHung)
             {
                 return FALSE;
             }
@@ -4002,6 +4008,16 @@ void ViewerSpace::OnPaint()
             forcedDrawHr    = S_OK;
             forcedPresentHr = DXGI_ERROR_DEVICE_REMOVED;
         }
+        else if (mode == static_cast<uint32_t>(WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceReset))
+        {
+            forcedDrawHr    = S_OK;
+            forcedPresentHr = DXGI_ERROR_DEVICE_RESET;
+        }
+        else if (mode == static_cast<uint32_t>(WndMsg::ViewerSpaceRendererFaultDebugMode::DxgiDeviceHung))
+        {
+            forcedDrawHr    = S_OK;
+            forcedPresentHr = DXGI_ERROR_DEVICE_HUNG;
+        }
     };
 #endif
 
@@ -4081,7 +4097,7 @@ void ViewerSpace::OnPaint()
                               renderHr);
         }
 
-        if (drawHr == D2DERR_RECREATE_TARGET || presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET)
+        if (IsViewerSpaceDeviceLossHResult(drawHr) || IsViewerSpaceDeviceLossHResult(presentHr))
         {
 #ifdef ENABLE_TESTS
             _rendererFailureStage = kRendererDiscardStaticDeviceLost;

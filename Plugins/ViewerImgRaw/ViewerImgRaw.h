@@ -183,6 +183,7 @@ private:
         HRESULT hr           = E_FAIL;
         std::wstring outputPath;
         std::wstring statusMessage;
+        std::filesystem::path retainedBackupPath;
     };
 
     struct AsyncOpenRequest;

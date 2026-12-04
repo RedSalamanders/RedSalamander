@@ -981,6 +981,8 @@ enum class ViewerSpaceRendererFaultDebugMode : uint8_t
 {
     D2DRecreateTarget = 1,
     DxgiDeviceRemoved = 2,
+    DxgiDeviceReset   = 3,
+    DxgiDeviceHung    = 4,
 };
 
 inline constexpr UINT kViewerSpaceDebugGetTooltipSnapshot  = WM_APP + 0x61B;

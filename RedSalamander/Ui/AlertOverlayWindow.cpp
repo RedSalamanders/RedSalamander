@@ -134,9 +134,38 @@ constexpr std::array<WPARAM, 5u> kGuardKeys{{VK_RETURN, VK_ESCAPE, VK_F6, VK_TAB
 }
 
 #if defined(ENABLE_TESTS)
-[[nodiscard]] uint8_t RoutedKeyBit(WPARAM key) noexcept
+[[nodiscard]] uint16_t RoutedKeyBit(WPARAM key) noexcept
 {
-    return key == VK_SHIFT ? static_cast<uint8_t>(1u << kGuardKeys.size()) : GuardKeyBit(key);
+    const uint16_t guardBit = GuardKeyBit(key);
+    if (guardBit != 0u)
+    {
+        return guardBit;
+    }
+
+    constexpr size_t kBase = kGuardKeys.size();
+    switch (key)
+    {
+        case VK_LCONTROL: return static_cast<uint16_t>(1u << (kBase + 0u));
+        case VK_RCONTROL: return static_cast<uint16_t>(1u << (kBase + 1u));
+        case VK_SHIFT: return static_cast<uint16_t>(1u << (kBase + 2u));
+        case VK_LSHIFT: return static_cast<uint16_t>(1u << (kBase + 3u));
+        case VK_RSHIFT: return static_cast<uint16_t>(1u << (kBase + 4u));
+        case VK_MENU: return static_cast<uint16_t>(1u << (kBase + 5u));
+        case VK_LMENU: return static_cast<uint16_t>(1u << (kBase + 6u));
+        case VK_RMENU: return static_cast<uint16_t>(1u << (kBase + 7u));
+        default: return 0u;
+    }
+}
+
+[[nodiscard]] uint16_t RoutedKeyQueryMask(int virtualKey) noexcept
+{
+    switch (virtualKey)
+    {
+        case VK_CONTROL: return static_cast<uint16_t>(RoutedKeyBit(VK_CONTROL) | RoutedKeyBit(VK_LCONTROL) | RoutedKeyBit(VK_RCONTROL));
+        case VK_SHIFT: return static_cast<uint16_t>(RoutedKeyBit(VK_SHIFT) | RoutedKeyBit(VK_LSHIFT) | RoutedKeyBit(VK_RSHIFT));
+        case VK_MENU: return static_cast<uint16_t>(RoutedKeyBit(VK_MENU) | RoutedKeyBit(VK_LMENU) | RoutedKeyBit(VK_RMENU));
+        default: return RoutedKeyBit(static_cast<WPARAM>(virtualKey));
+    }
 }
 #endif
 
@@ -1274,10 +1303,12 @@ LRESULT AlertOverlayWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) n
         return DispatchAlertUiaCall(hwnd, msg, lp);
 
 #if defined(ENABLE_TESTS)
-    if ((msg == WM_KEYDOWN || msg == WM_KEYUP) && RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+    const bool isRoutedKeyDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+    const bool isRoutedKeyUp   = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+    if ((isRoutedKeyDown || isRoutedKeyUp) && RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
     {
-        const uint8_t bit = RoutedKeyBit(wp);
-        _routedKeysDown   = static_cast<uint8_t>(msg == WM_KEYDOWN ? _routedKeysDown | bit : _routedKeysDown & ~bit);
+        const uint16_t bit = RoutedKeyBit(wp);
+        _routedKeysDown    = static_cast<uint16_t>(isRoutedKeyDown ? (_routedKeysDown | bit) : (_routedKeysDown & ~bit));
     }
 #endif
 
@@ -1817,7 +1848,7 @@ bool AlertOverlayWindow::IsKeyHeldDown(int virtualKey, bool includePhysicalState
 #if defined(ENABLE_TESTS)
     if (RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
     {
-        return (_routedKeysDown & RoutedKeyBit(static_cast<WPARAM>(virtualKey))) != 0u;
+        return (_routedKeysDown & RoutedKeyQueryMask(virtualKey)) != 0u;
     }
 #endif
     // Guard arming also accounts for a held key whose messages went to another window.
@@ -4403,6 +4434,108 @@ bool DebugRunAlertOverlayModelessSelfTest(HWND placement, AlertOverlayModelessSe
     window.reset();
 
     out.foregroundRequests = DebugGetAlertOverlayForegroundRequestCount() - foregroundBefore;
+    return true;
+}
+
+bool DebugVerifyAlertOverlayModifierAndSysKeyWitness(HWND placement, std::wstring& outFailure) noexcept
+{
+    outFailure.clear();
+    if (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+    {
+        outFailure = L"AlertOverlay modifier witness requires ScopedWindowActivationBlocker.";
+        return false;
+    }
+
+    RECT placementRect{};
+    if (placement && IsWindow(placement) != FALSE)
+    {
+        static_cast<void>(GetWindowRect(placement, &placementRect));
+    }
+
+    wil::unique_hwnd owner(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                           L"STATIC",
+                                           L"",
+                                           WS_POPUP,
+                                           placementRect.left + 16,
+                                           placementRect.top + 16,
+                                           320,
+                                           160,
+                                           nullptr,
+                                           nullptr,
+                                           GetModuleHandleW(nullptr),
+                                           nullptr));
+    if (! owner)
+    {
+        outFailure = L"Failed to create hidden owner window for AlertOverlay modifier witness.";
+        return false;
+    }
+
+    auto window = std::make_unique<AlertOverlayWindow>();
+    if (! window || FAILED(window->EnsureCreated(owner.get())) || ! window->_hwnd)
+    {
+        outFailure = L"Failed to create AlertOverlayWindow for modifier/system-key witness.";
+        return false;
+    }
+
+    const HWND hwnd       = window->_hwnd.get();
+    const auto sendRouted = [hwnd](UINT message, WPARAM key) noexcept { static_cast<void>(SendMessageW(hwnd, message, key, 1)); };
+    const auto checkHeld  = [&](int vk, bool expected, std::wstring_view step) noexcept -> bool
+    {
+        if (window->IsKeyHeldDown(vk) != expected)
+        {
+            outFailure = std::format(L"AlertOverlay modifier witness failed at '{}' for vk={:#x} (expected held={}).", step, vk, expected);
+            return false;
+        }
+        return true;
+    };
+
+    // Left/Right Shift via WM_KEYDOWN / WM_KEYUP
+    sendRouted(WM_KEYDOWN, VK_LSHIFT);
+    if (! checkHeld(VK_LSHIFT, true, L"LSHIFT down") || ! checkHeld(VK_SHIFT, true, L"SHIFT via LSHIFT") || ! checkHeld(VK_RSHIFT, false, L"RSHIFT idle"))
+        return false;
+    sendRouted(WM_KEYDOWN, VK_RSHIFT);
+    if (! checkHeld(VK_LSHIFT, true, L"LSHIFT+RSHIFT keep LSHIFT") || ! checkHeld(VK_RSHIFT, true, L"LSHIFT+RSHIFT RSHIFT"))
+        return false;
+    sendRouted(WM_KEYUP, VK_LSHIFT);
+    if (! checkHeld(VK_LSHIFT, false, L"LSHIFT up") || ! checkHeld(VK_RSHIFT, true, L"RSHIFT remains") || ! checkHeld(VK_SHIFT, true, L"SHIFT via RSHIFT"))
+        return false;
+    sendRouted(WM_KEYUP, VK_RSHIFT);
+    if (! checkHeld(VK_RSHIFT, false, L"RSHIFT up") || ! checkHeld(VK_SHIFT, false, L"SHIFT released"))
+        return false;
+
+    // Left/Right Control via WM_KEYDOWN / WM_KEYUP
+    sendRouted(WM_KEYDOWN, VK_LCONTROL);
+    sendRouted(WM_KEYDOWN, VK_RCONTROL);
+    if (! checkHeld(VK_LCONTROL, true, L"LCTRL down") || ! checkHeld(VK_RCONTROL, true, L"RCTRL down") || ! checkHeld(VK_CONTROL, true, L"CTRL aggregate"))
+        return false;
+    sendRouted(WM_KEYUP, VK_LCONTROL);
+    if (! checkHeld(VK_LCONTROL, false, L"LCTRL up") || ! checkHeld(VK_RCONTROL, true, L"RCTRL remains") || ! checkHeld(VK_CONTROL, true, L"CTRL via RCTRL"))
+        return false;
+    sendRouted(WM_KEYUP, VK_RCONTROL);
+    if (! checkHeld(VK_RCONTROL, false, L"RCTRL up") || ! checkHeld(VK_CONTROL, false, L"CTRL released"))
+        return false;
+
+    // System keys (Alt) via WM_SYSKEYDOWN / WM_SYSKEYUP for VK_LMENU, VK_RMENU, VK_MENU
+    sendRouted(WM_SYSKEYDOWN, VK_LMENU);
+    if (! checkHeld(VK_LMENU, true, L"LMENU syskeydown") || ! checkHeld(VK_MENU, true, L"MENU via LMENU") || ! checkHeld(VK_RMENU, false, L"RMENU idle"))
+        return false;
+    sendRouted(WM_SYSKEYDOWN, VK_RMENU);
+    sendRouted(WM_SYSKEYUP, VK_LMENU);
+    if (! checkHeld(VK_LMENU, false, L"LMENU syskeyup") || ! checkHeld(VK_RMENU, true, L"RMENU remains") || ! checkHeld(VK_MENU, true, L"MENU via RMENU"))
+        return false;
+    sendRouted(WM_SYSKEYUP, VK_RMENU);
+    if (! checkHeld(VK_RMENU, false, L"RMENU syskeyup") || ! checkHeld(VK_MENU, false, L"MENU released"))
+        return false;
+
+    // Generic VK_MENU / VK_SHIFT / VK_CONTROL routed directly
+    sendRouted(WM_SYSKEYDOWN, VK_MENU);
+    if (! checkHeld(VK_MENU, true, L"generic MENU syskeydown"))
+        return false;
+    sendRouted(WM_SYSKEYUP, VK_MENU);
+    if (! checkHeld(VK_MENU, false, L"generic MENU syskeyup"))
+        return false;
+
+    window.reset();
     return true;
 }
 #endif
