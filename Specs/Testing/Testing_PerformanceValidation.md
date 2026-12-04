@@ -235,6 +235,15 @@ CPU, GPU or frame latency and does not authorize future growth.
   is the observed placement/default checksum plus the warm-up checksum. Use identical fixtures and
   profiles for comparison. This is policy-construction cost, not UI rendering or end-to-end latency.
 
+- `FileOps.Conflict.MoveSourceRemovalFacts` measures the qualified Local proof and the
+  no-follow samples for both regular files at a Move collision. Its two count fields indicate
+  whether each file supplied a stable identity. Observe the normal Native legs in
+  `FileOps_SmbMixedMove` against the before run to check for additional collision probes.
+  `FileOps.SelfTest.NativeCollisionRepeat` measures the separate same-size-and-date Native
+  merge fixture from admission through receipt and Recycle purge. Its two count fields are
+  the colliding files and visible questions. The fixture verifies every destination and the
+  removal of the emptied source root.
+
 - `Beeline_CopySkipLinksKeepsPlaceholders` requires a real non-name-surrogate placeholder on NTFS.
   If the primary filesystem is not NTFS, reuse only the explicitly authorized,
   marker-owned alternate FileOps root and verify its filesystem. Without that

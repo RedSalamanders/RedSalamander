@@ -357,7 +357,7 @@ the answer in the slice's closeout.
   flushes it.
 - [ ] G2.4 The record is decided when its receipt is set, or a policy grant applies, or the cache holds
   an eligible decision for it. Use the current collision rules, including the shipped same-size-and-date
-  limit on `Delete source` repeat. [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md#3-open-owner-decisions)
+  limit on `Delete source` repeat. [I68](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md#3-owner-decisions)
   owns any approved change to that limit. Answer semantics follow G-D1.
 - [ ] G2.5 `Task::WaitWhilePaused`: add `&& ! prompt.collected` to both places that compute
   `shouldWaitForConflict`, keeping the `ownerThreadId == 0` effect visible.

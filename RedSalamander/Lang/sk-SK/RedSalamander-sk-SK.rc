@@ -529,7 +529,7 @@ BEGIN
     IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN "V tomto zdrojovom umiestnení sa Kôš nedá použiť. Súbory už existujú v cieli. Natrvalo odstraňovať príslušné zdrojové súbory z tohto umiestnenia po zvyšok úlohy? Túto akciu nemožno vrátiť späť."
     IDS_FILEOPS_CONFLICT_RECYCLE_UNAVAILABLE "V tomto zdrojovom umiestnení sa Kôš nedá použiť. Natrvalo odstraňovať príslušné položky z tohto umiestnenia po zvyšok úlohy? Túto akciu nemožno vrátiť späť."
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_DELETED_PERMANENTLY "Súbor už existuje v cieli. Zdroj bol natrvalo odstránený, keď ho nebolo možné presunúť do Koša."
-    IDS_FILEOPS_NOTE_DISCARD_SOURCE_CHANGED "V cieli už existuje. Zdroj bol ponechaný, pretože sa po otázke zmenil."
+    IDS_FILEOPS_NOTE_DISCARD_SOURCE_CHANGED "Zdroj bol ponechaný, pretože po otázke už nebolo možné oba súbory overiť."
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_SAME_FILE "V cieli už existuje. Zdroj bol ponechaný, pretože môže ísť o samotný cieľový súbor pod iným názvom."
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_NOT_DELETED "V cieli už existuje. Zdroj bol ponechaný, pretože ho nebolo možné natrvalo odstrániť."
     IDS_FILEOPS_WAITING_EXCLUSIVE_TRANSFER "Čaká sa na operáciu, ktorá sa musí vykonať samostatne."

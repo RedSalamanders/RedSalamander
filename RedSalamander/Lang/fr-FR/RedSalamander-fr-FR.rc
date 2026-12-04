@@ -1445,7 +1445,7 @@ BEGIN
     IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN "La Corbeille est indisponible à cet emplacement source. Les fichiers existent déjà à la destination. Supprimer définitivement les fichiers source admissibles de cet emplacement pour le reste de la tâche ? Cette action est irréversible."
     IDS_FILEOPS_CONFLICT_RECYCLE_UNAVAILABLE "La Corbeille est indisponible à cet emplacement source. Supprimer définitivement les éléments admissibles de cet emplacement pour le reste de la tâche ? Cette action est irréversible."
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_DELETED_PERMANENTLY "Le fichier existe déjà à la destination. La source a été supprimée définitivement après l’échec de sa mise à la Corbeille."
-    IDS_FILEOPS_NOTE_DISCARD_SOURCE_CHANGED "Déjà présent à la destination. La source a été conservée, car elle a changé après la question."
+    IDS_FILEOPS_NOTE_DISCARD_SOURCE_CHANGED "La source a été conservée, car les deux fichiers ne pouvaient plus être vérifiés après la question."
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_SAME_FILE "Déjà présent à la destination. La source a été conservée, car elle est peut-être le fichier de destination lui-même sous un autre nom."
     IDS_FILEOPS_NOTE_DISCARD_SOURCE_NOT_DELETED "Déjà présent à la destination. La source a été conservée, car elle n’a pas pu être supprimée définitivement."
     IDS_FILEOPS_WAITING_EXCLUSIVE_TRANSFER "En attente d’une opération qui doit s’exécuter séparément."
