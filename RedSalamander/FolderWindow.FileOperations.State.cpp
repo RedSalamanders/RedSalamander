@@ -22850,7 +22850,12 @@ struct CrossFileSystemBridge
             {
                 item->nativeMoveCollisionEndpoint = nullptr;
                 if (auto removal = std::move(item->nativeSourceRemoval); removal && removal->nativeNonCommit && hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY))
-                    return RemoveSourceAlreadyAtDestination(*removal);
+                {
+                    const HRESULT removalHr = RemoveSourceAlreadyAtDestination(*removal);
+                    if (removalHr == S_FALSE)
+                        item->explicitSkipObserved.store(true, std::memory_order_release);
+                    return removalHr;
+                }
             }
             if (SUCCEEDED(hr))
             {
@@ -27748,9 +27753,13 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                       false,
                                                       false,
                                                       directoryMerge);
-                    executionPhase                     = FileOperationItemResultReducer::ExecutionPhase::MutationPossible;
-                    const HRESULT mergeHr              = acceptedSourceRemoval ? mergeBridge.RemoveSourceAlreadyAtDestination(*sourceRemoval)
-                                                                               : mergeBridge.RenameMergeDirectory(sourceText, destinationItemText);
+                    executionPhase        = FileOperationItemResultReducer::ExecutionPhase::MutationPossible;
+                    const HRESULT mergeHr = acceptedSourceRemoval ? mergeBridge.RemoveSourceAlreadyAtDestination(*sourceRemoval)
+                                                                  : mergeBridge.RenameMergeDirectory(sourceText, destinationItemText);
+                    // The handoff can deliberately keep the selected source after fresh checks or a
+                    // Recycle refusal. Pair the known non-commit with that terminal Skip.
+                    if (acceptedSourceRemoval && mergeHr == S_FALSE)
+                        cookie.explicitSkipObserved.store(true, std::memory_order_release);
                     const bool anyChildRelocated       = mergeBridge.anyDestinationPublished.load(std::memory_order_acquire);
                     result.managedSourceRetained       = mergeBridge.managedSourceRetained.load(std::memory_order_acquire);
                     result.managedCleanupIndeterminate = mergeBridge.managedCleanupIndeterminate.load(std::memory_order_acquire);
