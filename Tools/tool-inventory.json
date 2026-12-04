@@ -5258,7 +5258,7 @@
       "kind": "test",
       "visibility": "internal",
       "lifecycle": "active",
-      "purpose": "Guard build/runtime/package identity, execute the shared generated qualification architecture selector including invalid-input refusal, and evaluate real effective compiler metadata across all six profiles.",
+      "purpose": "Guard build/runtime/package identity and both extracted launcher help probes, execute the shared generated qualification architecture selector including invalid-input refusal, and evaluate real effective compiler metadata across all six profiles.",
       "usage": "Current tooling profile; RequiresBuildToolchain additionally evaluates real MSBuild items without compilation.",
       "usedBy": [
         "Tools/TerminalEngine/CurrentToolingProfile.Tests.ps1"

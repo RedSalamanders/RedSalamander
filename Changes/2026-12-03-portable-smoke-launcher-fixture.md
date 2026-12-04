@@ -1,0 +1,1 @@
+- Exercise both portable launcher help calls in the compiler-free packaging fixture using the contained process mock.
