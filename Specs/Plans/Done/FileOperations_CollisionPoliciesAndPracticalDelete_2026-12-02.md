@@ -1,10 +1,9 @@
 # I68 File Operations collision policies and practical permanent delete
 
-**ACTIVE · reviewed 2 December 2026 on main at `7e0f0a146` · both owner decisions recorded · qualification in progress**
+**DONE · six slices merged · File Operations qualification recorded in section 8**
 
-This plan records proposed behavior, sequencing and acceptance. The domain specs describe the
-shipped behavior. Change each owning contract alongside the implementation and tests for that
-slice. Close I68 only after its approved scope is qualified.
+This record preserves the starting behavior, owner decisions and delivery evidence. The domain
+specifications in section 2 describe the shipped behavior.
 
 Before implementation, refresh the integration reference and check the changes against the
 reviewed base. Resolve drift in the named functions and tests before editing them.
@@ -16,7 +15,7 @@ git diff --stat 7e0f0a146..origin/main -- RedSalamander Common Plugins Specs doc
 git status --short --branch
 ```
 
-## 1. Shipped behavior and proposed outcomes
+## 1. Starting behavior and proposed outcomes
 
 - `Delete source` is a Managed Move choice on a qualified Local source. The shipped repeat
   grant requires the same size and date. BUG-09 withholds destructive distinctness across
@@ -46,9 +45,9 @@ git status --short --branch
 - [Self-tests](../../Testing/Testing_SelfTests.md),
   [Performance Validation](../../Testing/Testing_PerformanceValidation.md) and
   [Run Evidence](../../Testing/Testing_RunEvidence.md) own qualification and evidence.
-- I68 owns [I64](FileOperations_CollectedCollisionsAndResiduals_2026-11-11.md) items `R-D1`,
+- I68 owns [I64](../WIP/FileOperations_CollectedCollisionsAndResiduals_2026-11-11.md) items `R-D1`,
   `RB5` and `RB6`. I64 retains collected collisions and uses the active collision eligibility
-  rules for G2.4. [I18](UI_ConfirmationPreferencesAndOperationOutcomes_2026-09-08.md) retains
+  rules for G2.4. [I18](../WIP/UI_ConfirmationPreferencesAndOperationOutcomes_2026-09-08.md) retains
   start-confirmation preferences and metadata policy. Coordinate shared File Operations files
   with I60, I64 and I67. Preserve `_queueOrderKey` as the ordering key.
 
@@ -326,6 +325,9 @@ matched probe counts for the noncolliding Native legs.
 
 ## 7. Verification and closeout
 
+[Local profile evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_021000_i68_native_profiles/README.md) records the
+focused x64 Debug and ASan Debug passes and the ARM64 Release build.
+
 - Register each new case in the owning suite and any applicable family and native inventory.
   Verify each File Operations case is reachable through `kFileOpsFamilyDefinitions` and
   appears in the family's results. Use `test.ps1 -Explain` and affected test-enabled x64
@@ -356,3 +358,31 @@ matched probe counts for the noncolliding Native legs.
   limits. Reconcile [NormativeConsistency.json](../../NormativeConsistency.json) with
   implementation and evidence. Move I68 to `Specs/Plans/Done/` only after the remaining
   accepted gates pass, with the Done index and protected-history admission.
+
+## 8. Delivery and validation
+
+| Slice | GitHub main merge | Delivered behavior |
+| --- | --- | --- |
+| D-6 | `4191dee20a` [PR #492](https://github.com/RedSalamanders/RedSalamander/pull/492) | Pair the terminal Recycle escalation HRESULT and receipt in both executors. |
+| D-4 | `314e2838f5` [PR #494](https://github.com/RedSalamanders/RedSalamander/pull/494) | Use explicit SMB Recycle signals and scope the permanent-delete grant to the proved source endpoint. |
+| D-1 | `3bb09211ff` [PR #496](https://github.com/RedSalamanders/RedSalamander/pull/496) | Qualify distinct opened native volumes and controlled same-share SMB, with refusals for unproved aliases and views. |
+| D-2 | `c0524a95f5` [PR #497](https://github.com/RedSalamanders/RedSalamander/pull/497) | Resolve overlapping decisions before checkbox fallback and credit each accepted pair once. |
+| D-5 | `88d7e33cf2` [PR #498](https://github.com/RedSalamanders/RedSalamander/pull/498) | Preserve expected facts and selected membership. Reuse the regular-file observation on the deleting handle. |
+| D-3 | `4fafd8a31a` [PR #499](https://github.com/RedSalamanders/RedSalamander/pull/499) | Verify source-only removal for eligible Native Move roots and merge children. Scope repeated deletion to same-size-and-date pairs. |
+
+The focused x64 Debug, Release and ASan Debug checks and the ARM64 Release
+cross-build are recorded in [local native profiles](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_021000_i68_native_profiles/README.md).
+The [delivery validation archive](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_023900_i68_delivery_validation/README.md)
+records the corrected PrePush change verdict, hosted x64 File Operations and
+Commands results, and the original tooling failure. The ASan dependency fix
+was merged as [PR #500](https://github.com/RedSalamanders/RedSalamander/pull/500).
+Hosted ARM64 runtime and production Release qualification continue under the
+[hosted CI contract](../../Build/Build_UnifiedCI.md).
+
+I68 closes R-D1, RB5 and RB6 for the qualified Local paths. D-3 preserves
+same-size-and-date repeat. D-5 preserves the selected membership and expected
+facts, including the deleting-handle type veto. Cross-export and non-Local
+pairs require independent proof before source removal. D-4 qualifies the
+explicit-signal and guarded paths exercised on the registered share. Live
+redirected Recycle and genuinely oversized Shell witnesses remain unqualified,
+and translated strings retain their documented review status.
