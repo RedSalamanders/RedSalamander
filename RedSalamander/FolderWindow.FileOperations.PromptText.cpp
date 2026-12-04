@@ -110,6 +110,11 @@ std::wstring BuildConflictPromptQuestion(const ConflictPromptTextFacts& facts)
         // C1: the confirmation that used to be a modal at ingress, in the same words, on the card.
         return withConsentNote(FormatStringResource(nullptr, IDS_FMT_FILEOPS_CONFIRM_PERMANENT_DELETE, facts.consentDetail, facts.sourcePath));
     }
+    if (bucket == ConflictClass::RecycleUnavailable)
+    {
+        const UINT questionId = facts.operation == FILESYSTEM_MOVE ? IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN : IDS_FILEOPS_CONFLICT_RECYCLE_UNAVAILABLE;
+        return withConsentNote(LoadStringResource(nullptr, questionId));
+    }
     // Qualified names have their own heading; unknown provider paths remain in
     // the labelled role rows. Repeating either in the question hides the decision
     // evidence and must not invite separator guessing across provider namespaces.
@@ -123,9 +128,6 @@ std::wstring BuildConflictPromptQuestion(const ConflictPromptTextFacts& facts)
         if (bucket == ConflictClass::EfsPlaintextAndSparseInflation)
             question += L" " + LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_SPARSE_INFLATION);
     }
-    else if (bucket == ConflictClass::RecycleFailed && facts.operation == FILESYSTEM_MOVE)
-        // I63 D-5: a Move raises a Recycle refusal only when Delete source meets a source location without a Recycle Bin.
-        question = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN);
     else
         question = FormatConflictProblemText(bucket, facts.status);
     if (bucket == ConflictClass::RecycleFailedByName)
@@ -144,6 +146,8 @@ std::wstring BuildConflictPromptQuestion(const ConflictPromptTextFacts& facts)
         question = std::format(L"{0}\r\n\r\n{1}", question, LoadStringResource(nullptr, IDS_FILEOPS_REPEAT_CACHE_FULL));
     else if (facts.repeatUnavailableReason == static_cast<uint8_t>(ConflictRepeatUnavailableReason::UnqualifiedDestination))
         question = std::format(L"{0}\r\n\r\n{1}", question, LoadStringResource(nullptr, IDS_FILEOPS_SKIP_ALL_UNQUALIFIED));
+    if (facts.repeatDeleteSourceOffered)
+        question = std::format(L"{0}\r\n\r\n{1}", question, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP));
     return question;
 }
 

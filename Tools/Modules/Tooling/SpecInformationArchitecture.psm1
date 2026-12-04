@@ -654,6 +654,7 @@ function Test-RSProtectedDoneHistory {
             # Reserve only this exact I65 closeout path; admission does not approve its contents or completion.
             'Specs/Plans/Done/CodeReview_Remediation_2026-11-13.md',
             'Specs/Plans/Done/FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md',
+            'Specs/Plans/Done/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md',
             # Exact reviewed I27 gallery companions; no subtree wildcard admission.
             'Specs/Plans/Done/I27/implementation/g/g1/commands/trace.txt',
             'Specs/Plans/Done/I27/implementation/g/g1/compare/trace.txt',

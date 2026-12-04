@@ -14012,7 +14012,7 @@ template <size_t TaskCount>
     state.Require(
         DebugGetFileOperationsPopupLayoutSnapshot(scoped.popup, beforeLayout) && ! beforeLayout.conflictMoreVisible &&
             beforeLayout.conflictOverflowActionCount == 0u &&
-            ! FindExactFileOperationsActionForSelfTest(scoped.popup, Hit::TaskConflictMore, scopedId, 1u, IDS_FILEOPS_CONFLICT_BTN_MORE, moreProbe) &&
+            ! FindExactFileOperationsActionForSelfTest(scoped.popup, Hit::TaskConflictMore, scopedId, 1u, IDS_FILEOPS_CONFLICT_BTN_RULES, moreProbe) &&
             FindExactFileOperationsActionForSelfTest(scoped.popup, Hit::TaskConflictAction, scopedId, skipRaw, IDS_FILEOPS_CONFLICT_BTN_SKIP, skip) && skip &&
             FindMatchingWindowHostRawProvider(
                 scoped.popup, UIA_CheckBoxControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_APPLY_TO_ALL), scopeProvider.put(), scopeId) &&
@@ -19091,7 +19091,7 @@ namespace
             button.reset();
             RedrawWindow(fixture.popup, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
             return FindMatchingWindowHostRawProvider(
-                       fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE), button.put(), expectedId) &&
+                       fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES), button.put(), expectedId) &&
                    button && TryReadRawProviderStringProperty(*button, UIA_AutomationIdPropertyId, automationId) && automationId == expectedId;
         });
         if (! state.Require(ready, std::format(L"Export More visible provider did not settle: expected={}, observed={}.", expectedId, automationId)))
@@ -19431,7 +19431,7 @@ namespace
                     button.reset();
                     RedrawWindow(fixture.popup, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
                     return FindMatchingWindowHostRawProvider(
-                               fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE), button.put(), expectedId) &&
+                               fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES), button.put(), expectedId) &&
                            button && TryReadRawProviderStringProperty(*button, UIA_AutomationIdPropertyId, automationId) && automationId == expectedId;
                 });
                 if (! state.Require(ready, std::format(L"Show log More visible provider did not settle: expected={}, observed={}.", expectedId, automationId)))

@@ -53,6 +53,7 @@
 #include <TlHelp32.h>
 #include <UIAutomation.h>
 #include <cfapi.h>
+#include <sherrors.h>
 #include <winhttp.h>
 #include <winioctl.h>
 
@@ -644,7 +645,8 @@ struct CompletedTaskInfo
     // I35 R10.2: the side of the transfer a stall of the task would be named after.
     FolderWindow::FileOperationState::ProgressStallSide progressStallSide = FolderWindow::FileOperationState::ProgressStallSide::Storage;
     // The host bridge's stage writers: one per file the bridge copied (zero on a provider's own route).
-    uint64_t bridgeStageCreateCount = 0;
+    uint64_t bridgeStageCreateCount         = 0;
+    uint64_t alreadyThereSourceRemovedCount = 0;
 };
 
 // This fixture owns a local Cloud Files registration across asynchronous host-copy ticks.
@@ -9816,6 +9818,196 @@ using TickResult = std::optional<bool>;
     return desktop.Finish() || reject(L"owned-window no-activation witness failed");
 }
 
+[[nodiscard]] bool RunFileOpsRecycleEscalationResultChecks(SelfTestState& state, std::wstring& failureReason) noexcept
+{
+    using Mode        = FolderWindow::FileOperationState::ExecutionMode;
+    using Task        = FolderWindow::FileOperationState::Task;
+    using Action      = Task::ConflictAction;
+    using Fault       = FileOpsRecycleDeleteReceiptFaultForSelfTest;
+    using Disposition = FileOperations::SourceDisposition;
+    const auto reject = [&](std::wstring message) noexcept
+    {
+        failureReason = std::move(message);
+        return false;
+    };
+    auto* const operations = state.fileOps;
+    if (! operations || ! state.fsLocal || operations->HasActiveOperations() ||
+        ! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+        return reject(L"An idle Local File Operations harness with activation blocked is required.");
+
+    const auto root = state.tempRoot / L"recycle-escalation-results";
+    if (! RecreateEmptyDirectory(root))
+        return reject(L"Could not prepare the owned Recycle escalation fixtures.");
+    const auto removeRoot     = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const bool autoDismiss    = operations->GetAutoDismissSuccess();
+    const bool autoAccept     = HostGetAutoAcceptPrompts();
+    const bool logInfo        = EnsureFileOperationsSettingsForSelfTest().diagnosticsInfoEnabled;
+    const auto promptOverride = HostGetTestPromptResultOverride();
+    const auto restore        = wil::scope_exit([&]() noexcept
+    {
+        EnsureFileOperationsSettingsForSelfTest().diagnosticsInfoEnabled = logInfo;
+        HostSetAutoAcceptPrompts(autoAccept);
+        if (promptOverride == HOST_PROMPT_RESULT_NONE)
+            HostClearTestPromptResultOverride();
+        else
+            HostSetTestPromptResultOverride(promptOverride);
+        operations->SetAutoDismissSuccess(autoDismiss);
+        static_cast<void>(operations->DebugFlushPendingSettingsSaveForSelfTest(5'000u));
+    });
+    operations->SetAutoDismissSuccess(false);
+    // Cancel emits a technical Info record. Enable it explicitly in every build profile.
+    EnsureFileOperationsSettingsForSelfTest().diagnosticsInfoEnabled = true;
+    HostSetAutoAcceptPrompts(false);
+    HostClearTestPromptResultOverride();
+
+    constexpr HRESULT incomplete = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+    struct Scenario
+    {
+        std::wstring_view name;
+        Action answer;
+        Fault fault;
+        HRESULT status;
+        Disposition source;
+    };
+    constexpr std::array cases{
+        Scenario{L"changed before bind", Action::None, Fault::None, HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), Disposition::Retained},
+        Scenario{L"cancel", Action::Cancel, Fault::None, HRESULT_FROM_WIN32(ERROR_CANCELLED), Disposition::Retained},
+        Scenario{L"committed delete", Action::PermanentDelete, Fault::None, S_OK, Disposition::Removed},
+        Scenario{L"unreported receipt", Action::PermanentDelete, Fault::Unreported, incomplete, Disposition::Unknown},
+        Scenario{L"malformed receipt", Action::PermanentDelete, Fault::ShortPrefix, incomplete, Disposition::Unknown},
+        Scenario{L"contradictory receipt", Action::PermanentDelete, Fault::CommittedOriginalRetained, incomplete, Disposition::Unknown},
+    };
+    for (const Mode mode : {Mode::PerItem, Mode::BulkItems})
+    {
+        const auto modeName = mode == Mode::PerItem ? L"PerItem" : L"BulkItems";
+        for (const auto& test : cases)
+        {
+            const auto label    = std::format(L"{} {}", modeName, test.name);
+            const auto source   = root / std::format(L"{}.bin", label);
+            const auto original = root / std::format(L"{} original.bin", label);
+            if (! WriteTestFile(source, 1'024u))
+                return reject(std::format(L"{} fixture could not be written.", label));
+            const RedSalamander::TestSupport::ScopedEnvironmentVariable refuseRecycle(L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_PATH", source.native());
+            uint64_t taskId      = 0u;
+            const auto cleanTask = wil::scope_exit([&]() noexcept
+            {
+                ReleaseFileOpsRecycleEscalationBeforeBindPauseForSelfTest();
+                SetFileOpsRecycleEscalationBeforeBindPauseForSelfTest(false);
+                if (operations->HasActiveOperations())
+                    static_cast<void>(CancelOutstandingSelfTestOperations(operations));
+                if (std::wstring leak = SelfTest::PurgeRecycledTestItems(); ! leak.empty())
+                    AppendLog(std::move(leak));
+                SetFileOpsRecycleDeleteReceiptFaultForSelfTest(Fault::None);
+                if (taskId != 0u)
+                {
+                    operations->DismissCompletedTask(taskId);
+                    operations->DebugRemoveDiagnosticsForTask(taskId);
+                    state.completedTasks.erase(taskId);
+                }
+            });
+            static_cast<void>(TakeFileOpsBulkDeleteProviderCallsForSelfTest());
+            const bool replaceBeforeBind = test.answer == Action::None;
+            SetFileOpsRecycleEscalationBeforeBindPauseForSelfTest(replaceBeforeBind);
+            const auto admitted = StartFileOperationAndGetId(operations,
+                                                             FILESYSTEM_DELETE,
+                                                             FolderWindow::Pane::Left,
+                                                             std::nullopt,
+                                                             state.fsLocal,
+                                                             {source},
+                                                             {},
+                                                             FILESYSTEM_FLAG_USE_RECYCLE_BIN,
+                                                             false,
+                                                             0u,
+                                                             mode,
+                                                             false);
+            if (! admitted.has_value())
+                return reject(std::format(L"{} was not admitted.", label));
+            taskId = admitted.value();
+
+            std::optional<Task::ConflictPromptState> prompt;
+            const auto ready = RedSalamander::TestSupport::PumpMessagesUntil(
+                [&]() noexcept
+            {
+                prompt = TryGetConflictPromptCopy(operations->FindTask(taskId));
+                return prompt.has_value() || (replaceBeforeBind && HasFileOpsRecycleEscalationBeforeBindPauseEnteredForSelfTest()) ||
+                       state.completedTasks.contains(taskId);
+            },
+                {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"Recycle escalation decision boundary"});
+            if (! ready.conditionMet)
+                return reject(std::format(L"{} did not reach escalation.", label));
+            if (replaceBeforeBind)
+            {
+                if (prompt.has_value() || ! HasFileOpsRecycleEscalationBeforeBindPauseEnteredForSelfTest() ||
+                    ! MoveFileExW(source.c_str(), original.c_str(), MOVEFILE_REPLACE_EXISTING) || ! WriteTestFile(source, 2'048u))
+                    return reject(std::format(L"{} could not replace the source at the bind boundary.", label));
+                ReleaseFileOpsRecycleEscalationBeforeBindPauseForSelfTest();
+                SetFileOpsRecycleEscalationBeforeBindPauseForSelfTest(false);
+            }
+            else
+            {
+                auto* const task = operations->FindTask(taskId);
+                if (! task || ! prompt.has_value() || prompt->bucket != Task::ConflictBucket::RecycleFailed || prompt->sourcePath != source.native())
+                    return reject(std::format(L"{} did not present the exact Recycle escalation.", label));
+                SetFileOpsRecycleDeleteReceiptFaultForSelfTest(test.fault);
+                if (! task->SubmitConflictDecision(prompt->generation, test.answer, false))
+                    return reject(std::format(L"{} did not accept the requested decision.", label));
+            }
+
+            const auto done = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+                return state.completedTasks.contains(taskId) && ! operations->HasActiveOperations();
+            }, {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"Recycle escalation completion"});
+            if (! done.conditionMet)
+                return reject(std::format(L"{} did not complete without another decision.", label));
+            if (const std::wstring purge = PurgeExpectedRecycledTestItems(0u); ! purge.empty())
+                return reject(std::format(L"{}: {}", label, purge));
+
+            const auto& completed    = state.completedTasks.at(taskId);
+            const uint64_t bulkCalls = TakeFileOpsBulkDeleteProviderCallsForSelfTest();
+            std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> summaries;
+            operations->CollectCompletedTasks(summaries);
+            const auto summary  = std::ranges::find_if(summaries, [taskId](const auto& item) noexcept { return item.taskId == taskId; });
+            const auto receipt  = TakeFileOpsItemReceiptForSelfTest(taskId, 0u);
+            const bool retained = test.source == Disposition::Retained;
+            const bool removed  = test.source == Disposition::Removed;
+            const bool unknown  = test.source == Disposition::Unknown;
+            const bool exactReceipt =
+                receipt.has_value() && receipt->outcomeKnown == (unknown ? FALSE : TRUE) &&
+                (unknown || (receipt->mutationCommitted == (removed ? TRUE : FALSE) && receipt->originalStillPresent == (retained ? TRUE : FALSE)));
+            if (completed.hr != test.status || summary == summaries.end() || summary->resultHr != test.status || ! exactReceipt ||
+                summary->retainedSourceCount != (retained ? 1u : 0u) || summary->removedSourceCount != (removed ? 1u : 0u) ||
+                summary->unknownSourceCount != (unknown ? 1u : 0u) || summary->indeterminateItemCount != (unknown ? 1u : 0u) ||
+                bulkCalls != (mode == Mode::BulkItems ? 1u : 0u))
+                return reject(std::format(L"{} returned 0x{:08X}, expected 0x{:08X}, with {} bulk calls and receipt match={}.",
+                                          label,
+                                          static_cast<uint32_t>(completed.hr),
+                                          static_cast<uint32_t>(test.status),
+                                          bulkCalls,
+                                          exactReceipt));
+
+            if (FAILED(test.status))
+            {
+                // Cancel is informational. The diagnostic log also includes results that do not project into Issues.
+                std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry> diagnostics;
+                operations->CollectDiagnostics(diagnostics);
+                if (! std::ranges::any_of(diagnostics, [&](const auto& entry) noexcept {
+                    return entry.taskId == taskId && entry.category == L"task.result" && entry.status == test.status;
+                }))
+                    return reject(std::format(L"{} lost the terminal HRESULT in task.result.", label));
+            }
+
+            std::error_code fileError;
+            const bool filesMatch = replaceBeforeBind ? FileSizeEquals(source, 2'048u) && FileSizeEquals(original, 1'024u)
+                                    : retained        ? FileSizeEquals(source, 1'024u)
+                                                      : ! std::filesystem::exists(source, fileError) && ! fileError;
+            if (! filesMatch)
+                return reject(std::format(L"{} changed the wrong source files.", label));
+            AppendLog(std::format(L"{} Recycle escalation terminal result passed.", label));
+        }
+    }
+
+    return true;
+}
+
 [[nodiscard]] bool RunFileOpsRecycleIngressChecks(SelfTestState& state, std::wstring& failureReason) noexcept
 {
     const auto reject = [&](std::wstring message) noexcept
@@ -11847,6 +12039,7 @@ void CALLBACK AlertOverlayLifetimePromptStep(HWND, UINT, UINT_PTR timerId, DWORD
 
 #include "FolderWindow.FileOperations.Tests.DecisionMirror.cpp"
 #include "FolderWindow.FileOperations.Tests.DiscoveryClosure.cpp"
+[[nodiscard]] std::optional<std::wstring> ResolveSmbSelfTestRootForSelfTest(std::wstring& unavailableReason) noexcept;
 #include "FolderWindow.FileOperations.Tests.IdentityLess.cpp"
 #include "FolderWindow.FileOperations.Tests.IntegratedPresentationPerf.cpp"
 #include "FolderWindow.FileOperations.Tests.IssuesProjection.cpp"
@@ -14134,7 +14327,16 @@ constexpr int64_t kSelfTestYear2001Ticks = 126'227'808'000'000'000;
     return smbRootText;
 }
 
-[[nodiscard]] bool RunFileOpsSmbRecycleRefusalChecks(SelfTestState& state, std::wstring& unavailableReason, bool includeLocal = false) noexcept
+enum class SmbRecycleWitness : uint8_t
+{
+    Guarded,
+    MixedGuarded,
+    MixedKnownAtAdmission,
+    MixedKnownAfterAttempt,
+    MixedKnownAfterBulkAttempt,
+};
+
+[[nodiscard]] bool RunFileOpsSmbRecycleRefusalChecks(SelfTestState& state, std::wstring& unavailableReason, SmbRecycleWitness witness) noexcept
 {
     using Task        = FolderWindow::FileOperationState::Task;
     const auto reject = [](std::wstring_view reason) noexcept
@@ -14146,6 +14348,11 @@ constexpr int64_t kSelfTestYear2001Ticks = 126'227'808'000'000'000;
     if (! registeredRoot.has_value())
         return true;
 
+    const bool includeLocal   = witness != SmbRecycleWitness::Guarded;
+    const bool knownAdmission = witness == SmbRecycleWitness::MixedKnownAtAdmission;
+    const bool bulk           = witness == SmbRecycleWitness::MixedKnownAfterBulkAttempt;
+    const bool knownLate      = witness == SmbRecycleWitness::MixedKnownAfterAttempt || bulk;
+    const bool approve        = knownAdmission || knownLate;
     const std::filesystem::path root(registeredRoot.value());
     const auto isOrdinaryDirectory = [](const std::filesystem::path& path) noexcept
     {
@@ -14169,7 +14376,9 @@ constexpr int64_t kSelfTestYear2001Ticks = 126'227'808'000'000'000;
         return reject(std::format(L"could not create an exclusive fixture child (error {})", GetLastError()));
     AppendLog(std::format(L"SMB Recycle fixture: {}", fixture.filename().native()));
     const auto source                       = fixture / L"retain.txt";
+    const auto remoteSibling                = fixture / L"second.txt";
     constexpr std::string_view kSourceBytes = "I66 live SMB Recycle refusal witness";
+    constexpr std::string_view kLocalBytes  = "Owned Local Recycle witness";
     uint64_t taskId                         = 0u;
     bool fixtureRemoved                     = false;
     const auto release                      = wil::scope_exit([&]() noexcept
@@ -14196,114 +14405,175 @@ constexpr int64_t kSelfTestYear2001Ticks = 126'227'808'000'000'000;
     if (! exact && (identity != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || original))
         return reject(std::format(L"the identity probe returned 0x{:08X}", static_cast<uint32_t>(identity)));
     original.reset();
-    const auto consentBucket = exact ? Task::ConflictBucket::RecycleFailed : Task::ConflictBucket::RecycleFailedByName;
+    const auto consentBucket = knownAdmission
+                                   ? (exact ? Task::ConflictBucket::PermanentDeleteConfirmation : Task::ConflictBucket::PermanentDeleteByNameConfirmation)
+                               : knownLate ? Task::ConflictBucket::RecycleUnavailable
+                                           : (exact ? Task::ConflictBucket::RecycleFailed : Task::ConflictBucket::RecycleFailedByName);
 
-    const auto sourceRetained = [&]() noexcept
+    const auto localSource    = state.tempRoot / std::format(L"{}-local.txt", fixture.filename().native());
+    const auto sourceRetained = [&](const std::filesystem::path& path) noexcept
     {
-        const DWORD attributes = GetFileAttributesW(source.c_str());
+        const DWORD attributes = GetFileAttributesW(path.c_str());
         std::string bytes;
         return attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u &&
-               ReadFileTextFsIo(io, source, bytes) && bytes == kSourceBytes;
+               ReadFileTextFsIo(io, path, bytes) && bytes == (path == localSource ? kLocalBytes : kSourceBytes);
     };
 
-    const auto localSource = state.tempRoot / std::format(L"{}-local.txt", fixture.filename().native());
     std::vector<std::filesystem::path> selection;
     if (includeLocal)
     {
-        if (! SelfTest::WriteTextFile(localSource, "I66 Local Recycle witness"))
+        if (! SelfTest::WriteTextFile(localSource, kLocalBytes))
             return reject(L"could not write the marked Local fixture");
         selection.push_back(localSource);
     }
     selection.push_back(source);
     const size_t remoteIndex = selection.size() - 1u;
-    const auto started       = std::chrono::steady_clock::now();
-    const HRESULT admission  = operations->AdmitOperation(FILESYSTEM_DELETE,
-                                                          FolderWindow::Pane::Left,
-                                                          std::nullopt,
-                                                          state.fsLocal,
-                                                          selection,
-                                                          {},
-                                                          FILESYSTEM_FLAG_USE_RECYCLE_BIN,
-                                                          false,
-                                                          0u,
-                                                          FolderWindow::FileOperationState::ExecutionMode::PerItem,
-                                                          false,
-                                                          nullptr,
-                                                          &taskId);
+    if (knownLate)
+    {
+        if (! SelfTest::WriteTextFile(remoteSibling, kSourceBytes))
+            return reject(L"could not write the second SMB file");
+        selection.push_back(remoteSibling);
+    }
+    const std::wstring latePaths = knownLate ? std::format(L"{}|{}|{}", localSource.native(), source.native(), remoteSibling.native()) : std::wstring{};
+    const RedSalamander::TestSupport::ScopedEnvironmentVariable admissionSignal(
+        L"REDSALAMANDER_FILEOPS_RECYCLE_CAPABILITY_UNAVAILABLE_PATH", knownAdmission ? std::optional<std::wstring_view>{source.native()} : std::nullopt);
+    const RedSalamander::TestSupport::ScopedEnvironmentVariable lateSignal(L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_PATH",
+                                                                           knownLate ? std::optional<std::wstring_view>{latePaths} : std::nullopt);
+    const bool autoAccept     = HostGetAutoAcceptPrompts();
+    const auto promptOverride = HostGetTestPromptResultOverride();
+    const auto restorePrompts = wil::scope_exit([&]() noexcept
+    {
+        HostSetAutoAcceptPrompts(autoAccept);
+        HostSetTestPromptResultOverride(promptOverride);
+    });
+    HostSetAutoAcceptPrompts(false);
+    HostClearTestPromptResultOverride();
+    using Mode              = FolderWindow::FileOperationState::ExecutionMode;
+    const auto execution    = bulk ? Mode::BulkItems : Mode::PerItem;
+    const auto started      = std::chrono::steady_clock::now();
+    const HRESULT admission = operations->AdmitOperation(FILESYSTEM_DELETE,
+                                                         FolderWindow::Pane::Left,
+                                                         std::nullopt,
+                                                         state.fsLocal,
+                                                         selection,
+                                                         {},
+                                                         FILESYSTEM_FLAG_USE_RECYCLE_BIN,
+                                                         false,
+                                                         0u,
+                                                         execution,
+                                                         false,
+                                                         nullptr,
+                                                         &taskId);
     if (admission != S_OK || taskId == 0u)
         return reject(std::format(L"Delete admission returned 0x{:08X}", static_cast<uint32_t>(admission)));
 
-    std::optional<Task::ConflictPromptState> prompt;
-    const auto waiting = RedSalamander::TestSupport::PumpMessagesUntil(
-        [&]() noexcept
+    auto* const task    = operations->FindTask(taskId);
+    const auto plans    = task ? task->LoadPlans() : nullptr;
+    const auto hasRoute = [&](const auto& path) noexcept
     {
-        prompt = TryGetConflictPromptCopy(operations->FindTask(taskId));
-        return (prompt.has_value() && prompt.value().buttonsPublishable) || state.completedTasks.contains(taskId);
-    },
-        {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"SMB Recycle refusal"});
-    auto* const task         = operations->FindTask(taskId);
-    const auto plans         = task ? task->LoadPlans() : nullptr;
-    const bool recycleRoutes = plans && plans->size() == selection.size() &&
-                               std::ranges::all_of(selection,
-                                                   [&](const auto& path) noexcept
-    {
+        const auto mode = knownAdmission && path == source ? FileOperations::DeleteMode::Permanent : FileOperations::DeleteMode::Recycle;
         return std::ranges::any_of(*plans,
                                    [&](const auto& plan) noexcept
         {
             const auto* deletion = std::get_if<FileOperations::DeletePlan>(&plan);
-            return deletion && deletion->mode == FileOperations::DeleteMode::Recycle && deletion->selectedItems.size() == 1u &&
-                   deletion->selectedItems.front().providerPath == path.native();
+            return deletion && deletion->mode == mode &&
+                   std::ranges::any_of(deletion->selectedItems, [&](const auto& item) noexcept { return item.providerPath == path.native(); });
         });
-    });
-    if (! waiting.conditionMet || ! task || ! recycleRoutes || ! prompt.has_value())
-    {
-        const auto completed = state.completedTasks.find(taskId);
-        const HRESULT result = completed == state.completedTasks.end() ? E_PENDING : completed->second.hr;
-        return reject(std::format(L"the guarded Recycle did not reach exact-item consent (task result 0x{:08X})", static_cast<uint32_t>(result)));
-    }
-    const auto& question = prompt.value();
-    if (! question.buttonsPublishable || ! question.deferredConsent || question.bucket != consentBucket ||
-        question.status != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || question.sourceItemIndex != remoteIndex || question.sourcePath != source.native() ||
-        ! PromptHasAction(question, Task::ConflictAction::PermanentDelete) || ! PromptHasAction(question, Task::ConflictAction::Skip) || ! sourceRetained())
-        return reject(std::format(L"expected one exact-item consent with bytes retained (bucket={}, expected={}, status=0x{:08X}, index={})",
-                                  static_cast<unsigned int>(question.bucket),
-                                  static_cast<unsigned int>(consentBucket),
-                                  static_cast<uint32_t>(question.status),
-                                  question.sourceItemIndex.value_or((std::numeric_limits<size_t>::max)())));
+    };
+    if (! task || task->_executionMode != execution || ! plans || ! std::ranges::all_of(selection, hasRoute))
+        return reject(L"Delete admission did not preserve the expected Permanent and Recycle routes");
 
-    const auto decisionUs = Debug::Perf::ElapsedUs(started);
-    if (! task->SubmitConflictDecision(question.generation, Task::ConflictAction::Skip, false))
-        return reject(L"Skip did not accept the exact consent generation");
+    const auto answer              = approve ? Task::ConflictAction::PermanentDelete : Task::ConflictAction::Skip;
+    const size_t expectedQuestions = knownLate ? 2u : 1u;
+    const HRESULT expectedStatus   = knownLate ? COPYENGINE_E_RECYCLE_BIN_NOT_FOUND : knownAdmission ? S_OK : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    uint64_t generation            = 0u;
+    uint64_t decisionUs            = 0u;
+    bool askedLocal                = false;
+    bool askedRemote               = false;
+    for (size_t questionIndex = 0; questionIndex < expectedQuestions; ++questionIndex)
+    {
+        std::optional<Task::ConflictPromptState> prompt;
+        const auto waiting = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            prompt = TryGetConflictPromptCopy(operations->FindTask(taskId));
+            return (prompt.has_value() && prompt->buttonsPublishable && prompt->generation != generation) || state.completedTasks.contains(taskId);
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"SMB Recycle consent"});
+        if (! waiting.conditionMet || ! prompt || ! prompt->buttonsPublishable || prompt->generation == generation)
+        {
+            const auto completed = state.completedTasks.find(taskId);
+            const HRESULT result = completed == state.completedTasks.end() ? E_PENDING : completed->second.hr;
+            return reject(std::format(L"expected consent {}/{} (task result 0x{:08X})", questionIndex + 1u, expectedQuestions, static_cast<uint32_t>(result)));
+        }
+        const auto& question   = prompt.value();
+        const size_t itemIndex = knownAdmission ? remoteIndex : question.sourceItemIndex.value_or(selection.size());
+        if (! question.deferredConsent || question.bucket != consentBucket || question.status != expectedStatus || itemIndex >= selection.size() ||
+            question.sourcePath != selection[itemIndex].native() || ! sourceRetained(selection[itemIndex]) ||
+            ! PromptHasAction(question, Task::ConflictAction::PermanentDelete) || ! PromptHasAction(question, answer) || question.primaryActionCount == 0u ||
+            question.primaryActions[question.primaryActionCount - 1u] != Task::ConflictAction::Cancel ||
+            question.defaultAction != Task::ConflictAction::Cancel || question.escapeAction != Task::ConflictAction::Cancel ||
+            (approve && (question.actionCount != 2u || question.applyToAllEligible)))
+            return reject(std::format(L"unexpected consent or mutation (bucket={}, status=0x{:08X}, index={})",
+                                      static_cast<unsigned int>(question.bucket),
+                                      static_cast<uint32_t>(question.status),
+                                      itemIndex));
+        if (knownAdmission)
+        {
+            const auto alsoRecycle =
+                FormatStringResource(nullptr, IDS_FILEOPS_CONSENT_ALSO_RECYCLE, FormatFileOperationCountNoun(FileOperationCountNoun::Item, 1u));
+            if (! question.factItemCountKnown || question.factItemCount != 1u || question.consentNote.find(alsoRecycle) == std::wstring::npos ||
+                ! sourceRetained(localSource))
+                return reject(L"initial consent must cover the SMB item and disclose the still untouched Local Recycle item");
+        }
+        else if (knownLate)
+        {
+            bool& asked = itemIndex == 0u ? askedLocal : askedRemote;
+            if (std::exchange(asked, true))
+                return reject(L"a second item on an already approved endpoint asked again");
+        }
+        else if (itemIndex != remoteIndex)
+            return reject(L"the guarded refusal did not identify the SMB item");
+
+        if (questionIndex == 0u)
+            decisionUs = Debug::Perf::ElapsedUs(started);
+        generation = question.generation;
+        if (! task->SubmitConflictDecision(generation, answer, false))
+            return reject(L"the decision did not accept the exact consent generation");
+    }
     const auto done = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
         return state.completedTasks.contains(taskId) && ! operations->HasActiveOperations();
-    }, {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"SMB Recycle Skip completion"});
+    }, {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"SMB Recycle completion"});
     if (! done.conditionMet)
-        return reject(L"the Recycle task did not settle after Skip");
-    const auto& completed = state.completedTasks.at(taskId);
-    const auto& items     = completed.sourceItemResults;
-    if (completed.hr != S_FALSE || completed.consentPromptCount != 1u || completed.conflictPromptCount != 0u || items.size() != selection.size() ||
-        ! items.back().has_value() || items.back().value().completion != FileOperations::ItemCompletion::Skipped ||
-        items.back().value().sourceDisposition != FileOperations::SourceDisposition::Retained || ! sourceRetained())
-        return reject(std::format(L"Skip must preserve the file and report one skipped item (hr=0x{:08X}, consents={}, conflicts={})",
+        return reject(L"the task did not settle after consent");
+    const auto& completed   = state.completedTasks.at(taskId);
+    const auto& items       = completed.sourceItemResults;
+    const auto purgeFailure = PurgeExpectedRecycledTestItems(includeLocal && ! knownLate ? 1u : 0u);
+    if (! purgeFailure.empty())
+        return reject(purgeFailure);
+    if (completed.hr != (approve ? S_OK : S_FALSE) || completed.consentPromptCount != expectedQuestions || completed.conflictPromptCount != 0u ||
+        items.size() != selection.size() || (knownLate && (! askedLocal || ! askedRemote)))
+        return reject(std::format(L"unexpected task result (hr=0x{:08X}, consents={}, conflicts={})",
                                   static_cast<uint32_t>(completed.hr),
                                   completed.consentPromptCount,
                                   completed.conflictPromptCount));
 
-    if (includeLocal)
+    for (size_t index = 0u; index < items.size(); ++index)
     {
-        const bool localRecycled = items.front().has_value() && items.front().value().completion == FileOperations::ItemCompletion::Completed &&
-                                   items.front().value().sourceDisposition == FileOperations::SourceDisposition::Removed &&
-                                   GetFileAttributesW(localSource.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
-        const auto purgeFailure  = PurgeExpectedRecycledTestItems(1u);
-        if (! purgeFailure.empty())
-            return reject(purgeFailure);
-        if (! localRecycled)
-            return reject(L"the Local item must complete through Recycle independently of the skipped SMB item");
+        const bool removed             = approve || index != remoteIndex;
+        const auto expectedCompletion  = removed ? FileOperations::ItemCompletion::Completed : FileOperations::ItemCompletion::Skipped;
+        const auto expectedDisposition = removed ? FileOperations::SourceDisposition::Removed : FileOperations::SourceDisposition::Retained;
+        const auto& path               = selection[index];
+        const bool pathMatches =
+            removed ? GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND : sourceRetained(path);
+        if (! items[index].has_value() || items[index]->completion != expectedCompletion || items[index]->sourceDisposition != expectedDisposition ||
+            ! pathMatches)
+            return reject(L"the final item result or on-disk state did not match consent");
     }
 
     // Only retire this fresh file and its now-empty parent, after rechecking the
     // parent types and the file's contents. Failed observations keep the fixture.
-    if (! isOrdinaryDirectory(root) || ! isOrdinaryDirectory(fixture) || ! sourceRetained() || ! DeleteFileW(source.c_str()) ||
+    if (! isOrdinaryDirectory(root) || ! isOrdinaryDirectory(fixture) || (! approve && (! sourceRetained(source) || ! DeleteFileW(source.c_str()))) ||
         ! RemoveDirectoryW(fixture.c_str()))
         return reject(L"could not retire the verified fixture nonrecursively");
     const DWORD fixtureAttributes = GetFileAttributesW(fixture.c_str());
@@ -14313,14 +14583,19 @@ constexpr int64_t kSelfTestYear2001Ticks = 126'227'808'000'000'000;
         return reject(L"the fixture's absence could not be confirmed");
 
     Debug::Perf::Emit(L"FileOps.SelfTest.SmbRecycleRefusal",
-                      exact ? L"exact-identity consent and Skip" : L"by-name consent and Skip",
+                      knownAdmission ? L"initial mixed consent"
+                      : knownLate    ? L"late consent per source endpoint"
+                                     : L"guarded refusal and Skip",
                       decisionUs,
                       completed.consentPromptCount,
                       selection.size(),
-                      question.status);
-    AppendLog(std::format(L"SMB Recycle: known non-commit, one exact-item question, original bytes retained on Skip, fixture removed ({} us to consent).{}",
-                          decisionUs,
-                          includeLocal ? L" The Local item was independently recycled and purged." : L""));
+                      expectedStatus);
+    AppendLog(std::format(L"SMB Recycle: witness={} exact={} items={} questions={} first consent={} us, fixture removed.",
+                          static_cast<unsigned int>(witness),
+                          exact,
+                          items.size(),
+                          completed.consentPromptCount,
+                          decisionUs));
     return true;
 }
 
@@ -14416,6 +14691,47 @@ constexpr int64_t kSelfTestYear2001Ticks = 126'227'808'000'000'000;
         return attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u &&
                ReadFileTextFsIo(io, path, actual) && actual == expected;
     };
+    const auto peer = remoteFixture / L"collision-peer.txt";
+    if (! SelfTest::WriteTextFile(peer, nativeBytes))
+        return reject(L"could not write the SMB distinctness peer");
+    FileOperations::QualifiedEndpoint smbEndpoint;
+    FileOperations::QualifiedEndpoint localEndpoint;
+    if (! FileOperations::TryQualifyEndpointForSelfTest(
+            state.fsLocal, remoteSource.native(), FILESYSTEM_MOVE, L"builtin/file-system", L"host/default", smbEndpoint) ||
+        ! FileOperations::TryQualifyEndpointForSelfTest(
+            state.fsLocal, localSource.native(), FILESYSTEM_MOVE, L"builtin/file-system", L"host/default", localEndpoint))
+        return reject(L"could not qualify the collision endpoints");
+    {
+        const FolderWindow::FileOperationState::Task proofTask(*operations);
+        const auto prove = [&](const FileOperations::QualifiedEndpoint& sourceEndpoint,
+                               const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                               const std::filesystem::path& source,
+                               const std::filesystem::path& destination) noexcept
+        {
+            return DebugProveLocalCollisionDistinctnessForSelfTest(
+                sourceEndpoint, destinationEndpoint, *binding.get(), source.native(), destination.native(), proofTask);
+        };
+        bool passed    = prove(smbEndpoint, smbEndpoint, remoteSource, peer) && ! prove(smbEndpoint, smbEndpoint, remoteSource, remoteSource) &&
+                         ! prove(smbEndpoint, localEndpoint, remoteSource, localSource) && ! prove(localEndpoint, smbEndpoint, localSource, remoteSource);
+        auto otherView = smbEndpoint;
+        otherView.rootId += L"-unrelated-test-view";
+        passed            = ! prove(smbEndpoint, otherView, remoteSource, peer) && passed;
+        auto nonLocal     = localEndpoint;
+        nonLocal.pluginId = L"selftest/other-provider";
+        passed            = ! prove(nonLocal, smbEndpoint, localSource, remoteSource) && passed;
+        if (sourceLacksExactIdentity)
+        {
+            SetFileOpsSameFileProbeSharingUnenforcedForSelfTest(true);
+            const auto restore = wil::scope_exit([]() noexcept { SetFileOpsSameFileProbeSharingUnenforcedForSelfTest(false); });
+            passed             = ! prove(smbEndpoint, smbEndpoint, remoteSource, peer) && passed;
+        }
+        if (! passed || ! hasExpectedFile(peer, nativeBytes) || ! hasExpectedFile(remoteSource, managedBytes) || ! DeleteFileW(peer.c_str()) ||
+            ! isAbsent(peer))
+            return reject(L"SMB collision proof, withheld routes or peer retirement failed");
+        AppendLog(std::format(L"SMB collision proof passed with {}. Mixed Local/SMB and unqualified views withheld.",
+                              sourceLacksExactIdentity ? L"the controlled sharing probe" : L"comparable bound identities"));
+    }
+
     const auto runMove = [&](const std::filesystem::path& nativeSource,
                              const std::filesystem::path& managedSource,
                              const std::filesystem::path& destination,
@@ -14508,6 +14824,258 @@ constexpr int64_t kSelfTestYear2001Ticks = 126'227'808'000'000'000;
     const auto localManagedSource = localDestination / remoteSource.filename();
     if (! runMove(remoteNativeSource, localManagedSource, remoteDestination, L"smb-native-and-local-managed"))
         return false;
+
+    // Exercise checked source-only removal with the actual same-share provider. The fixture
+    // supplies explicit Recycle unavailability, then uses the real permanent-delete route.
+    const auto collisionSource      = remoteFixture / L"source-only.txt";
+    const auto collisionDestination = remoteDestination / collisionSource.filename();
+    if (! SelfTest::WriteTextFile(collisionSource, managedBytes) || ! SelfTest::WriteTextFile(collisionDestination, nativeBytes))
+        return reject(L"could not write the same-share collision fixture");
+    {
+        using Task = FolderWindow::FileOperationState::Task;
+        using Mode = FolderWindow::FileOperationState::ExecutionMode;
+        using Pane = FolderWindow::Pane;
+        RedSalamander::TestSupport::ScopedEnvironmentVariable noRecycle(L"REDSALAMANDER_FILEOPS_RECYCLE_CAPABILITY_UNAVAILABLE_PATH",
+                                                                        std::wstring_view(collisionSource.native()));
+        uint64_t id             = 0u;
+        const auto retire       = wil::scope_exit([&]() noexcept
+        {
+            if (id != 0u && CancelOutstandingSelfTestOperations(operations))
+            {
+                operations->DismissCompletedTask(id);
+                operations->DebugRemoveDiagnosticsForTask(id);
+                state.completedTasks.erase(id);
+            }
+        });
+        const HRESULT admission = operations->AdmitOperation(FILESYSTEM_MOVE,
+                                                             Pane::Left,
+                                                             Pane::Right,
+                                                             state.fsLocal,
+                                                             {collisionSource},
+                                                             remoteDestination,
+                                                             FILESYSTEM_FLAG_NONE,
+                                                             false,
+                                                             0u,
+                                                             Mode::PerItem,
+                                                             false,
+                                                             state.fsLocal,
+                                                             &id);
+        if (admission != S_OK || id == 0u)
+            return reject(L"same-share collision did not admit its Native Move");
+        uint64_t lastGeneration  = 0u;
+        unsigned int collisions  = 0u;
+        unsigned int escalations = 0u;
+        bool expected            = true;
+        const auto ended         = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            auto* const task = operations->FindTask(id);
+            const auto card  = TryGetConflictPromptCopy(task);
+            if (task && card && card->generation != lastGeneration && ! card->metadataLoading && card->buttonsPublishable)
+            {
+                const bool escalation = card->deferredConsent;
+                const auto action     = escalation ? Task::ConflictAction::PermanentDelete : Task::ConflictAction::DiscardSource;
+                const bool answerable = PromptHasAction(card.value(), action) && (! escalation || card->bucket == Task::ConflictBucket::RecycleUnavailable);
+                expected              = expected && answerable;
+                if (task->SubmitConflictDecision(card->generation, answerable ? action : Task::ConflictAction::Cancel, false))
+                {
+                    lastGeneration = card->generation;
+                    if (escalation)
+                        ++escalations;
+                    else
+                        ++collisions;
+                }
+            }
+            return state.completedTasks.contains(id) && ! operations->HasActiveOperations();
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"same-share checked source-only removal"});
+        if (! ended.conditionMet || ! expected || collisions != 1u || escalations != 1u)
+            return reject(L"same-share collision or Recycle consent did not offer the expected action");
+        const auto& outcome = state.completedTasks.at(id);
+        const auto* item = outcome.sourceItemResults.size() == 1u && outcome.sourceItemResults.front() ? &outcome.sourceItemResults.front().value() : nullptr;
+        if (outcome.hr != S_OK || ! item || item->strategy != FileOperations::OperationStrategy::Native ||
+            item->publication != FileOperations::PublicationState::NotPublished || item->sourceDisposition != FileOperations::SourceDisposition::Removed ||
+            ! isAbsent(collisionSource) || ! hasExpectedFile(collisionDestination, nativeBytes) || ! DeleteFileW(collisionDestination.c_str()) ||
+            ! isAbsent(collisionDestination))
+            return reject(L"same-share source-only removal did not preserve its destination and typed receipt");
+        AppendLog(L"SMB Native collision removed its corroborated or exactly bound source after explicit consent.");
+    }
+
+    const auto verifiedTestRoot = GetEnvVarTrimmed(L"REDSALAMANDER_SELFTEST_VERIFIED_SMB_ROOT");
+    if (Common::Paths::StartsWithAsciiNoCase(localRoot.native(), LR"(C:\)") &&
+        Common::Paths::NormalizedWindowsPathEqualsNoCase(remoteRoot.native(), verifiedTestRoot))
+    {
+        using Task = FolderWindow::FileOperationState::Task;
+        using Mode = FolderWindow::FileOperationState::ExecutionMode;
+        using Pane = FolderWindow::Pane;
+
+        const auto readRegistration = [](const std::filesystem::path& path) noexcept -> std::optional<Common::Settings::VerifiedSmbDeleteSourceRoot>
+        {
+            constexpr DWORD shareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+            const wil::unique_hfile directory(CreateFileW(
+                path.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (! directory || ! GetFileInformationByHandle(directory.get(), &info) ||
+                (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY)
+                return std::nullopt;
+            return Common::Settings::VerifiedSmbDeleteSourceRoot{
+                path.native(), info.dwVolumeSerialNumber, (static_cast<uint64_t>(info.nFileIndexHigh) << 32u) | info.nFileIndexLow};
+        };
+        const auto qualified = readRegistration(remoteRoot);
+        if (! qualified.has_value() || qualified->volumeSerialNumber == 0u || qualified->directoryFileIndex == 0u)
+            return reject(L"could not register the owned NAS fixture's separate storage");
+        const auto savedSettings = g_settings.fileOperations;
+        const auto restore       = wil::scope_exit([&]() noexcept { g_settings.fileOperations = savedSettings; });
+        auto& registrations      = EnsureFileOperationsSettingsForSelfTest().verifiedSmbDeleteSourceRoots;
+        registrations.clear();
+
+        const auto reusableSource = localRoot / L"verified-source.txt";
+        const auto existingTarget = remoteDestination / reusableSource.filename();
+        const auto previousTarget = remoteDestination / L"previous-target.txt";
+        if (! SelfTest::WriteTextFile(reusableSource, managedBytes) || ! SelfTest::WriteTextFile(existingTarget, nativeBytes))
+            return reject(L"could not write the C to SMB collision fixture");
+
+        const auto answerCollision = [&](std::wstring_view label,
+                                         const std::filesystem::path& destination,
+                                         std::string_view expectedTarget,
+                                         bool offered,
+                                         bool shouldRecycle,
+                                         bool replaceBeforeAnswer = false) noexcept
+        {
+            uint64_t id        = 0u;
+            const auto retire  = wil::scope_exit([&]() noexcept
+            {
+                if (id != 0u && CancelOutstandingSelfTestOperations(operations))
+                {
+                    operations->DismissCompletedTask(id);
+                    operations->DebugRemoveDiagnosticsForTask(id);
+                    state.completedTasks.erase(id);
+                }
+            });
+            const auto started = std::chrono::steady_clock::now();
+            if (operations->AdmitOperation(FILESYSTEM_MOVE,
+                                           Pane::Left,
+                                           Pane::Right,
+                                           state.fsLocal,
+                                           {reusableSource},
+                                           destination,
+                                           FILESYSTEM_FLAG_NONE,
+                                           false,
+                                           0u,
+                                           Mode::PerItem,
+                                           false,
+                                           state.fsLocal,
+                                           &id) != S_OK ||
+                id == 0u)
+                return reject(std::format(L"{} did not admit its Move", label));
+
+            uint64_t lastGeneration = 0u;
+            unsigned int questions  = 0u;
+            bool matched            = true;
+            const auto completed    = RedSalamander::TestSupport::PumpMessagesUntil(
+                [&]() noexcept
+            {
+                auto* const task = operations->FindTask(id);
+                const auto card  = TryGetConflictPromptCopy(task);
+                if (task && card && card->generation != lastGeneration && ! card->metadataLoading && card->buttonsPublishable)
+                {
+                    matched = questions == 0u && ! card->deferredConsent && PromptHasAction(card.value(), Task::ConflictAction::DiscardSource) == offered;
+                    if (matched && replaceBeforeAnswer)
+                    {
+                        // Replace the exact object while keeping its name, size and displayed last-write time.
+                        WIN32_FILE_ATTRIBUTE_DATA original{};
+                        matched = GetFileAttributesExW(existingTarget.c_str(), GetFileExInfoStandard, &original) &&
+                                  MoveFileW(existingTarget.c_str(), previousTarget.c_str()) && SelfTest::WriteTextFile(existingTarget, nativeBytes);
+                        if (matched)
+                        {
+                            const wil::unique_hfile replacement(CreateFileW(
+                                existingTarget.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                            matched = replacement && SetFileTime(replacement.get(), nullptr, nullptr, &original.ftLastWriteTime);
+                        }
+                    }
+                    matched           = matched && PromptHasAction(card.value(), offered ? Task::ConflictAction::DiscardSource : Task::ConflictAction::Skip);
+                    const auto action = ! matched ? Task::ConflictAction::Cancel : (offered ? Task::ConflictAction::DiscardSource : Task::ConflictAction::Skip);
+                    if (task->SubmitConflictDecision(card->generation, action, false))
+                    {
+                        lastGeneration = card->generation;
+                        ++questions;
+                    }
+                    else
+                    {
+                        matched = false;
+                        task->RequestCancel();
+                    }
+                }
+                return state.completedTasks.contains(id) && ! operations->HasActiveOperations();
+            },
+                {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = label});
+            if (! completed.conditionMet)
+                return reject(std::format(L"{} did not settle", label));
+            const auto purge    = PurgeExpectedRecycledTestItems(shouldRecycle ? 1u : 0u);
+            const auto& outcome = state.completedTasks.at(id);
+            const auto* item =
+                outcome.sourceItemResults.size() == 1u && outcome.sourceItemResults.front() ? &outcome.sourceItemResults.front().value() : nullptr;
+            const auto disposition = shouldRecycle ? FileOperations::SourceDisposition::Removed : FileOperations::SourceDisposition::Retained;
+            const bool sourceOk    = shouldRecycle ? isAbsent(reusableSource) : hasExpectedFile(reusableSource, managedBytes);
+            if (! matched || questions != 1u || ! purge.empty() || outcome.hr != (shouldRecycle ? S_OK : S_FALSE) || ! item ||
+                item->strategy != FileOperations::OperationStrategy::Managed || item->publication != FileOperations::PublicationState::NotPublished ||
+                item->sourceDisposition != disposition || outcome.alreadyThereSourceRemovedCount != (shouldRecycle ? 1u : 0u) ||
+                outcome.bridgeStageCreateCount != 0u || ! sourceOk || ! hasExpectedFile(destination / reusableSource.filename(), expectedTarget))
+                return reject(std::format(L"{} unexpected prompt or outcome (matching={}, questions={}, hr=0x{:08X}, source={}, purge={})",
+                                          label,
+                                          matched,
+                                          questions,
+                                          static_cast<uint32_t>(outcome.hr),
+                                          sourceOk,
+                                          purge));
+            Debug::Perf::Emit(
+                L"FileOps.SelfTest.VerifiedSmbDeleteSource", label, Debug::Perf::ElapsedUs(started), questions, outcome.alreadyThereSourceRemovedCount, S_OK);
+            AppendLog(std::format(L"SMB mixed Move: {} kept the destination and {} the C source.", label, shouldRecycle ? L"recycled" : L"kept"));
+            return true;
+        };
+
+        if (! answerCollision(L"unregistered NAS collision", remoteDestination, nativeBytes, false, false))
+            return false;
+        auto stale = qualified.value();
+        ++stale.directoryFileIndex;
+        registrations = {stale};
+        if (! answerCollision(L"stale NAS registration", remoteDestination, nativeBytes, false, false))
+            return false;
+        registrations = {qualified.value()};
+        if (! answerCollision(L"NAS occupant replaced after answer was offered", remoteDestination, nativeBytes, true, false, true) ||
+            ! hasExpectedFile(previousTarget, nativeBytes) || ! DeleteFileW(previousTarget.c_str()))
+            return false;
+
+        const auto aliasStatus = ProbeLoopbackShare(localRoot);
+        if (aliasStatus == LoopbackShareStatus::Refused)
+            return reject(L"the loopback alias was outside the marked sandbox");
+        if (aliasStatus == LoopbackShareStatus::Reachable)
+        {
+            const auto aliasRoot = LoopbackShareAlias(localRoot);
+            std::error_code fileError;
+            // Even a registration for this alias must be vetoed. Both paths refer to the same file.
+            const auto alias = readRegistration(aliasRoot);
+            if (! alias.has_value())
+                return reject(L"could not read the loopback alias identity");
+            registrations = {qualified.value(), alias.value()};
+            if (! std::filesystem::equivalent(reusableSource, aliasRoot / reusableSource.filename(), fileError) || fileError ||
+                ! answerCollision(L"same-file loopback alias collision", aliasRoot, managedBytes, false, false))
+                return reject(L"the loopback alias witness did not keep its exact source");
+        }
+        else
+        {
+            AppendLog(L"SMB mixed Move: alias witness unavailable because the marked sandbox loopback share is unreachable.");
+        }
+
+        registrations = {qualified.value()};
+        if (! answerCollision(L"verified C to NAS source removal", remoteDestination, nativeBytes, true, true) || ! DeleteFileW(existingTarget.c_str()) ||
+            ! isAbsent(existingTarget))
+            return reject(L"the verified NAS collision or its fixture retirement failed");
+    }
+    else
+    {
+        AppendLog(L"SMB mixed Move: verified root witnesses require a marked C drive sandbox and attestation of the registered NAS export.");
+    }
 
     const auto remoteNativeOutput  = remoteDestination / remoteNativeSource.filename();
     const auto remoteManagedOutput = remoteDestination / localManagedSource.filename();
@@ -18495,9 +19063,14 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             }
             // Owned filesystem/API and task controls under the activation guard.
             // This case requires no foreground input or documentation capture.
-            if (! RunFileOperationLocalAncestryProbeSelfTest(state))
+            if (! RunFileOperationLocalAncestryProbeSelfTest(state) || ! RunFileOperationNativeVolumeDistinctnessSelfTest(state))
             {
-                Fail(L"Local directory ancestry, bound cross-view or same-path folder contracts failed.");
+                Fail(L"Local directory ancestry, destructive distinctness or same-path folder contracts failed.");
+                return true;
+            }
+            if (! RunFileOperationNativeMoveSourceOnlySelfTest(state))
+            {
+                Fail(L"Native collision source-only removal or merge receipt failed; inspect the Native source-only Move trace.");
                 return true;
             }
             if (! RunFileOperationKeepAwakeSelfTest(*state.fileOps))
@@ -18534,6 +19107,12 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             if (! RunFileOpsRecycleIngressChecks(state, recycleIngressFailure))
             {
                 Fail(std::format(L"Local Recycle ingress: {}", recycleIngressFailure));
+                return true;
+            }
+            std::wstring recycleEscalationFailure;
+            if (! RunFileOpsRecycleEscalationResultChecks(state, recycleEscalationFailure))
+            {
+                Fail(std::format(L"Recycle escalation result: {}", recycleEscalationFailure));
                 return true;
             }
             std::wstring leftoverConsentFailure;
@@ -19626,8 +20205,11 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             active            = true;
             const auto finish = wil::scope_exit([]() noexcept { active = false; });
             std::wstring unavailableReason;
-            if (! RunFileOpsSmbRecycleRefusalChecks(state, unavailableReason) ||
-                (unavailableReason.empty() && ! RunFileOpsSmbRecycleRefusalChecks(state, unavailableReason, true)))
+            if (! RunFileOpsSmbRecycleRefusalChecks(state, unavailableReason, SmbRecycleWitness::Guarded) ||
+                (unavailableReason.empty() && (! RunFileOpsSmbRecycleRefusalChecks(state, unavailableReason, SmbRecycleWitness::MixedGuarded) ||
+                                               ! RunFileOpsSmbRecycleRefusalChecks(state, unavailableReason, SmbRecycleWitness::MixedKnownAtAdmission) ||
+                                               ! RunFileOpsSmbRecycleRefusalChecks(state, unavailableReason, SmbRecycleWitness::MixedKnownAfterAttempt) ||
+                                               ! RunFileOpsSmbRecycleRefusalChecks(state, unavailableReason, SmbRecycleWitness::MixedKnownAfterBulkAttempt))))
             {
                 Fail(L"The registered SMB Recycle refusal failed. See the File Operations trace.");
                 return true;
@@ -20688,6 +21270,7 @@ void FileOperationsSelfTest::NotifyTaskCompleted(FolderWindow* owner, std::uint6
             info.autoConcurrencyDestinationStorageKind = task->_autoConcurrencyDestinationStorageKind.load(std::memory_order_acquire);
             info.progressStallSide                     = task->_progressStallSide.load(std::memory_order_acquire);
             info.bridgeStageCreateCount                = task->_perf.bridgeStageCreateCount.load(std::memory_order_acquire);
+            info.alreadyThereSourceRemovedCount        = task->_alreadyThereSourceRemovedCount.load(std::memory_order_acquire);
             {
                 std::scoped_lock lock(task->_progressMutex);
                 info.progressTotalItems     = task->_progressTotalItems;

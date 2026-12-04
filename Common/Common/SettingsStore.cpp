@@ -4231,6 +4231,28 @@ void ParseFileOperations(yyjson_val* root, Common::Settings::Settings& out)
     ParseGridColumnLayout(
         fileOperations, "issuesPaneGridLayout", settings.issuesPaneGridLayout, [](std::string_view columnId) noexcept { return Utf16FromUtf8(columnId); });
 
+    if (yyjson_val* roots = yyjson_obj_get(fileOperations, "verifiedSmbDeleteSourceRoots"); yyjson_is_arr(roots))
+    {
+        yyjson_arr_iter iterator = yyjson_arr_iter_with(roots);
+        while (yyjson_val* entry = yyjson_arr_iter_next(&iterator))
+        {
+            const auto path             = GetString(entry, "path");
+            const auto indexText        = GetString(entry, "directoryFileIndex");
+            uint32_t volumeSerialNumber = 0u;
+            if (! path.has_value() || path.value().empty() || ! indexText.has_value() || indexText.value().size() != 16u ||
+                ! GetUInt32(entry, "volumeSerialNumber", volumeSerialNumber) || volumeSerialNumber == 0u)
+                continue;
+
+            uint64_t directoryFileIndex = 0u;
+            const auto hex              = indexText.value();
+            const auto [end, error]     = std::from_chars(hex.data(), hex.data() + hex.size(), directoryFileIndex, 16);
+            if (error == std::errc{} && end == hex.data() + hex.size() && directoryFileIndex != 0u)
+            {
+                settings.verifiedSmbDeleteSourceRoots.push_back({Utf16FromUtf8(path.value()), volumeSerialNumber, directoryFileIndex});
+            }
+        }
+    }
+
     out.fileOperations = std::move(settings);
 }
 
@@ -5891,7 +5913,7 @@ bool HasNonDefaultFileOperationsSettings(const FileOperationsSettings& fileOpera
            fileOperations.maxDiagnosticsInMemory.has_value() || fileOperations.maxDiagnosticsPerFlush.has_value() ||
            fileOperations.diagnosticsFlushIntervalMs.has_value() || fileOperations.diagnosticsCleanupIntervalMs.has_value() ||
            ! fileOperations.issuesPaneSortColumnId.empty() || fileOperations.issuesPaneSortDescending != defaults.issuesPaneSortDescending ||
-           ! fileOperations.issuesPaneGridLayout.empty();
+           ! fileOperations.issuesPaneGridLayout.empty() || ! fileOperations.verifiedSmbDeleteSourceRoots.empty();
 }
 
 namespace
@@ -8448,6 +8470,28 @@ HRESULT SaveSettingsImpl(std::wstring_view appId, Settings& settings, bool write
                 return E_OUTOFMEMORY;
             }
             yyjson_mut_obj_add_val(doc, root, "fileOperations", fileOperations);
+
+            if (const auto& roots = settings.fileOperations->verifiedSmbDeleteSourceRoots; ! roots.empty())
+            {
+                yyjson_mut_val* items = yyjson_mut_obj_add_arr(doc, fileOperations, "verifiedSmbDeleteSourceRoots");
+                if (! items)
+                    return E_OUTOFMEMORY;
+
+                for (const auto& entry : roots)
+                {
+                    yyjson_mut_val* item = yyjson_mut_obj(doc);
+                    if (! item)
+                        return E_OUTOFMEMORY;
+                    if (const HRESULT hr = AddStringObjectMember(doc, item, "path", entry.path); FAILED(hr))
+                        return hr;
+
+                    const auto indexText = std::format("{:016X}", entry.directoryFileIndex);
+                    if (! yyjson_mut_obj_add_uint(doc, item, "volumeSerialNumber", entry.volumeSerialNumber) ||
+                        ! yyjson_mut_obj_add_strncpy(doc, item, "directoryFileIndex", indexText.data(), indexText.size()) ||
+                        ! yyjson_mut_arr_add_val(items, item))
+                        return E_OUTOFMEMORY;
+                }
+            }
 
             if (settings.fileOperations->autoDismissSuccess != defaults.autoDismissSuccess)
             {

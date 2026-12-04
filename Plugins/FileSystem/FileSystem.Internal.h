@@ -141,10 +141,12 @@ struct LocalDeleteManifestListing final
 // non-zero index (corroboration, never proof: an inode number a server may reuse). A folder given its
 // `manifest` also carries the manifest's digest and counts. Returns ERROR_NOT_SUPPORTED for an object that
 // has an exact identity (FileIdInfo works): such an object is bound, never deleted by name.
+// On success `observed` can receive the same handle observation used to form the corroboration.
 [[nodiscard]] HRESULT ResolveLocalDeleteCorroboration(HANDLE file,
                                                       const wchar_t* path,
                                                       FileSystemDeleteIdentity& identity,
-                                                      const LocalDeleteManifest* manifest = nullptr) noexcept;
+                                                      const LocalDeleteManifest* manifest  = nullptr,
+                                                      BY_HANDLE_FILE_INFORMATION* observed = nullptr) noexcept;
 
 // I35 NAS nested Copy: which object a folder the Local Copy walker created is. The walker keeps this and the
 // folder's path, never a handle, while the folder's children copy, and finds the folder again with them to

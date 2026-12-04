@@ -4,6 +4,28 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Offer Delete source for regular-file Move collisions from native C: to a verified independent SMB destination. Recheck both files before recycling the source, retain the source on same-file aliases or changed authority, and preserve the existing destination.
+- Archive the I68 File Operations plan with collision, SMB Delete, and desktop test evidence.
+- Exercise both portable launcher help calls in the compiler-free packaging fixture using the contained process mock.
+- File Operations offers Delete source for eligible Native Move collisions and folder-merge
+  children. It verifies both files again after consent and records confirmed source removal
+  independently of destination publication.
+- Reuse the matched handle information during Delete by name on an SMB share that cannot
+  supply stable file IDs. Selected folders retain their checked member list, and a file or
+  folder that changes kind during confirmation or traversal is refused.
+- Disable incremental linking for Debug dependencies in the MSVC AddressSanitizer profile.
+  The pinned OpenSSL restore uses the same full-link policy as application targets.
+- File Operations can offer Delete source for a Managed Move collision when both opened files
+  prove they are on different native volumes. It checks again before recycling the source and
+  keeps the source when an overlapping or unqualified view makes distinctness uncertain.
+- File Operations adds Replace all smaller and a same-size-and-date Delete source rule.
+  The popup and decision mirror group additional choices consistently, and Issues counts
+  decisions separately from confirmed results.
+- Use the Windows Recycle policy for SMB Delete admission and ask once per qualified source location when a guarded Recycle confirms that its bin is unavailable. Keep oversized items and inconclusive refusals on the existing per-item path.
+  Focused x64 Release checks covered both Delete executors on the registered SMB share, with explicit availability signals injected.
+- Report the terminal Recycle escalation error or cancellation together with the corresponding
+  mutation evidence in both Delete executors. A permanent delete with an invalid receipt
+  remains indeterminate and cannot trigger a destructive retry.
 - Advance the shared CI engine pin and workflow callers to d8ace293, which archives the completed ecosystem audit.
 - Restore the shipped File Operations, Recycle, and identity-less delete contracts in the specs.
   Keep the proposed behavior and qualification in I68, with broader Delete source repeat and

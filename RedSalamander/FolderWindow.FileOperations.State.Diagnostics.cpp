@@ -140,11 +140,9 @@ std::wstring FolderWindow::FileOperationState::FormatIssueProblemText(const Task
     // A prompt observation, and an accepted (also cached apply-to-all) decision without one,
     // name the same problem the card and pane prompt explained, including an unclassified error's
     // actual status rather than labelling a known Windows error as unknown.
-    // I63 D-5: a Move raises a Recycle refusal only when Delete source meets a source location without a Recycle Bin.
-    // The row says what the card asked (FormatConflictPromptText), not that a Recycle Bin delete failed.
     const auto promptProblem = [&](FileOperations::ConflictClass bucket) noexcept
     {
-        if (bucket == FileOperations::ConflictClass::RecycleFailed && issue.operation == FILESYSTEM_MOVE)
+        if (bucket == FileOperations::ConflictClass::RecycleUnavailable && issue.operation == FILESYSTEM_MOVE)
             return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN);
         return FileOperations::FormatConflictProblemText(bucket, issue.status, systemText);
     };
@@ -495,6 +493,7 @@ UINT FileOperations::ConflictClassMessageId(ConflictClass bucket) noexcept
         case ConflictClass::PermanentDeleteConfirmation: return IDS_FILEOPS_CONSENT_PERMANENT_DELETE;
         case ConflictClass::PermanentDeleteByNameConfirmation: return IDS_FILEOPS_CONSENT_PERMANENT_DELETE_BY_NAME_TITLE;
         case ConflictClass::RecycleFailedByName: return IDS_FILEOPS_CONFLICT_RECYCLE_BIN_BY_NAME;
+        case ConflictClass::RecycleUnavailable: return IDS_FILEOPS_CONFLICT_RECYCLE_UNAVAILABLE;
         case ConflictClass::NetworkOffline: return IDS_FILEOPS_CONFLICT_NETWORK;
         case ConflictClass::UnsupportedReparse: return IDS_FILEOPS_CONFLICT_UNSUPPORTED_REPARSE;
         case ConflictClass::Unknown:
@@ -579,6 +578,7 @@ std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, Co
                 case ConflictClass::Unknown:
                 case ConflictClass::PermanentDeleteByNameConfirmation:
                 case ConflictClass::RecycleFailedByName:
+                case ConflictClass::RecycleUnavailable:
                 case ConflictClass::Count: return LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BTN_CONTINUE);
             }
         case ConflictAction::RetainSource:
@@ -604,6 +604,15 @@ std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, Co
         case ConflictAction::DiscardSource: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE);
         case ConflictAction::SkipSameSizeAndDate: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_SKIP_SAME_SIZE_AND_DATE);
         case ConflictAction::ReplaceOlder: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_OLDER);
+        case ConflictAction::ReplaceNewer: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_NEWER);
+        case ConflictAction::ReplaceSmaller: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER);
+        case ConflictAction::ReplaceLarger: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_REPLACE_LARGER);
+        case ConflictAction::DiscardSourceOlder: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_OLDER);
+        case ConflictAction::DiscardSourceNewer: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_NEWER);
+        case ConflictAction::DiscardSourceSmaller: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SMALLER);
+        case ConflictAction::DiscardSourceLarger: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER);
+        case ConflictAction::DiscardSourceSameSizeAndDate: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE);
+        case ConflictAction::DiscardSourceSameSize: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE);
         case ConflictAction::Skip:
             // I63 D-5: on a Move, the Recycle-refusal question is about the source; skipping it keeps the source.
             return LoadStringResource(nullptr,
@@ -1885,10 +1894,6 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
     summary.alreadyThereSourceRemovedCount           = static_cast<unsigned long>(
         std::min<uint64_t>(task._alreadyThereSourceRemovedCount.load(std::memory_order_acquire), std::numeric_limits<unsigned long>::max()));
     // I63 B6: the items the bulk policies decided. Skipped ones are also ordinary skips in skippedItemCount.
-    summary.skippedSameSizeAndDateCount = static_cast<unsigned long>(
-        std::min<uint64_t>(task._skippedSameSizeAndDateCount.load(std::memory_order_acquire), std::numeric_limits<unsigned long>::max()));
-    summary.replacedOlderCount =
-        static_cast<unsigned long>(std::min<uint64_t>(task._replacedOlderCount.load(std::memory_order_acquire), std::numeric_limits<unsigned long>::max()));
 
     bool anySkipped              = false;
     bool anyCompleted            = false;

@@ -367,8 +367,12 @@ Describe 'Declarative runtime dependency graph' {
         $packageScript | Should Not Match '(?m)^\s*Compress-Archive[^\r\n]+-DestinationPath\s+\$ZipPath'
     }
 
-    It 'runs app and plugin extraction probes through contained process support' {
+    It 'runs app, launcher, and plugin extraction probes through contained process support' {
         Mock -CommandName Invoke-RSProcess -ModuleName PortablePackageSmoke -MockWith { 0 }
+        Mock -CommandName Invoke-RSStreamingProcess -ModuleName PortablePackageSmoke -MockWith {
+            & $OutputLineCallback '  RedSalamander.exe [options]' $false
+            return 0
+        }
         Mock -CommandName Test-RSPortableGhosttyRuntime -ModuleName PortablePackageSmoke -MockWith {
             [pscustomobject]@{
                 DllSha256 = 'synthetic'
@@ -396,6 +400,15 @@ Describe 'Declarative runtime dependency graph' {
 
         $result.ExecutionSkipped | Should Be $false
         Assert-MockCalled -CommandName Invoke-RSProcess -ModuleName PortablePackageSmoke -Times 2 -Exactly -Scope It
+        Assert-MockCalled -CommandName Invoke-RSStreamingProcess -ModuleName PortablePackageSmoke -Times 2 -Exactly -Scope It
+        Assert-MockCalled -CommandName Invoke-RSStreamingProcess -ModuleName PortablePackageSmoke -Times 1 -Exactly -Scope It -ParameterFilter {
+            (Split-Path -Leaf $FilePath) -ceq 'RedLauncher.exe' -and @($Arguments).Count -eq 1 -and $Arguments[0] -ceq '-h' -and
+                $WorkingDirectory -ceq (Split-Path -Parent (Split-Path -Parent $FilePath))
+        }
+        Assert-MockCalled -CommandName Invoke-RSStreamingProcess -ModuleName PortablePackageSmoke -Times 1 -Exactly -Scope It -ParameterFilter {
+            (Split-Path -Leaf $FilePath) -ceq 'red.exe' -and @($Arguments).Count -eq 1 -and $Arguments[0] -ceq '/?' -and
+                $WorkingDirectory -ceq (Split-Path -Parent (Split-Path -Parent $FilePath))
+        }
         Assert-MockCalled -CommandName Test-RSPortableGhosttyRuntime -ModuleName PortablePackageSmoke -Times 1 -Exactly -Scope It
     }
 }

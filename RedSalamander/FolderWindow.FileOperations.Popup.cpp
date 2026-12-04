@@ -4,6 +4,7 @@
 #include "DxUiThemePalette.h"
 #include "FileOperationBandwidth.h"
 #include "FileOperationConfirmation.h"
+#include "FileOperationsConflictBroker.h"
 #include "FileOperationsFooterLayout.h"
 #include "FileSystemPathIdentity.h"
 #include "FluentIcons.h"
@@ -1054,6 +1055,8 @@ void NoteFlyoutOpening([[maybe_unused]] std::span<const DxUi::MenuFlyoutItem> it
 using ConflictAction = FolderWindow::FileOperationState::Task::ConflictAction;
 using ConflictBucket = FolderWindow::FileOperationState::Task::ConflictBucket;
 
+static_assert(FileOperationsPopupInternal::TaskSnapshot::kMaxConflictActions == FolderWindow::FileOperationState::Task::ConflictPromptState::kMaxActions);
+
 float MeasureWrappedTextHeight(IDWriteFactory* factory, IDWriteTextFormat* format, std::wstring_view text, float maxWidth, float fallbackLineHeight) noexcept;
 
 // I35 R8.3: the card and the decision mirror share one prompt text (FolderWindow.FileOperations.PromptText).
@@ -1069,22 +1072,24 @@ float MeasureWrappedTextHeight(IDWriteFactory* factory, IDWriteTextFormat* forma
     const auto offeredActions     = std::span(conflict.actions.data(), std::min(conflict.actionCount, conflict.actions.size()));
     facts.readOnlyDeleteOffered   = std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::DeleteReadOnly)) != offeredActions.end();
     facts.skipAllOffered          = std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::SkipAll)) != offeredActions.end();
-    facts.attemptCount            = conflict.attemptCount;
-    facts.overlapProblem          = conflict.overlapProblem;
-    facts.overlapTaskId           = conflict.overlapTaskId;
-    facts.sourcePath              = conflict.sourcePath;
-    facts.destinationPath         = conflict.destinationPath;
-    facts.sourceName              = conflict.sourceName;
-    facts.sourceParentPath        = conflict.sourceParentPath;
-    facts.destinationName         = conflict.destinationName;
-    facts.destinationParentPath   = conflict.destinationParentPath;
-    facts.consentDetail           = conflict.consentDetail;
-    facts.consentNote             = conflict.consentNote;
-    facts.factItemCountKnown      = conflict.factItemCountKnown;
-    facts.factItemCount           = conflict.factItemCount;
-    facts.factBytesKnown          = conflict.factBytesKnown;
-    facts.factBytes               = conflict.factBytes;
-    const auto itemFacts          = [](const FileOperationsPopupInternal::TaskSnapshot::ConflictPromptSnapshot::ItemMetadata& metadata) noexcept
+    facts.repeatDeleteSourceOffered =
+        conflict.applyToAllEligible && std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::DiscardSource)) != offeredActions.end();
+    facts.attemptCount          = conflict.attemptCount;
+    facts.overlapProblem        = conflict.overlapProblem;
+    facts.overlapTaskId         = conflict.overlapTaskId;
+    facts.sourcePath            = conflict.sourcePath;
+    facts.destinationPath       = conflict.destinationPath;
+    facts.sourceName            = conflict.sourceName;
+    facts.sourceParentPath      = conflict.sourceParentPath;
+    facts.destinationName       = conflict.destinationName;
+    facts.destinationParentPath = conflict.destinationParentPath;
+    facts.consentDetail         = conflict.consentDetail;
+    facts.consentNote           = conflict.consentNote;
+    facts.factItemCountKnown    = conflict.factItemCountKnown;
+    facts.factItemCount         = conflict.factItemCount;
+    facts.factBytesKnown        = conflict.factBytesKnown;
+    facts.factBytes             = conflict.factBytes;
+    const auto itemFacts        = [](const FileOperationsPopupInternal::TaskSnapshot::ConflictPromptSnapshot::ItemMetadata& metadata) noexcept
     {
         return FileOperations::ConflictPromptItemFacts{
             .available     = metadata.available,
@@ -2065,9 +2070,8 @@ struct TerminalAxisBadge final
     if (! task.finished || task.interruptedMoveNotice || TaskCanceledBeforeMutation(task))
         return false;
     const auto counts = VisibleTerminalFactCounts(task);
-    // I63 B6: a Copy whose every item a bulk policy skipped has no other count, and still says how many were there.
     return std::ranges::any_of(counts, [](unsigned long count) noexcept { return count > 0u; }) || TaskHasTerminalAxisBadges(task) ||
-           task.skippedSameSizeAndDateCount > 0u || task.replacedOlderCount > 0u;
+           task.alreadyThereSourceRemovedCount > 0u;
 }
 
 [[nodiscard]] std::wstring BuildTerminalFactsText(const FileOperationsPopupInternal::TaskSnapshot& task)
@@ -2108,18 +2112,6 @@ struct TerminalAxisBadge final
         {
             // I63 B4: a Delete source answer is no copy, so it has no slot among the counts above.
             const std::wstring clause = FormatStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_ALREADY_THERE, task.alreadyThereSourceRemovedCount);
-            clauses                   = clauses.empty() ? clause : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, clauses, clause);
-        }
-        if (axis == 0u && task.skippedSameSizeAndDateCount > 0u)
-        {
-            // I63 B6: items Skip all with the same size and date left alone; they are also among the skipped items.
-            const std::wstring clause = FormatStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_SKIPPED_SAME, task.skippedSameSizeAndDateCount);
-            clauses                   = clauses.empty() ? clause : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, clauses, clause);
-        }
-        if (axis == 0u && task.replacedOlderCount > 0u)
-        {
-            // I63 B6: items Replace all older replaced; they are also among the copied items.
-            const std::wstring clause = FormatStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_REPLACED_OLDER, task.replacedOlderCount);
             clauses                   = clauses.empty() ? clause : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, clauses, clause);
         }
         if (axis == 2u && clauses.empty() && TaskHasVerificationResultBadge(task))
@@ -5616,8 +5608,6 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
         snap.unknownSourceCount               = completed.unknownSourceCount;
         snap.missingSourceCount               = completed.missingSourceCount;
         snap.alreadyThereSourceRemovedCount   = completed.alreadyThereSourceRemovedCount;
-        snap.skippedSameSizeAndDateCount      = completed.skippedSameSizeAndDateCount;
-        snap.replacedOlderCount               = completed.replacedOlderCount;
         snap.verifiedItemCount                = completed.verifiedItemCount;
         snap.verificationProblemItemCount     = completed.verificationProblemItemCount;
         snap.verificationFailedItemCount      = completed.verificationFailedItemCount;
@@ -6068,24 +6058,24 @@ void FileOperationsPopupInternal::FileOperationsPopupState::DebugSetVisualScenar
             prompt.decisionScope.sourceKind =
                 prompt.sourceMetadata.isDirectory ? FileOperations::ConflictItemKind::Directory : FileOperations::ConflictItemKind::RegularFile;
             const bool readOnlyDelete = task.operation == FILESYSTEM_DELETE && prompt.bucket == FileOperations::ConflictClass::ReadOnlyRegularFile;
-            DebugBuildFileOpsVisualConflictPolicyForSelfTest(
-                prompt, task.conflict.destinationMetadata.available, readOnlyDelete, task.operation, allowDiscardSource);
-            CopyPublishedConflictPolicy(prompt, task.conflict);
             // A synthetic scene has no engine prompt: compare its two items as the engine would.
             if ((prompt.bucket == FileOperations::ConflictClass::RegularFileExists ||
                  prompt.bucket == FileOperations::ConflictClass::ReadOnlyRegularFileExists) &&
                 task.conflict.sourceMetadata.available && task.conflict.destinationMetadata.available && ! task.conflict.sourceMetadata.isDirectory &&
                 ! task.conflict.destinationMetadata.isDirectory && ! task.conflict.sourceMetadata.isLink && ! task.conflict.destinationMetadata.isLink)
             {
-                const FileOperations::ConflictItemComparison comparison = FileOperations::CompareConflictItems(task.conflict.sourceMetadata.sizeKnown,
-                                                                                                               task.conflict.sourceMetadata.sizeBytes,
-                                                                                                               task.conflict.sourceMetadata.lastWriteTime,
-                                                                                                               task.conflict.destinationMetadata.sizeKnown,
-                                                                                                               task.conflict.destinationMetadata.sizeBytes,
-                                                                                                               task.conflict.destinationMetadata.lastWriteTime);
-                task.conflict.dateRelation                              = static_cast<uint8_t>(comparison.date);
-                task.conflict.sizeRelation                              = static_cast<uint8_t>(comparison.size);
+                prompt.comparison          = FileOperations::CompareConflictItems(task.conflict.sourceMetadata.sizeKnown,
+                                                                                  task.conflict.sourceMetadata.sizeBytes,
+                                                                                  task.conflict.sourceMetadata.lastWriteTime,
+                                                                                  task.conflict.destinationMetadata.sizeKnown,
+                                                                                  task.conflict.destinationMetadata.sizeBytes,
+                                                                                  task.conflict.destinationMetadata.lastWriteTime);
+                task.conflict.dateRelation = static_cast<uint8_t>(prompt.comparison.date);
+                task.conflict.sizeRelation = static_cast<uint8_t>(prompt.comparison.size);
             }
+            DebugBuildFileOpsVisualConflictPolicyForSelfTest(
+                prompt, task.conflict.destinationMetadata.available, readOnlyDelete, task.operation, allowDiscardSource);
+            CopyPublishedConflictPolicy(prompt, task.conflict);
         }
         auto& history                            = _rates[task.taskId];
         history.initialized                      = true;
@@ -6478,10 +6468,9 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalFa
     const auto counts = TerminalFactCounts(task);
     auto& prepared    = cached.prepared;
     if (prepared.layout && prepared.taskId == task.taskId && cached.counts == counts &&
-        cached.alreadyThereSourceRemovedCount == task.alreadyThereSourceRemovedCount &&
-        cached.skippedSameSizeAndDateCount == task.skippedSameSizeAndDateCount && cached.replacedOlderCount == task.replacedOlderCount &&
-        cached.verificationState == task.verificationState && cached.startedMutation == task.startedMutation && cached.languageRevision == languageRevision &&
-        prepared.format.get() == _bodyFormat.get() && prepared.widthPx == widthPx)
+        cached.alreadyThereSourceRemovedCount == task.alreadyThereSourceRemovedCount && cached.verificationState == task.verificationState &&
+        cached.startedMutation == task.startedMutation && cached.languageRevision == languageRevision && prepared.format.get() == _bodyFormat.get() &&
+        prepared.widthPx == widthPx)
         return S_OK;
     cached                   = {};
     const uint64_t startedUs = PerfNowUs();
@@ -6510,8 +6499,6 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalFa
         prepared.heightPx                     = heightPx;
         cached.counts                         = counts;
         cached.alreadyThereSourceRemovedCount = task.alreadyThereSourceRemovedCount;
-        cached.skippedSameSizeAndDateCount    = task.skippedSameSizeAndDateCount;
-        cached.replacedOlderCount             = task.replacedOlderCount;
         cached.verificationState              = task.verificationState;
         cached.startedMutation                = task.startedMutation;
         cached.languageRevision               = languageRevision;
@@ -7990,7 +7977,7 @@ std::wstring FileOperationsPopupInternal::FileOperationsPopupState::HostedContro
         case PopupHitTest::Kind::TaskShowLog: return LoadStringResource(nullptr, IDS_FILEOP_BTN_SHOW_LOG);
         case PopupHitTest::Kind::TaskExportIssues: return LoadStringResource(nullptr, IDS_FILEOP_BTN_EXPORT_ISSUES);
         case PopupHitTest::Kind::TaskCompletedMore: return L"\u2026";
-        case PopupHitTest::Kind::TaskConflictMore: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE);
+        case PopupHitTest::Kind::TaskConflictMore: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES);
         case PopupHitTest::Kind::TaskConflictInspectSource: return LoadStringResource(nullptr, IDS_FILEOPS_INSPECTION_SOURCE);
         case PopupHitTest::Kind::TaskConflictInspectDestination: return LoadStringResource(nullptr, IDS_FILEOPS_INSPECTION_DESTINATION);
         case PopupHitTest::Kind::TaskConflictToggleApplyToAll:
@@ -8039,7 +8026,7 @@ std::wstring FileOperationsPopupInternal::FileOperationsPopupState::HostedContro
     {
         return LoadStringResource(nullptr, IDS_FILEOPS_QUEUE_MOVE_DOWN);
     }
-    if (hit.kind == PopupHitTest::Kind::TaskCompletedMore || hit.kind == PopupHitTest::Kind::TaskConflictMore)
+    if (hit.kind == PopupHitTest::Kind::TaskCompletedMore)
     {
         return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE);
     }
@@ -8269,7 +8256,7 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::MeasureConflictAc
         labels[index + (hasMore ? 1u : 0u)] =
             ConflictActionText(ConflictActionFromRaw(task.conflict.primaryActions[index]), static_cast<ConflictBucket>(task.conflict.bucket), task.operation);
     if (hasMore)
-        labels[0] = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE);
+        labels[0] = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES);
     auto* format = _controlsHost.GetTextFormat(DxUi::FontRole::Body,
                                                DWRITE_TEXT_ALIGNMENT_CENTER,
                                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -14089,10 +14076,19 @@ void FileOperationsPopupInternal::FileOperationsPopupState::ShowConflictOverflow
     items.reserve(std::min(conflict.overflowActionCount, conflict.overflowActions.size()));
     std::vector<uint32_t> overflowActions;
     overflowActions.reserve(std::min(conflict.overflowActionCount, conflict.overflowActions.size()));
+    ConflictAction previousGroup = ConflictAction::None;
     for (size_t i = 0; i < conflict.overflowActionCount && i < conflict.overflowActions.size(); ++i)
     {
-        DxUi::MenuFlyoutItem item{};
         const ConflictAction action = ConflictActionFromRaw(conflict.overflowActions[i]);
+        const ConflictAction group  = FileOperations::ConflictBroker::ContextualAnswer(action);
+        if (group != ConflictAction::None && previousGroup != ConflictAction::None && group != previousGroup)
+        {
+            DxUi::MenuFlyoutItem divider{};
+            divider.kind = DxUi::MenuItemKind::Separator;
+            items.push_back(std::move(divider));
+        }
+        previousGroup = group;
+        DxUi::MenuFlyoutItem item{};
         item.text      = ConflictActionText(action, static_cast<ConflictBucket>(conflict.bucket), fixture ? fixture->operation : task->GetOperation());
         item.commandId = static_cast<int>(kCmdOverflowBase + static_cast<UINT>(i));
         items.push_back(std::move(item));

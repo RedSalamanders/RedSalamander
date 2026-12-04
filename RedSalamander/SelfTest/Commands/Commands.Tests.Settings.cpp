@@ -4461,6 +4461,15 @@ void RemoveTestShortcutBinding(std::vector<Common::Settings::ShortcutBinding>& b
     };
 
     const std::array fieldCases{
+        FieldCase{L"verifiedSmbDeleteSourceRoots",
+                  [](FileOperationsSettings& value) noexcept
+    { value.verifiedSmbDeleteSourceRoots.push_back({LR"(\\nas.example\transfer\incoming)", 0xF1234567u, 0xFEDCBA9876543210ull}); },
+                  [](const FileOperationsSettings& value) noexcept
+    {
+        const auto& registrations = value.verifiedSmbDeleteSourceRoots;
+        return registrations.size() == 1u && registrations.front().path == LR"(\\nas.example\transfer\incoming)" &&
+               registrations.front().volumeSerialNumber == 0xF1234567u && registrations.front().directoryFileIndex == 0xFEDCBA9876543210ull;
+    }},
         FieldCase{L"autoDismissSuccess",
                   [](FileOperationsSettings& value) noexcept { value.autoDismissSuccess = true; },
                   [](const FileOperationsSettings& value) noexcept { return value.autoDismissSuccess; }},

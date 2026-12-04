@@ -7705,7 +7705,6 @@ HRESULT FileSystem::BuildFileSystemRouteDescriptor(const wchar_t* path, FileSyst
 #if defined(ENABLE_TESTS)
     CountAdmissionProbe(AdmissionProbeSlot::Descriptor);
 #endif
-    static_cast<void>(operation);
     if (path == nullptr || path[0] == L'\0')
     {
         return E_INVALIDARG;
@@ -7750,6 +7749,21 @@ HRESULT FileSystem::BuildFileSystemRouteDescriptor(const wchar_t* path, FileSyst
     descriptor.readOperation            = true;
     descriptor.writeOperation           = true;
     descriptor.recycleOperation         = true;
+    if (route.remote && operation == FILESYSTEM_DELETE)
+    {
+        // Honor the user's explicit File Explorer policy on SMB. The share type and
+        // a failed SHQueryRecycleBinW query cannot establish the source's availability.
+        DWORD noRecycleFiles        = 0u;
+        DWORD bytes                 = sizeof(noRecycleFiles);
+        const LSTATUS status        = RegGetValueW(HKEY_CURRENT_USER,
+                                                   L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+                                                   L"NoRecycleFiles",
+                                                   RRF_RT_REG_DWORD,
+                                                   nullptr,
+                                                   &noRecycleFiles,
+                                                   &bytes);
+        descriptor.recycleOperation = status != ERROR_SUCCESS || noRecycleFiles != 1u;
+    }
 #if defined(ENABLE_TESTS)
     if (operation == FILESYSTEM_DELETE && MatchesPersistentTestPath(path, kRecycleUnsupportedPathEnvVar))
         descriptor.recycleOperation = false;
@@ -8523,10 +8537,8 @@ bool FileSystemInternal::LocalDeleteManifestEntryMatches(const LocalDeleteManife
     return listed.sizeBytes == liveSize && listed.lastWrite == DeleteCorroborationTicks(live.ftLastWriteTime);
 }
 
-HRESULT FileSystemInternal::ResolveLocalDeleteCorroboration(HANDLE file,
-                                                            const wchar_t* path,
-                                                            FileSystemDeleteIdentity& identity,
-                                                            const LocalDeleteManifest* manifest) noexcept
+HRESULT FileSystemInternal::ResolveLocalDeleteCorroboration(
+    HANDLE file, const wchar_t* path, FileSystemDeleteIdentity& identity, const LocalDeleteManifest* manifest, BY_HANDLE_FILE_INFORMATION* observed) noexcept
 {
     identity.isDirectory = FALSE;
     identity.identity[0] = L'\0';
@@ -8601,6 +8613,8 @@ HRESULT FileSystemInternal::ResolveLocalDeleteCorroboration(HANDLE file,
     std::copy(text.begin(), text.end(), std::begin(identity.identity));
     identity.identity[text.size()] = L'\0';
     identity.isDirectory           = directory ? TRUE : FALSE;
+    if (observed != nullptr)
+        *observed = information;
     return S_OK;
 }
 

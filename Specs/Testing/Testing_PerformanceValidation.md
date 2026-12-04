@@ -235,6 +235,15 @@ CPU, GPU or frame latency and does not authorize future growth.
   is the observed placement/default checksum plus the warm-up checksum. Use identical fixtures and
   profiles for comparison. This is policy-construction cost, not UI rendering or end-to-end latency.
 
+- `FileOps.Conflict.MoveSourceRemovalFacts` measures the qualified Local proof and the
+  no-follow samples for both regular files at a Move collision. Its two count fields indicate
+  whether each file supplied a stable identity. Observe the normal Native legs in
+  `FileOps_SmbMixedMove` against the before run to check for additional collision probes.
+  `FileOps.SelfTest.NativeCollisionRepeat` measures the separate same-size-and-date Native
+  merge fixture from admission through receipt and Recycle purge. Its two count fields are
+  the colliding files and visible questions. The fixture verifies every destination and the
+  removal of the emptied source root.
+
 - `Beeline_CopySkipLinksKeepsPlaceholders` requires a real non-name-surrogate placeholder on NTFS.
   If the primary filesystem is not NTFS, reuse only the explicitly authorized,
   marker-owned alternate FileOps root and verify its filesystem. Without that
@@ -983,6 +992,15 @@ nested prompt unwound, `value1=1` when the selected source remained untouched, a
 correctness fields must match exactly. This is a correctness and bounded-teardown characterization;
 it makes no baseline or latency-improvement claim.
 
+Local corroborated Delete emits `FileOps.Local.DeleteByNameRootFacts` around the no-follow
+deleting-handle facts read, with `leaf` or `tree` in detail, the number of usable samples in
+`value0` and the corroboration HRESULT. The usable sample supplies kind and progress metadata.
+A regular file has one sample at this stage and performs no manifest walk. On the registered
+identity-less SMB fixture, `FileOps.SelfTest.NasDeleteConsent` times admission to card and
+answer to terminal separately for a file and a pinned tree. Its drift controls report the exact
+confirmation phase, changed fields, survivor condition and HRESULT. The intervals include host
+work and SMB requests, so they cannot isolate a single server request.
+
 Local pinned by-name Delete emits bounded `FileOps.Local.ByNameWalk.*` aggregates when capture is enabled.
 Each row represents one child walk after its workers join. Its HRESULT is the child-walk status, not the
 provider's final result: an `S_OK` row does not prove root deletion or task completion. The final root
@@ -1625,19 +1643,31 @@ Related documents:
 
 ### Local cross-root destructive distinctness
 
-The early private controls in `FileOps_ReviewRemediationContracts` protect Managed regular-file
-collision admission across differing qualified Local roots. They run the production guard, admission
-and prompt with the existing test-only reported-identity namespace seam. The same-entry and distinct-file
-controls must both withhold Delete source while preserving ordinary collision actions; both answer
-Cancel and verify unchanged bytes. Comparable positive identity remains an independent refusal control.
-`FileOps.SelfTest.LocalCrossRootDistinctness` records diagnostic execution plus responder-drain duration,
-prompt count (`value0`) and whether Delete source was offered (`value1`); setup, byte verification and
-JSONL emission are outside its span. The expected offered count is zero, not a wall-time budget.
-`FileOps.Conflict.LocalDistinctnessUnproved` counts actual helper refusals, including a third early
-identityless-overwrite control, which must publish the new bytes and retain its source with a completed
-typed result. All three controls precede queued-admission prerequisite skips in that exact case.
-Archive these treatment/correctness observations with source/receipt/profile identity; they establish
-neither a historical speedup nor physical NAS/export identity or cross-system sharing qualification.
+`FileOps_ReviewRemediationContracts` exercises the production distinctness guard before queued-admission
+prerequisite skips. Cross-view controls on one native volume withhold Delete source, preserve ordinary
+actions and verify unchanged bytes after Cancel. An identityless replacement publishes and keeps its
+source. When the registered alternate volume is available, a normal Managed Move on the two native
+volumes offers Delete source and verifies its removal and destination receipts.
+`FileOps.SelfTest.LocalCrossRootDistinctness` records per-control duration, prompt count (`value0`)
+and whether Delete source was offered (`value1`). The native-volume acceptance witness spans admission
+through verification and cleanup. It is an outcome check without a wall-time budget.
+`FileOps.Conflict.NativeVolumeDistinctness` records each cross-root native probe's duration, number of
+opened handles, number of recognized device names and proof status. `FileOps.Conflict.LocalDistinctnessUnproved`
+counts cross-root negative native probes, including the identityless-cleanup guard. The separate
+`FileOps.Conflict.SameFileProbeDuration` measures same-root sharing probes including bounded retries.
+Archive these observations with source, receipt and profile identity. `FileOps_SmbMixedMove`
+qualifies one registered same-share SMB proof and its refusal controls. The verified C: to SMB
+controls use the registered direct NAS export attested by
+`REDSALAMANDER_SELFTEST_VERIFIED_SMB_ROOT`, a marked C: sandbox and a loopback alias where
+available. `FileOps.Conflict.VerifiedSmbDestination` measures each live pin
+from the first directory open through the control open and native-volume verification, with
+`S_OK` for a usable pin and `S_FALSE` for an inconclusive proof.
+`FileOps.SelfTest.VerifiedSmbDeleteSource` measures admission through each witnessed result and
+fixture readback. Its `value0` is the number of answered questions and `value1` is the number of
+confirmed source-only removals. Check that the ordinary mixed Move controls still publish one
+stage, collision-only removal publishes none and the negative controls keep the source.
+This is an outcome check without a wall-time budget. Cross-export identity qualification
+requires positive evidence for the actual pair.
 
 ### Queue head selector component comparison (`queue_head_selector_v1`)
 

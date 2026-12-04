@@ -474,7 +474,11 @@ Copy pair plus Move pair, exact bound/conditional Delete, exclusive/conditional 
 both binding interfaces selects Managed; a missing destructive fact selects Copy-only; and a
 missing Copy pair rejects. Executable Local cases cover exact regular-file and nested-directory
 Managed cleanup plus a pre-existing external writer that forces a successful Copy-only/source-kept
-downgrade before source deletion can be armed.
+downgrade before source deletion can be armed. Source-contract tests require the bridge to receive
+both qualified endpoints and the Managed-only cleanup permission. The cross-root native probe
+uses those endpoint tuples to separate same-root proof from the native-device check.
+The source contracts bind the shared owned-file race injector to both the bridge directory
+creation case and the Native Move file-collision case using their distinct path settings.
 Every complete provider document also contains Boolean `operations.createDirectory` and positive
 `names.maxComponentUtf16`. File Operations provider-matrix coverage queries the concrete parent and
 candidate with `FILESYSTEM_CREATE_DIRECTORY`, proves Local and Dummy admission, rejects read-only
@@ -1313,7 +1317,7 @@ the same synchronous reporter and counter path as the pointer overload.
   `FileOps_PopupIdleCadence`, `FileOps_IdentityInterlockWaiting`,
   `FileOps_CrossRootLocalCopy`, `FileOps_SmallFileCopyCost`,
   `FileOps_SelectionShapeLocal`, `FileOps_SelectionShapeSmb`, `FileOps_SmbExactRenameProvider`,
-  `FileOps_SmbCorroboratedRenameProvider`, `FileOps_SmbRecycleRefusal`, `FileOps_SmbMixedMove`, `C0_CurlCommittedMutationResponseLost`, `FileOps_ProviderCapabilityMatrix`,
+  `FileOps_SmbCorroboratedRenameProvider`, `FileOps_SmbRecycleRefusal`, `FileOps_SmbMixedMove`, `Delete_NasFileIdInfoUnsupportedByName`, `C0_CurlCommittedMutationResponseLost`, `FileOps_ProviderCapabilityMatrix`,
   `FileOps_RepeatedNonClipboardCopyStorage`, `FileOps_RepeatedNonClipboardMoveStorage`,
   `FileOps_CopyOnlyMoveRetainsSourceWithoutDestinationProof`, `R0fGraph_FakeGraphReadWriteCreateRenameRecycle`,
   `Phase16_RemoteOneDrivePersonalInlineRename`, `Phase16_RemoteSftpInlineRename`,
@@ -1357,7 +1361,20 @@ the same synchronous reporter and counter path as the pointer overload.
   Each task requires one Managed stage, matching destination payloads, and proof of both source
   removals. Cleanup verifies both SMB outputs and removes only those files and the empty fixture
   directories. The metric identifies the destination and, for the Local destination, the SMB
-  source authority.
+  source authority. Set `REDSALAMANDER_SELFTEST_VERIFIED_SMB_ROOT` to the canonical UNC path
+  registered as `path.smb.primary` after confirming the direct NAS export is backed by separate
+  storage. With that attestation and a marked C: sandbox, the case also answers real mixed Move
+  conflict cards under the activation blocker.
+  Unregistered and stale registrations withhold Delete source. Replacing the NAS occupant with the
+  same size and last-write time invalidates the accepted action. A reachable loopback SMB alias of
+  the same C: file withholds Delete source even with a matching registration and preserves both
+  views. The verified NAS case checks one source-only Recycle, zero published stages, unchanged
+  destination bytes and the typed source-removal receipt, then purges the recycled test item.
+  The log identifies unavailable C: or loopback prerequisites.
+  `Delete_NasFileIdInfoUnsupportedByName` uses an exclusive child of `path.smb.primary` and
+  directly answers the Permanent Delete task's corroborated consent under an activation blocker. It
+  measures the admission-to-question and answer-to-terminal intervals and checks both the exact
+  refusal status and surviving paths after metadata, membership or kind changes.
   The provider capability matrix uses private providers, owned data and direct task controls.
   its managed cleanup witness checks Retry for sharing, access and disk-full failures and verifies that a path-length failure offers Skip and Cancel;
   the exact cadence case uses a private nonactivating popup and preserves its existing

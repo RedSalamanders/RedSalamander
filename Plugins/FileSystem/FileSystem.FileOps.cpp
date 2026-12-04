@@ -791,7 +791,12 @@ struct RecycleItemVerdict
     constexpr FileSystemItemMutationResult kCommittedRemoved{sizeof(FileSystemItemMutationResult), TRUE, TRUE, FALSE};
     if (refusedBeforeDelete)
     {
-        return {kRecycleUnavailableStatus, kKnownNonCommit};
+        // A guarded refusal is a non-commit. Preserve a reason only when the Shell supplied it.
+        return {hrDelete == COPYENGINE_E_RECYCLE_BIN_NOT_FOUND || hrDelete == COPYENGINE_E_RECYCLE_SIZE_TOO_BIG ||
+                        hrDelete == COPYENGINE_E_RECYCLE_PATH_TOO_LONG
+                    ? hrDelete
+                    : kRecycleUnavailableStatus,
+                kKnownNonCommit};
     }
     if (FAILED(hrDelete))
     {
@@ -868,6 +873,12 @@ void RunDebugRecycleItemVerdictSelfTest(unsigned int& passed, unsigned int& fail
     verdict = ReduceRecyclePostDelete(true, S_OK, false);
     check(verdict.status == kRecycleUnavailableStatus && isReceipt(verdict.receipt, FALSE, TRUE),
           L"a refused Recycle item stays a known non-commit whatever the Shell reports afterwards");
+    verdict = ReduceRecyclePostDelete(true, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, false);
+    check(verdict.status == COPYENGINE_E_RECYCLE_BIN_NOT_FOUND && isReceipt(verdict.receipt, FALSE, TRUE),
+          L"an explicit no-bin refusal must preserve its distinct status and non-commit");
+    verdict = ReduceRecyclePostDelete(true, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG, false);
+    check(verdict.status == COPYENGINE_E_RECYCLE_SIZE_TOO_BIG && isReceipt(verdict.receipt, FALSE, TRUE),
+          L"an oversized item must keep its own reason instead of claiming no bin");
     verdict = ReduceRecyclePostDelete(false, E_ACCESSDENIED, false);
     check(verdict.status == E_ACCESSDENIED && isReceipt(verdict.receipt, FALSE, TRUE), L"a failed Recycle item must keep its status as a known non-commit");
     verdict = ReduceRecyclePostDelete(false, COPYENGINE_S_DONT_PROCESS_CHILDREN, true);
@@ -2787,7 +2798,8 @@ constexpr DWORD kBandwidthThrottleCancelPollMs        = 10u;
 constexpr std::wstring_view kBandwidthThrottleWorkerModeEnvVar    = L"REDSALAMANDER_FILEOPS_BW_WORKER_MODE";
 constexpr std::wstring_view kRecycleFailurePathEnvVar             = L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_PATH";
 constexpr std::wstring_view kRecycleFailureDirectoryEnvVar        = L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_DIRECTORY";
-constexpr std::wstring_view kRecycleUnavailableDirectoryEnvVar    = L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_DIRECTORY";
+constexpr std::wstring_view kRecycleUnavailablePathEnvVar         = L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_PATH";
+constexpr std::wstring_view kRecycleOversizedPathEnvVar           = L"REDSALAMANDER_FILEOPS_RECYCLE_OVERSIZED_PATH";
 constexpr std::wstring_view kRecycleBatchUnknownPathEnvVar        = L"REDSALAMANDER_FILEOPS_RECYCLE_BATCH_UNKNOWN_PATH";
 constexpr std::wstring_view kRecycleBatchCommitPathEnvVar         = L"REDSALAMANDER_FILEOPS_RECYCLE_BATCH_COMMIT_PATH";
 constexpr std::wstring_view kRecycleSiblingHoldPathEnvVar         = L"REDSALAMANDER_FILEOPS_RECYCLE_SIBLING_HOLD_PATH";
@@ -3157,15 +3169,6 @@ BandwidthThrottleWorkerMode GetBandwidthThrottleWorkerModeOverride() noexcept
 [[nodiscard]] bool MatchRecycleFailureDirectoryForSelfTest(const PathInfo& path) noexcept
 {
     const std::wstring directory = GetSelfTestEnvironmentString(kRecycleFailureDirectoryEnvVar);
-    return ! directory.empty() && OrdinalString::EqualsNoCase(GetPathDirectory(path.extended), MakePathInfo(directory).extended);
-}
-
-// I63 D-5: stands in for a location without a Recycle Bin. For as long as the variable is set, every Recycle of an item
-// directly inside the named directory is refused before any change, as the progress sink refuses an item the Shell would
-// delete permanently.
-[[nodiscard]] bool MatchRecycleUnavailableDirectoryForSelfTest(const PathInfo& path) noexcept
-{
-    const std::wstring directory = GetSelfTestEnvironmentString(kRecycleUnavailableDirectoryEnvVar);
     return ! directory.empty() && OrdinalString::EqualsNoCase(GetPathDirectory(path.extended), MakePathInfo(directory).extended);
 }
 
@@ -9820,8 +9823,9 @@ HRESULT DeleteToRecycleBinCore(OperationContext& context, const PathInfo& path, 
     if (progressSinkImpl->WasRecycleRefused())
     {
         // The Shell could not recycle the item and was stopped before deleting it permanently.
-        Debug::Warning(L"FileSystem: Recycle Bin is unavailable for '{}'; the item was kept", path.display);
-        return kRecycleUnavailableStatus;
+        const HRESULT refusal = FAILED(progressSinkImpl->GetFirstError()) ? progressSinkImpl->GetFirstError() : kRecycleUnavailableStatus;
+        Debug::Warning(L"FileSystem: Recycle Bin refused '{}'; the item was kept (hr={:#x})", path.display, static_cast<unsigned long>(refusal));
+        return refusal;
     }
     if (FAILED(hr))
     {
@@ -9856,7 +9860,11 @@ HRESULT DeleteToRecycleBinCore(OperationContext& context, const PathInfo& path, 
     {
         // An item the Shell destroyed before it was stopped stays a failure: its committed receipt
         // must never read as a Recycle once the cancellation is resolved.
-        return progressSinkImpl->GetFirstError() == kRecycleDestroyedStatus ? kRecycleDestroyedStatus : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        const HRESULT itemError = progressSinkImpl->GetFirstError();
+        if (itemError == kRecycleDestroyedStatus || itemError == COPYENGINE_E_RECYCLE_BIN_NOT_FOUND || itemError == COPYENGINE_E_RECYCLE_SIZE_TOO_BIG ||
+            itemError == COPYENGINE_E_RECYCLE_PATH_TOO_LONG)
+            return itemError;
+        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
 
     const HRESULT itemError = progressSinkImpl->GetFirstError();
@@ -9880,13 +9888,16 @@ HRESULT DeleteToRecycleBin(OperationContext& context, const PathInfo& path, File
     }
 
 #ifdef ENABLE_TESTS
-    if (MatchRecycleUnavailableDirectoryForSelfTest(path))
+    const HRESULT refusal = MatchRecycleSeamPathForSelfTest(kRecycleUnavailablePathEnvVar, path, true) ? COPYENGINE_E_RECYCLE_BIN_NOT_FOUND
+                            : MatchRecycleSeamPathForSelfTest(kRecycleOversizedPathEnvVar, path, true) ? COPYENGINE_E_RECYCLE_SIZE_TOO_BIG
+                                                                                                       : S_OK;
+    if (FAILED(refusal))
     {
         if (mutationResult != nullptr)
         {
-            *mutationResult = ReduceRecyclePostDelete(true, kRecycleUnavailableStatus, false).receipt;
+            *mutationResult = ReduceRecyclePostDelete(true, refusal, false).receipt;
         }
-        return kRecycleUnavailableStatus;
+        return refusal;
     }
     if (TryInjectRecycleFailureForSelfTest(path, mutationResult))
     {
@@ -10177,8 +10188,9 @@ HRESULT DeleteToRecycleBinBatched(OperationContext& context, std::span<RecycleBi
     if (std::ranges::any_of(items,
                             [](const RecycleBinBatchEntry& entry) noexcept
     {
-        return MatchRecycleFailureDirectoryForSelfTest(entry.path) || MatchRecycleUnavailableDirectoryForSelfTest(entry.path) ||
+        return MatchRecycleFailureDirectoryForSelfTest(entry.path) || MatchRecycleSeamPathForSelfTest(kRecycleUnavailablePathEnvVar, entry.path, false) ||
                MatchRecycleSeamPathForSelfTest(kRecycleFailurePathEnvVar, entry.path, false) ||
+               MatchRecycleSeamPathForSelfTest(kRecycleOversizedPathEnvVar, entry.path, false) ||
                MatchRecycleSeamPathForSelfTest(kRecycleUnknownPathEnvVar, entry.path, false);
     }))
     {
@@ -11400,17 +11412,20 @@ HRESULT DeleteRootByNameInternal(OperationContext& context,
 
     // The item itself first: its own facts, without its tree.
     FileSystemDeleteIdentity live{};
-    live.sizeBytes          = sizeof(live);
-    HRESULT corroborationHr = FileSystemInternal::ResolveLocalDeleteCorroboration(snapshot.handle.get(), providerPath, live);
+    live.sizeBytes = sizeof(live);
+    BY_HANDLE_FILE_INFORMATION information{};
+    HRESULT corroborationHr = E_PENDING;
+    {
+        Debug::Perf::Scope perf(L"FileOps.Local.DeleteByNameRootFacts");
+        perf.SetDetail(pinnedFolder ? L"tree" : L"leaf");
+        corroborationHr = FileSystemInternal::ResolveLocalDeleteCorroboration(snapshot.handle.get(), providerPath, live, nullptr, &information);
+        perf.SetValue0(corroborationHr == S_OK ? 1u : 0u);
+        perf.SetHr(corroborationHr);
+    }
     if (FAILED(corroborationHr) || live.isDirectory != expected.isDirectory ||
         std::wstring_view(live.identity) != expectedText.substr(0u, treeFacts == std::wstring_view::npos ? expectedText.size() : treeFacts))
     {
         return refuse(corroborationHr, 0u);
-    }
-    BY_HANDLE_FILE_INFORMATION information{};
-    if (! ::GetFileInformationByHandle(snapshot.handle.get(), &information))
-    {
-        return HRESULT_FROM_WIN32(::GetLastError());
     }
     snapshot.attributes = information.dwFileAttributes;
     if (! IsDirectory(snapshot.attributes))

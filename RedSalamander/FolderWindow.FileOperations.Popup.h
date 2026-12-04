@@ -121,7 +121,7 @@ enum class PopupStatusVisualTone : uint8_t
 struct TaskSnapshot
 {
     static constexpr size_t kMaxInFlightFiles   = 16u;
-    static constexpr size_t kMaxConflictActions = 8u;
+    static constexpr size_t kMaxConflictActions = 10u;
 
     enum class StatusKind : uint8_t
     {
@@ -315,8 +315,6 @@ struct TaskSnapshot
     unsigned long unknownSourceCount             = 0;
     unsigned long missingSourceCount             = 0;
     unsigned long alreadyThereSourceRemovedCount = 0;
-    unsigned long skippedSameSizeAndDateCount    = 0; // I63 B6
-    unsigned long replacedOlderCount             = 0; // I63 B6
     StatusKind statusKind                        = StatusKind::None;
     // I35 R9.4 (P3): false when the completed task changed nothing (CompletedTaskFacts).
     bool startedMutation = true;
@@ -2270,8 +2268,6 @@ private:
         TerminalSummaryLayout prepared;
         std::array<unsigned long, 10> counts{};
         unsigned long alreadyThereSourceRemovedCount = 0u;
-        unsigned long skippedSameSizeAndDateCount    = 0u;
-        unsigned long replacedOlderCount             = 0u;
         uint64_t languageRevision                    = 0u;
         uint8_t verificationState                    = 0u;
         bool startedMutation                         = true;

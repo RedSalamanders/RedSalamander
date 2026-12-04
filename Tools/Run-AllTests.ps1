@@ -102,6 +102,8 @@
     Phase7_DeleteItemsNestedRootsWake supports -NonInteractive. It uses a joined Local Delete worker
     with owned nested roots and an interleaved sibling. FileOps_SmbMixedMove supports -NonInteractive. It checks one Local Native plus one SMB Managed
     source in a single Move to a marked Local sandbox, using a registered exact-identity SMB share.
+    Delete_NasFileIdInfoUnsupportedByName supports -NonInteractive. It uses an owned registered
+    SMB child and answers the corroborated Permanent Delete question through the task.
     FileOps_ClearCompletedScope also supports -NonInteractive through a private popup and test-owned data.
     C0_CurlCommittedMutationResponseLost supports -NonInteractive and uses only loopback FTP fixtures.
     FileOps_ProviderCapabilityMatrix supports -NonInteractive through private providers and task controls.

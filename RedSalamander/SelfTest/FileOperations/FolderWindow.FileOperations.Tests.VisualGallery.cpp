@@ -356,7 +356,7 @@ template <typename VerifyProvider>
     canceled.taskId = 4u;
     result.push_back({L"31-completed-group-expanded", {done, partial, failed, canceled}, true});
     result.push_back({L"32-completed-group-collapsed", {done, partial, failed, canceled}, true, false, false});
-    constexpr std::array<std::wstring_view, 27> names{{L"file-exists",
+    constexpr std::array<std::wstring_view, 28> names{{L"file-exists",
                                                        L"read-only-file",
                                                        L"read-only-exists",
                                                        L"type-mismatch",
@@ -382,13 +382,15 @@ template <typename VerifyProvider>
                                                        L"unknown-error",
                                                        L"permanent-delete-by-name",
                                                        L"recycle-failed-by-name",
-                                                       L"efs-plaintext-and-sparse-inflation"}};
+                                                       L"efs-plaintext-and-sparse-inflation",
+                                                       L"recycle-unavailable"}};
     static_assert(names.size() == static_cast<size_t>(FileOperations::ConflictClass::Count));
     // I35 S4: the by-name classes follow Unknown in the enumeration. Their scenarios are added after the
     // whole existing gallery (150, 151) so every earlier scenario keeps its index and name.
-    constexpr size_t kFirstByNameClass  = static_cast<size_t>(FileOperations::ConflictClass::PermanentDeleteByNameConfirmation);
-    constexpr size_t kCombinedLossClass = static_cast<size_t>(FileOperations::ConflictClass::EfsPlaintextAndSparseInflation);
-    const auto makeDecision             = [&](size_t i)
+    constexpr size_t kFirstByNameClass        = static_cast<size_t>(FileOperations::ConflictClass::PermanentDeleteByNameConfirmation);
+    constexpr size_t kCombinedLossClass       = static_cast<size_t>(FileOperations::ConflictClass::EfsPlaintextAndSparseInflation);
+    constexpr size_t kRecycleUnavailableClass = static_cast<size_t>(FileOperations::ConflictClass::RecycleUnavailable);
+    const auto makeDecision                   = [&](size_t i)
     {
         Snapshot decision        = base;
         decision.conflict.active = true;
@@ -396,33 +398,34 @@ template <typename VerifyProvider>
         // control bindings and UIA; zero is the production stale/invalid sentinel.
         decision.conflict.generation = static_cast<uint64_t>(i) + 1u;
         decision.conflict.bucket     = static_cast<uint8_t>(i);
-        constexpr std::array<DWORD, 27> errors{{ERROR_FILE_EXISTS,
-                                                ERROR_ACCESS_DENIED,
-                                                ERROR_FILE_EXISTS,
-                                                ERROR_ALREADY_EXISTS,
-                                                ERROR_REPARSE_TAG_MISMATCH,
-                                                ERROR_INVALID_NAME,
-                                                ERROR_ALREADY_EXISTS,
-                                                ERROR_SHARING_VIOLATION,
-                                                ERROR_ACCESS_DENIED,
-                                                ERROR_DISK_FULL,
-                                                ERROR_FILENAME_EXCED_RANGE,
-                                                ERROR_NOT_SUPPORTED,
-                                                ERROR_DISK_FULL,
-                                                ERROR_SUCCESS,
-                                                ERROR_SUCCESS,
-                                                ERROR_SUCCESS,
-                                                ERROR_SUCCESS,
-                                                ERROR_NOT_SUPPORTED,
-                                                ERROR_NETWORK_UNREACHABLE,
-                                                ERROR_NOT_SUPPORTED,
-                                                ERROR_SUCCESS,
-                                                ERROR_SUCCESS,
-                                                ERROR_SUCCESS,
-                                                ERROR_GEN_FAILURE,
-                                                ERROR_SUCCESS,
-                                                ERROR_NOT_SUPPORTED,
-                                                ERROR_NOT_SUPPORTED}};
+        constexpr std::array<DWORD, names.size()> errors{{ERROR_FILE_EXISTS,
+                                                          ERROR_ACCESS_DENIED,
+                                                          ERROR_FILE_EXISTS,
+                                                          ERROR_ALREADY_EXISTS,
+                                                          ERROR_REPARSE_TAG_MISMATCH,
+                                                          ERROR_INVALID_NAME,
+                                                          ERROR_ALREADY_EXISTS,
+                                                          ERROR_SHARING_VIOLATION,
+                                                          ERROR_ACCESS_DENIED,
+                                                          ERROR_DISK_FULL,
+                                                          ERROR_FILENAME_EXCED_RANGE,
+                                                          ERROR_NOT_SUPPORTED,
+                                                          ERROR_DISK_FULL,
+                                                          ERROR_SUCCESS,
+                                                          ERROR_SUCCESS,
+                                                          ERROR_SUCCESS,
+                                                          ERROR_SUCCESS,
+                                                          ERROR_NOT_SUPPORTED,
+                                                          ERROR_NETWORK_UNREACHABLE,
+                                                          ERROR_NOT_SUPPORTED,
+                                                          ERROR_SUCCESS,
+                                                          ERROR_SUCCESS,
+                                                          ERROR_SUCCESS,
+                                                          ERROR_GEN_FAILURE,
+                                                          ERROR_SUCCESS,
+                                                          ERROR_NOT_SUPPORTED,
+                                                          ERROR_NOT_SUPPORTED,
+                                                          ERROR_NOT_SUPPORTED}};
         decision.conflict.status          = HRESULT_FROM_WIN32(errors[i]);
         decision.conflict.sourcePath      = base.currentSourcePath;
         decision.conflict.destinationPath = base.currentDestinationPath;
@@ -447,7 +450,7 @@ template <typename VerifyProvider>
         decision.conflict.factBytes          = base.totalBytes;
         decision.conflict.deferredConsent    = i >= 11u && i != 18u && i != 19u && i != 23u;
         const bool byName                    = i >= kFirstByNameClass && i < kCombinedLossClass;
-        if (i == 11u || i == 22u || byName)
+        if (i == 11u || i == 22u || byName || i == kRecycleUnavailableClass)
             decision.operation = FILESYSTEM_DELETE;
         if (i == 17u || i == kCombinedLossClass)
             decision.operation = FILESYSTEM_MOVE;
@@ -953,6 +956,7 @@ template <typename VerifyProvider>
     allVerified.verifiedItemCount                    = 128u;
     result.push_back({L"153-compact-verification-shares", {allVerified, quarterVerified, notVerified}, true});
     add(std::format(L"154-decision-{}", names[kCombinedLossClass]), makeDecision(kCombinedLossClass));
+    add(std::format(L"155-decision-{}", names[kRecycleUnavailableClass]), makeDecision(kRecycleUnavailableClass));
     return result;
 }
 
@@ -1950,6 +1954,7 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
         }
         else
         {
+            example.operation      = FILESYSTEM_MOVE;
             auto& prompt           = example.conflict;
             prompt.active          = true;
             prompt.generation      = 1u;
@@ -1964,11 +1969,10 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
             prompt.sourceMetadata.sizeBytes                                   = 512ull * 1024ull * 1024ull;
             prompt.sourceMetadata.lastWriteTime                               = 134'338'680'000'000'000ll;
             prompt.destinationMetadata                                        = prompt.sourceMetadata;
-            prompt.destinationMetadata.sizeBytes                              = 480ull * 1024ull * 1024ull;
             prompt.destinationMetadata.lastWriteTime -= 864'000'000'000ll;
             expectedStatus = IDS_FILEOPS_STATUS_WAITING_FOR_DECISION;
         }
-        renderer->DebugSetVisualScenario({example}, false, true);
+        renderer->DebugSetVisualScenario({example}, false, true, scene == 5u);
         PlaceFileOpsGalleryWindow(popup.get(), monitors.front(), 900, scene == 5u ? 660 : 460);
         popupSnapshot        = {};
         popupSnapshot.taskId = example.taskId;
@@ -1978,18 +1982,23 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
             // Conflict cards communicate status through the decision body, with
             // no duplicate chip. Assert the surface the product actually paints.
             valid = popupSnapshot.conflictWaitingForDecisionVisible && popupSnapshot.conflictPromptVisibleWithoutClipping &&
+                    popupSnapshot.conflictMoreVisible && popupSnapshot.conflictApplyToAllHasDiscardSourceHelp && popupSnapshot.conflictPrimaryLabelsFit &&
                     ! popupSnapshot.taskStatusChipActuallyPainted && valid;
         }
         else
             valid = popupSnapshot.taskCountsText == expectedCounts && popupSnapshot.taskStatusChipPaintedTextFits &&
                     popupSnapshot.taskStatusChipPaintedText == LoadStringResource(nullptr, expectedStatus) && valid;
         if (! valid)
-            AppendLog(std::format(L"DocumentationPrivacy: scene={} counts='{}' status='{}' chipFits={} conflictFits={}",
-                                  additionalNames[scene],
-                                  popupSnapshot.taskCountsText,
-                                  popupSnapshot.taskStatusChipPaintedText,
-                                  popupSnapshot.taskStatusChipPaintedTextFits,
-                                  popupSnapshot.conflictPromptVisibleWithoutClipping));
+            AppendLog(
+                std::format(L"DocumentationPrivacy: scene={} counts='{}' status='{}' chipFits={} conflictFits={} ruleMenu={} scopeHelp={} actionLabelsFit={}",
+                            additionalNames[scene],
+                            popupSnapshot.taskCountsText,
+                            popupSnapshot.taskStatusChipPaintedText,
+                            popupSnapshot.taskStatusChipPaintedTextFits,
+                            popupSnapshot.conflictPromptVisibleWithoutClipping,
+                            popupSnapshot.conflictMoreVisible,
+                            popupSnapshot.conflictApplyToAllHasDiscardSourceHelp,
+                            popupSnapshot.conflictPrimaryLabelsFit));
         if (! valid || ! capture(popup.get(), additionalNames[scene]))
             return false;
     }

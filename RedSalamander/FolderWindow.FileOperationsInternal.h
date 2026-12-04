@@ -752,6 +752,7 @@ enum class ConflictClass : uint8_t
     PermanentDeleteByNameConfirmation, // the permanent-delete card when a root is deleted by name
     RecycleFailedByName,               // a Recycle escalation to a delete by name
     EfsPlaintextAndSparseInflation,
+    RecycleUnavailable,
     Count,
 };
 
@@ -782,12 +783,18 @@ enum class ConflictAction : uint8_t
     // nothing is copied and the source goes to the Recycle Bin (I63 B4). Offered only by the bridge's
     // file pre-flight, and carried back to it through PerItemCallbackCookie::discardSourceRequested.
     DiscardSource,
-    // I63 B6: the two task-wide bulk policies chosen at a regular-file collision. Each is offered only on a
-    // prompt whose own pair matches it and is never stored in the Apply-to-all cache: WaitForConflictDecision
-    // records the grant on the arbiter and hands its caller Skip or Overwrite for the current item, and
-    // BeginConflictPrompt applies the grant to every later matching pair before the cache is consulted.
+    // Contextual task-wide rules map to item actions and preserve the direct repeat cache.
     SkipSameSizeAndDate,
     ReplaceOlder,
+    ReplaceSmaller,
+    DiscardSourceSameSizeAndDate,
+    ReplaceNewer,
+    ReplaceLarger,
+    DiscardSourceOlder,
+    DiscardSourceNewer,
+    DiscardSourceSmaller,
+    DiscardSourceLarger,
+    DiscardSourceSameSize,
 };
 
 enum class ConflictItemKind : uint8_t
@@ -1002,6 +1009,7 @@ enum class DeferredConsentRisk : uint8_t
     PermanentDeleteByName,
     RecycleEscalationByName,
     EfsPlaintextAndSparseInflation,
+    RecycleUnavailable,
 };
 
 // R4-A02-1: the concrete problem an overlap advisory names (roles of the first conflicting pair).
@@ -1454,8 +1462,6 @@ struct FolderWindow::FileOperationState
         unsigned long unknownSourceCount               = 0;
         unsigned long missingSourceCount               = 0;
         unsigned long alreadyThereSourceRemovedCount   = 0; // Delete source answers: the destination kept its file, the source went to the Recycle Bin
-        unsigned long skippedSameSizeAndDateCount      = 0; // I63 B6: skipped by "Skip all with the same size and date" (also counted as skipped)
-        unsigned long replacedOlderCount               = 0; // I63 B6: replaced by "Replace all older" (also counted as published when the copy succeeded)
         unsigned long verifiedItemCount                = 0;
         unsigned long verificationFailedItemCount      = 0;
         unsigned long verificationUnavailableItemCount = 0;
@@ -1669,6 +1675,27 @@ struct FolderWindow::FileOperationState
             bool publicationPending = false; // folded since the last publication; a user prompt publishes it
         };
 
+        struct MoveCollisionFacts final
+        {
+            std::optional<FileOperations::ProviderIdentitySnapshot> identity;
+            std::wstring corroboration;
+            uint64_t sizeBytes                                             = 0u;
+            int64_t lastWriteTime                                          = 0;
+            [[nodiscard]] bool operator==(const MoveCollisionFacts&) const = default;
+        };
+
+        struct AcceptedMoveSourceRemoval final
+        {
+            std::wstring sourcePath;
+            std::wstring destinationPath;
+            MoveCollisionFacts source;
+            MoveCollisionFacts destination;
+            std::optional<Common::Settings::VerifiedSmbDeleteSourceRoot> verifiedSmbRoot;
+            uint64_t verifiedSmbFileIndex = 0u;
+            bool nativeReceiptSeen        = false;
+            bool nativeNonCommit          = false;
+        };
+
         struct PerItemCallbackCookie
         {
             explicit PerItemCallbackCookie(size_t sourceIndex = 0u) noexcept : itemIndex(sourceIndex)
@@ -1693,11 +1720,12 @@ struct FolderWindow::FileOperationState
             // identify it, and can publish over the occupant the user is shown (I63 B2). The issue
             // callback then offers Replace without a bound destination.
             bool expectedOccupantReplaceOffered = false;
-            // Set by the bridge for one file collision prompt of a Managed Move whose source it may
-            // remove (I63 B4). The issue callback then offers Delete source and, when it is chosen, sets
-            // discardSourceRequested and answers Skip; the bridge reads and clears both after the call.
-            bool discardSourceOffered   = false;
-            bool discardSourceRequested = false;
+            // A bridge collision borrows the observed pair during its callback. A Native issue owns
+            // its accepted pair until the matching known non-commit returns to the host.
+            bool discardSourceRequested                                          = false;
+            const AcceptedMoveSourceRemoval* offeredMoveSourceRemoval            = nullptr;
+            const FileOperations::QualifiedEndpoint* nativeMoveCollisionEndpoint = nullptr;
+            std::unique_ptr<AcceptedMoveSourceRemoval> nativeSourceRemoval;
             std::atomic<bool> explicitSkipObserved{false};
             // Observational refusal only. The host must still obtain a fresh explicit
             // one-root/subtree DeleteReadOnly confirmation and retain exact authority.
@@ -1735,7 +1763,8 @@ struct FolderWindow::FileOperationState
         {
             uint64_t generation = 0u;
             std::optional<size_t> sourceItemIndex;
-            static constexpr size_t kMaxActions = 8u;
+            // Five primary actions, Retry, and up to four date and size rules.
+            static constexpr size_t kMaxActions = 10u;
 
             struct ItemMetadata
             {
@@ -1820,19 +1849,41 @@ struct FolderWindow::FileOperationState
             bool cachedAggregatesFinal = false; // taken by RecordCompletedTask; later folds are ignored
             // I63 B6: the task-wide bulk policies, each the prompt generation that set it (0 = not set). Read and
             // written only under this mutex. BeginConflictPrompt consults them before the Apply-to-all cache.
-            uint64_t skipSameSizeAndDateGrantGeneration = 0u;
-            uint64_t replaceOlderGrantGeneration        = 0u;
+            enum class Policy : size_t
+            {
+                ReplaceOlder,
+                ReplaceSmaller,
+                SkipSameSizeAndDate,
+                DiscardSameSizeAndDate,
+                ReplaceNewer,
+                ReplaceLarger,
+                DiscardOlder,
+                DiscardNewer,
+                DiscardSmaller,
+                DiscardLarger,
+                DiscardSameSize,
+                Count,
+            };
+            std::array<uint64_t, static_cast<size_t>(Policy::Count)> policyGenerations{};
+
+            [[nodiscard]] uint64_t PolicyGeneration(Policy policy) const noexcept
+            {
+                return policyGenerations[static_cast<size_t>(policy)];
+            }
+
+            [[nodiscard]] uint64_t& PolicyGeneration(Policy policy) noexcept
+            {
+                return policyGenerations[static_cast<size_t>(policy)];
+            }
+
             // I63 B6.5 (D-13): the task's preset collision policy, written once before the first collision
-            // (SeedPresetCollisionPolicy) and never changed. A preset Replace older is also replaceOlderGrantGeneration
+            // (SeedPresetCollisionPolicy) and never changed. The preset Replace older also sets its policy generation
             // set to kPresetPolicyGeneration, a generation no prompt has. Read only under this mutex.
             static constexpr uint64_t kPresetPolicyGeneration  = ~uint64_t{0};
             FileOperations::PresetCollisionPolicy presetPolicy = FileOperations::PresetCollisionPolicy::Ask;
-            // I63 D-5: the task's one answer to "This location has no Recycle Bin. Delete the source files
-            // permanently?" (None until answered, then PermanentDelete, Skip, or Cancel, which also cancels the task and
-            // ends every worker's wait). sourceNoRecycleBinQuestionOpen is true while one worker asks it; the others
-            // wait on cv. Read and written only under this mutex.
-            ConflictAction sourceNoRecycleBinAnswer = ConflictAction::None;
-            bool sourceNoRecycleBinQuestionOpen     = false;
+            // One prompt owner may establish a grant while other workers wait on cv. Both fields use mutex.
+            std::vector<FileOperations::QualifiedEndpoint> recycleUnavailableGrants;
+            bool recycleUnavailableQuestionOpen = false;
         };
 
         struct InFlightFileProgress
@@ -2388,6 +2439,7 @@ struct FolderWindow::FileOperationState
         std::wstring _sourceInstanceContext;
         wil::com_ptr<IFileSystem> _fileSystem;
         std::vector<std::filesystem::path> _sourcePaths;
+        std::vector<Common::Settings::VerifiedSmbDeleteSourceRoot> _verifiedSmbDeleteSourceRoots;
         // Initialized before publication and never changed by child progress.
         FileOperations::TaskSelectionSummary _selection;
         // C1: the permanent-delete confirmation this task still owes on its card, in the modal's words.
@@ -2724,8 +2776,6 @@ struct FolderWindow::FileOperationState
         // I63 B6: collisions a bulk policy decided, counted when the policy decides the item (the prompt that set it
         // included): skipped as already there with the same size and date, and replaced because the existing file
         // was older.
-        std::atomic<uint64_t> _skippedSameSizeAndDateCount{0};
-        std::atomic<uint64_t> _replacedOlderCount{0};
 
 #ifdef ENABLE_TESTS
         unsigned int _dbgConfiguredMaxConcurrency      = 1;
@@ -3644,6 +3694,12 @@ void ReleaseFileOpsBridgeMoveSourceCleanupPauseForSelfTest() noexcept;
 // Makes the same-file probe's control answer as a location that does not enforce sharing would (a second open of the
 // held destination is admitted), so the probe must answer "not provably distinct".
 void SetFileOpsSameFileProbeSharingUnenforcedForSelfTest(bool enabled) noexcept;
+[[nodiscard]] bool DebugProveLocalCollisionDistinctnessForSelfTest(const FileOperations::QualifiedEndpoint& sourceEndpoint,
+                                                                   const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                                                                   IFileSystemObjectBinding& binding,
+                                                                   const std::wstring& source,
+                                                                   const std::wstring& destination,
+                                                                   const FolderWindow::FileOperationState::Task& task) noexcept;
 // Holds the bridge just before it restores the basic information of the created destination folder at
 // `destinationPath` (empty: never), once that folder's children have finished.
 void SetFileOpsBridgeDirectoryRestorePauseForSelfTest(std::wstring_view destinationPath) noexcept;
@@ -3702,6 +3758,7 @@ void SetFileOpsBatchRenameReceiptFaultForSelfTest(FileOpsBatchRenameReceiptFault
 enum class FileOpsRecycleDeleteReceiptFaultForSelfTest : uint8_t
 {
     None,
+    Unreported,
     ShortPrefix,
     InvalidBoolean,
     CommittedOriginalRetained,
