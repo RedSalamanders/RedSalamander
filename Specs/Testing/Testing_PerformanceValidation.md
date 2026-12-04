@@ -1656,8 +1656,18 @@ opened handles, number of recognized device names and proof status. `FileOps.Con
 counts cross-root negative native probes, including the identityless-cleanup guard. The separate
 `FileOps.Conflict.SameFileProbeDuration` measures same-root sharing probes including bounded retries.
 Archive these observations with source, receipt and profile identity. `FileOps_SmbMixedMove`
-qualifies one registered same-share SMB proof and its refusal controls. Cross-export identity
-qualification requires positive evidence for the actual pair.
+qualifies one registered same-share SMB proof and its refusal controls. The verified C: to SMB
+controls use the registered direct NAS export attested by
+`REDSALAMANDER_SELFTEST_VERIFIED_SMB_ROOT`, a marked C: sandbox and a loopback alias where
+available. `FileOps.Conflict.VerifiedSmbDestination` measures each live pin
+from the first directory open through the control open and native-volume verification, with
+`S_OK` for a usable pin and `S_FALSE` for an inconclusive proof.
+`FileOps.SelfTest.VerifiedSmbDeleteSource` measures admission through each witnessed result and
+fixture readback. Its `value0` is the number of answered questions and `value1` is the number of
+confirmed source-only removals. Check that the ordinary mixed Move controls still publish one
+stage, collision-only removal publishes none and the negative controls keep the source.
+This is an outcome check without a wall-time budget. Cross-export identity qualification
+requires positive evidence for the actual pair.
 
 ### Queue head selector component comparison (`queue_head_selector_v1`)
 

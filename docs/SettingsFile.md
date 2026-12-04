@@ -52,6 +52,74 @@ under `plugins`; `terminal` holds host session restoration data. MTP profile
 device/storage identity and `extra.readOnly` belong to `connections`. Connection
 Manager manages secrets separately from this JSON file.
 
+## Verified SMB destinations
+
+A move from the native C: volume can offer **Delete source** for an existing file on a
+registered SMB destination. Before registering a directory, confirm with its administrator
+that it is a direct export backed by storage separate from the PC's C: volume. Use a
+signed or encrypted SMB connection. Loopback and DFS destinations are ineligible.
+
+Run this read-only PowerShell example with the verified UNC directory. It prints a JSON
+entry with the directory's current SMB volume serial and file index.
+
+```powershell
+$directory = '\\nas.example\transfer\incoming'
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class SmbDirectoryRegistration
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, [Out] uint[] info);
+
+    public static object Read(string path)
+    {
+        const uint readAttributes = 0x80, shareAll = 7, openExisting = 3;
+        const uint openDirectoryNoFollow = 0x02200000;
+        using (var file = CreateFileW(path, readAttributes, shareAll, IntPtr.Zero,
+            openExisting, openDirectoryNoFollow, IntPtr.Zero))
+        {
+            if (file.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var info = new uint[13]; // BY_HANDLE_FILE_INFORMATION.
+            if (!GetFileInformationByHandle(file, info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if ((info[0] & 0x410) != 0x10) throw new ArgumentException("Expected a regular directory.");
+            ulong index = ((ulong)info[11] << 32) | info[12];
+            if (info[7] == 0 || index == 0) throw new ArgumentException("SMB directory identity unavailable.");
+            return new { path, volumeSerialNumber = info[7], directoryFileIndex = index.ToString("X16") };
+        }
+    }
+}
+'@
+[SmbDirectoryRegistration]::Read($directory) | ConvertTo-Json
+```
+
+Put the entry in the `fileOperations.verifiedSmbDeleteSourceRoots` array in the
+current profile, alongside your other File Operations settings. Use one matching
+registration per directory tree. For example, an entry can look like this.
+
+```json
+"fileOperations": {
+  "verifiedSmbDeleteSourceRoots": [
+    {
+      "path": "\\\\nas.example\\transfer\\incoming",
+      "volumeSerialNumber": 12345678,
+      "directoryFileIndex": "0000000000012345"
+    }
+  ]
+}
+```
+
+If the export moves or changes storage, remove its old entry and repeat the verification.
+The app rechecks the directory and both files before acting on a collision answer.
+It compares file identity and metadata. **Delete source** is your decision to keep the
+existing file's contents.
+
 ## Schemas
 
 Two schema files are relevant:

@@ -16921,8 +16921,7 @@ enum class QualifiedItemFailurePhase : uint8_t
 
 [[nodiscard]] std::wstring_view GetNativeConflictVolume(HANDLE file, wil::unique_cotaskmem_string& finalPath) noexcept
 {
-    if (! IsRegularConflictProbeFile(file) ||
-        wil::GetFinalPathNameByHandleW(file, finalPath, wil::VolumePrefix::NtObjectName, wil::PathOptions::Opened) != S_OK || ! finalPath)
+    if (wil::GetFinalPathNameByHandleW(file, finalPath, wil::VolumePrefix::NtObjectName, wil::PathOptions::Opened) != S_OK || ! finalPath)
         return {};
 
     // Use the device object behind the open file. Mount spellings and even a volume's GUID aliases can differ.
@@ -16946,7 +16945,7 @@ enum class QualifiedItemFailurePhase : uint8_t
     const wil::unique_hfile destinationFile(
         CreateFileW(destination.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     perf.SetValue0((sourceFile ? 1u : 0u) + (destinationFile ? 1u : 0u));
-    if (! sourceFile || ! destinationFile)
+    if (! sourceFile || ! destinationFile || ! IsRegularConflictProbeFile(sourceFile.get()) || ! IsRegularConflictProbeFile(destinationFile.get()))
     {
         perf.SetHr(S_FALSE);
         return false;
@@ -17009,7 +17008,128 @@ enum class QualifiedItemFailurePhase : uint8_t
     return distinct;
 }
 
-// A negative provider ID comparison and sharing coherence apply only inside a single qualified Local root.
+struct VerifiedSmbDestinationPin final
+{
+    VerifiedSmbDestinationPin() noexcept                                       = default;
+    VerifiedSmbDestinationPin(const VerifiedSmbDestinationPin&)                = delete;
+    VerifiedSmbDestinationPin& operator=(const VerifiedSmbDestinationPin&)     = delete;
+    VerifiedSmbDestinationPin(VerifiedSmbDestinationPin&&) noexcept            = default;
+    VerifiedSmbDestinationPin& operator=(VerifiedSmbDestinationPin&&) noexcept = default;
+
+    wil::unique_hfile root;
+    wil::unique_hfile file;
+    uint64_t fileIndex = 0u;
+};
+
+[[nodiscard]] std::wstring_view WithoutTrailingSeparator(std::wstring_view path) noexcept
+{
+    while (! path.empty() && Common::Paths::IsSeparator(path.back()))
+        path.remove_suffix(1u);
+    return path;
+}
+
+[[nodiscard]] const Common::Settings::VerifiedSmbDeleteSourceRoot* FindVerifiedSmbDeleteSourceRoot(const Task& task,
+                                                                                                   std::wstring_view source,
+                                                                                                   std::wstring_view destination) noexcept
+{
+    if (task._verifiedSmbDeleteSourceRoots.empty())
+        return nullptr;
+    if (Common::Paths::ClassifyWindowsPath(source) == Common::Paths::WindowsPathClass::ExtendedDriveAbsolute)
+        source.remove_prefix(4u);
+    if (! Common::Paths::StartsWithAsciiNoCase(source, LR"(C:\)") || ! Common::Paths::IsUncWindowsPath(destination))
+        return nullptr;
+
+    const std::wstring extendedDestination                     = Common::Paths::ToExtendedWin32Path(destination);
+    const Common::Settings::VerifiedSmbDeleteSourceRoot* match = nullptr;
+    for (const auto& entry : task._verifiedSmbDeleteSourceRoots)
+    {
+        const auto root = WithoutTrailingSeparator(entry.path);
+        if (Common::Paths::ClassifyWindowsPath(root) != Common::Paths::WindowsPathClass::Unc || ! Common::Paths::HasUncServerAndShare(root, 2u) ||
+            ! Common::Paths::IsSameOrDescendantNormalizedWindowsPath(Common::Paths::ToExtendedWin32Path(root), extendedDestination))
+            continue;
+
+        // Multiple matching registrations give ambiguous storage authority.
+        if (match || entry.volumeSerialNumber == 0u || entry.directoryFileIndex == 0u)
+            return nullptr;
+        match = &entry;
+    }
+    return match;
+}
+
+[[nodiscard]] bool ReadSignedOnlineSmbInformation(HANDLE handle, bool directory, BY_HANDLE_FILE_INFORMATION& identity) noexcept
+{
+    FILE_REMOTE_PROTOCOL_INFO protocol{};
+    constexpr ULONG smbProtocol       = 0x00020000u; // WNNC_NET_SMB.
+    constexpr ULONG signedOrEncrypted = 0x00000010u | 0x00000008u;
+    constexpr ULONG dfsShareFlags     = 0x00000001u | 0x00000002u;
+    if (! GetFileInformationByHandleEx(handle, FileRemoteProtocolInfo, &protocol, sizeof(protocol)) || protocol.StructureVersion < 2u ||
+        protocol.StructureSize < sizeof(protocol) || protocol.Protocol != smbProtocol || protocol.ProtocolMajorVersion < 2u ||
+        (protocol.Flags & signedOrEncrypted) == 0u || (protocol.Flags & (REMOTE_PROTOCOL_INFO_FLAG_LOOPBACK | REMOTE_PROTOCOL_INFO_FLAG_OFFLINE)) != 0u ||
+        (protocol.ProtocolSpecific.Smb2.Share.Capabilities & RPI_FLAG_SMB2_SHARECAP_DFS) != 0u ||
+        (protocol.ProtocolSpecific.Smb2.Share.ShareFlags & dfsShareFlags) != 0u || ! GetFileInformationByHandle(handle, &identity) ||
+        (identity.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u || ((identity.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) != directory)
+        return false;
+    return true;
+}
+
+[[nodiscard]] VerifiedSmbDestinationPin PinVerifiedSmbDestination(const std::wstring& extendedSource,
+                                                                  const std::wstring& extendedDestination,
+                                                                  const Common::Settings::VerifiedSmbDeleteSourceRoot& registration) noexcept
+{
+    Debug::Perf::Scope perf(L"FileOps.Conflict.VerifiedSmbDestination");
+    perf.SetHr(S_FALSE);
+    constexpr DWORD readSharing = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    constexpr DWORD shareAll    = readSharing | FILE_SHARE_DELETE;
+    const auto rootPath         = Common::Paths::ToExtendedWin32Path(WithoutTrailingSeparator(registration.path));
+    VerifiedSmbDestinationPin pin;
+    pin.root.reset(CreateFileW(
+        rootPath.c_str(), FILE_READ_ATTRIBUTES, readSharing, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION rootIdentity{};
+    wil::unique_cotaskmem_string openedRoot;
+    if (! pin.root || ! ReadSignedOnlineSmbInformation(pin.root.get(), true, rootIdentity) ||
+        rootIdentity.dwVolumeSerialNumber != registration.volumeSerialNumber ||
+        ((static_cast<uint64_t>(rootIdentity.nFileIndexHigh) << 32u) | rootIdentity.nFileIndexLow) != registration.directoryFileIndex ||
+        wil::GetFinalPathNameByHandleW(pin.root.get(), openedRoot) != S_OK || ! openedRoot ||
+        ! Common::Paths::NormalizedWindowsPathEqualsNoCase(WithoutTrailingSeparator(openedRoot.get()), rootPath))
+        return {};
+
+    pin.file.reset(CreateFileW(extendedDestination.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION destinationIdentity{};
+    wil::unique_cotaskmem_string openedDestination;
+    if (! pin.file || ! ReadSignedOnlineSmbInformation(pin.file.get(), false, destinationIdentity) ||
+        destinationIdentity.dwVolumeSerialNumber != rootIdentity.dwVolumeSerialNumber ||
+        wil::GetFinalPathNameByHandleW(pin.file.get(), openedDestination) != S_OK || ! openedDestination ||
+        ! Common::Paths::IsSameOrDescendantNormalizedWindowsPath(rootPath, openedDestination.get()))
+        return {};
+
+    pin.fileIndex = (static_cast<uint64_t>(destinationIdentity.nFileIndexHigh) << 32u) | destinationIdentity.nFileIndexLow;
+    if (pin.fileIndex == 0u)
+        return {};
+
+    // Verify that this server enforces the destination's no-delete hold through the same name.
+    const wil::unique_hfile control(CreateFileW(extendedDestination.c_str(), DELETE, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (control || GetLastError() != ERROR_SHARING_VIOLATION)
+        return {};
+
+    const wil::unique_hfile source(
+        CreateFileW(extendedSource.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    const wil::unique_hfile cDrive(CreateFileW(LR"(C:\)", FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    BY_HANDLE_FILE_INFORMATION sourceIdentity{};
+    wil::unique_cotaskmem_string sourcePath;
+    wil::unique_cotaskmem_string cDrivePath;
+    if (! source || ! cDrive || ! GetFileInformationByHandle(source.get(), &sourceIdentity) ||
+        (sourceIdentity.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u ||
+        sourceIdentity.dwVolumeSerialNumber == destinationIdentity.dwVolumeSerialNumber)
+        return {};
+    const auto sourceVolume = GetNativeConflictVolume(source.get(), sourcePath);
+    if (sourceVolume.empty() || sourceVolume != GetNativeConflictVolume(cDrive.get(), cDrivePath))
+        return {};
+
+    perf.SetHr(S_OK);
+    return pin;
+}
+
+// A negative provider ID comparison and uncrossed sharing evidence apply inside one qualified Local root.
 // The independent cross-root proof accepts two native device objects and never infers anything from endpoint IDs.
 [[nodiscard]] bool ProveDestructiveFileDistinctness(const FileOperations::QualifiedEndpoint& sourceEndpoint,
                                                     const FileOperations::QualifiedEndpoint& destinationEndpoint,
@@ -17018,7 +17138,9 @@ enum class QualifiedItemFailurePhase : uint8_t
                                                     const std::wstring& sourcePath,
                                                     const std::wstring& destinationPath,
                                                     bool sourceMayBeUnbound,
-                                                    const Task& task) noexcept
+                                                    const Task& task,
+                                                    const Common::Settings::VerifiedSmbDeleteSourceRoot* verifiedSmbRoot = nullptr,
+                                                    VerifiedSmbDestinationPin* destinationPin                            = nullptr) noexcept
 {
     if (! sourceBinding || ! destinationBinding || ! FileOperations::IsLocalFileSystemEndpoint(sourceEndpoint) ||
         ! FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint) || NavigationLocation::EqualsNoCase(sourcePath, destinationPath))
@@ -17052,7 +17174,7 @@ enum class QualifiedItemFailurePhase : uint8_t
         const HRESULT comparison = source->IsSameObject(destination.get(), &same);
         if (comparison == S_OK && same != FALSE)
             return false;
-        if (sameRoot)
+        if (sameRoot && ! verifiedSmbRoot)
         {
             if (comparison == S_OK)
                 return true;
@@ -17065,6 +17187,13 @@ enum class QualifiedItemFailurePhase : uint8_t
         return false;
     const std::wstring osSource      = Common::Paths::ToExtendedWin32Path(sourcePath);
     const std::wstring osDestination = Common::Paths::ToExtendedWin32Path(destinationPath);
+    if (verifiedSmbRoot)
+    {
+        if (sameRoot || ! destinationPin)
+            return false;
+        *destinationPin = PinVerifiedSmbDestination(osSource, osDestination, *verifiedSmbRoot);
+        return static_cast<bool>(destinationPin->file);
+    }
     if (! sameRoot)
     {
         const bool distinct = ProbeDistinctNativeConflictVolumes(osSource, osDestination);
@@ -17145,9 +17274,11 @@ std::unique_ptr<Task::AcceptedMoveSourceRemoval> CaptureMoveSourceRemoval(Task& 
     timing.SetHr(S_FALSE);
     wil::com_ptr_nothrow<IFileSystemObjectBinding> sourceBinding;
     wil::com_ptr_nothrow<IFileSystemObjectBinding> destinationBinding;
+    const auto* verifiedSmbRoot = FindVerifiedSmbDeleteSourceRoot(task, sourcePath, destinationPath);
+    VerifiedSmbDestinationPin pin;
     if (source.QueryInterface(IID_PPV_ARGS(sourceBinding.put())) != S_OK || destination.QueryInterface(IID_PPV_ARGS(destinationBinding.put())) != S_OK ||
         ! ProveDestructiveFileDistinctness(
-            sourceEndpoint, destinationEndpoint, sourceBinding.get(), destinationBinding.get(), sourcePath, destinationPath, true, task))
+            sourceEndpoint, destinationEndpoint, sourceBinding.get(), destinationBinding.get(), sourcePath, destinationPath, true, task, verifiedSmbRoot, &pin))
         return {};
     const auto route = FileSystemRouteContract::Query(&source, sourcePath, FILESYSTEM_DELETE, sourceEndpoint.pluginId);
     if (route.state != FileSystemRouteContract::QueryState::Available || (! route.snapshot.deleteOperation && ! route.snapshot.recycleOperation))
@@ -17157,11 +17288,19 @@ std::unique_ptr<Task::AcceptedMoveSourceRemoval> CaptureMoveSourceRemoval(Task& 
     if (! ReadMoveCollisionFacts(source, sourceEndpoint, sourcePath, sourceFacts) ||
         ! ReadMoveCollisionFacts(destination, destinationEndpoint, destinationPath, destinationFacts))
         return {};
+    if (verifiedSmbRoot && ! sourceFacts.identity.has_value())
+        return {};
     timing.SetValue0(sourceFacts.identity.has_value() ? 1u : 0u);
     timing.SetValue1(destinationFacts.identity.has_value() ? 1u : 0u);
     timing.SetHr(S_OK);
-    return std::make_unique<Task::AcceptedMoveSourceRemoval>(
-        Task::AcceptedMoveSourceRemoval{sourcePath, destinationPath, std::move(sourceFacts), std::move(destinationFacts)});
+    return std::make_unique<Task::AcceptedMoveSourceRemoval>(Task::AcceptedMoveSourceRemoval{
+        .sourcePath           = sourcePath,
+        .destinationPath      = destinationPath,
+        .source               = std::move(sourceFacts),
+        .destination          = std::move(destinationFacts),
+        .verifiedSmbRoot      = verifiedSmbRoot ? std::optional(*verifiedSmbRoot) : std::nullopt,
+        .verifiedSmbFileIndex = pin.fileIndex,
+    });
 }
 
 struct CrossFileSystemBridge
@@ -19060,13 +19199,33 @@ struct CrossFileSystemBridge
             sourceEndpoint, destinationEndpoint, sourceBinding.get(), destinationBinding.get(), sourcePath, destinationPath, sourceMayBeUnbound, task);
     }
 
-    [[nodiscard]] bool RevalidateMoveSourceRemoval(const Task::AcceptedMoveSourceRemoval& removal) noexcept
+    [[nodiscard]] bool RevalidateMoveSourceRemoval(const Task::AcceptedMoveSourceRemoval& removal, VerifiedSmbDestinationPin* destinationPin = nullptr) noexcept
     {
+        VerifiedSmbDestinationPin pin;
+        if (removal.verifiedSmbRoot.has_value() && (! ProveDestructiveFileDistinctness(sourceEndpoint,
+                                                                                       destinationEndpoint,
+                                                                                       sourceBinding.get(),
+                                                                                       destinationBinding.get(),
+                                                                                       removal.sourcePath,
+                                                                                       removal.destinationPath,
+                                                                                       true,
+                                                                                       task,
+                                                                                       &removal.verifiedSmbRoot.value(),
+                                                                                       &pin) ||
+                                                    pin.fileIndex != removal.verifiedSmbFileIndex))
+            return false;
+
         Task::MoveCollisionFacts sourceFacts;
         Task::MoveCollisionFacts destinationFacts;
-        return ReadMoveCollisionFacts(sourceFs, sourceEndpoint, removal.sourcePath, sourceFacts) && sourceFacts == removal.source &&
-               ReadMoveCollisionFacts(destinationFs, destinationEndpoint, removal.destinationPath, destinationFacts) &&
-               destinationFacts == removal.destination && SourceAndDestinationAreDistinctFiles(removal.sourcePath, removal.destinationPath, true);
+        if (! ReadMoveCollisionFacts(sourceFs, sourceEndpoint, removal.sourcePath, sourceFacts) || sourceFacts != removal.source ||
+            ! ReadMoveCollisionFacts(destinationFs, destinationEndpoint, removal.destinationPath, destinationFacts) || destinationFacts != removal.destination)
+            return false;
+        if (! removal.verifiedSmbRoot.has_value())
+            return SourceAndDestinationAreDistinctFiles(removal.sourcePath, removal.destinationPath, true);
+
+        if (destinationPin)
+            *destinationPin = std::move(pin);
+        return true;
     }
 
     [[nodiscard]] HRESULT KeepChangedMoveCollision(const Task::AcceptedMoveSourceRemoval& removal) noexcept
@@ -19143,15 +19302,20 @@ struct CrossFileSystemBridge
         const auto guard = task.GuardLiveOutputBeforeInvalidation(sourcePath, FileOperations::MutationInterlockAccess::WriteSource);
         if (guard == Task::LiveOutputGuardDisposition::Cancel || CancelRequested())
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        if (guard == Task::LiveOutputGuardDisposition::Skip || ! RevalidateMoveSourceRemoval(removal))
+        VerifiedSmbDestinationPin destinationPin;
+        if (guard == Task::LiveOutputGuardDisposition::Skip || ! RevalidateMoveSourceRemoval(removal, &destinationPin))
             return KeepChangedMoveCollision(removal);
 
         constexpr HRESULT noRecycle = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         if (! route.snapshot.recycleOperation)
+        {
+            destinationPin = {};
             return route.snapshot.deleteOperation ? RemoveSourceAfterRecycleRefusal(removal, noRecycle, &route.snapshot) : noRecycle;
+        }
 
         const auto [deleteHr, receiptStatus, receipt] = InvokeNestedSourceDelete([&](FileSystemOptions& deleteOptions) noexcept
         { return sourceFs.DeleteItem(sourcePath.c_str(), FILESYSTEM_FLAG_USE_RECYCLE_BIN, &deleteOptions, &task, cookie); });
+        destinationPin                                = {};
         const bool removed  = receipt && receipt->outcomeKnown == TRUE && receipt->mutationCommitted == TRUE && receipt->originalStillPresent == FALSE;
         const bool retained = receipt && receipt->outcomeKnown == TRUE && receipt->mutationCommitted == FALSE && receipt->originalStillPresent == TRUE;
         if (! removed && ! retained)
@@ -19270,7 +19434,8 @@ struct CrossFileSystemBridge
         const auto guard = task.GuardLiveOutputBeforeInvalidation(sourcePath, FileOperations::MutationInterlockAccess::WriteSource);
         if (guard == Task::LiveOutputGuardDisposition::Cancel || CancelRequested())
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        if (guard == Task::LiveOutputGuardDisposition::Skip || ! RevalidateMoveSourceRemoval(removal))
+        VerifiedSmbDestinationPin destinationPin;
+        if (guard == Task::LiveOutputGuardDisposition::Skip || ! RevalidateMoveSourceRemoval(removal, &destinationPin))
             return KeepChangedMoveCollision(removal);
 
         HRESULT deleteHr = E_UNEXPECTED;
@@ -19289,7 +19454,7 @@ struct CrossFileSystemBridge
                 return KeepChangedMoveCollision(removal);
             Task::MoveCollisionFacts destinationFacts;
             if (! ReadMoveCollisionFacts(destinationFs, destinationEndpoint, destinationPath, destinationFacts) || destinationFacts != removal.destination ||
-                ! SourceAndDestinationAreDistinctFiles(sourcePath, destinationPath, true))
+                (! destinationPin.file && ! SourceAndDestinationAreDistinctFiles(sourcePath, destinationPath, true)))
                 return KeepChangedMoveCollision(removal);
             if (CancelRequested())
                 return HRESULT_FROM_WIN32(ERROR_CANCELLED);

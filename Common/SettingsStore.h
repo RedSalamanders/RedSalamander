@@ -353,8 +353,16 @@ enum class FileOperationsCopyLinkPolicy : uint8_t
     Skip,
 };
 
+struct VerifiedSmbDeleteSourceRoot
+{
+    std::wstring path;
+    uint32_t volumeSerialNumber = 0u;
+    uint64_t directoryFileIndex = 0u;
+};
+
 struct FileOperationsSettings
 {
+    std::vector<VerifiedSmbDeleteSourceRoot> verifiedSmbDeleteSourceRoots;
     bool autoDismissSuccess = false;
     // I35: display only. Informational notes are always recorded; this shows them on cards and in Issues.
     bool showInformationalNotes = false;

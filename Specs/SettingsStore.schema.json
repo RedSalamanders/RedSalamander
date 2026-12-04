@@ -1186,6 +1186,22 @@
       "title": "File Operations",
       "description": "Global file operation behavior and diagnostics retention settings.",
       "properties": {
+        "verifiedSmbDeleteSourceRoots": {
+          "type": "array",
+          "default": [],
+          "title": "Verified independent SMB destinations",
+          "description": "Direct SMB exports independently verified to use storage separate from the local C drive. Each registration pins the opened directory and its reported volume. This applies to explicit Delete source collision decisions.",
+          "items": {
+            "type": "object",
+            "required": ["path", "volumeSerialNumber", "directoryFileIndex"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string", "minLength": 5, "description": "The absolute UNC path of the verified export or directory." },
+              "volumeSerialNumber": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+              "directoryFileIndex": { "type": "string", "pattern": "^[0-9A-Fa-f]{16}$" }
+            }
+          }
+        },
         "autoDismissSuccess": {
           "type": "boolean",
           "default": false,

@@ -645,7 +645,8 @@ struct CompletedTaskInfo
     // I35 R10.2: the side of the transfer a stall of the task would be named after.
     FolderWindow::FileOperationState::ProgressStallSide progressStallSide = FolderWindow::FileOperationState::ProgressStallSide::Storage;
     // The host bridge's stage writers: one per file the bridge copied (zero on a provider's own route).
-    uint64_t bridgeStageCreateCount = 0;
+    uint64_t bridgeStageCreateCount         = 0;
+    uint64_t alreadyThereSourceRemovedCount = 0;
 };
 
 // This fixture owns a local Cloud Files registration across asynchronous host-copy ticks.
@@ -14896,6 +14897,182 @@ enum class SmbRecycleWitness : uint8_t
         AppendLog(L"SMB Native collision removed its corroborated or exactly bound source after explicit consent.");
     }
 
+    const auto verifiedTestRoot = GetEnvVarTrimmed(L"REDSALAMANDER_SELFTEST_VERIFIED_SMB_ROOT");
+    if (Common::Paths::StartsWithAsciiNoCase(localRoot.native(), LR"(C:\)") &&
+        Common::Paths::NormalizedWindowsPathEqualsNoCase(remoteRoot.native(), verifiedTestRoot))
+    {
+        using Task = FolderWindow::FileOperationState::Task;
+        using Mode = FolderWindow::FileOperationState::ExecutionMode;
+        using Pane = FolderWindow::Pane;
+
+        const auto readRegistration = [](const std::filesystem::path& path) noexcept -> std::optional<Common::Settings::VerifiedSmbDeleteSourceRoot>
+        {
+            constexpr DWORD shareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+            const wil::unique_hfile directory(CreateFileW(
+                path.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (! directory || ! GetFileInformationByHandle(directory.get(), &info) ||
+                (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY)
+                return std::nullopt;
+            return Common::Settings::VerifiedSmbDeleteSourceRoot{
+                path.native(), info.dwVolumeSerialNumber, (static_cast<uint64_t>(info.nFileIndexHigh) << 32u) | info.nFileIndexLow};
+        };
+        const auto qualified = readRegistration(remoteRoot);
+        if (! qualified.has_value() || qualified->volumeSerialNumber == 0u || qualified->directoryFileIndex == 0u)
+            return reject(L"could not register the owned NAS fixture's separate storage");
+        const auto savedSettings = g_settings.fileOperations;
+        const auto restore       = wil::scope_exit([&]() noexcept { g_settings.fileOperations = savedSettings; });
+        auto& registrations      = EnsureFileOperationsSettingsForSelfTest().verifiedSmbDeleteSourceRoots;
+        registrations.clear();
+
+        const auto reusableSource = localRoot / L"verified-source.txt";
+        const auto existingTarget = remoteDestination / reusableSource.filename();
+        const auto previousTarget = remoteDestination / L"previous-target.txt";
+        if (! SelfTest::WriteTextFile(reusableSource, managedBytes) || ! SelfTest::WriteTextFile(existingTarget, nativeBytes))
+            return reject(L"could not write the C to SMB collision fixture");
+
+        const auto answerCollision = [&](std::wstring_view label,
+                                         const std::filesystem::path& destination,
+                                         std::string_view expectedTarget,
+                                         bool offered,
+                                         bool shouldRecycle,
+                                         bool replaceBeforeAnswer = false) noexcept
+        {
+            uint64_t id        = 0u;
+            const auto retire  = wil::scope_exit([&]() noexcept
+            {
+                if (id != 0u && CancelOutstandingSelfTestOperations(operations))
+                {
+                    operations->DismissCompletedTask(id);
+                    operations->DebugRemoveDiagnosticsForTask(id);
+                    state.completedTasks.erase(id);
+                }
+            });
+            const auto started = std::chrono::steady_clock::now();
+            if (operations->AdmitOperation(FILESYSTEM_MOVE,
+                                           Pane::Left,
+                                           Pane::Right,
+                                           state.fsLocal,
+                                           {reusableSource},
+                                           destination,
+                                           FILESYSTEM_FLAG_NONE,
+                                           false,
+                                           0u,
+                                           Mode::PerItem,
+                                           false,
+                                           state.fsLocal,
+                                           &id) != S_OK ||
+                id == 0u)
+                return reject(std::format(L"{} did not admit its Move", label));
+
+            uint64_t lastGeneration = 0u;
+            unsigned int questions  = 0u;
+            bool matched            = true;
+            const auto completed    = RedSalamander::TestSupport::PumpMessagesUntil(
+                [&]() noexcept
+            {
+                auto* const task = operations->FindTask(id);
+                const auto card  = TryGetConflictPromptCopy(task);
+                if (task && card && card->generation != lastGeneration && ! card->metadataLoading && card->buttonsPublishable)
+                {
+                    matched = questions == 0u && ! card->deferredConsent && PromptHasAction(card.value(), Task::ConflictAction::DiscardSource) == offered;
+                    if (matched && replaceBeforeAnswer)
+                    {
+                        // Replace the exact object while keeping its name, size and displayed last-write time.
+                        WIN32_FILE_ATTRIBUTE_DATA original{};
+                        matched = GetFileAttributesExW(existingTarget.c_str(), GetFileExInfoStandard, &original) &&
+                                  MoveFileW(existingTarget.c_str(), previousTarget.c_str()) && SelfTest::WriteTextFile(existingTarget, nativeBytes);
+                        if (matched)
+                        {
+                            const wil::unique_hfile replacement(CreateFileW(
+                                existingTarget.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                            matched = replacement && SetFileTime(replacement.get(), nullptr, nullptr, &original.ftLastWriteTime);
+                        }
+                    }
+                    matched           = matched && PromptHasAction(card.value(), offered ? Task::ConflictAction::DiscardSource : Task::ConflictAction::Skip);
+                    const auto action = ! matched ? Task::ConflictAction::Cancel : (offered ? Task::ConflictAction::DiscardSource : Task::ConflictAction::Skip);
+                    if (task->SubmitConflictDecision(card->generation, action, false))
+                    {
+                        lastGeneration = card->generation;
+                        ++questions;
+                    }
+                    else
+                    {
+                        matched = false;
+                        task->RequestCancel();
+                    }
+                }
+                return state.completedTasks.contains(id) && ! operations->HasActiveOperations();
+            },
+                {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = label});
+            if (! completed.conditionMet)
+                return reject(std::format(L"{} did not settle", label));
+            const auto purge    = PurgeExpectedRecycledTestItems(shouldRecycle ? 1u : 0u);
+            const auto& outcome = state.completedTasks.at(id);
+            const auto* item =
+                outcome.sourceItemResults.size() == 1u && outcome.sourceItemResults.front() ? &outcome.sourceItemResults.front().value() : nullptr;
+            const auto disposition = shouldRecycle ? FileOperations::SourceDisposition::Removed : FileOperations::SourceDisposition::Retained;
+            const bool sourceOk    = shouldRecycle ? isAbsent(reusableSource) : hasExpectedFile(reusableSource, managedBytes);
+            if (! matched || questions != 1u || ! purge.empty() || outcome.hr != (shouldRecycle ? S_OK : S_FALSE) || ! item ||
+                item->strategy != FileOperations::OperationStrategy::Managed || item->publication != FileOperations::PublicationState::NotPublished ||
+                item->sourceDisposition != disposition || outcome.alreadyThereSourceRemovedCount != (shouldRecycle ? 1u : 0u) ||
+                outcome.bridgeStageCreateCount != 0u || ! sourceOk || ! hasExpectedFile(destination / reusableSource.filename(), expectedTarget))
+                return reject(std::format(L"{} unexpected prompt or outcome (matching={}, questions={}, hr=0x{:08X}, source={}, purge={})",
+                                          label,
+                                          matched,
+                                          questions,
+                                          static_cast<uint32_t>(outcome.hr),
+                                          sourceOk,
+                                          purge));
+            Debug::Perf::Emit(
+                L"FileOps.SelfTest.VerifiedSmbDeleteSource", label, Debug::Perf::ElapsedUs(started), questions, outcome.alreadyThereSourceRemovedCount, S_OK);
+            AppendLog(std::format(L"SMB mixed Move: {} kept the destination and {} the C source.", label, shouldRecycle ? L"recycled" : L"kept"));
+            return true;
+        };
+
+        if (! answerCollision(L"unregistered NAS collision", remoteDestination, nativeBytes, false, false))
+            return false;
+        auto stale = qualified.value();
+        ++stale.directoryFileIndex;
+        registrations = {stale};
+        if (! answerCollision(L"stale NAS registration", remoteDestination, nativeBytes, false, false))
+            return false;
+        registrations = {qualified.value()};
+        if (! answerCollision(L"NAS occupant replaced after answer was offered", remoteDestination, nativeBytes, true, false, true) ||
+            ! hasExpectedFile(previousTarget, nativeBytes) || ! DeleteFileW(previousTarget.c_str()))
+            return false;
+
+        const auto aliasStatus = ProbeLoopbackShare(localRoot);
+        if (aliasStatus == LoopbackShareStatus::Refused)
+            return reject(L"the loopback alias was outside the marked sandbox");
+        if (aliasStatus == LoopbackShareStatus::Reachable)
+        {
+            const auto aliasRoot = LoopbackShareAlias(localRoot);
+            std::error_code fileError;
+            // Even a registration for this alias must be vetoed. Both paths refer to the same file.
+            const auto alias = readRegistration(aliasRoot);
+            if (! alias.has_value())
+                return reject(L"could not read the loopback alias identity");
+            registrations = {qualified.value(), alias.value()};
+            if (! std::filesystem::equivalent(reusableSource, aliasRoot / reusableSource.filename(), fileError) || fileError ||
+                ! answerCollision(L"same-file loopback alias collision", aliasRoot, managedBytes, false, false))
+                return reject(L"the loopback alias witness did not keep its exact source");
+        }
+        else
+        {
+            AppendLog(L"SMB mixed Move: alias witness unavailable because the marked sandbox loopback share is unreachable.");
+        }
+
+        registrations = {qualified.value()};
+        if (! answerCollision(L"verified C to NAS source removal", remoteDestination, nativeBytes, true, true) || ! DeleteFileW(existingTarget.c_str()) ||
+            ! isAbsent(existingTarget))
+            return reject(L"the verified NAS collision or its fixture retirement failed");
+    }
+    else
+    {
+        AppendLog(L"SMB mixed Move: verified root witnesses require a marked C drive sandbox and attestation of the registered NAS export.");
+    }
+
     const auto remoteNativeOutput  = remoteDestination / remoteNativeSource.filename();
     const auto remoteManagedOutput = remoteDestination / localManagedSource.filename();
     if (! isOrdinaryDirectory(remoteRoot) || ! isOrdinaryDirectory(remoteFixture) || ! isOrdinaryDirectory(remoteDestination) ||
@@ -21089,6 +21266,7 @@ void FileOperationsSelfTest::NotifyTaskCompleted(FolderWindow* owner, std::uint6
             info.autoConcurrencyDestinationStorageKind = task->_autoConcurrencyDestinationStorageKind.load(std::memory_order_acquire);
             info.progressStallSide                     = task->_progressStallSide.load(std::memory_order_acquire);
             info.bridgeStageCreateCount                = task->_perf.bridgeStageCreateCount.load(std::memory_order_acquire);
+            info.alreadyThereSourceRemovedCount        = task->_alreadyThereSourceRemovedCount.load(std::memory_order_acquire);
             {
                 std::scoped_lock lock(task->_progressMutex);
                 info.progressTotalItems     = task->_progressTotalItems;
