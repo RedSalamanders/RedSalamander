@@ -359,3 +359,20 @@ focused x64 Debug and ASan Debug passes and the ARM64 Release build.
   limits. Reconcile [NormativeConsistency.json](../../NormativeConsistency.json) with
   implementation and evidence. Move I68 to `Specs/Plans/Done/` only after the remaining
   accepted gates pass, with the Done index and protected-history admission.
+
+## 8. Delivery and validation
+
+| Slice | GitHub main merge | Delivered behavior |
+| --- | --- | --- |
+| D-6 | `4191dee20a` [PR #492](https://github.com/RedSalamanders/RedSalamander/pull/492) | Pair the terminal Recycle escalation HRESULT and receipt in both executors. |
+| D-4 | `314e2838f5` [PR #494](https://github.com/RedSalamanders/RedSalamander/pull/494) | Use explicit SMB Recycle signals and scope the permanent-delete grant to the proved source endpoint. |
+| D-1 | `3bb09211ff` [PR #496](https://github.com/RedSalamanders/RedSalamander/pull/496) | Qualify distinct opened native volumes and controlled same-share SMB, with refusals for unproved aliases and views. |
+| D-2 | `c0524a95f5` [PR #497](https://github.com/RedSalamanders/RedSalamander/pull/497) | Resolve overlapping decisions before checkbox fallback and credit each accepted pair once. |
+| D-5 | `88d7e33cf2` [PR #498](https://github.com/RedSalamanders/RedSalamander/pull/498) | Preserve expected facts and selected membership. Reuse the regular-file observation on the deleting handle. |
+| D-3 | `4fafd8a31a` [PR #499](https://github.com/RedSalamanders/RedSalamander/pull/499) | Verify source-only removal for eligible Native Move roots and merge children. Scope repeated deletion to same-size-and-date pairs. |
+
+The focused x64 Debug, Release and ASan Debug checks and the ARM64 Release
+cross-build are recorded in [local native profiles](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_021000_i68_native_profiles/README.md).
+The [delivery validation archive](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-04_023900_i68_delivery_validation/README.md)
+records the local PrePush result and the portable fixture correction. The ASan
+dependency fix was merged as [PR #500](https://github.com/RedSalamanders/RedSalamander/pull/500).
