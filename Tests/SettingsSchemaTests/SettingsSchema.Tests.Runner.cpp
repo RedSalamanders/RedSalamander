@@ -1560,6 +1560,45 @@ void TestFileOperationCopyLinkPolicySettings(bool& success)
           success);
 }
 
+void TestVerifiedSmbDeleteSourceSettings(bool& success)
+{
+    using namespace Common::Settings;
+    const auto appId = std::format(L"RedSalamanderVerifiedSmb-{}-{}", GetCurrentProcessId(), GetTickCount64());
+    CleanupSettingsTestArtifacts(appId);
+    const auto cleanup = wil::scope_exit([&]() noexcept { CleanupSettingsTestArtifacts(appId); });
+    const auto path    = GetSettingsPath(appId);
+
+    Settings settings{};
+    const auto& empty = settings.fileOperations.emplace();
+    Check(! HasNonDefaultFileOperationsSettings(empty) && empty.verifiedSmbDeleteSourceRoots.empty(),
+          L"Verified SMB: older settings authorize no shares",
+          success);
+    auto& fileOperations = settings.fileOperations.value();
+    fileOperations.verifiedSmbDeleteSourceRoots.push_back({LR"(\\nas.example\transfer\incoming)", 0xF1234567u, 0xFEDCBA9876543210ull});
+    Check(HasNonDefaultFileOperationsSettings(fileOperations) && SaveSettings(appId, settings) == S_OK,
+          L"Verified SMB: registration alone preserves the settings block",
+          success);
+
+    Settings loaded{};
+    Check(TryLoadSettingsNoRecovery(appId, loaded) == S_OK && loaded.fileOperations && loaded.fileOperations->verifiedSmbDeleteSourceRoots.size() == 1u &&
+              loaded.fileOperations->verifiedSmbDeleteSourceRoots.front().path == LR"(\\nas.example\transfer\incoming)" &&
+              loaded.fileOperations->verifiedSmbDeleteSourceRoots.front().volumeSerialNumber == 0xF1234567u &&
+              loaded.fileOperations->verifiedSmbDeleteSourceRoots.front().directoryFileIndex == 0xFEDCBA9876543210ull,
+          L"Verified SMB: UNC path and full unsigned volume and file indexes round-trip",
+          success);
+
+    constexpr std::string_view invalid = R"json({"schemaVersion":16,"fileOperations":{"verifiedSmbDeleteSourceRoots":[
+        {"path":"\\\\nas.example\\transfer","volumeSerialNumber":0,"directoryFileIndex":"A123456789012345"},
+        {"path":"\\\\nas.example\\transfer","volumeSerialNumber":42,"directoryFileIndex":"0000000000000000"},
+        {"path":"\\\\nas.example\\transfer","volumeSerialNumber":42,"directoryFileIndex":"FEDCBA987654321Z"}
+    ]}})json";
+    Settings rejected{};
+    Check(WriteTestBytes(path, invalid) && TryLoadSettingsNoRecovery(appId, rejected) == S_OK && rejected.fileOperations &&
+              rejected.fileOperations->verifiedSmbDeleteSourceRoots.empty(),
+          L"Verified SMB: invalid and zero pins authorize no shares",
+          success);
+}
+
 void TestConnectionProfileIdentityGuards(bool& success)
 {
     const std::wstring appId = std::format(L"RedSalamanderConnectionIdentity-{}-{}", GetCurrentProcessId(), GetTickCount64());
@@ -1907,6 +1946,7 @@ int wmain(int argc, wchar_t** argv)
     TestFileOperationParallelLimitSettings(success);
     TestFileOperationQueueDefaultSettings(success);
     TestFileOperationCopyLinkPolicySettings(success);
+    TestVerifiedSmbDeleteSourceSettings(success);
 
     std::array<wchar_t, 32768> executablePath{};
     const DWORD executableLength = GetModuleFileNameW(nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));

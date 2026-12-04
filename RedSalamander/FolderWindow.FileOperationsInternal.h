@@ -1681,8 +1681,10 @@ struct FolderWindow::FileOperationState
             std::wstring destinationPath;
             MoveCollisionFacts source;
             MoveCollisionFacts destination;
-            bool nativeReceiptSeen = false;
-            bool nativeNonCommit   = false;
+            std::optional<Common::Settings::VerifiedSmbDeleteSourceRoot> verifiedSmbRoot;
+            uint64_t verifiedSmbFileIndex = 0u;
+            bool nativeReceiptSeen        = false;
+            bool nativeNonCommit          = false;
         };
 
         struct PerItemCallbackCookie
@@ -2420,6 +2422,7 @@ struct FolderWindow::FileOperationState
         std::wstring _sourceInstanceContext;
         wil::com_ptr<IFileSystem> _fileSystem;
         std::vector<std::filesystem::path> _sourcePaths;
+        std::vector<Common::Settings::VerifiedSmbDeleteSourceRoot> _verifiedSmbDeleteSourceRoots;
         // Initialized before publication and never changed by child progress.
         FileOperations::TaskSelectionSummary _selection;
         // C1: the permanent-delete confirmation this task still owes on its card, in the modal's words.

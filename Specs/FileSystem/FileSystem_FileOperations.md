@@ -91,9 +91,29 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     component and requires different native volume device names from the open handles. Root IDs,
     drive letters, mount and `subst` spellings, and negative comparisons of unrelated IDs give no
     destructive authority. The proof withholds source removal when the device name is unavailable
-    or shared, including different SMB roots, Local/SMB pairs in either direction and overlapping
-    exports. The bridge also withholds the action for other providers without a qualified proof and
-    removal route. Replace, Keep both, Skip and Cancel follow their separate capabilities.
+    or shared. Across different SMB roots and for SMB sources moving to Local, this proof withholds
+    source removal. For moves from the native C: volume to a UNC destination, a separately qualified
+    proof is available through the managed collision path. Other provider pairs require their own
+    qualified proof and removal route. Replace, Keep both, Skip and Cancel follow their separate capabilities.
+    The setting `fileOperations.verifiedSmbDeleteSourceRoots` authorizes distinctness checks
+    under explicitly registered direct SMB exports. Register a UNC directory only after confirming
+    its backing storage is separate from the machine's native C: volume. A mapping, overlapping
+    export or proxy does not qualify as separate storage. Admission snapshots the registrations.
+    Exactly one registration must contain the destination by path component. The opened source
+    must have an exact Local identity on the native C: volume. The opened directory and destination
+    file must report online, signed or encrypted SMB 2 or later, with neither loopback nor DFS.
+    The opened directory must match its registered UNC name, volume serial and directory index.
+    The no-follow regular destination must resolve within that directory, report the same SMB
+    volume and yield a nonzero file index. That index scopes the existing destination identity to
+    this registered export. A delete-access control open must report a sharing violation while the
+    destination handle denies write and delete sharing. A same-object comparison still vetoes the
+    action. An unverified share retains the ordinary collision choices.
+    The host releases SMB handles before presenting a decision. It repeats the SMB proof and
+    checks the accepted destination file index at removal, holding the directory and destination
+    through the Recycle attempt or conditional permanent deletion. If Recycle escalates, the
+    handles are released before consent and acquired again afterward. This path grants authority
+    only for the existing-destination Delete source choice. It does not qualify automatic removal
+    after a new publication. See [verified SMB destinations](../../docs/SettingsFile.md#verified-smb-destinations).
     The host observes both files before the collision question and revalidates the pair before
     removal. Exact binds capture the provider revision when available. The Local revision
     includes change time, so editing a file and restoring its displayed date and size can still

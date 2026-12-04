@@ -1629,6 +1629,9 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
 
     const ULONGLONG presentationAdmissionTick = TaskPresentationNowTick();
     auto task                                 = std::make_unique<Task>(*this);
+    if (operation == FILESYSTEM_MOVE && _owner._settings && _owner._settings->fileOperations.has_value())
+        task->_verifiedSmbDeleteSourceRoots = _owner._settings->fileOperations.value().verifiedSmbDeleteSourceRoots;
+
     AdmissionDestinationInputs initialDestination;
     {
         std::scoped_lock lock(_mutex);
