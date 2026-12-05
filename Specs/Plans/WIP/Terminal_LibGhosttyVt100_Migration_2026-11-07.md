@@ -874,7 +874,7 @@ evidence, with original failures preserved.
       P5 paired result to the Product receipts. Repeat the required paired
       validation when build or runtime identities change and existing
       evidence cannot qualify the new Product.
-- [ ] Update `RuntimeDependencies.props` for actual added/removed notices or
+- [x] Update `RuntimeDependencies.props` for actual added/removed notices or
       outputs. Keep staging/portable packaging driven by that same manifest.
       Verify clean extraction, no stale DLL/notices, exact binary identity, load,
       and terminal lifecycle for production x64/ARM64 ZIPs.
@@ -1467,10 +1467,8 @@ and hosted desktop fixture checks passed. Live Commands coverage remains
 open.
 
 The portable lane verified warm reuse and a byte-identical forced offline
-rebuild of the ARM64 DLL. Its Release build and clean ZIP smoke follow the
-pinned dependency restore. The comparison lane restores the incumbent's pinned CI engine and
-builds the incumbent and candidate on one native ARM64 runner for its speed
-and rollback checks.
+rebuild of the ARM64 DLL. Its production Release and native clean-extraction
+smoke passed. The archive and rollback details are recorded below.
 
 The local x64 Debug Product also built without warnings. The local Commands
 run recorded its foreground cases as pending. The Full Release suite owns
@@ -1478,9 +1476,54 @@ the broader runtime coverage for both architectures. P6 remains open until
 native qualification and the original speed gate pass. P7 follows P6.
 
 - [Native ARM64 ABI, Commands, and upstream suite](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518551321)
-- [Native ARM64 speed comparison and runtime rollback](https://github.com/RedSalamanders/RedSalamander/actions/runs/47521494248)
+- [Initial native ARM64 speed comparison and verified runtime rollback](https://github.com/RedSalamanders/RedSalamander/actions/runs/47521494248)
+- [Native ARM64 comparison with one checkout](https://github.com/RedSalamanders/RedSalamander/actions/runs/47528189897)
 - [Native ARM64 offline archive and portable ZIP qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/47523355419)
 - [Full Release suite](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385)
+
+#### ARM64 portable package
+
+The test-disabled native Release ZIP passed clean-extraction app startup and
+all built-in plugin contracts. Direct inspection matched the Terminal DLL,
+VT runtime, identity and seven notices against the Release receipt and
+bound the runtime bytes to the cache reuse and forced offline proof.
+`RedSalamander-7.0.4-ARM64-Portable.zip` has SHA-256
+`c4e42efbf9745f805e0cbb9bdbd076ad975cfee2b4d19380ba191e1faa4f02bb`.
+Its build receipt is
+`e69b8023e3a2db22df5b68deeded42192a4a8141fb9d87d5e9cd26c36e3e05d5`.
+The local verification record is
+`.build/I59/hosted/47523355419/portable-verified.json`.
+The x64 and ARM64 qualification ZIPs used separately dispatched build numbers
+1 and 4.
+
+#### Original native ARM64 end-to-end speed gate
+
+The first pair used the frozen incumbent source and the 1.0.2 candidate on
+native ARM64 runner `2b33e064be99`. Each metric has 200 raw samples. Both PTY
+and snapshot controls matched. The validated archives report these nearest-rank
+p95 values in microseconds.
+
+| Metric | Incumbent | Ceiling | 1.0.2 |
+|---|---:|---:|---:|
+| VT ingest | 861 | 948 | 903 |
+| Snapshot | 3,965 | 4,362 | 4,097 |
+| Hosted render | 3,778 | 4,156 | 3,883 |
+
+The paired validator rejected the evidence because the two receipt identities
+bound different physical checkouts. These measurements are retained as
+diagnostics. The new comparison builds from the same frozen source and
+candidate in one physical checkout. It retains the required bytes for both
+receipts and uses the existing paired validator.
+
+- [Initial incumbent archive](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261205_135625_i59-incumbent-arm64/results.json)
+- [Initial 1.0.2 archive](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261205_135645_i59-vt102-arm64/results.json)
+
+#### Native ARM64 runtime rollback
+
+The mixed incumbent Terminal and 1.0.2 DLL exited with code 1 before writing
+corpus evidence. The verified restore copied and hashed all 231 files and
+reproduced the frozen incumbent's original PTY and snapshot controls with exit
+code 0. The independent rollback receipt is in the hosted comparison artifact.
 
 ### Implementation acceptance
 
