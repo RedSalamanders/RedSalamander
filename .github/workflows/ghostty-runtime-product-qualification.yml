@@ -12,6 +12,11 @@ name: Ghostty Runtime Product Qualification
         required: false
         default: false
         type: boolean
+      i59_pair_only:
+        description: Run only the I59 native Release comparison and runtime rollback
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       build_number:
@@ -21,6 +26,11 @@ name: Ghostty Runtime Product Qualification
         type: string
       i59_pair:
         description: Run the frozen incumbent and VT release comparison on this native host
+        required: false
+        default: false
+        type: boolean
+      i59_pair_only:
+        description: Run only the I59 native Release comparison and runtime rollback
         required: false
         default: false
         type: boolean
@@ -96,6 +106,9 @@ jobs:
           Import-Module ./Tools/Modules/Build/VcpkgInstallSafety.psm1
           $context = Initialize-RSVcpkgToolContext -RepoRoot $env:GITHUB_WORKSPACE
           ('VCPKG_REGISTRY_ROOT=' + $context.RegistryRoot) >> $env:GITHUB_ENV
+          $cache = Join-Path $env:GITHUB_WORKSPACE '.build/I59/arm64-vcpkg-cache'
+          [void][IO.Directory]::CreateDirectory($cache)
+          "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite" >> $env:GITHUB_ENV
 
       - name: Install pinned ARM64 dependencies
         shell: pwsh
@@ -120,6 +133,7 @@ jobs:
           "Path=$($environment.Path)" >> $env:GITHUB_ENV
 
       - name: Build admitted Debug ARM64 product with tests
+        if: ${{ !inputs.i59_pair_only }}
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -135,6 +149,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Debug ARM64 build failed with exit code $LASTEXITCODE." }
 
       - name: Validate admitted runtime and Terminal contracts natively
+        if: ${{ !inputs.i59_pair_only }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -146,6 +161,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Native ARM64 Terminal contracts failed with exit code $LASTEXITCODE." }
 
       - name: Run representative embedded-terminal Commands natively
+        if: ${{ !inputs.i59_pair_only }}
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -198,7 +214,7 @@ jobs:
           }
 
       - name: Build frozen incumbent and VT candidate Release on this ARM64 host
-        if: ${{ inputs.i59_pair }}
+        if: ${{ inputs.i59_pair || inputs.i59_pair_only }}
         id: i59-pair-build
         continue-on-error: true
         shell: pwsh
@@ -213,10 +229,28 @@ jobs:
           git worktree add --detach $baseline $incumbent
           if ($LASTEXITCODE -ne 0) { throw 'Unable to materialize the frozen incumbent checkout.' }
 
+          $engine = Join-Path $env:GITHUB_WORKSPACE '.ci-engine'
+          $baselineEngine = Join-Path $baseline '.ci-engine'
+          $baselinePin = (Get-Content -LiteralPath (Join-Path $baseline '.ci/project.json') -Raw | ConvertFrom-Json).engine
+          if ($baselinePin.repository -cne 'RedSalamanders/.github' -or $baselinePin.ref -cnotmatch '^[a-f0-9]{40}$') {
+            throw 'The frozen baseline shared CI engine pin is invalid.'
+          }
+          $activePin = (git -C $engine rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $activePin -cne $baselinePin.ref) {
+            throw 'The native lane must supply the pinned CI engine for the frozen baseline.'
+          }
+          git clone --quiet --no-checkout --no-hardlinks -- $engine $baselineEngine
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to stage the frozen baseline CI engine.' }
+          git -C $baselineEngine checkout --quiet --detach $baselinePin.ref
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to select the frozen baseline CI engine pin.' }
+          git -C $baselineEngine remote set-url origin https://github.com/RedSalamanders/.github.git
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to restore the baseline CI engine origin.' }
+
           # The harness patch only qualifies and records the actual native architecture.
           $runner = 'Tests/PluginContractTests/PluginContract.Tests.Runner.cpp'
           $patch = Join-Path $evidenceRoot 'arm64-corpus-receipt.patch'
-          git diff --full-index --no-color --no-ext-diff "--output=$patch" $incumbent $env:GITHUB_SHA -- $runner
+          $metadataCommit = '98ef8c72a1b5095afc54995d6ead071b93a7324a'
+          git diff --full-index --no-color --no-ext-diff "--output=$patch" $incumbent $metadataCommit -- $runner
           if ($LASTEXITCODE -ne 0 -or
               (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne 'bf3d9c4140b467ac29287ca66706df6c7f491460beebc997c68646851c48cefc') {
             throw 'The frozen baseline requires the reviewed ARM64 corpus metadata patch.'
@@ -243,7 +277,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'VT candidate test-enabled Release build failed.' }
 
       - name: Measure original and candidate ARM64 end-to-end speed
-        if: ${{ inputs.i59_pair && steps.i59-pair-build.outcome == 'success' }}
+        if: ${{ (inputs.i59_pair || inputs.i59_pair_only) && steps.i59-pair-build.outcome == 'success' }}
         id: i59-pair
         continue-on-error: true
         shell: pwsh
@@ -269,6 +303,7 @@ jobs:
           if ($comparisonExit -ne 0) { throw 'The original ARM64 speed and behavior gate failed.' }
 
       - name: Build production Release ARM64 product
+        if: ${{ !inputs.i59_pair_only }}
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -284,6 +319,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Release ARM64 build failed with exit code $LASTEXITCODE." }
 
       - name: Build and execute native ARM64 portable smoke
+        if: ${{ !inputs.i59_pair_only }}
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -296,7 +332,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Native ARM64 portable qualification failed with exit code $LASTEXITCODE." }
 
       - name: Exercise the signed upstream VT archive with native ARM64 Zig
-        if: ${{ inputs.i59_pair && always() }}
+        if: ${{ inputs.i59_pair && !inputs.i59_pair_only && always() }}
         id: i59-upstream
         continue-on-error: true
         shell: pwsh
@@ -357,14 +393,16 @@ jobs:
           if ($exit -ne 0) { throw "Native upstream VT type schema check failed with exit code $exit." }
 
       - name: Require the I59 native comparison result
-        if: ${{ inputs.i59_pair && always() }}
+        if: ${{ (inputs.i59_pair || inputs.i59_pair_only) && always() }}
         shell: pwsh
         env:
           PAIR_BUILD_OUTCOME: ${{ steps.i59-pair-build.outcome }}
           PAIR_OUTCOME: ${{ steps.i59-pair.outcome }}
           UPSTREAM_OUTCOME: ${{ steps.i59-upstream.outcome }}
+          REQUIRE_UPSTREAM: ${{ !inputs.i59_pair_only }}
         run: |
-          if ($env:PAIR_BUILD_OUTCOME -ne 'success' -or $env:PAIR_OUTCOME -ne 'success' -or $env:UPSTREAM_OUTCOME -ne 'success') {
+          if ($env:PAIR_BUILD_OUTCOME -ne 'success' -or $env:PAIR_OUTCOME -ne 'success' -or
+              ($env:REQUIRE_UPSTREAM -ceq 'true' -and $env:UPSTREAM_OUTCOME -ne 'success')) {
             throw "I59 native evidence failed. Build=$env:PAIR_BUILD_OUTCOME, comparison and rollback=$env:PAIR_OUTCOME, upstream=$env:UPSTREAM_OUTCOME."
           }
 
