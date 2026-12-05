@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — runtime archive implementation and x64 baseline evidence in progress. DxUi follows runtime admission.**
+Status: **ACTIVE — runtime integration is built, native ARM64 qualification is in progress, and the original x64 hosted-render speed gate is open. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -673,7 +673,7 @@ recorded. No canonical pin change.
       omissions. Keep repeat-download and clean-source checks on both routes.
       Preserve the descendant requirement for this exact target and record
       a future divergent release as a separate review if it occurs.
-- [ ] Update status observation/release preflight to identify stable `vt-*`
+- [x] Update status observation/release preflight to identify stable `vt-*`
       releases separately from application `v*` tags and development branch head.
       Preserve Locked's zero-network mode, exact Candidate no-substitution,
       OSV commit queries, time bounds, and read-only workflow permissions.
@@ -1191,16 +1191,11 @@ Measure each workload independently before attributing an end-to-end change. [Up
   `ceil(original Product p95 × 1.10)` per metric at both gates. Reuse the
   original ceiling explicitly in the final record. Keep the authoritative
   corpus, exact untimed PTY/snapshot controls, bounded named deltas and
-  receipt checks. The validator currently requires matching repository
-  commit and branch within a comparison. Qualify through compatible
-  paired configurations with exact receipts. If P8 needs to consume the
-  retained baseline across comparison source identities, review a
-  validator/receipt route that binds that exact frozen incumbent and the
-  final candidate, matches the corpus, environment and controls, and
-  rejects substituted baselines. Carry the original raw samples and
-  ceiling forward without relabeling historical receipts.
-  Extend the x64-only corpus runner, evidence schema and validator
-  as needed for D6 native ARM64 acceptance. Keep targeted timing rows
+  receipt checks. Bind a cross-source pair through both retained build paths.
+  The validator verifies each source commit, native architecture, runtime
+  identity and exact artifact bytes. Use the same frozen incumbent at P8
+  and retain its original raw samples and ceiling. The corpus runner and
+  evidence schema support native x64 and ARM64. Keep targeted timing rows
   outside the admitting corpus until reviewers accept their fixtures and
   delta policy.
   [Terminal corpus and gate](../../Terminal/Terminal_EmbeddedPlugin.md#vt-runtime-upgrade-comparison-corpus)
@@ -1369,8 +1364,8 @@ active and the DxUi checkpoint follows P6.
 - **P6, staged x64 rollback rehearsal.** Incumbent Terminal rejected the
   swapped 1.0.2 DLL. Restoring all 231 files of the frozen test-enabled
   Release copy restored the exact hashes. The hidden corpus then passed and
-  reproduced the incumbent PTY and snapshot digests. Full admitted Product
-  rollback and clean-extraction package checks remain P6 work.
+  reproduced the incumbent PTY and snapshot digests. The Product rollback
+  rerun and portable package checks are recorded below.
 
 | Original x64 gate metric | p95 (µs) | Candidate ceiling (µs) |
 | --- | ---: | ---: |
@@ -1384,6 +1379,83 @@ The comparison accepts cross-source pairs with both retained, verified build
 receipts and keeps the existing corpus, control digests, sample count, and
 p95 ceiling. Run the same original gate again for the final DxUi Product.
 
+
+### Runtime integration and qualification on 2026-12-05
+
+The `98ef8c72a1b5095afc54995d6ead071b93a7324a` checkpoint builds the private
+VT 1.0.2 runtime through the ordinary Product entry point. The x64 offline build
+and warm reuse checked the signed release archive hashes and produced the exact
+reviewed DLL with 209 exports. The upstream x64 check validated all 217 ABI types.
+The x64 Release ABI and behavior run passed 177 deterministic self-tests,
+including the selection formatter, fixed-layout clipboard request, replacement
+Kitty image, and 26 engine initialization rollback stages. Its test-enabled
+build receipt is `22d604ac35f46613f6de8ffb1621725a2566ae74378a00d85c8aab4f45f9d4f1`.
+The code and tooling validations included 197 contract checks and 42 archive
+checks. The status report separately identifies the pinned VT library, the
+latest stable VT tag and the Ghostty source version. The 20 status checks
+passed, including network-free Locked, numeric version ordering, and missing or
+moved tag fixtures. Online observed the same `vt-1.0.2` tag object and a newer
+Ghostty development commit.
+
+#### Original x64 end-to-end speed gate
+
+All corpora gathered 200 samples per metric. The paired validator matched
+both behavior control digests and accepted VT ingest and snapshot latency.
+Hosted render exceeded the original ceiling on both trials. The table shows
+nearest-rank p95 in microseconds.
+
+| Metric | Frozen incumbent | Original ceiling | 1.0.2 first | 1.0.2 repeat | Incumbent replay |
+|---|---:|---:|---:|---:|---:|
+| VT ingest | 892 | 982 | 876 | 844 | 1,514 |
+| Snapshot | 3,619 | 3,981 | 3,625 | 3,687 | 5,506 |
+| Hosted render | 6,798 | 7,478 | 30,709 | 30,882 | 30,835 |
+
+The incumbent replay used the original retained build and runtime. Its hosted
+render p95 was within 47 microseconds of the next 1.0.2 trial. A standalone hidden
+960 by 640 Direct2D window measured 33.626 ms p95 inside `EndDraw` and 33.694 ms
+after the package build completed. The probe ran on `DISPLAY1` with a 120 Hz
+display and compositor. The original speed gate remains open at 7,478
+microseconds. The frozen snapshot median was 2,970 microseconds and the trial
+medians were 3,294 and 3,325 microseconds. Kitty placement and pipeline
+counters matched. The repeat reported 70,991,872 peak private bytes and
+52,387,840 peak working-set bytes, compared with 71,098,368 and 52,379,648
+for the frozen incumbent.
+
+- [First candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_121913_i59-vt102-x64/results.json)
+- [Incumbent replay](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_122227_i59-original-quiet/results.json)
+- [Candidate repeat](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_122307_i59-vt102-x64-quiet/results.json)
+
+#### x64 portable package
+
+The test-disabled Release build and clean-extraction smoke passed app startup
+and the native Ghostty and Terminal contracts. The verified ZIP contains the
+pinned DLL, its identity, and seven locked notices. Independent negative
+checks rejected an incumbent DLL substitution and the retired Pixels notice.
+The package SHA-256 is
+`d78f5f2bde4c6885a220b364e1af55817ffc9aa596ec786a09ccf531f143926c`. The shipping
+build receipt is `17a98bf8ecdcac5bf715dc055944843b081016bbea34b67bb74adce16b3cb484`.
+The local package is `.build/AppPackages/RedSalamander-7.0.1-x64-Portable.zip`.
+
+#### x64 runtime rollback
+
+The mixed incumbent Terminal and 1.0.2 DLL exited with code 1 before writing
+corpus evidence. The verified restore copied and hashed all 231 files in the
+frozen Release tree. The restored incumbent exited with code 0 and reproduced
+its original PTY output and snapshot digests. The rollback receipt is in
+`.build/I59/x64-product-rollback-22d604ac35f4/rollback.json`.
+
+#### Hosted native qualification
+
+The exact runtime source checkpoint was dispatched to the native ARM64 product
+qualification and the Full Release suite for both architectures. The
+separate comparison run restores the frozen incumbent's pinned CI engine and
+builds the incumbent and candidate on one native ARM64 runner. That run owns
+the paired speed and rollback results. P6 remains open until native
+qualification and the original speed gate pass. P7 follows P6.
+
+- [Native ARM64 ABI, upstream suite and portable product](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518551321)
+- [Native ARM64 speed comparison and runtime rollback](https://github.com/RedSalamanders/RedSalamander/actions/runs/47521494248)
+- [Full Release suite](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385)
 
 ### Implementation acceptance
 
@@ -2912,67 +2984,3 @@ verification, and paired speed results remain pending in P1–P8.
 - `Test-Changes.ps1 -Explain`: emitted a planning-only decision for exactly the three documentation/index/fragment paths. The command returned exit **1**, selected an advisory full build with `SOURCE_INPUT_CHANGED` entries, and listed four interactive groups as pending. No native build or test was executed and no passing test verdict is inferred. The decision was written to the already marked sandbox, `Z:\RedSalamander.Perf\evidence\explain-plan.json`; it is an authoring checkpoint, not qualification of future implementation bytes.
 
 Runtime, dependency, overlay, build scripts, workflows, settings and package outputs are unchanged by this proposal. No implementation acceptance checkbox is complete.
-
-### Runtime integration and qualification on 2026-12-05
-
-The `98ef8c72a1b5095afc54995d6ead071b93a7324a` checkpoint builds the private
-VT 1.0.2 runtime through the ordinary Product entry point. The x64 offline build
-and warm reuse checked the signed release archive hashes and produced the exact
-reviewed DLL with 209 exports. The upstream x64 check validated all 217 ABI types.
-The x64 Release ABI and behavior run passed 177 deterministic self-tests,
-including the selection formatter, fixed-layout clipboard request, replacement
-Kitty image, and 26 engine initialization rollback stages. Its test-enabled
-build receipt is `22d604ac35f46613f6de8ffb1621725a2566ae74378a00d85c8aab4f45f9d4f1`.
-The code and tooling validations included 197 contract checks and 42 archive
-checks.
-
-#### Original x64 end-to-end speed gate
-
-All corpora gathered 200 samples per metric. The paired validator matched
-both behavior control digests and accepted VT ingest and snapshot latency.
-Hosted render exceeded the original ceiling on both trials. The table shows
-nearest-rank p95 in microseconds.
-
-| Metric | Frozen incumbent | Original ceiling | 1.0.2 first | 1.0.2 repeat | Incumbent replay |
-|---|---:|---:|---:|---:|---:|
-| VT ingest | 892 | 982 | 876 | 844 | 1,514 |
-| Snapshot | 3,619 | 3,981 | 3,625 | 3,687 | 5,506 |
-| Hosted render | 6,798 | 7,478 | 30,709 | 30,882 | 30,835 |
-
-The incumbent replay used the original retained build and runtime. Its hosted
-render p95 was within 47 microseconds of the next 1.0.2 trial. A standalone hidden
-960 by 640 Direct2D window measured 33.626 ms p95 inside `EndDraw` and 33.694 ms
-after the package build completed. The probe ran on `DISPLAY1` with a 120 Hz
-display and compositor. The original speed gate remains open at 7,478
-microseconds.
-
-- [First candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_121913_i59-vt102-x64/results.json)
-- [Incumbent replay](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_122227_i59-original-quiet/results.json)
-- [Candidate repeat](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_122307_i59-vt102-x64-quiet/results.json)
-
-#### x64 portable package
-
-The test-disabled Release build and clean-extraction smoke passed app startup
-and the native Ghostty and Terminal contracts. The verified ZIP contains the
-pinned DLL, its identity, and seven locked notices. The package SHA-256 is
-`d78f5f2bde4c6885a220b364e1af55817ffc9aa596ec786a09ccf531f143926c`. The shipping
-build receipt is `17a98bf8ecdcac5bf715dc055944843b081016bbea34b67bb74adce16b3cb484`.
-The local package is `.build/AppPackages/RedSalamander-7.0.1-x64-Portable.zip`.
-
-#### x64 runtime rollback
-
-The mixed incumbent Terminal and 1.0.2 DLL exited with code 1 before writing
-corpus evidence. The verified restore copied and hashed all 231 files in the
-frozen Release tree. The restored incumbent exited with code 0 and reproduced
-its original PTY output and snapshot digests. The rollback receipt is in
-`.build/I59/x64-product-rollback-22d604ac35f4/rollback.json`.
-
-#### Hosted native qualification
-
-The exact runtime source checkpoint was dispatched to the native ARM64 product
-qualification and the Full Release suite for both architectures. P6 remains
-open until native qualification and the original speed gate pass. P7 follows
-P6.
-
-- [Native ARM64 product qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518551321)
-- [Full Release suite](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385)

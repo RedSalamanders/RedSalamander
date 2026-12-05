@@ -1698,6 +1698,7 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
 
 Export-ModuleMember -Function @(
     'Read-RSGhosttyRuntimeLock',
+    'Get-RSGhosttyRuntimeReleaseRecord',
     'Get-RSGhosttyRuntimeLockDigest',
     'Get-RSGhosttyRuntimeLockPlatform',
     'Get-RSGhosttyRuntimeHostPlatform',

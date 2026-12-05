@@ -2107,6 +2107,7 @@
       "consumerClosure": "derived-references",
       "usedBy": [
         "Tools/Modules/Testing/TestRunArchive.psm1",
+        "Tools/TerminalEngine/GhosttyVtProductQualification.psm1",
         "Tools/Tests/TestRunArchive.Tests.ps1",
         "Tools/Tests/BuildReproducibility.Tests.ps1",
         "build.ps1",
@@ -3603,6 +3604,37 @@
       "ownerSpec": "Specs/Terminal/Terminal_EmbeddedPlugin.md",
       "tests": [
         "Tools/Tests/GhosttyRuntimeStatus.Tests.ps1",
+        "Tools/Tests/ToolingGovernance.Tests.ps1"
+      ],
+      "replacement": null
+    },
+    {
+      "path": "Tools/TerminalEngine/GhosttyVtProductQualification.psm1",
+      "kind": "module",
+      "visibility": "internal",
+      "lifecycle": "active",
+      "purpose": "Run the native VT upgrade corpus against receipt-bound Release products and verify the frozen incumbent rollback.",
+      "usage": "Import from the native product qualification workflow. Supply the verified incumbent and candidate build roots and an initialized test sandbox.",
+      "usedBy": [
+        ".github/workflows/ghostty-runtime-product-qualification.yml",
+        "Tools/Tests/ToolingGovernance.Tests.ps1"
+      ],
+      "prerequisites": [
+        "Native test-enabled Release product with verified Terminal and PluginContractTests receipts",
+        "Initialized RedSalamander test sandbox",
+        "Tools/Modules/Build/BuildEvidence.psm1"
+      ],
+      "sideEffects": [
+        "Launches the hidden native test corpus in a contained process",
+        "Archives the corpus and stages rollback below the owning repository roots"
+      ],
+      "outputs": [
+        "Receipt-bound raw VT corpus archive",
+        "Rollback result with restored file count and behavior control digests"
+      ],
+      "ownerSpec": "Specs/Terminal/Terminal_EmbeddedPlugin.md",
+      "tests": [
+        "Tools/Tests/ReleaseWorkflowPolicy.Tests.ps1",
         "Tools/Tests/ToolingGovernance.Tests.ps1"
       ],
       "replacement": null

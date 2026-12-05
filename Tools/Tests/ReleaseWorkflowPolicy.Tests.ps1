@@ -1024,6 +1024,7 @@ Describe 'Release workflow source contracts' {
         $ghosttyProductWorkflow | Should Match '(?s)build\.ps1.*?-Configuration Debug.*?-Platform ARM64.*?-Rebuild'
         $ghosttyProductWorkflow | Should Match 'Build-GhosttyTerminalRuntime\.ps1 -Platform ARM64 -Offline -PassThru'
         $ghosttyProductWorkflow | Should Match 'PluginContractTests\.exe --terminal-selftests'
+        $ghosttyProductWorkflow | Should Match '(?s)Invoke-RSTerminalVtProductCorpus .*?-Lane ''i59-incumbent-arm64''.*?Invoke-RSTerminalVtProductCorpus .*?-Lane ''i59-vt102-arm64''.*?-BaselineBuildOutputPath \$original\.BuildOutput -CandidateBuildOutputPath \$candidate\.BuildOutput.*?Invoke-RSTerminalVtProductRollback'
         $ghosttyProductWorkflow | Should Match "'terminal_'"
         $ghosttyProductWorkflow | Should Match "'cmd_pane_embedded_terminal_'"
         $ghosttyProductWorkflow | Should Match "'cmd_pane_open_command_shell_prefers_windows_terminal'"

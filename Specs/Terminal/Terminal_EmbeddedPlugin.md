@@ -829,6 +829,12 @@ observation entrypoint. Its schema is
 schema-validated, and confined below `.build/TerminalEngineStatus`. `Locked`
 mode performs no network access and validates the canonical lock only. `Online`
 mode observes the official Ghostty default branch and OSV commit advisories.
+A release-archive lock also records the pinned libghostty-vt release and
+annotated tag object separately from the Ghostty source version. Full Online
+observations compare that reference with the official repository and report
+the newest stable `vt-*` tag by numeric version. A missing or moved pinned
+tag requires manual review. Advisory-only and explicit candidate modes
+keep their existing network scope.
 `Candidate` mode requires one lowercase full commit, resolves exactly that
 commit, records the requested identity, and rejects branch-head substitution.
 No mode edits the lock or another tracked file. The documented `Locked`
@@ -1154,7 +1160,8 @@ platform product. That header contains the exact built DLL size and raw
 SHA-256, and `TerminalRuntimeLoader.cpp` compiles those values into
 `Terminal.dll`. The shipped `Terminal.dll` and `ghostty-vt.dll` are consequently
 an atomic byte-exact pair even when a later clean build produces another valid
-hash. `terminal-runtime-identity.json` schema 5 records the pair's raw hash,
+hash. `terminal-runtime-identity.json` uses schema 6 for release archives
+and schema 5 for legacy Git sources. It records the pair's raw hash,
 size, PE identity, input locks, build arguments, overlay hash, and a diagnostic
 normalized SHA-256. The diagnostic normalization zeros only the structurally
 located COFF/debug timestamps and RSDS PDB GUID; it is never the runtime trust
@@ -1312,9 +1319,9 @@ their non-release caveat, is archived at
 `Specs/Terminal/TerminalVtUpgradeCorpus.v1.json` is the authoritative,
 measurement-only corpus for comparing the product Ghostty pin with an isolated
 upgrade candidate. It is frozen before the product lock changes. A
-test-enabled Release x64 `PluginContractTests.exe` runs it with
-`--terminal-vt-upgrade-corpus <archive-directory>`; normal Release product
-binaries do not contain the export.
+test-enabled native x64 or ARM64 Release `PluginContractTests.exe` runs it
+with `--terminal-vt-upgrade-corpus <archive-directory>`. The export is present
+when the build enables tests.
 
 The corpus covers printable UTF-8 and wide cells, SGR and OSC 8, cursor/erase/
 scroll/alternate-screen state, deterministic resize actions, decoded OSC 52
