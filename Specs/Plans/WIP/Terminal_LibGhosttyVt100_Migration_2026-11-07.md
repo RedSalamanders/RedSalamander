@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. ARM64 passed the original speed protocol. The x64 hosted-render gate and the Full Release suite remain open. DxUi follows runtime admission.**
+Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. ARM64 passed the original speed protocol. One x64 speed comparison passed and its repeat failed. Native Commands, the Full Release suite and repeatable x64 hosted-render qualification remain open. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -1430,6 +1430,36 @@ for the frozen incumbent.
 - [First candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_121913_i59-vt102-x64/results.json)
 - [Incumbent replay](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_122227_i59-original-quiet/results.json)
 - [Candidate repeat](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_122307_i59-vt102-x64-quiet/results.json)
+
+Three further same-machine replays used the retained x64 Release receipts and
+the original 7,478 µs hosted-render ceiling. The validator matched both control
+digests and accepted VT ingest and snapshot latency in all three candidate
+runs. Hosted-render p95 in microseconds was:
+
+| Trial order | Incumbent replay | 1.0.2 | Original gate |
+|---|---:|---:|---|
+| Incumbent, candidate | 21,456 | 21,873 | Failed |
+| Incumbent, candidate | 15,358 | 7,386 | Passed |
+| Candidate, incumbent | 8,108 | 12,183 | Failed |
+
+The passing run also recorded 947 µs VT ingest and 3,542 µs snapshot p95
+against the original 982 µs and 3,981 µs ceilings. Its candidate receipt
+and all required artifact hashes matched the previous trials. The repeat
+failure left x64 hosted-render qualification open. The original p95 and
+ceiling remain the admission comparison.
+
+The console was unlocked on the same input desktop at 120 Hz. The standalone
+hidden window's Direct2D `Flush` took 0.043 ms p95, and synchronized
+`EndDraw` took about 33.6 ms. DXGI's vblank wait took 8.463 ms p95 and
+`DwmFlush` took 8.900 ms p95. Software and unsynchronized diagnostic modes
+ran faster. All evidence in the table used the original synchronized product
+renderer, including the initial timing boundary and full corpus. The probe
+logs are in `.build/I59/dwm-probe`.
+
+- Intermediate failure [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_153955_i59-incumbent-x64-idle-recheck/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154001_i59-vt102-x64-idle-recheck/results.json).
+- Accepted comparison [incumbent replay](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154144_i59-incumbent-x64-cadence-recheck/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154150_i59-vt102-x64-cadence-recheck/results.json).
+- Reverse-order failure [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154229_i59-vt102-x64-candidate-first/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154235_i59-incumbent-x64-candidate-first/results.json).
+
 
 #### x64 portable package
 
