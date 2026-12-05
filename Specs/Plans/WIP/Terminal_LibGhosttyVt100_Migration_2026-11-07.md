@@ -1739,6 +1739,35 @@ Production question routing, live focus, DPI transitions and theme coverage
 remain P7/P8 work.
 
 
+### Resume after the workstation shutdown on 2026-12-05
+
+The local test processes finished before shutdown. The branch carries the
+validated raw data for 38 VT archives. The two jobs of the updated
+Full Release run were executing on the merged runtime checkpoint
+`ed086422c4a74e60e497ae57588b29df48ea9ba4`. Read their final suite reports
+when the workstation is back. [x64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/47543226310/job/145746044761) · [ARM64 job](https://github.com/RedSalamanders/RedSalamander/actions/runs/47543226310/job/145746045183)
+
+The local `.build/I59` packet contains the exact frozen x64 builds, the
+runtime rollback manifest, the original comparison script, the signed
+archive verification, and the saved native ARM64 artifacts. Preserve it
+until both checkpoints and their rollback proofs are complete.
+
+Use this worktree for the first x64 check after sign-in. Verify the same
+unlocked console display at 120 Hz and allow local native builds to finish.
+The script verifies the two immutable Release receipts and checks the
+original corpus, controls, 200 samples per metric, and frozen ceilings.
+
+```powershell
+pwsh -NoProfile -File ./.build/I59/Measure-FrozenX64Pair.ps1 -MergedStage -Tag after-shutdown-ab
+pwsh -NoProfile -File ./.build/I59/Measure-FrozenX64Pair.ps1 -MergedStage -Tag after-shutdown-ba -CandidateFirst
+```
+
+Archive both orders. The last quiet candidate runs passed VT ingest and
+snapshot and reached 31.507 and 31.119 ms render p95 against the original
+7.478 ms ceiling. Runtime admission requires the original speed gate and
+the native Full Release checks. Production DxUi questions follow that
+admission.
+
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.
