@@ -1,4 +1,5 @@
 #define REDSAL_DEFINE_TRACE_PROVIDER
+#include "DxUiFailureHost.h"
 #include "DxUiThemePalette.h"
 #include "FileMetadataFormatting.h"
 #include "FileOperationBandwidth.h"
@@ -1282,6 +1283,17 @@ void TestContiguousPostedPayloadCoalescingPreservesQueueOrderAndOperationKeys()
     wil::unique_hwnd hwnd = CreatePostedPayloadDrainStressWindow(state);
     Require(hwnd != nullptr, "contiguous payload test window is created");
 
+    const auto drainThreadQueue = [&]()
+    {
+        MSG stale{};
+        while (PeekMessageW(&stale, nullptr, 0, 0, PM_REMOVE) != 0)
+        {
+            if (stale.hwnd != hwnd.get())
+            {
+                DispatchMessageW(&stale);
+            }
+        }
+    };
     const auto postPayload = [&](WPARAM operationKey, std::initializer_list<uint32_t> values)
     {
         auto payload            = std::make_unique<PostedPayloadDrainStressPayload>();
@@ -1303,6 +1315,7 @@ void TestContiguousPostedPayloadCoalescingPreservesQueueOrderAndOperationKeys()
     const auto appendValues = [](std::unique_ptr<PostedPayloadDrainStressPayload>& current, std::unique_ptr<PostedPayloadDrainStressPayload> newer) noexcept
     { current->values.insert(current->values.end(), newer->values.begin(), newer->values.end()); };
 
+    drainThreadQueue();
     postPayload(kFirstOperation, {1u});
     postPayload(kFirstOperation, {2u});
     postPayload(kSecondOperation, {100u});
@@ -1321,6 +1334,7 @@ void TestContiguousPostedPayloadCoalescingPreservesQueueOrderAndOperationKeys()
     takeQueuedPayload().reset();
     takeQueuedPayload().reset();
 
+    drainThreadQueue();
     postPayload(kFirstOperation, {4u});
     Require(PostMessageW(hwnd.get(), kCompletionMessage, kFirstOperation, 0) != 0, "completion marker posts successfully");
     postPayload(kFirstOperation, {5u});
@@ -1339,6 +1353,7 @@ void TestContiguousPostedPayloadCoalescingPreservesQueueOrderAndOperationKeys()
             "completion marker retains its queue position");
     takeQueuedPayload().reset();
 
+    drainThreadQueue();
     postPayload(kFirstOperation, {6u});
     postPayload(kFirstOperation, {7u});
     postPayload(kFirstOperation, {8u});
@@ -1354,6 +1369,7 @@ void TestContiguousPostedPayloadCoalescingPreservesQueueOrderAndOperationKeys()
     Require(finalPayload && finalPayload->values == std::vector<uint32_t>{8u}, "the final snapshot remains queued after the budget boundary");
     finalPayload.reset();
 
+    drainThreadQueue();
     postPayload(kFirstOperation, {9u});
     postPayload(kFirstOperation, {10u});
     current        = removePayloadMessage();
@@ -1690,6 +1706,48 @@ void TestViewerThemeAdapterCopiesValuesAndOwnsItsRecordSize()
     Require(colors.diffDividerArgb == input.diffDividerArgb, "viewer adapter preserves diffDividerArgb");
 }
 
+void TestDxUiApi6FailureHostBridgeAndModuleLifecycle()
+{
+    const void* rawServices = Common::DxUiFailureBridge::GetProcessDxUiFailureServices(sizeof(DxUi::Failure::HostServices), DxUi::Failure::ProtocolVersion);
+    Require(rawServices != nullptr, "active process DxUiFailureHost publishes protocol-2 HostServices");
+
+    const auto* services = static_cast<const DxUi::Failure::HostServices*>(rawServices);
+    Require(services->size == sizeof(DxUi::Failure::HostServices) && services->version == DxUi::Failure::ProtocolVersion,
+            "published HostServices preserves exact struct size and protocol version 2");
+
+    Require(Common::DxUiFailureBridge::GetProcessDxUiFailureServices(sizeof(DxUi::Failure::HostServices) - 1u, DxUi::Failure::ProtocolVersion) == nullptr,
+            "HostServices bridge fails closed when expected byte size mismatches");
+    Require(Common::DxUiFailureBridge::GetProcessDxUiFailureServices(sizeof(DxUi::Failure::HostServices), DxUi::Failure::ProtocolVersion + 1u) == nullptr,
+            "HostServices bridge fails closed when protocol version mismatches");
+
+    DxUi::Failure::HostServices duplicateServices{};
+    duplicateServices.size    = sizeof(duplicateServices);
+    duplicateServices.version = DxUi::Failure::ProtocolVersion;
+    Require(Common::DxUiFailureBridge::PublishProcessDxUiFailureServices(&duplicateServices, duplicateServices.size, duplicateServices.version) ==
+                HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS),
+            "duplicate HostServices publication returns ERROR_ALREADY_EXISTS");
+
+    const HINSTANCE instance = ::GetModuleHandleW(nullptr);
+    const wil::unique_hwnd hiddenHostHwnd(::CreateWindowExW(WS_EX_NOACTIVATE, L"Static", L"", WS_POPUP, 0, 0, 120, 40, nullptr, nullptr, instance, nullptr));
+    Require(hiddenHostHwnd != nullptr, "hidden non-activating window created for WindowHost API-6 check");
+
+    DxUi::WindowHost host;
+    Require(host.Attach(hiddenHostHwnd.get()), "DxUi::WindowHost attaches cleanly to hidden non-activating window");
+    {
+        const DxUi::Failure::Scope failureScope;
+        auto panel   = std::make_unique<DxUi::Panel>();
+        auto* button = panel->AddChild<DxUi::Button>(L"OK");
+        Require(button != nullptr, "direct DxUi control construction succeeds inside Failure::Scope");
+        panel->SetBounds(D2D1::RectF(0.0f, 0.0f, 120.0f, 40.0f));
+        host.SetRoot(std::move(panel));
+    }
+
+    bool handled = false;
+    static_cast<void>(host.HandleMessage(hiddenHostHwnd.get(), WM_SETTINGCHANGE, 0u, 0, handled));
+    host.RefreshUserSettings();
+    host.Detach();
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -1806,5 +1864,27 @@ int wmain(int argc, wchar_t** argv)
     std::cout << "PASSED: TestViewerThemeAccentPressedUsesBaseThemePolarity\n";
     TestViewerThemeAdapterCopiesValuesAndOwnsItsRecordSize();
     std::cout << "PASSED: TestViewerThemeAdapterCopiesValuesAndOwnsItsRecordSize\n";
+    {
+        const HRESULT comHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        Require(SUCCEEDED(comHr) || comHr == RPC_E_CHANGED_MODE, "ProductUiTests COM STA initialization succeeds");
+        const auto uninitializeCom = wil::scope_exit([comHr]() noexcept
+        {
+            if (SUCCEEDED(comHr))
+            {
+                ::CoUninitialize();
+            }
+        });
+
+        Common::DxUiFailureHost dxUiFailureHost;
+        Require(SUCCEEDED(dxUiFailureHost.Start()), "ProductUiTests DxUiFailureHost starts cleanly");
+        const auto shutdownDxUiHosts = wil::scope_exit([]() noexcept
+        {
+            DxUi::ShutdownAllWindowHostsForProcessExit();
+            DxUi::ShutdownNativeTextInputForCurrentThread();
+        });
+
+        TestDxUiApi6FailureHostBridgeAndModuleLifecycle();
+        std::cout << "PASSED: TestDxUiApi6FailureHostBridgeAndModuleLifecycle\n";
+    }
     return 0;
 }

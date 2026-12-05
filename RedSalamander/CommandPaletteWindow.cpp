@@ -371,6 +371,7 @@ LRESULT CommandPaletteWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wPar
 
 void CommandPaletteWindow::BuildUi()
 {
+    const DxUi::Failure::Scope failureScope;
     _rootStorage = std::make_unique<Panel>();
     _root        = _rootStorage.get();
     _searchField = _root->AddChild<TextField>();
@@ -566,6 +567,19 @@ void UpdateCommandPaletteWindowTheme(const AppTheme& theme) noexcept
 {
     if (g_palette && g_palette->GetHwnd())
         g_palette->UpdateTheme(theme);
+}
+
+void ShutdownCommandPaletteWindow() noexcept
+{
+    auto palette = std::move(g_palette);
+    if (palette)
+    {
+        const HWND hwnd = palette->GetHwnd();
+        if (hwnd && IsWindow(hwnd) != FALSE)
+        {
+            DestroyWindow(hwnd);
+        }
+    }
 }
 
 HWND GetCommandPaletteWindowHandle() noexcept

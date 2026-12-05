@@ -188,7 +188,9 @@
       <LinkLibraryDependencies>false</LinkLibraryDependencies>
     </ProjectReference>
   </ItemGroup>
+  <Import Project="..\..\Build\RedSalamander.DxUi.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="..\..\Build\RedSalamander.DxUi.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>

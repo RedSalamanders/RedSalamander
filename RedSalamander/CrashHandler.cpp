@@ -606,7 +606,7 @@ void WriteFailureReceipt(
 }
 
 // Caller owns the single fault-writer slot. DbgHelp is linked without delay loading.
-void WriteDumpAndMarker(EXCEPTION_POINTERS* exception, DWORD faultCode, unsigned long long timestamp) noexcept
+void WriteDumpAndMarker(EXCEPTION_POINTERS* exception, DWORD faultCode, unsigned long long timestamp, DWORD threadId = GetCurrentThreadId()) noexcept
 {
     if (! FormatDumpPath(g_directory, g_dumpPath, std::size(g_dumpPath), timestamp))
     {
@@ -622,7 +622,7 @@ void WriteDumpAndMarker(EXCEPTION_POINTERS* exception, DWORD faultCode, unsigned
     }
 
     MINIDUMP_EXCEPTION_INFORMATION information{};
-    information.ThreadId          = GetCurrentThreadId();
+    information.ThreadId          = threadId != 0u ? threadId : GetCurrentThreadId();
     information.ExceptionPointers = exception;
     information.ClientPointers    = FALSE;
     constexpr auto dumpType       = static_cast<MINIDUMP_TYPE>(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory | MiniDumpWithThreadInfo |
@@ -993,6 +993,35 @@ int WriteDumpForException(EXCEPTION_POINTERS* exception) noexcept
     if (g_installed.load(std::memory_order_acquire))
         ReportFatal(exception, exception && exception->ExceptionRecord ? exception->ExceptionRecord->ExceptionCode : kTerminateCode);
     return EXCEPTION_EXECUTE_HANDLER;
+}
+
+HRESULT WriteExceptionDump(const EXCEPTION_RECORD* exceptionRecord, const CONTEXT* contextRecord, DWORD threadId, DWORD fallbackExceptionCode) noexcept
+{
+    if (! g_installed.load(std::memory_order_acquire))
+        return S_FALSE;
+
+    const auto self = static_cast<LONG>(GetCurrentThreadId());
+    const LONG prev = InterlockedCompareExchange(&g_dumpThread, self, 0);
+    if (prev != 0)
+        return HRESULT_FROM_WIN32(ERROR_BUSY);
+
+    EXCEPTION_RECORD localRecord{};
+    if (exceptionRecord)
+        localRecord = *exceptionRecord;
+    if (localRecord.ExceptionCode == 0u)
+        localRecord.ExceptionCode = fallbackExceptionCode != 0u ? fallbackExceptionCode : kTerminateCode;
+
+    CONTEXT localContext{};
+    if (contextRecord)
+        localContext = *contextRecord;
+    else
+        RtlCaptureContext(&localContext);
+
+    EXCEPTION_POINTERS pointers{&localRecord, &localContext};
+    g_exitCode.store(localRecord.ExceptionCode, std::memory_order_release);
+    WriteDumpAndMarker(&pointers, localRecord.ExceptionCode, CrashTimestamp(), threadId);
+    static_cast<void>(SetEvent(g_dumpFinished.get()));
+    return S_OK;
 }
 
 std::optional<PendingReport> PeekPendingReport()

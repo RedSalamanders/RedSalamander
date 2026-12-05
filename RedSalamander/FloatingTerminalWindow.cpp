@@ -422,6 +422,7 @@ LRESULT FloatingTerminalWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wP
 
 void FloatingTerminalWindow::BuildUi()
 {
+    const DxUi::Failure::Scope failureScope;
     auto root    = std::make_unique<Panel>();
     _root        = root.get();
     _tabsControl = root->AddChild<TabControl>();
@@ -1360,6 +1361,20 @@ void PrepareFloatingTerminalWindowForAppShutdown() noexcept
     if (g_floatingTerminal)
     {
         g_floatingTerminal->PrepareForAppShutdown();
+    }
+}
+
+void ShutdownFloatingTerminalWindow() noexcept
+{
+    PrepareFloatingTerminalWindowForAppShutdown();
+    auto floating = std::move(g_floatingTerminal);
+    if (floating)
+    {
+        const HWND hwnd = floating->GetHwnd();
+        if (hwnd && IsWindow(hwnd) != FALSE)
+        {
+            DestroyWindow(hwnd);
+        }
     }
 }
 

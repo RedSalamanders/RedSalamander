@@ -9,6 +9,7 @@
 
 void ShowCommandPaletteWindow(HWND owner, const Common::Settings::ShortcutsSettings& shortcuts, bool terminalContext, const AppTheme& theme) noexcept;
 void UpdateCommandPaletteWindowTheme(const AppTheme& theme) noexcept;
+void ShutdownCommandPaletteWindow() noexcept;
 [[nodiscard]] HWND GetCommandPaletteWindowHandle() noexcept;
 
 #ifdef ENABLE_TESTS

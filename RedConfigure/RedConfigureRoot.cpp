@@ -288,6 +288,7 @@ public:
 
     void ReloadWorkspaceFromFields()
     {
+        const DxUi::Failure::Scope failureScope;
         InvalidatePendingApprovals();
         _workspaceRoot       = RedConfigure::ResolveWorkspaceRootForLaunchPath(std::filesystem::path(std::wstring(_workspaceRootField->GetText())));
         std::wstring culture = ! _localizationReviewViewOptions.visibleCultureNames.empty()
@@ -935,6 +936,7 @@ private:
 
     void SetPage(size_t pageIndex)
     {
+        const DxUi::Failure::Scope failureScope;
         const auto pages = RedConfigure::GetPageDefinitions();
         if (pageIndex >= pages.size())
         {
@@ -3061,6 +3063,7 @@ private:
 
 RedConfigureRootCreateResult CreateRedConfigureRoot(HINSTANCE instance, RedConfigureSession& session, std::filesystem::path initialRoot)
 {
+    const DxUi::Failure::Scope failureScope;
     auto root                      = std::make_unique<RedConfigureRoot>(instance, session, std::move(initialRoot));
     auto* controller               = static_cast<RedConfigureRootController*>(root.get());
     std::unique_ptr<Panel> control = std::move(root);

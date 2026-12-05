@@ -63,6 +63,7 @@ void HostClearConnectionSessionState() noexcept;
 // Fences new prompts and makes an active nested prompt return before queued owner teardown.
 void HostBeginPromptShutdown() noexcept;
 void HostResetPromptShutdown() noexcept;
+void ShutdownHostServicesUi() noexcept;
 [[nodiscard]] bool HostIsPromptShutdown() noexcept;
 // A blocking host prompt's nested message loop is running on the UI thread.
 [[nodiscard]] bool HostIsBlockingPromptActive() noexcept;

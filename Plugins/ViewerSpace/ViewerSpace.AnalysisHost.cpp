@@ -162,6 +162,7 @@ HRESULT AnalysisHost::Attach(HWND parent, const Captions& captions, Callbacks ca
 
     try
     {
+        const DxUi::Failure::Scope failureScope;
         _captions  = captions;
         _callbacks = std::move(callbacks);
         _root      = std::make_unique<WorkspacePanel>([this](DxUi::ControlHost& host) { PaintExclusionOverlay(host); });

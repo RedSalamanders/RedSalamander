@@ -108,6 +108,7 @@
   "Tests/TestSupport/TestSupport.Tests.DirectedSelfTestInputWarning.h",
   "Tests/TestSupport/TestSupport.Tests.FailureReports.h",
   "Tests/TestSupport/TestSupport.Tests.OwnedVirtualDisk.h",
+  "Tests/TestSupport/TestSupport.Tests.PluginModule.h",
   "Tests/TestSupport/TestSupport.Tests.Runner.h",
   "Tests/TestSupport/TestSupport.Tests.WindowScreenshot.cpp",
   "Tests/TestSupport/TestSupport.Tests.WindowScreenshot.h",

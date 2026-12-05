@@ -545,6 +545,7 @@ namespace PrefsDxHost
 {
 [[nodiscard]] bool Attach(HWND hwnd, DxUi::WindowHost& host) noexcept;
 void ResetOwnedHostWindow(wil::unique_hwnd& hwnd) noexcept;
+void RefreshUserSettingsForChildHosts(HWND parent) noexcept;
 #ifdef ENABLE_TESTS
 [[nodiscard]] size_t CountVisibleRenderedHosts(HWND parent) noexcept;
 [[nodiscard]] size_t CountVisibleHostsWithResizeFailures(HWND parent) noexcept;

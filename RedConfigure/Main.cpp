@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <Windows.h>
 
+#include "DxUiFailureHost.h"
 #include "Helpers.h"
 #include "MinimumOsVersion.h"
 #include "RedConfigureApp.h"
@@ -172,6 +173,7 @@ private:
 
     [[nodiscard]] bool OnCreate()
     {
+        const DxUi::Failure::Scope failureScope;
         Debug::Perf::Scope createPerf(L"redconfigure.startup.on_create_us");
         RedConfigure::SplashScreen::SetOwner(_hwnd);
         if (! _dxHost.Attach(_hwnd))
@@ -228,6 +230,7 @@ private:
     {
         if (_root)
         {
+            const DxUi::Failure::Scope failureScope;
             _root->SetBounds(_dxHost.GetClientBoundsDip());
             _dxHost.Invalidate();
         }
@@ -249,8 +252,33 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         return 1;
     }
 
+    const HRESULT comHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE)
+    {
+        return 1;
+    }
+    const auto comCleanup = wil::scope_exit([comHr]() noexcept
+    {
+        if (SUCCEEDED(comHr))
+        {
+            ::CoUninitialize();
+        }
+    });
+
+    Common::DxUiFailureHost dxUiFailureHost;
+    if (FAILED(dxUiFailureHost.Start()))
+    {
+        return 1;
+    }
+
+    const auto closeDxUiHosts = wil::scope_exit([]() noexcept
+    {
+        RedConfigure::SplashScreen::CloseIfExist();
+        DxUi::ShutdownAllWindowHostsForProcessExit();
+        DxUi::ShutdownNativeTextInputForCurrentThread();
+    });
+
     RedConfigure::SplashScreen::BeginImmediateOpen(instance, LoadAppString(instance, IDS_REDCONFIGURE_SPLASH_STATUS_STARTING));
-    const auto closeSplash = wil::scope_exit([]() noexcept { RedConfigure::SplashScreen::CloseIfExist(); });
 
     MainWindow window(instance);
     wil::unique_hwnd hwnd(window.Create(showCommand));

@@ -1240,6 +1240,7 @@ void ViewerSqlite::BuildUi() noexcept
         return;
     }
 
+    const DxUi::Failure::Scope failureScope;
     auto root = std::make_unique<Panel>();
     _root     = root.get();
 

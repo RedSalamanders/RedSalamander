@@ -1440,6 +1440,7 @@ private:
 
     void BuildUi()
     {
+        const DxUi::Failure::Scope failureScope;
         auto root = std::make_unique<ItemPropertiesRootPanel>(&_contentText);
         _root     = root.get();
 
@@ -1526,6 +1527,7 @@ private:
             return;
         }
 
+        const DxUi::Failure::Scope failureScope;
         _contentScroll->ClearChildren();
         _sectionControls.clear();
         _streamRows.clear();
@@ -2575,6 +2577,7 @@ bool FolderWindow::ShowPreviewPropertiesForPath(Pane sourcePane, Pane hostPane, 
         return false;
     }
 
+    const DxUi::Failure::Scope failureScope;
     ClearPreviewProperties(hostPane);
     host.previewText               = std::move(contentText);
     host.previewPropertiesCardMode = true;

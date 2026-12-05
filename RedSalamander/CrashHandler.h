@@ -34,6 +34,13 @@ void ReleaseCleanSelfTestDirectory() noexcept;
 // Production fatal paths write once and exit. Harness-only SEH filters can continue to their own diagnostics.
 [[nodiscard]] int WriteDumpForException(EXCEPTION_POINTERS* exceptionPointers) noexcept;
 
+// Synchronous minidump writer used by external fault hosts (such as DxUi::Failure::ProcessHooks)
+// whose own dispatcher owns process termination after the dump completes.
+[[nodiscard]] HRESULT WriteExceptionDump(const EXCEPTION_RECORD* exceptionRecord,
+                                         const CONTEXT* contextRecord,
+                                         DWORD threadId,
+                                         DWORD fallbackExceptionCode) noexcept;
+
 // Interactive startup reads and verifies the pending notice before persisting any quarantine choice,
 // then acknowledges the exact notice that was read.
 [[nodiscard]] std::optional<PendingReport> PeekPendingReport();

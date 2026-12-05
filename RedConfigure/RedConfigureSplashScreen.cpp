@@ -250,6 +250,7 @@ void LayoutSplashUi(SplashWindowState& state) noexcept
         return;
     }
 
+    const DxUi::Failure::Scope failureScope;
     const D2D1_RECT_F bounds = state.dxHost.GetClientBoundsDip();
     state.root->SetBounds(bounds);
 
@@ -275,6 +276,7 @@ void LayoutSplashUi(SplashWindowState& state) noexcept
 
 void UpdateSplashLabels(SplashWindowState& state)
 {
+    const DxUi::Failure::Scope failureScope;
     if (state.titleLabel)
     {
         state.titleLabel->SetText(LoadAppString(state.instance, IDS_REDCONFIGURE_APP_TITLE));
@@ -291,6 +293,7 @@ void UpdateSplashLabels(SplashWindowState& state)
 
 void BuildSplashUi(SplashWindowState& state)
 {
+    const DxUi::Failure::Scope failureScope;
     auto root  = std::make_unique<SplashRootControl>();
     state.root = root.get();
 

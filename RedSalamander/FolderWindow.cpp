@@ -1349,6 +1349,27 @@ LRESULT FolderWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             break;
         case WM_SETFOCUS: OnSetFocus(); return 0;
+        case WM_SETTINGCHANGE:
+        {
+            const std::array<HWND, 8> childHosts{
+                _leftPane.hNavigationView.get(),
+                _rightPane.hNavigationView.get(),
+                _leftPane.hFilterBar.get(),
+                _rightPane.hFilterBar.get(),
+                _leftPane.hPreviewTabs.get(),
+                _rightPane.hPreviewTabs.get(),
+                _leftPane.hPreviewContent.get(),
+                _rightPane.hPreviewContent.get(),
+            };
+            for (const HWND childHost : childHosts)
+            {
+                if (childHost && IsWindow(childHost) != FALSE)
+                {
+                    SendMessageW(childHost, WM_SETTINGCHANGE, wp, lp);
+                }
+            }
+            return 0;
+        }
         case WM_DEVICECHANGE: return OnDeviceChange(static_cast<UINT>(wp), lp);
         case WndMsg::kNetworkConnectivityChanged: OnNetworkConnectivityChanged(); return 0;
         case WM_ERASEBKGND: return 1; // no erase background
@@ -1765,6 +1786,7 @@ bool FolderWindow::OnCreate(HWND hwnd) noexcept
             return false;
         }
         {
+            const DxUi::Failure::Scope failureScope;
             auto root = std::make_unique<DxUi::Panel>();
 
             state.filterBarCombo = root->AddChild<DxUi::ComboBox>();
@@ -1865,6 +1887,7 @@ bool FolderWindow::OnCreate(HWND hwnd) noexcept
         }
 
         {
+            const DxUi::Failure::Scope failureScope;
             std::wstring folderTabText   = LoadStringResource(nullptr, IDS_PREVIEW_TAB_FOLDER);
             std::wstring previewTabText  = LoadStringResource(nullptr, IDS_PREVIEW_TAB_PREVIEW);
             std::wstring terminalTabText = LoadStringResource(nullptr, IDS_PREVIEW_TAB_TERMINAL);
@@ -1921,6 +1944,7 @@ bool FolderWindow::OnCreate(HWND hwnd) noexcept
             return false;
         }
         {
+            const DxUi::Failure::Scope failureScope;
             auto root                 = std::make_unique<DxUi::Panel>();
             state.previewContentLabel = root->AddChild<DxUi::Label>(LoadStringResource(nullptr, IDS_PREVIEW_EMPTY));
             state.previewContentLabel->SetFontRole(DxUi::FontRole::Body);

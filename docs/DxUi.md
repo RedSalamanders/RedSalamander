@@ -47,6 +47,9 @@ edit the lock. The complete contract is in [Build_Toolchain](../Specs/Build/Buil
 | `Common/ModalWindowShell.h` | Modal ownership, owner enable/restore and library message-loop delegation. |
 | `Tests/ProductUiTests/` | Product helpers, palettes, viewer adapters and lifetime regressions. |
 | `Tests/RedConfigureTests/` | Configuration-window behavior and localized retained controls. |
+| `Common/DxUiFailureHostBridge.{h,cpp}` | Process-published `DxUi::Failure::ProcessHooks` bridge and deferred plugin teardown tracking (`Common.dll`). |
+| `Common/DxUiFailureHost.h` | Single process-owned `DxUi::Failure::Host` coordinator bound to `CrashHandler::WriteExceptionDump`. |
+| `Common/DxUiPluginFailureRegistration.h` | Per-module `DxUi::Failure::ModuleRegistration` helper with `CanUnloadNow` / `DeferredDetachRegistrationGuard`. |
 
 Use `RedSalamander::MakeThemePaletteFromViewerTheme` from `ViewerDxUiTheme.h` for a viewer;
 plugin ABI types do not belong in the shared library. Supply product-owned strings through the
@@ -67,7 +70,11 @@ procedure state. Preferences tests exercise repeated close/open cycles and all p
 DxUi owns its native hosting and animation mechanisms. Application-specific scheduling remains
 with its application owner. Do not reintroduce the retired diagnostics, window-message names or
 application animation dispatcher as library dependencies. Each statically linked plugin owns its
-module's registrations; do not pass DxUi C++ objects across the plugin ABI or unload live UI.
+module's `DxUi::Failure::ModuleRegistration` and implements `RedSalamanderPluginShutdown` before unload;
+do not pass DxUi C++ objects across the plugin ABI or unload live UI. Wrap non-`WindowHost::HandleMessage`
+DxUi entry points on app/plugin threads in `DxUi::Failure::Scope`, route top-level `WM_SETTINGCHANGE`
+to `DxUi::RefreshUserSettings()`, and shut down host-owned DxUi singletons before detaching deferred plugin modules
+and retiring `Common::DxUiFailureHost`.
 
 Native text transport supports large valid selections with allocation/Unicode checks and one
 clipboard-open attempt. Embedded editing keeps its separate text-size ceiling. Product acceptance

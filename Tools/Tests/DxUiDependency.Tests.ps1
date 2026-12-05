@@ -1,4 +1,4 @@
-Set-StrictMode -Version Latest
+﻿Set-StrictMode -Version Latest
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $script:dxUiTestModule = Import-Module (Join-Path $repoRoot 'Tools/Modules/Build/DxUiDependency.psm1') -Force -PassThru
 $script:dxUiMetadataAudit = $null
@@ -865,8 +865,8 @@ function Run {param($Script,$CommandArguments) $Probe.commands.Add(@{script=$Scr
             'if($Phase -ceq ''Production''){' + $production[0].Extent.Text + '}' + "`n" +
             'if($Phase -cin @(''ReleaseTestBuild'',''Qualification'')){' + $testBuild[0].Extent.Text + '}')
         $pin=Get-Content (Join-Path $repoRoot 'Dependencies/DxUi.lock.json') -Raw|ConvertFrom-Json
-        $pin.commit | Should Be '7fb2ab71852087d93b3a3e5b3ba504c37f56267c'
-        $pin.apiRevision | Should Be 4
+        $pin.commit | Should Be '912cb21f4ba8a0ad9cae3a5cf8f66d3c210ac58e'
+        $pin.apiRevision | Should Be 6
         $count=0
         foreach($phase in @('Static','ReleaseTestBuild','ReleaseTest','Production','Qualification')){
             foreach($configuration in @('Debug','Release','ASan Debug')){foreach($platform in @('x64','ARM64')){foreach($available in @($true,$false)){

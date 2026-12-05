@@ -20,13 +20,15 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <objbase.h>
+
+#include <UIAutomation.h>
+
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027 4820 28182)
 #include <wil/com.h>
 #include <wil/resource.h>
 #pragma warning(pop)
-
-#include <UIAutomation.h>
 
 #pragma warning(push)
 #pragma warning(disable : 6297 28182)
@@ -37,6 +39,7 @@
 #include "Helpers.h"
 
 #include "Common.Tests.WindowActivationGuard.h"
+#include "DxUiFailureHost.h"
 #include "FileSystemRouteProviderBase.h"
 #include "PlugInterfaces/Factory.h"
 #include "PlugInterfaces/FileSystem.h"
@@ -44,9 +47,11 @@
 #include "PlugInterfaces/Viewer.h"
 #include "TestSupport/TestSupport.Tests.DirectedSelfTestInputWarning.h"
 #include "TestSupport/TestSupport.Tests.FailureReports.h"
+#include "TestSupport/TestSupport.Tests.PluginModule.h"
 #include "TestSupport/TestSupport.Tests.Runner.h"
 #include "ViewerSqlite.Engine.h"
 #include "WindowMessages.h"
+#include <DxUi/DxUi.h>
 
 namespace
 {
@@ -1611,7 +1616,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully", success);
     if (! pluginModule.is_valid())
     {
@@ -1813,7 +1819,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for long-run scrolling validation", success);
     if (! pluginModule.is_valid())
     {
@@ -2020,7 +2027,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for open-close churn validation", success);
     if (! pluginModule.is_valid())
     {
@@ -2189,7 +2197,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for paging and sort validation", success);
     if (! pluginModule.is_valid())
     {
@@ -2390,7 +2399,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for viewer UIA selection churn validation", success);
     if (! pluginModule.is_valid())
     {
@@ -2669,7 +2679,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for tab traversal validation", success);
     if (! pluginModule.is_valid())
     {
@@ -2943,7 +2954,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for theme-cycle validation", success);
     if (! pluginModule.is_valid())
     {
@@ -3241,6 +3253,32 @@ int wmain(int argc, wchar_t** argv)
         std::wcerr << L"An exact ViewerSqliteTests filter cannot be combined with --group.\n";
         return 2;
     }
+
+    const HRESULT comHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE)
+    {
+        std::wcerr << L"ViewerSqliteTests COM initialization failed.\n";
+        return 1;
+    }
+    const auto uninitializeCom = wil::scope_exit([comHr]() noexcept
+    {
+        if (SUCCEEDED(comHr))
+        {
+            ::CoUninitialize();
+        }
+    });
+
+    Common::DxUiFailureHost dxUiFailureHost;
+    if (FAILED(dxUiFailureHost.Start()))
+    {
+        std::wcerr << L"ViewerSqliteTests DxUiFailureHost::Start failed.\n";
+        return 1;
+    }
+    const auto shutdownDxUiHosts = wil::scope_exit([]() noexcept
+    {
+        DxUi::ShutdownAllWindowHostsForProcessExit();
+        DxUi::ShutdownNativeTextInputForCurrentThread();
+    });
 
     std::wstring errorText;
     TempDatabase tempDb = CreateDatabase(errorText);

@@ -43,6 +43,9 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include "DxUiFailureHost.h"
+#include <DxUi/DxUi.h>
+
 #pragma warning(push)
 // WIL headers: deleted copy/move and unused inline helpers
 #pragma warning(disable : 4625 4626 5026 5027 4514 28182)
@@ -2732,6 +2735,7 @@ END
         return false;
     }
     RedConfigure::RedConfigureSession session;
+    const DxUi::Failure::Scope failureScope;
     RedConfigure::Ui::RedConfigureRootCreateResult result =
         RedConfigure::Ui::CreateRedConfigureRoot(resources.get(), session, std::filesystem::path(L"C:\\RedConfigureUiSmoke"));
     bool ok = Require(result.control != nullptr && result.controller != nullptr, L"RedConfigure UI smoke should create the workbench root and controller.");
@@ -3321,6 +3325,32 @@ END
 int wmain()
 {
     RedSalamander::TestSupport::RouteFailureReportsAwayFromDialogs();
+
+    const HRESULT comHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE)
+    {
+        std::wcerr << L"RedConfigureTests COM initialization failed.\n";
+        return 1;
+    }
+    const auto uninitializeCom = wil::scope_exit([comHr]() noexcept
+    {
+        if (SUCCEEDED(comHr))
+        {
+            ::CoUninitialize();
+        }
+    });
+
+    Common::DxUiFailureHost dxUiFailureHost;
+    if (FAILED(dxUiFailureHost.Start()))
+    {
+        std::wcerr << L"RedConfigureTests DxUiFailureHost::Start failed.\n";
+        return 1;
+    }
+    const auto shutdownDxUiHosts = wil::scope_exit([]() noexcept
+    {
+        DxUi::ShutdownAllWindowHostsForProcessExit();
+        DxUi::ShutdownNativeTextInputForCurrentThread();
+    });
 
     const std::wstring perfJsonlPath = GetEnvironmentString(L"REDCONFIGURE_PERF_JSONL");
     if (! perfJsonlPath.empty())

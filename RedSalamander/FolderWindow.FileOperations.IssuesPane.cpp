@@ -1523,6 +1523,7 @@ LRESULT FileOperationsIssuesPaneState::OnCreate(HWND hwnd) noexcept
         return -1; // Exercise failed WM_CREATE after a real host attachment.
 #endif
 
+    const DxUi::Failure::Scope failureScope;
     _rootStorage = std::make_unique<Panel>();
     _root        = _rootStorage.get();
     _sortStatus  = _root->AddChild<DxUi::Label>();
