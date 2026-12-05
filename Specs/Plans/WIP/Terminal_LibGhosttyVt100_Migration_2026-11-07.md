@@ -1456,6 +1456,13 @@ ran faster. All evidence in the table used the original synchronized product
 renderer, including the initial timing boundary and full corpus. The probe
 logs are in `.build/I59/dwm-probe`.
 
+The 18 further display-only probes measured synchronized `EndDraw` p95
+between 9.876 ms and 26.127 ms. Offscreen Direct3D draws with verified readback
+on the display's hardware adapter and a brief non-activating compositor
+test did not restore a stable cadence. The x64 Product replays above retain
+their original fixture and interpretation.
+
+
 - Intermediate failure [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_153955_i59-incumbent-x64-idle-recheck/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154001_i59-vt102-x64-idle-recheck/results.json).
 - Accepted comparison [incumbent replay](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154144_i59-incumbent-x64-cadence-recheck/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154150_i59-vt102-x64-cadence-recheck/results.json).
 - Reverse-order failure [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154229_i59-vt102-x64-candidate-first/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154235_i59-incumbent-x64-candidate-first/results.json).
@@ -1574,6 +1581,19 @@ reproduced the frozen incumbent's original PTY and snapshot controls with exit
 code 0. Both native runs verified the rollback. The corrected run's rollback
 receipt binds the accepted native incumbent build and is in the hosted
 comparison artifact.
+
+#### DxUi API 4 hosting prototype
+
+An isolated native x64 prototype used the pinned DxUi API 4 library at
+`7fb2ab71852087d93b3a3e5b3ba504c37f56267c`. Both hidden Terminal window
+hierarchies attached a WARP child in HWND and composition swap-chain modes.
+Each case prepared a frame, resized at 96 DPI, applied a test theme, exposed
+a named button and its Invoke pattern through UI Automation, routed one
+synthetic Enter, and detached on `WM_NCDESTROY` without taking focus.
+The source and log are under `.build/I59/dxui-api4-host-probe/`.
+Production question routing, live focus, DPI transitions and theme coverage
+remain P7/P8 work.
+
 
 ### Implementation acceptance
 
