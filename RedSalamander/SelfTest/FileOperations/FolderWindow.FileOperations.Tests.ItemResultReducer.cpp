@@ -2627,7 +2627,10 @@ struct KeepAwakeSelfTestApi final
     const auto root = testRoot / L"bulk-collision-policies";
     if (! localFileSystem || ! localFileSystem.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
         return false;
-    const auto cleanup = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const auto cleanup                 = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const uint32_t originalSharedLimit = FileOperations::GetSharedParallelTransferLimit();
+    SetSelfTestSharedTransferLimit(1u);
+    const auto restoreSharedTransferLimit = wil::scope_exit([originalSharedLimit]() noexcept { SetSelfTestSharedTransferLimit(originalSharedLimit); });
 
     // How the existing file compares with the incoming one. Dates differ by one day, far beyond the two-second
     // tolerance and the one-hour class.

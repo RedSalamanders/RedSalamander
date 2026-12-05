@@ -1012,6 +1012,12 @@ public:
         ShowWindow(_hWnd.get(), SW_SHOWNORMAL);
         UpdateWindow(_hWnd.get());
         Common::RequestForegroundWindow(_hWnd.get());
+#ifdef ENABLE_TESTS
+        if (! _done && _hWnd)
+        {
+            g_changeAttributesOptionsPromptWindow.store(_hWnd.get(), std::memory_order_release);
+        }
+#endif
 
         MSG msg{};
         while (! _done)
@@ -1170,9 +1176,6 @@ private:
             return false;
         }
 
-#ifdef ENABLE_TESTS
-        g_changeAttributesOptionsPromptWindow.store(hwnd);
-#endif
         BuildUi();
         ApplyTheme();
         Layout();
@@ -3370,6 +3373,12 @@ public:
         ShowWindow(_hWnd.get(), SW_SHOWNORMAL);
         UpdateWindow(_hWnd.get());
         Common::RequestForegroundWindow(_hWnd.get());
+#ifdef ENABLE_TESTS
+        if (! _done && _hWnd)
+        {
+            g_makeFileListOptionsPromptWindow.store(_hWnd.get(), std::memory_order_release);
+        }
+#endif
 
         MSG msg{};
         while (! _done)
@@ -3520,9 +3529,6 @@ private:
             return false;
         }
 
-#ifdef ENABLE_TESTS
-        g_makeFileListOptionsPromptWindow.store(hwnd);
-#endif
         BuildUi();
         ApplyTheme();
         UpdateOutputEnabledState();
@@ -4866,6 +4872,12 @@ public:
         ShowWindow(_hWnd.get(), SW_SHOWNORMAL);
         UpdateWindow(_hWnd.get());
         Common::RequestForegroundWindow(_hWnd.get());
+#ifdef ENABLE_TESTS
+        if (! _done && _hWnd)
+        {
+            g_archivePackPromptWindow.store(_hWnd.get(), std::memory_order_release);
+        }
+#endif
 
         const DxUi::ModalLoopResult loopResult = DxUi::RunModalLoop(_hWnd.get(),
                                                                     DxUi::ModalLoopOptions{
@@ -5010,9 +5022,6 @@ private:
             return false;
         }
 
-#ifdef ENABLE_TESTS
-        g_archivePackPromptWindow.store(hwnd);
-#endif
         BuildUi();
         ApplyTheme();
         ResetArchivePathForSelectedPacker();
@@ -5536,6 +5545,12 @@ public:
         ShowWindow(_hWnd.get(), SW_SHOWNORMAL);
         UpdateWindow(_hWnd.get());
         Common::RequestForegroundWindow(_hWnd.get());
+#ifdef ENABLE_TESTS
+        if (! _done && _hWnd)
+        {
+            g_archiveUnpackPromptWindow.store(_hWnd.get(), std::memory_order_release);
+        }
+#endif
 
         const DxUi::ModalLoopResult loopResult = DxUi::RunModalLoop(_hWnd.get(),
                                                                     DxUi::ModalLoopOptions{
@@ -5680,9 +5695,6 @@ private:
             return false;
         }
 
-#ifdef ENABLE_TESTS
-        g_archiveUnpackPromptWindow.store(hwnd);
-#endif
         BuildUi();
         ApplyTheme();
         SetDestinationPathText(_suggestedDestinationPath);
