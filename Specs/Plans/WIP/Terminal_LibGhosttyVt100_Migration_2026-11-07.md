@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. ARM64 passed the original speed protocol. One x64 speed comparison passed and repeat trials failed. Native Commands, the Full Release suite and repeatable x64 hosted-render qualification remain open. DxUi follows runtime admission.**
+Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. ARM64 passed the original speed protocol. One x64 speed comparison passed and repeat trials failed. The ARM64 Commands retry passed. Full Release and repeatable x64 hosted-render qualification remain open. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -1505,8 +1505,12 @@ The original hosted Commands run stopped before case launch. Its saved
 foreground focus could not authorize the desktop boundary and restoration.
 The product workflow now selects the same stock preparation and console-host
 policy as the canonical native ARM64 Commands role. All 183 Release workflow
-and hosted desktop fixture checks passed. Live Commands coverage remains
-open.
+and hosted desktop fixture checks passed. The native ARM64 retry passed all
+15 focused Commands cases in three filters with zero failures and skips.
+The final workflow guard and all three archived case reports agreed. The
+native Debug receipt was
+`0c0988b73a345f07394d6caf8793c01ee0356e5dccac8bf2806099f4d774ad47`.
+The same run passed clean-extraction smoke for the build 5 ARM64 Release ZIP.
 
 The portable lane verified warm reuse and a byte-identical forced offline
 rebuild of the ARM64 DLL. Its production Release and native clean-extraction
@@ -1521,7 +1525,31 @@ native qualification and the original speed gate pass. P7 follows P6.
 - [Initial native ARM64 speed comparison and verified runtime rollback](https://github.com/RedSalamanders/RedSalamander/actions/runs/47521494248)
 - [Native ARM64 comparison with one checkout](https://github.com/RedSalamanders/RedSalamander/actions/runs/47528189897)
 - [Native ARM64 offline archive and portable ZIP qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/47523355419)
+- [Native ARM64 Commands retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/47534870782)
 - [Full Release suite](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385)
+
+#### First x64 Full Release result
+
+The x64 Release run at `98ef8c72a1b5095afc54995d6ead071b93a7324a` reported
+3,102 passes, 20 failures and 77 skips. The failures were eight tooling
+witnesses, ten Commands cases, one File Operations case and one crash
+harness case. The artifact includes the complete suite report and the
+per-case evidence.
+
+The Terminal runtime dependency witness now expects the two runtime files
+and seven shipped notices. All 48 build reproducibility checks passed
+locally. The previously missing tooling inventory registrations and root
+command map were corrected on this branch. I59 incorporates main's reviewed
+fixes for the inherited crash isolation, File Operations, plugin refresh,
+device recovery and UI Automation failures at `ed086422c`. Another 282
+tooling and source-contract checks passed on that merged revision. Full
+Release was dispatched for both native architectures at the same commit.
+
+- [First x64 Full job and evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385/job/145669525814)
+- [Full Release on the updated branch](https://github.com/RedSalamanders/RedSalamander/actions/runs/47543226310)
+- [Main qualification fixes](https://github.com/RedSalamanders/RedSalamander/pull/510)
+- [Main Move and UIA follow-up](https://github.com/RedSalamanders/RedSalamander/pull/511)
+
 
 #### ARM64 portable package
 
