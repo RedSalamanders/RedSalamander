@@ -207,10 +207,11 @@ candidate ancestry check for this upgrade. A later genuinely divergent
 stable release needs a separately reviewed provenance decision backed by
 its signed tag, tree, and specific history.
 
-The questions checkpoint uses the
-[pinned DxUi API 4](../../../Dependencies/DxUi.lock.json).
-[H5](DxUiApi6Adoption_2026-11-25.md) retains API 6 adoption and its
-qualification as separate held work.
+The active I59 runtime qualification and the question-host prototype use the
+[branch's DxUi API 4 pin](../../../Dependencies/DxUi.lock.json).
+Main adopted DxUi API 6 in change 512 at source `bc0fe4b0a`.
+Confirm the actual pin and host lifecycle when beginning the questions
+checkpoint. [H5 on main](https://github.com/RedSalamanders/RedSalamander/blob/bc0fe4b0a47a49b3d7c3fa0e40fc7f1593689cb3/Specs/Plans/WIP/DxUiApi6Adoption_2026-11-25.md) · [API 6 adoption](https://github.com/RedSalamanders/RedSalamander/pull/512)
 
 ## 3. Existing architecture and requirements to preserve
 
@@ -1517,8 +1518,16 @@ in microseconds.
 | Candidate then incumbent | 954 | 10,561 | 1,130 | 3,846 | 9,673 |
 
 Candidate render p50 was 5,043 and 4,879 µs. The frozen incumbent was
-5,119 µs p50. The merged Product still requires a passing comparison against
-the original baseline.
+5,119 µs p50. A separate local x64 build ran from 17:23:21 to 17:28:00 UTC
+and overlapped both post-refresh comparisons. A new pair in each order ran
+after that build on the same unlocked 120 Hz desktop. The validator
+accepted VT ingest, snapshot latency and both controls. Hosted render
+exceeded the original 7,478 µs ceiling in both orders.
+
+| Trial after local build | Incumbent render p95 (µs) | Candidate VT ingest p95 (µs) | Candidate snapshot p95 (µs) | Candidate render p95 (µs) |
+|---|---:|---:|---:|---:|
+| Incumbent then candidate | 31,319 | 789 | 3,437 | 31,507 |
+| Candidate then incumbent | 31,412 | 927 | 3,520 | 31,119 |
 
 A standalone hardware Direct2D probe also measured explicit synchronized
 DXGI presents. All 200 calls succeeded in every run. The whole-frame p95
@@ -1546,6 +1555,8 @@ The original validator owns admission of the end-to-end Product.
 
 - Post-refresh [incumbent first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_172450_i59-incumbent-x64-refreshed-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_172455_i59-vt102-x64-refreshed-ab/results.json).
 - Post-refresh [1.0.2 first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_172511_i59-vt102-x64-refreshed-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_172517_i59-incumbent-x64-refreshed-ba/results.json).
+- After the local build [incumbent first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_212645_i59-incumbent-x64-quiet-after-h5-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_212659_i59-vt102-x64-quiet-after-h5-ab/results.json).
+- After the local build [1.0.2 first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_212720_i59-vt102-x64-quiet-after-h5-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_212735_i59-incumbent-x64-quiet-after-h5-ba/results.json).
 
 #### x64 portable package
 
@@ -1625,8 +1636,16 @@ locally. The previously missing tooling inventory registrations and root
 command map were corrected on this branch. I59 incorporates main's reviewed
 fixes for the inherited crash isolation, File Operations, plugin refresh,
 device recovery and UI Automation failures at `ed086422c`. Another 282
-tooling and source-contract checks passed on that merged revision. Full
-Release was dispatched for both native architectures at the same commit.
+tooling and source-contract checks passed on that merged revision. Both
+updated Full Release jobs started on the same commit on 2026-12-05.
+
+The preceding main Release regression at `ab2273cf8` reported one x64
+failure and two ARM64 failures. Both jobs failed
+`FileOps_ReviewRemediationContracts`. The ARM64 trace reports correct file
+outputs, skip and replacement totals, with the overlap credited to a
+different contextual replacement rule. ARM64 also reported incomplete
+Commands case coverage, classified as flaky by the runner.
+[Main Release regression](https://github.com/RedSalamanders/RedSalamander/actions/runs/47526627817)
 
 - [First x64 Full job and evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385/job/145669525814)
 - [First ARM64 Full job and evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385/job/145669525506)
