@@ -299,6 +299,9 @@
     <RSRuntimeDependency Include="aws-c-s3"><Projects>FileSystemS3</Projects><Flavor>Any</Flavor><Platform>Any</Platform><Source>$(RSVcpkgRuntimeBinDir)aws-c-s3.dll</Source><OutputName>aws-c-s3.dll</OutputName><Required>true</Required></RSRuntimeDependency>
     <RSRuntimeDependency Include="aws-c-sdkutils"><Projects>FileSystemS3</Projects><Flavor>Any</Flavor><Platform>Any</Platform><Source>$(RSVcpkgRuntimeBinDir)aws-c-sdkutils.dll</Source><OutputName>aws-c-sdkutils.dll</OutputName><Required>true</Required></RSRuntimeDependency>
 
+    <RSRuntimeDependencyRemove Include="ghostty-vt-retired-pixels-license">
+      <Projects>Terminal</Projects><Flavor>Any</Flavor><Platform>Any</Platform><OutputName>TerminalRuntime\LICENSE-Pixels.txt</OutputName>
+    </RSRuntimeDependencyRemove>
     <RSRuntimeDependencyRemove Include="brotli-encoder"><Projects>FileSystemCurl;FileSystemGoogleDrive</Projects><Flavor>Any</Flavor><Platform>Any</Platform><OutputName>brotlienc.dll</OutputName></RSRuntimeDependencyRemove>
     <RSRuntimeDependencyRemove Include="unused-dynamodb"><Projects>FileSystemS3</Projects><Flavor>Any</Flavor><Platform>Any</Platform><OutputName>aws-cpp-sdk-dynamodb.dll</OutputName></RSRuntimeDependencyRemove>
     <RSRuntimeDependencyRemove Include="unused-kinesis"><Projects>FileSystemS3</Projects><Flavor>Any</Flavor><Platform>Any</Platform><OutputName>aws-cpp-sdk-kinesis.dll</OutputName></RSRuntimeDependencyRemove>

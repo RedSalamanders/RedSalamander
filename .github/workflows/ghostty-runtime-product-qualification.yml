@@ -340,8 +340,14 @@ jobs:
           $architecture = (& $python -c 'import platform; print(platform.machine())').Trim()
           if ($LASTEXITCODE -ne 0 -or $architecture -cne 'ARM64') { throw 'The ABI schema check requires native ARM64 Python.' }
           $packages = Join-Path $root 'python-packages'
-          & $python -m pip install --disable-pip-version-check --no-cache-dir --no-warn-script-location --target $packages jsonschema==4.26.0
-          if ($LASTEXITCODE -ne 0) { throw 'The pinned ABI schema verifier dependency failed to install.' }
+          $pipScratch = Join-Path $root 'pip-scratch'
+          [void][IO.Directory]::CreateDirectory($pipScratch)
+          $pipArguments = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', '--no-warn-script-location',
+              '--target', $packages, 'jsonschema==4.26.0')
+          $exit = Invoke-RSStreamingProcess -FilePath $python -Arguments $pipArguments -WorkingDirectory $root `
+            -AdditionalEnvironment @{ TEMP = $pipScratch; TMP = $pipScratch } -LogPath (Join-Path $root 'pip.stdout.log') `
+            -ErrorLogPath (Join-Path $root 'pip.stderr.log') -TimeoutMilliseconds 180000
+          if ($exit -ne 0) { throw 'The pinned ABI schema verifier dependency failed to install.' }
           $pythonArguments = @((Join-Path $stage.SourceRoot 'src/terminal/c/types-schema-verify.py'),
               (Join-Path $stage.SourceRoot 'src/terminal/c/types.schema.json'),
               (Join-Path $env:GITHUB_WORKSPACE '.build/TerminalEngine/Product/ARM64/bin/ghostty-vt.dll'))
@@ -367,6 +373,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ghostty-product-native-arm64-${{ github.run_id }}
+          include-hidden-files: true
           path: |
             .build/logs/
             .build/I59/arm64-corpus-receipt.patch

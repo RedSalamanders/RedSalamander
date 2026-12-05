@@ -688,7 +688,7 @@ Describe 'Release workflow source contracts' {
             foreach ($relative in @('.github/workflows/nightly-flake.yml', '.github/workflows/build-reusable.yml', '.github/workflows/ghostty-runtime-product-qualification.yml')) {
                 $text = Get-Content -LiteralPath (Join-Path $repoRoot $relative) -Raw
                 $start = $text.IndexOf('Invoke-RSWithHostedTestDesktop -Action {', [StringComparison]::Ordinal)
-                $endMarker = if ($relative -like '*nightly*') { '          exit 0' } elseif ($relative -like '*ghostty*') { '      - name: Build production Release ARM64 product' } else { '          } else {' }
+                $endMarker = if ($relative -like '*nightly*') { '          exit 0' } elseif ($relative -like '*ghostty*') { '      - name:' } else { '          } else {' }
                 $end = $text.IndexOf($endMarker, $start, [StringComparison]::Ordinal)
                 ($start -ge 0 -and $end -gt $start) | Should Be $true
                 $actionText = $text.Substring($start, $end - $start)

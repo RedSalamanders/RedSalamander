@@ -120,6 +120,15 @@ function Test-RSPortableGhosttyRuntime {
         throw 'Portable Ghostty runtime DLL does not match its receipt-bound raw identity.'
     }
 
+    $expectedRuntimeFiles = @('ghostty-vt.dll', 'terminal-runtime-identity.json') + @(
+        $lock.notices | ForEach-Object { Split-Path -Leaf ([string]$_.outputRelativePath) })
+    $packageEntries = @(Get-ChildItem -LiteralPath $packageRuntimeRoot -Force)
+    if ($packageEntries.Count -ne $expectedRuntimeFiles.Count -or @($packageEntries | Where-Object {
+                $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Name -cnotin $expectedRuntimeFiles
+            }).Count -ne 0) {
+        throw 'Portable Ghostty runtime directory differs from the exact locked DLL, identity and notice closure.'
+    }
+
     foreach ($notice in @($lock.notices)) {
         $licenseName = Split-Path -Leaf ([string]$notice.outputRelativePath)
         $packageLicensePath = Join-Path $packageRuntimeRoot $licenseName

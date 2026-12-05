@@ -6,6 +6,7 @@
 #include <chrono>
 #include <clocale>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -15,6 +16,7 @@
 #include <optional>
 #include <ranges>
 #include <set>
+#include <source_location>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -362,7 +364,7 @@ HRESULT Terminal::DebugRunRuntimeLifecycleSelfTests(unsigned int* passedTests, u
                terminal._mouseEvent == nullptr && terminal._kittyPlacementIterator == nullptr && terminal._kittyPipeline.GetStats().activeWorkers == 0u;
     };
 
-    constexpr uint32_t kInitializationStageCount = 24u;
+    constexpr uint32_t kInitializationStageCount = 26u;
     for (uint32_t stage = 1u; stage <= kInitializationStageCount; ++stage)
     {
         Terminal terminal;
@@ -725,7 +727,7 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
     {
         return E_POINTER;
     }
-    const auto check = [passedTests, failedTests](bool condition) noexcept
+    const auto check = [passedTests, failedTests](bool condition, std::source_location where = std::source_location::current()) noexcept
     {
         if (condition)
         {
@@ -734,6 +736,7 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
         else
         {
             ++*failedTests;
+            std::fprintf(stderr, "Kitty cache self-check failed at Terminal.cpp:%u.\n", static_cast<unsigned int>(where.line()));
         }
     };
 
@@ -770,7 +773,7 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
 
     const bool terminalSized = _runtime.terminalResize(_ghosttyTerminal, _columns, _rows, 8u, 16u) == GHOSTTY_SUCCESS;
 
-    constexpr std::string_view imageA     = "\x1b_Ga=T,t=d,f=24,i=101,p=101,s=1,v=1,c=1,r=1,q=2;/wAA\x1b\\";
+    constexpr std::string_view imageA     = "\x1b_Ga=T,t=d,f=24,i=101,p=101,s=2,v=1,c=1,r=1,q=2;/wAA/wAA\x1b\\";
     constexpr std::string_view scrollback = "\r\n01\r\n02\r\n03\r\n04\r\n05\r\n06\r\n07\r\n08\r\n09\r\n10"
                                             "\r\n11\r\n12\r\n13\r\n14\r\n15\r\n16\r\n17\r\n18\r\n19\r\n20"
                                             "\r\n21\r\n22\r\n23\r\n24\r\n25\r\n26\r\n27\r\n28\r\n29\r\n30"
@@ -866,9 +869,27 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
     const auto retainedA     = _kittyImages.find(imageAKey);
     check(revealedReady && retainedA != _kittyImages.end() && retainedA->second.state == KittyImageState::Ready);
 
-    constexpr std::string_view imageAReplacement = "\x1b_Ga=T,t=d,f=24,i=101,p=101,s=1,v=1,c=1,r=1,q=2;AAH/\x1b\\";
-    const size_t supersededBeforeReplacement     = _kittySupersededImageCount;
-    _runtime.terminalVtWrite(_ghosttyTerminal, reinterpret_cast<const uint8_t*>(imageAReplacement.data()), imageAReplacement.size());
+    constexpr std::string_view imageAFirstChunk = "\x1b_Ga=T,t=d,f=24,i=101,p=101,s=2,v=1,c=1,r=1,q=2,m=1;AAH/\x1b\\";
+    constexpr std::string_view imageAFinalChunk = "\x1b_Gm=0;CQoL\x1b\\";
+    const size_t supersededBeforeReplacement    = _kittySupersededImageCount;
+
+    scroll.value.row = 0u;
+    check(_runtime.terminalScrollViewport(_ghosttyTerminal, scroll) == GHOSTTY_SUCCESS);
+    _runtime.terminalVtWrite(_ghosttyTerminal, reinterpret_cast<const uint8_t*>(imageAFirstChunk.data()), imageAFirstChunk.size());
+    TerminalKittyGenerationWork partialWork;
+    std::vector<KittyPlacementSnapshot> partialPlacements;
+    bool partialSubmitted = false;
+    bool partialCaptured  = false;
+    {
+        std::scoped_lock lock(_terminalMutex);
+        partialCaptured = captureKittyGraphicsLocked(partialWork, partialPlacements, partialSubmitted);
+    }
+    check(partialCaptured && ! partialSubmitted &&
+          std::ranges::any_of(partialPlacements, [&imageAKey](const KittyPlacementSnapshot& placement) noexcept { return placement.imageKey == imageAKey; }));
+
+    scroll.value.row = static_cast<size_t>(scrollbar.total - scrollbar.len);
+    check(_runtime.terminalScrollViewport(_ghosttyTerminal, scroll) == GHOSTTY_SUCCESS);
+    _runtime.terminalVtWrite(_ghosttyTerminal, reinterpret_cast<const uint8_t*>(imageAFinalChunk.data()), imageAFinalChunk.size());
     TerminalKittyGenerationWork replacementWork;
     std::vector<KittyPlacementSnapshot> replacementPlacements;
     bool replacementSubmitted = false;
@@ -890,15 +911,21 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
     const KittyImageKey replacementImageKey{101u, replacementImageGeneration};
     const bool replacementPlacementVisible = std::ranges::any_of(
         replacementPlacements, [&replacementImageKey](const KittyPlacementSnapshot& placement) noexcept { return placement.imageKey == replacementImageKey; });
-    const bool oldGenerationRemoved = _kittyImages.find(imageAKey) == _kittyImages.end();
+    const auto previousImage       = _kittyImages.find(imageAKey);
+    const auto replacementSnapshot = _kittyImages.find(replacementImageKey);
+    constexpr std::array<uint8_t, 6u> expectedPixels{0u, 1u, 255u, 9u, 10u, 11u};
     check(replacementCaptured && replacementSubmitted && replacementPlacementVisible && replacementImageGeneration != 0u &&
-          replacementImageGeneration != imageAGeneration && oldGenerationRemoved && _kittySupersededImageCount == supersededBeforeReplacement + 1u);
+          replacementImageGeneration != imageAGeneration && replacementImage != replacementWork.images.end() &&
+          std::ranges::equal(replacementImage->source, expectedPixels) && previousImage != _kittyImages.end() &&
+          previousImage->second.state == KittyImageState::Ready && replacementSnapshot != _kittyImages.end() &&
+          replacementSnapshot->second.fallbackGeneration == imageAGeneration && _kittySupersededImageCount == supersededBeforeReplacement);
     const uint64_t replacementRequestId    = replacementWork.requestId;
     const uint64_t activeStorageGeneration = replacementWork.storageGeneration;
     const bool replacementSubmitAccepted   = replacementSubmitted && _kittyPipeline.Submit(std::move(replacementWork));
     const bool replacementReady            = replacementSubmitAccepted && waitForReady(replacementImageKey, replacementRequestId);
     const auto retainedB                   = _kittyImages.find(imageBKey);
     check(replacementSubmitAccepted && replacementReady && retainedB != _kittyImages.end() && retainedB->second.state == KittyImageState::Ready);
+    check(_kittyImages.find(imageAKey) == _kittyImages.end() && _kittySupersededImageCount == supersededBeforeReplacement + 1u);
 
     const bool resized = _runtime.terminalResize(_ghosttyTerminal, 100u, 30u, 8u, 16u) == GHOSTTY_SUCCESS;
     TerminalKittyGenerationWork resizedWork;
@@ -1263,7 +1290,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
     }
     *passedTests     = 0u;
     *failedTests     = 0u;
-    const auto check = [passedTests, failedTests](bool condition) noexcept
+    const auto check = [passedTests, failedTests](bool condition, std::source_location where = std::source_location::current()) noexcept
     {
         if (condition)
         {
@@ -1272,6 +1299,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
         else
         {
             ++*failedTests;
+            std::fprintf(stderr, "Terminal runtime self-check failed at Terminal.cpp:%u.\n", static_cast<unsigned int>(where.line()));
         }
     };
 
@@ -1718,11 +1746,11 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
     constexpr std::array<uint8_t, 1u> keyText{{'a'}};
     check(runtime.keyEventSetKey(event, GHOSTTY_KEY_A) == GHOSTTY_SUCCESS &&
           runtime.keyEventSetUtf8(event, GhosttyString{keyText.data(), keyText.size()}) == GHOSTTY_SUCCESS);
-    size_t written = 0u;
-    check(runtime.keyEncoderEncode(encoder, event, nullptr, 0u, &written) == GHOSTTY_OUT_OF_SPACE && written == keyText.size());
+    size_t keyBytesWritten = 0u;
+    check(runtime.keyEncoderEncode(encoder, event, nullptr, 0u, &keyBytesWritten) == GHOSTTY_OUT_OF_SPACE && keyBytesWritten == keyText.size());
     std::array<uint8_t, 1u> encodedKey{};
-    check(runtime.keyEncoderEncode(encoder, event, encodedKey.data(), encodedKey.size(), &written) == GHOSTTY_SUCCESS && written == encodedKey.size() &&
-          encodedKey == keyText);
+    check(runtime.keyEncoderEncode(encoder, event, encodedKey.data(), encodedKey.size(), &keyBytesWritten) == GHOSTTY_SUCCESS &&
+          keyBytesWritten == encodedKey.size() && encodedKey == keyText);
 
     std::array<char, 32u> pasteSource{'a', '\n', 'b'};
     std::array<uint8_t, 64u> pasteOutput{};
@@ -2763,12 +2791,19 @@ HRESULT Terminal::initializeEngine() noexcept
         return fail(2u, E_FAIL);
     }
 
-    constexpr bool unwrapSelection = true;
-    if (_runtime.formatterTerminalNew(nullptr, &_formatter, _ghosttyTerminal) != GHOSTTY_SUCCESS || _formatter == nullptr ||
-        _runtime.formatterTerminalNew(nullptr, &_selectionFormatter, _ghosttyTerminal) != GHOSTTY_SUCCESS || _selectionFormatter == nullptr ||
-        _runtime.formatterSet(_selectionFormatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrapSelection) != GHOSTTY_SUCCESS || injectFailure(3u))
+    if (_runtime.formatterTerminalNew(nullptr, &_formatter, _ghosttyTerminal) != GHOSTTY_SUCCESS || _formatter == nullptr || injectFailure(3u))
     {
         return fail(3u, E_FAIL);
+    }
+    if (_runtime.formatterTerminalNew(nullptr, &_selectionFormatter, _ghosttyTerminal) != GHOSTTY_SUCCESS || _selectionFormatter == nullptr ||
+        injectFailure(25u))
+    {
+        return fail(25u, E_FAIL);
+    }
+    constexpr bool unwrapSelection = true;
+    if (_runtime.formatterSet(_selectionFormatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrapSelection) != GHOSTTY_SUCCESS || injectFailure(26u))
+    {
+        return fail(26u, E_FAIL);
     }
 
     if (_runtime.renderStateNew(nullptr, &_renderState) != GHOSTTY_SUCCESS || _renderState == nullptr || injectFailure(4u))
