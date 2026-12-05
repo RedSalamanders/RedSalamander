@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. ARM64 passed the original speed protocol. One x64 speed comparison passed and repeat trials failed. The ARM64 Commands retry passed. Full Release and repeatable x64 hosted-render qualification remain open. DxUi follows runtime admission.**
+Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. ARM64 passed the original speed protocol. One x64 speed comparison passed and repeat trials failed. The ARM64 Commands retry passed. Full Release and the original x64 speed gate remain open. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -1470,6 +1470,48 @@ their original fixture and interpretation.
 - Reverse-order failure [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154229_i59-vt102-x64-candidate-first/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_154235_i59-incumbent-x64-candidate-first/results.json).
 - Later incumbent-first failure [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_161752_i59-incumbent-x64-quiet-final-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_161758_i59-vt102-x64-quiet-final-ab/results.json).
 - Later candidate-first failure [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_161813_i59-vt102-x64-quiet-final-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_161819_i59-incumbent-x64-quiet-final-ba/results.json).
+
+##### x64 rechecks on the merged source
+
+The current-source test-enabled x64 Release build at `e3002c516` passed
+all 177 Terminal self-tests. Receipt
+`44c5de4a509173f0a02640eef606dc88f133b7364290d75b711b3e117d28abdc`
+binds the rerun binaries. The Ghostty DLL bytes and Terminal DLL's
+executable code match the previous 1.0.2 build. The test executable has
+its own receipt identity.
+
+All six candidate replays matched the PTY and snapshot controls and
+reported 200 samples per metric. Both orders were exercised again after
+recent input on the unlocked workstation. The results are p95 in
+microseconds.
+
+| Trial | Incumbent render | Candidate VT ingest | Candidate snapshot | Candidate render |
+|---|---:|---:|---:|---:|
+| Original ceiling | | 982 | 3,981 | 7,478 |
+| Incumbent then candidate | 22,376 | 1,056 | 3,659 | 9,685 |
+| Candidate then incumbent | 6,939 | 1,095 | 3,652 | 12,055 |
+| Recent input, incumbent then candidate | 10,975 | 1,289 | 3,672 | 19,739 |
+| Recent input, candidate then incumbent | 14,964 | 1,149 | 3,655 | 21,080 |
+| Requested active session, incumbent then candidate | 10,240 | 972 | 3,483 | 11,242 |
+| Requested active session, candidate then incumbent | 30,317 | 1,026 | 3,518 | 29,907 |
+
+Hosted render exceeded its ceiling in all six trials. VT ingest passed
+once during the requested workstation exercise. The merged Product still
+requires a passing comparison against the original baseline.
+
+A standalone hardware Direct2D probe also measured explicit synchronized
+DXGI presents. All 200 calls succeeded in every run. The whole-frame p95
+was 14.904 and 14.948 ms for the HWND swap chain and 8.510 and 14.097 ms
+for composition. Direct2D draw preparation stayed below 0.310 ms p95.
+These diagnostics use a simple surface in the same display session.
+
+- First merged trial [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_164801_i59-incumbent-x64-merged-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_164807_i59-vt102-x64-merged-ab/results.json).
+- Reverse merged trial [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_164835_i59-vt102-x64-merged-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_164841_i59-incumbent-x64-merged-ba/results.json).
+- Recent input [incumbent first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165008_i59-incumbent-x64-active-merged-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165014_i59-vt102-x64-active-merged-ab/results.json).
+- Recent input [1.0.2 first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165029_i59-vt102-x64-active-merged-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165035_i59-incumbent-x64-active-merged-ba/results.json).
+
+- Requested active session [incumbent first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165349_i59-incumbent-x64-active-merged-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165355_i59-vt102-x64-active-merged-ab/results.json).
+- Requested active session [1.0.2 first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165409_i59-vt102-x64-active-merged-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165416_i59-incumbent-x64-active-merged-ba/results.json).
 
 #### x64 portable package
 
