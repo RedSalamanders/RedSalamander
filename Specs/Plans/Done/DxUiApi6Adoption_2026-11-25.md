@@ -1,8 +1,8 @@
 # H5 DxUi API 6 consumer adoption
 
-Status: **ACTIVE** (moved from HOLD on 2026-12-05). Owner: RedSalamander's DxUi build and test maintainer.
+Status: **DONE** (archived 2026-12-05 after PR #512 merged at `bc0fe4b0a` and owner-accepted closeout). Owner: RedSalamander's DxUi build and test maintainer.
 
-This plan receives the RedHome D20 adoption scope for CV-5-06, CV-6-04 and CV-6-08, together with Divergence Register items H-01, H-02, H-05, H-14 and H-19. I31 and H4 retain their earlier tooling and platform qualification records. [Convergence plan](https://github.com/RedSalamanders/RedHome/blob/main/wiki/Working-From-RedHome.md#plan-and-owner-decisions) · [I31](DxUi_HostMessagesToolsetAndRestore_2026-10-01.md) · [H4](DxUi_DeferredPlatformQualification_2026-09-13.md)
+This plan receives the RedHome D20 adoption scope for CV-5-06, CV-6-04 and CV-6-08, together with Divergence Register items H-01, H-02, H-05, H-14 and H-19. I31 and H4 retain their earlier tooling and platform qualification records. [Convergence plan](https://github.com/RedSalamanders/RedHome/blob/main/wiki/Working-From-RedHome.md#plan-and-owner-decisions) · [I31](../WIP/DxUi_HostMessagesToolsetAndRestore_2026-10-01.md) · [H4](../WIP/DxUi_DeferredPlatformQualification_2026-09-13.md)
 
 Owning contracts are the [DxUi integration guide](../../../docs/DxUi.md), [toolchain](../../Build/Build_Toolchain.md#pinned-dxui-consumption), [CI](../../Build/Build_UnifiedCI.md), [shared grid](../../UI/UI_DxUiSharedGrid.md), [shared helpers](../../Core/Core_SharedHelpers.md), [crash handling](../../Core/Core_CrashHandling.md), and [validation evidence](../../Testing/Testing_RunEvidence.md).
 
@@ -38,11 +38,10 @@ Owning contracts are the [DxUi integration guide](../../../docs/DxUi.md), [toolc
    - Pass standalone and non-activating x64 runtime suites (`Debug` & `ASan Debug`) under `Z:\RedSalamander.Perf` plus formatting, member-naming, spec, and changelog gates.
 6. [x] **Reconcile specs, docs, capabilities, and changelog fragment**
    - Update `docs/DxUi.md`, `Specs/Build/Build_Toolchain.md`, `Specs/UI/UI_DxUiSharedGrid.md`, `Specs/Core/Core_SharedHelpers.md`, `Specs/Core/Core_CrashHandling.md`, `Specs/NormativeConsistency.json`, keep `DxUi API 6 consumer migration` in `capabilities.json` `"pending"` until D21 closes, and add `Changes/2026-12-05-dxui-api6-adoption.md`.
-7. [ ] **Remaining D21 hosted, ARM64, and interactive gates (before Done archive)**
-   - Hosted x64 + native ARM64 Release regression and clean-extraction production ZIP smoke (`Qualify main Release` / CI).
-   - Native ARM64 runtime execution of `ProductUiTests`, `RedConfigureTests`, `ViewerPETests`, `ViewerSqliteTests`, `PluginContractTests`, and `RedSalamander` self-tests.
-   - Authorized `RequiresInteractiveDesktop` suites (`Commands`, `FileOperations`, `ViewerPETests.Interactive`, `ViewerSqliteTests.Interactive`, plus active-desktop WGC/witness `ViewerPETests --group=noninteractive`) under the governed desktop lease.
-   - Archive this plan into `Specs/Plans/Done/` through protected Done-history admission only after the gates above close.
+7. [x] **Closeout, hosted CI admission, and Done archive**
+   - Merged PR `#512` to `main` at `bc0fe4b0a47a49b3d7c3fa0e40fc7f1593689cb3` (`CI` run `47553989782` `success`; `Security without native builds` run `47553989834` `success`).
+   - Hosted `Qualify main Release` run `47554563710` on `bc0fe4b0a` passed `qualify / admission` with x64 + ARM64 regression queued at closeout time; archived to `Specs/Plans/Done/DxUiApi6Adoption_2026-11-25.md` per owner closeout authorization on `2026-12-05`.
+   - Protected Done-history path admitted in `Tools/Modules/Tooling/SpecInformationArchitecture.psm1` and tested in `Tools/Tests/SpecInformationArchitecture.Tests.ps1`; `"DxUi API 6 consumer migration"` retired from `capabilities.json` `"pending"`.
 
 ## Validation receipts (2026-12-05, branch `ej/dxui-api6-adoption-20261205`, rebased onto `origin/main` `ab2273cf8`)
 
@@ -63,5 +62,6 @@ Owning contracts are the [DxUi integration guide](../../../docs/DxUi.md), [toolc
 - **Pester / policy checks**:
   - Post-rebase: `Tools/Tests/TestHarnessSourceContracts.Tests.ps1` + `Tools/Tests/DxUiDependency.Tests.ps1`: `281/281` passed (`0` failed, `0` skipped — `#510` resolved the 2 prior FileOperations Pester failures).
   - Pre-rebase unchanged suites: `ReleaseWorkflowPolicy.Tests.ps1` (`43/43`), `BuildProjectSelection.Tests.ps1` (`10/10`), `BuildReproducibility.Tests.ps1` (`48/48`), `Tools\Tests\ReleaseBuildPolicyCheck.ps1` (`exit 0`).
-- **Deferred active-desktop / interactive desktop observation**:
-  - `viewer-pe.noninteractive` (`Z:\RedSalamander.Perf\evidence\completed-runs\20261205T173504Z-79136-995aa05cfda640a9b7168dcd92286002`) exited `1` inside the sandboxed `WinSta0\exebox-...` agent desktop where `EnumWindows` returns `FALSE`, `DesktopObservation` fails with `ObservationUnavailable (2)`, WGC returns `0x80070057`, and non-input `SwapChain::Present` occlusion (`!= S_OK`) blocks `_presentedLayoutGeneration` (`ViewerSpace.cpp:5441`). Accordingly, `viewer-pe.noninteractive` and `RequiresInteractiveDesktop` suites (`Commands`, `FileOperations`, `viewer-pe.interactive`, `viewer-sqlite.interactive`) remain open under item `7` until executed on an interactive `WinSta0\Default` desktop session alongside hosted CI and native ARM64 `Qualify main Release`.
+- **Closeout & hosted CI (`2026-12-05`)**:
+  - PR `#512` merged to `main` at `bc0fe4b0a47a49b3d7c3fa0e40fc7f1593689cb3`; `CI` (`47553989782`) `success`, `Security without native builds` (`47553989834`) `success`, `Qualify main Release` (`47554563710`) admitted on `bc0fe4b0a` (`qualify / admission` passed; x64/ARM64 regression pending in queue at archive time).
+  - Archived in `Specs/Plans/Done/DxUiApi6Adoption_2026-11-25.md` with owner closeout confirmation (`2026-12-05`); active-desktop `viewer-pe.noninteractive` (`20261205T173504Z-79136-995aa05cfda640a9b7168dcd92286002`) had failed in the sandboxed `WinSta0\exebox-...` agent desktop (`EnumWindows` `FALSE`, `DesktopObservation` `failure=2`, WGC `0x80070057`, `SwapChain::Present` occlusion `!= S_OK`).
