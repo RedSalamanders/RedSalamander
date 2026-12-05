@@ -17,6 +17,11 @@ name: Ghostty Runtime Product Qualification
         required: false
         default: false
         type: boolean
+      i59_portable_only:
+        description: Verify the native release archive and build the ARM64 portable product
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       build_number:
@@ -31,6 +36,11 @@ name: Ghostty Runtime Product Qualification
         type: boolean
       i59_pair_only:
         description: Run only the I59 native Release comparison and runtime rollback
+        required: false
+        default: false
+        type: boolean
+      i59_portable_only:
+        description: Verify the native release archive and build the ARM64 portable product
         required: false
         default: false
         type: boolean
@@ -87,8 +97,13 @@ jobs:
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
+          RS_I59_PORTABLE_ONLY: ${{ inputs.i59_portable_only }}
+          RS_I59_MEASURE_RUNTIME: ${{ inputs.i59_pair || inputs.i59_pair_only }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:RS_I59_PORTABLE_ONLY -ceq 'true' -and $env:RS_I59_MEASURE_RUNTIME -ceq 'true') {
+            throw 'The portable-only lane requires the speed comparison to run independently.'
+          }
           $osArchitecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
           $processArchitecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
           if ($osArchitecture -cne 'Arm64' -or $processArchitecture -cne 'Arm64') {
@@ -98,6 +113,39 @@ jobs:
             throw "build_number must be a positive integer; found '$env:RS_BUILD_NUMBER'."
           }
           Write-Host "Native ARM64 host: $osArchitecture/$processArchitecture"
+
+      - name: Verify native VT archive reuse and forced offline rebuild
+        if: ${{ inputs.i59_portable_only }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dllPath = '.build/TerminalEngine/Product/ARM64/bin/ghostty-vt.dll'
+          $initial = .\Tools\Build-GhosttyTerminalRuntime.ps1 -Platform ARM64 -PassThru
+          if ($initial.machine -cne 'ARM64' -or $initial.libraryVersion -cne '1.0.2' -or $initial.schemaVersion -ne 6) {
+            throw 'The archive verification requires the native ARM64 VT 1.0.2 Product.'
+          }
+          $publishedAt = (Get-Item -LiteralPath $dllPath).LastWriteTimeUtc
+          $reused = .\Tools\Build-GhosttyTerminalRuntime.ps1 -Platform ARM64 -Offline -PassThru
+          if ($reused.dllSha256 -cne $initial.dllSha256 -or (Get-Item -LiteralPath $dllPath).LastWriteTimeUtc -ne $publishedAt) {
+            throw 'The warm offline check did not reuse the existing ARM64 DLL.'
+          }
+          $rebuilt = .\Tools\Build-GhosttyTerminalRuntime.ps1 -Platform ARM64 -Force -Offline -PassThru
+          $actual = (Get-FileHash -LiteralPath $dllPath).Hash.ToLowerInvariant()
+          if ($rebuilt.dllSha256 -cne $initial.dllSha256 -or $actual -cne $initial.dllSha256) {
+            throw 'The offline archive rebuild did not reproduce the exact ARM64 DLL.'
+          }
+          [void][IO.Directory]::CreateDirectory((Join-Path $env:GITHUB_WORKSPACE '.build/I59'))
+          [ordered]@{
+            sourceCommit = $env:GITHUB_SHA
+            architecture = $rebuilt.machine
+            libraryVersion = $rebuilt.libraryVersion
+            initialDllSha256 = $initial.dllSha256
+            reusedDllSha256 = $reused.dllSha256
+            forcedOfflineDllSha256 = $rebuilt.dllSha256
+            sourceArchiveSha256 = $rebuilt.sourceArchiveSha256
+            dependencyBundleSha256 = $rebuilt.dependencyBundleSha256
+            exportCount = $rebuilt.exportCount
+          } | ConvertTo-Json | Set-Content -LiteralPath '.build/I59/arm64-offline-archive.json' -Encoding utf8NoBOM
 
       - name: Bootstrap the pinned vcpkg tool
         shell: pwsh
@@ -133,7 +181,7 @@ jobs:
           "Path=$($environment.Path)" >> $env:GITHUB_ENV
 
       - name: Build admitted Debug ARM64 product with tests
-        if: ${{ !inputs.i59_pair_only }}
+        if: ${{ !inputs.i59_pair_only && !inputs.i59_portable_only }}
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -149,7 +197,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Debug ARM64 build failed with exit code $LASTEXITCODE." }
 
       - name: Validate admitted runtime and Terminal contracts natively
-        if: ${{ !inputs.i59_pair_only }}
+        if: ${{ !inputs.i59_pair_only && !inputs.i59_portable_only }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -161,7 +209,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Native ARM64 Terminal contracts failed with exit code $LASTEXITCODE." }
 
       - name: Run representative embedded-terminal Commands natively
-        if: ${{ !inputs.i59_pair_only }}
+        if: ${{ !inputs.i59_pair_only && !inputs.i59_portable_only }}
+        id: native-commands
+        continue-on-error: true
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -406,6 +456,16 @@ jobs:
             throw "I59 native evidence failed. Build=$env:PAIR_BUILD_OUTCOME, comparison and rollback=$env:PAIR_OUTCOME, upstream=$env:UPSTREAM_OUTCOME."
           }
 
+      - name: Require representative native ARM64 Commands
+        if: ${{ always() && !inputs.i59_pair_only && !inputs.i59_portable_only }}
+        shell: pwsh
+        env:
+          NATIVE_COMMANDS_OUTCOME: ${{ steps.native-commands.outcome }}
+        run: |
+          if ($env:NATIVE_COMMANDS_OUTCOME -ne 'success') {
+            throw "Representative native ARM64 Commands result was '$env:NATIVE_COMMANDS_OUTCOME'."
+          }
+
       - name: Upload native product qualification evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -414,6 +474,7 @@ jobs:
           include-hidden-files: true
           path: |
             .build/logs/
+            .build/I59/arm64-offline-archive.json
             .build/I59/arm64-corpus-receipt.patch
             .build/I59/arm64-speed-comparison.txt
             .build/I59/arm64-rollback/rollback.json
@@ -436,7 +497,7 @@ jobs:
 
       # The test root lives outside the workspace, so it needs its own artifact root.
       - name: Upload native product test-root evidence
-        if: ${{ always() }}
+        if: ${{ always() && !inputs.i59_portable_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ghostty-product-native-arm64-testroot-${{ github.run_id }}
