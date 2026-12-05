@@ -989,6 +989,11 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
            NormalizeCancellation(hr) == HRESULT_FROM_WIN32(ERROR_CANCELLED);
 }
 
+[[nodiscard]] bool IsPreSubmissionCurlAuthFailureHr(HRESULT hr) noexcept
+{
+    return hr == HRESULT_FROM_WIN32(ERROR_INVALID_PASSWORD) || hr == HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE);
+}
+
 [[nodiscard]] FileSystemItemMutationResult BuildKnownNoMutationReceipt() noexcept
 {
     FileSystemItemMutationResult receipt{};
@@ -3541,7 +3546,7 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItem(const wchar_t* sourcePath,
             progress.NoteDiscoveredEntry(sourceInfo);
             progress.CloseDiscovery();
         }
-        else if (IsPreSubmissionCurlFailureHr(hr))
+        else if (IsPreSubmissionCurlAuthFailureHr(hr))
         {
             renameReceipt = BuildKnownNoMutationReceipt();
         }
@@ -4829,7 +4834,7 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::RenameItems(const FileSystemRenamePair
                     renameReceipt = BuildKnownNoMutationReceipt();
                 }
             }
-            else if (IsPreSubmissionCurlFailureHr(itemHr))
+            else if (IsPreSubmissionCurlAuthFailureHr(itemHr))
             {
                 renameReceipt = BuildKnownNoMutationReceipt();
             }

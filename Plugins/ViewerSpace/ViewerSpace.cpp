@@ -5390,7 +5390,7 @@ void ViewerSpace::OnPaint()
                           renderHr);
     }
 
-    if (drawHr == D2DERR_RECREATE_TARGET || presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET)
+    if (IsViewerSpaceDeviceLossHResult(drawHr) || IsViewerSpaceDeviceLossHResult(presentHr))
     {
 #ifdef ENABLE_TESTS
         _rendererFailureStage = kRendererDiscardDeviceLost;

@@ -15091,15 +15091,15 @@ bool FolderWindow::DebugVerifyPackAncestorBindingMeasurementAndQuotaRefusal(cons
         return false;
     }
 
-    const std::filesystem::path fixtureRoot = tempRoot / L"pack_ancestor_binding_probe";
+    const std::filesystem::path fixtureRoot = tempRoot / L"pab";
     std::error_code ec;
     std::filesystem::remove_all(fixtureRoot, ec);
     ec.clear();
 
-    std::filesystem::path deepDir = fixtureRoot / L"root_dir";
+    std::filesystem::path deepDir = fixtureRoot / L"r";
     for (int depth = 0; depth < 5; ++depth)
     {
-        deepDir /= std::format(L"level_{}", depth);
+        deepDir /= std::format(L"l{}", depth);
     }
     if (! std::filesystem::create_directories(deepDir, ec) && ! std::filesystem::is_directory(deepDir, ec))
     {
@@ -15107,7 +15107,7 @@ bool FolderWindow::DebugVerifyPackAncestorBindingMeasurementAndQuotaRefusal(cons
         return false;
     }
 
-    const std::filesystem::path sampleFile = deepDir / L"payload.txt";
+    const std::filesystem::path sampleFile = deepDir / L"f.txt";
     {
         wil::unique_hfile hFile(CreateFileW(sampleFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (! hFile)
@@ -15130,7 +15130,7 @@ bool FolderWindow::DebugVerifyPackAncestorBindingMeasurementAndQuotaRefusal(cons
         std::filesystem::remove_all(fixtureRoot, removeEc);
     });
 
-    const std::filesystem::path rootEntryPath = fixtureRoot / L"root_dir";
+    const std::filesystem::path rootEntryPath = fixtureRoot / L"r";
     std::vector<std::filesystem::path> rootSources{rootEntryPath};
     const ArchiveCheckpoint noopCheckpoint = [](ArchiveWorkCheckpoint) noexcept -> HRESULT { return S_OK; };
 
