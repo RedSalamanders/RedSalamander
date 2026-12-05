@@ -628,17 +628,17 @@ external publication follow their existing independent controls.
 
 ### P0 — Freeze the incumbent and the accepted migration scope
 
-- [ ] Recheck section 2 drift; coordinate I51/I15/I56; create an isolated `ej/`
+- [x] Recheck section 2 drift; coordinate I51/I15/I56; create an isolated `ej/`
       work branch/worktree when implementation is authorized.
-- [ ] Freeze current source, lock, overlay, runtime identity, full dependency/
+- [x] Freeze current source, lock, overlay, runtime identity, full dependency/
       notice closure, build receipts, DLLs, and a rollback manifest before a build
       can replace any output. Do not terminate independently launched programs.
-- [ ] Capture the current source-bound, test-enabled Release VT corpus and its
+- [x] Capture the current source-bound, test-enabled Release VT corpus and its
       control hashes **before** adapting host code. Preserve existing failed runs.
-- [ ] Confirm the actual supported profiles/packaging gates and select already
+- [x] Confirm the actual supported profiles/packaging gates and select already
       initialized, marked `X:\RedSalamander.Perf` roots. Do not initialize a new
       drive-root path or infer authorization from historical E:/C: evidence.
-- [ ] Freeze the runtime and ABI adaptation scope, with the current
+- [x] Freeze the runtime and ABI adaptation scope, with the current
       confirmation surface as a runtime regression control. Freeze original
       Product samples and ceilings, corpus, semantic serialization, and
       expected deltas before measuring. Retain the incumbent Product receipts
@@ -814,7 +814,7 @@ Exit: independently reproducible overlay diff and approved concern ledger.
 - [ ] Run a real MSVC-to-Zig C ABI probe on native x64 and ARM64. Compare types
       and call behavior, including callbacks, strings/slices, return values,
       private limits, buffer query/retry, and `*_get_multi` error reporting.
-- [ ] Do not change `ITerminal` UUID/vtable or settings solely for this upgrade.
+- [x] Do not change `ITerminal` UUID/vtable or settings solely for this upgrade.
       If compatibility cannot be preserved, stop for a separate explicit design.
 
 P4 completes when the new plugin/runtime pair passes native ABI and
@@ -823,7 +823,7 @@ and PTY behavior. P7 implements the new UI.
 
 ### P5 — Qualify correctness and performance before admission
 
-- [ ] Execute upstream lib-vt C/Zig/example/header tests on native x64 and ARM64
+- [x] Execute upstream lib-vt C/Zig/example/header tests on native x64 and ARM64
       through the governed runner. Check the actual 1.0.2 test targets and their
       availability before reusing the old three-target workflow. Unsupported upstream ABI
       golden targets remain declared separately from our Windows probe.
@@ -840,7 +840,7 @@ and PTY behavior. P7 implements the new UI.
       render on the same machine/profile, along with control digests and all
       existing Kitty/process memory counters. Run the authoritative paired
       validator and require candidate p95 at most `ceil(original Product p95 × 1.10)`.
-- [ ] Preserve the currently normative x64 paired gate. The proposed ARM64
+- [x] Preserve the currently normative x64 paired gate. The proposed ARM64
       acceptance in D6 also requires native paired measurements: explicitly
       extend the corpus/receipt contract if its current x64-only route cannot
       capture ARM64, then compare old/new ARM64 on the same ARM64 machine with
@@ -1670,7 +1670,7 @@ remain P7/P8 work.
 
 ### Implementation acceptance
 
-- [ ] P0 baseline and rollback packet.
+- [x] P0 baseline and rollback packet.
 - [ ] P1 authenticated library-aware release/descriptor/status model.
 - [ ] P2 correct build/dependency/notice closure.
 - [ ] P3 reviewed five-concern overlay with collision-free private ABI.
