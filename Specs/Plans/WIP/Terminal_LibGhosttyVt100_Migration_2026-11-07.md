@@ -1647,6 +1647,16 @@ different contextual replacement rule. ARM64 also reported incomplete
 Commands case coverage, classified as flaky by the runner.
 [Main Release regression](https://github.com/RedSalamanders/RedSalamander/actions/runs/47526627817)
 
+A focused, non-activating x64 Release run on I59 source `59ce40268` passed
+`FileOps_ReviewRemediationContracts` and its setup and cleanup. The trace
+credited two replacements to each rule in the overlap scenario. The
+test-enabled build receipt is
+`ef4e9ff142c33502fcb80add71dbd5d08470eb2281368b49cb4a31fefc8398ea`.
+The focused runner returned exit 2 with a repository verdict of
+`NOT_EVALUATED` and reported 13 sandbox entries outside the focused run.
+The run ID is `20261205T213416Z-63964-e4c420beaabe4caa8af3d24742f52813` and the
+console log is `.build/I59/fileops-review-local-20261205_213413.txt`.
+
 - [First x64 Full job and evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385/job/145669525814)
 - [First ARM64 Full job and evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385/job/145669525506)
 - [Full Release on the updated branch](https://github.com/RedSalamanders/RedSalamander/actions/runs/47543226310)
