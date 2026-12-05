@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — runtime integration is built, native ARM64 qualification is in progress, and the original x64 hosted-render speed gate is open. DxUi follows runtime admission.**
+Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. ARM64 passed the original speed protocol. The x64 hosted-render gate and the Full Release suite remain open. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -1417,8 +1417,9 @@ The incumbent replay used the original retained build and runtime. Its hosted
 render p95 was within 47 microseconds of the next 1.0.2 trial. A standalone hidden
 960 by 640 Direct2D window measured 33.626 ms p95 inside `EndDraw` and 33.694 ms
 after the package build completed. It measured 33.662 ms again after the
-x64 Debug build and 34.209 ms after ARM64 package qualification. The probe
-ran on `DISPLAY1` at 120 Hz. The original speed
+x64 Debug build, 34.209 ms after ARM64 package qualification, and 33.504 ms
+after the native comparison passed. The probe ran on `DISPLAY1` at 120 Hz.
+The original speed
 gate remains open at 7,478
 microseconds. The frozen snapshot median was 2,970 microseconds and the trial
 medians were 3,294 and 3,325 microseconds. Kitty placement and pipeline
@@ -1512,19 +1513,37 @@ p95 values in microseconds.
 
 The paired validator rejected the evidence because the two receipt identities
 bound different physical checkouts. These measurements are retained as
-diagnostics. The new comparison builds from the same frozen source and
-candidate in one physical checkout. It retains the required bytes for both
-receipts and uses the existing paired validator.
+diagnostics.
 
 - [Initial incumbent archive](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261205_135625_i59-incumbent-arm64/results.json)
 - [Initial 1.0.2 archive](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261205_135645_i59-vt102-arm64/results.json)
+
+The corrected comparison built the frozen source and candidate from one
+physical checkout with the same pinned dependencies. The native validator
+accepted both exact receipts, the PTY and snapshot controls, and all three
+metrics from 200 raw samples per side. Local verification of the downloaded
+binaries, manifests, receipts and samples reproduced the p95 values.
+
+| Metric | Incumbent | Ceiling | 1.0.2 |
+|---|---:|---:|---:|
+| VT ingest | 753 | 829 | 810 |
+| Snapshot | 3,949 | 4,344 | 4,079 |
+| Hosted render | 3,489 | 3,838 | 3,491 |
+
+The corrected candidate values also fall within the first attempt's recorded
+ceilings. The existing x64 original speed gate remains open.
+
+- [Accepted incumbent archive](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261205_144606_i59-incumbent-arm64/results.json)
+- [Accepted 1.0.2 archive](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261205_150302_i59-vt102-arm64/results.json)
 
 #### Native ARM64 runtime rollback
 
 The mixed incumbent Terminal and 1.0.2 DLL exited with code 1 before writing
 corpus evidence. The verified restore copied and hashed all 231 files and
 reproduced the frozen incumbent's original PTY and snapshot controls with exit
-code 0. The independent rollback receipt is in the hosted comparison artifact.
+code 0. Both native runs verified the rollback. The corrected run's rollback
+receipt binds the accepted native incumbent build and is in the hosted
+comparison artifact.
 
 ### Implementation acceptance
 
@@ -1532,7 +1551,7 @@ code 0. The independent rollback receipt is in the hosted comparison artifact.
 - [ ] P1 authenticated library-aware release/descriptor/status model.
 - [ ] P2 correct build/dependency/notice closure.
 - [ ] P3 reviewed five-concern overlay with collision-free private ABI.
-- [ ] P4 adapted plugin and native x64/ARM64 ABI proof.
+- [x] P4 adapted plugin and native x64/ARM64 ABI proof.
 - [ ] P5 source-bound runtime correctness, Full and original Product performance pair.
 - [ ] P6 admitted 1.0.2 Product/package and verified runtime rollback.
 - [ ] P7 proven API 4 hosting and graphical questions in both hosts.
