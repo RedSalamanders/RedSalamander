@@ -1496,14 +1496,39 @@ microseconds.
 | Requested active session, candidate then incumbent | 30,317 | 1,026 | 3,518 | 29,907 |
 
 Hosted render exceeded its ceiling in all six trials. VT ingest passed
-once during the requested workstation exercise. The merged Product still
-requires a passing comparison against the original baseline.
+once during the requested workstation exercise.
+
+After a user-triggered Windows graphics refresh, the unlocked workstation
+still reported the 3840 × 2160 primary display at 120 Hz. Both original
+comparisons matched the PTY and snapshot controls and collected 200 samples
+per metric. The paired validator rejected both orders. Measurements are p95
+in microseconds.
+
+| Trial after refresh | Incumbent VT ingest | Incumbent render | Candidate VT ingest | Candidate snapshot | Candidate render |
+|---|---:|---:|---:|---:|---:|
+| Original ceiling | | | 982 | 3,981 | 7,478 |
+| Incumbent then candidate | 1,150 | 8,781 | 1,204 | 3,913 | 12,453 |
+| Candidate then incumbent | 954 | 10,561 | 1,130 | 3,846 | 9,673 |
+
+Candidate render p50 was 5,043 and 4,879 µs. The frozen incumbent was
+5,119 µs p50. The merged Product still requires a passing comparison against
+the original baseline.
 
 A standalone hardware Direct2D probe also measured explicit synchronized
 DXGI presents. All 200 calls succeeded in every run. The whole-frame p95
 was 14.904 and 14.948 ms for the HWND swap chain and 8.510 and 14.097 ms
 for composition. Direct2D draw preparation stayed below 0.310 ms p95.
 These diagnostics use a simple surface in the same display session.
+
+A CPU-only probe submitted the same four writes and two resizes to both
+receipt-verified DLLs on x64. Each leg gathered 200 measurements and agreed
+on the denied clipboard callback count and PTY reply byte count. In the first
+order, VT write p95 was 516.2 µs for the incumbent and 564.3 µs for 1.0.2.
+In reverse it was 511.6 µs for 1.0.2 and 522.2 µs for the incumbent.
+The OSC 52 input alone varied between 467.1 and 758.1 µs p95 across the
+four legs. The probe records thread cycles and wall time in
+`.build/I59/vt-ingest-probe/20261205_172853-summary.csv`.
+The original validator owns admission of the end-to-end Product.
 
 - First merged trial [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_164801_i59-incumbent-x64-merged-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_164807_i59-vt102-x64-merged-ab/results.json).
 - Reverse merged trial [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_164835_i59-vt102-x64-merged-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_164841_i59-incumbent-x64-merged-ba/results.json).
@@ -1512,6 +1537,9 @@ These diagnostics use a simple surface in the same display session.
 
 - Requested active session [incumbent first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165349_i59-incumbent-x64-active-merged-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165355_i59-vt102-x64-active-merged-ab/results.json).
 - Requested active session [1.0.2 first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165409_i59-vt102-x64-active-merged-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_165416_i59-incumbent-x64-active-merged-ba/results.json).
+
+- Post-refresh [incumbent first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_172450_i59-incumbent-x64-refreshed-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_172455_i59-vt102-x64-refreshed-ab/results.json).
+- Post-refresh [1.0.2 first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_172511_i59-vt102-x64-refreshed-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_172517_i59-incumbent-x64-refreshed-ba/results.json).
 
 #### x64 portable package
 
@@ -1570,13 +1598,20 @@ native qualification and the original speed gate pass. P7 follows P6.
 - [Native ARM64 Commands retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/47534870782)
 - [Full Release suite](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385)
 
-#### First x64 Full Release result
+#### First native Full Release results
 
-The x64 Release run at `98ef8c72a1b5095afc54995d6ead071b93a7324a` reported
-3,102 passes, 20 failures and 77 skips. The failures were eight tooling
-witnesses, ten Commands cases, one File Operations case and one crash
-harness case. The artifact includes the complete suite report and the
-per-case evidence.
+Both Release jobs at `98ef8c72a1b5095afc54995d6ead071b93a7324a` completed
+with failures. Each job reported eight tooling witnesses, ten Commands
+cases, one File Operations case and one crash harness failure. The artifacts
+retain each complete suite report and its per-case evidence.
+
+| Architecture | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| x64 | 3,102 | 20 | 77 |
+| ARM64 | 3,103 | 20 | 76 |
+
+The ARM64 Full failure came from the earlier source. The targeted native
+ARM64 Commands retry passed all 15 Terminal cases on its recorded source.
 
 The Terminal runtime dependency witness now expects the two runtime files
 and seven shipped notices. All 48 build reproducibility checks passed
@@ -1588,6 +1623,7 @@ tooling and source-contract checks passed on that merged revision. Full
 Release was dispatched for both native architectures at the same commit.
 
 - [First x64 Full job and evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385/job/145669525814)
+- [First ARM64 Full job and evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385/job/145669525506)
 - [Full Release on the updated branch](https://github.com/RedSalamanders/RedSalamander/actions/runs/47543226310)
 - [Main qualification fixes](https://github.com/RedSalamanders/RedSalamander/pull/510)
 - [Main Move and UIA follow-up](https://github.com/RedSalamanders/RedSalamander/pull/511)
