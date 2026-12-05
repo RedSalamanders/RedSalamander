@@ -1029,6 +1029,7 @@ Describe 'Release workflow source contracts' {
         $ghosttyProductWorkflow | Should Match '(?s)Invoke-RSTerminalVtProductCorpus .*?-Lane ''i59-incumbent-arm64''.*?Invoke-RSTerminalVtProductCorpus .*?-Lane ''i59-vt102-arm64''.*?-BaselineBuildOutputPath \$original\.BuildOutput -CandidateBuildOutputPath \$candidate\.BuildOutput.*?Invoke-RSTerminalVtProductRollback'
         $ghosttyProductWorkflow | Should Match "'terminal_'"
         $ghosttyProductWorkflow | Should Match "'cmd_pane_embedded_terminal_'"
+        $ghosttyProductWorkflow | Should Match '(?s)Run representative embedded-terminal Commands natively.*?QualificationScope = ''CommandsHandoff''.*?Get-RSHostedStockPreparationRequest @role.*?Set-RSHostedConsoleHostDelegation @role.*?RS_HOSTED_ARM64_STOCK_PREPARATION'', \$stockRequest, ''Process''.*?RS_HOSTED_ARM64_STOCK_PREPARATION'', \$priorStockRequest, ''Process'''
         $ghosttyProductWorkflow | Should Match "'cmd_pane_open_command_shell_prefers_windows_terminal'"
         $ghosttyProductWorkflow | Should Match 'Select test-data root'
         $ghosttyProductWorkflow | Should Match 'Join-Path \(\[IO\.Path\]::GetPathRoot\(\$env:GITHUB_WORKSPACE\)\) ''RedSalamander\.Perf'''

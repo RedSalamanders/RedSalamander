@@ -1353,8 +1353,8 @@ active and the DxUi checkpoint follows P6.
   `memset`. The x64 DLL reproduced its raw hash, reported 1.0.2 and the
   required feature and optimization flags, and matched MSVC in 26 layout
   checks. The x64 private option probe validated the default caps, a lower
-  cap and reset, and the clipboard-write option setter. Product ABI and
-  native ARM64 acceptance remain pending.
+  cap and reset, and the clipboard-write option setter. Later Product ABI
+  and native acceptance evidence is recorded below.
 - **P5, upstream x64 suite.** The patched archive passed all 113 build
   steps for `test-lib-vt` with Windows MSVC x64, Zig 0.17.0, SIMD disabled and
   the reviewed `--system` package closure. Debug reported 7,249 passes and
@@ -1395,7 +1395,10 @@ checks. The status report separately identifies the pinned VT library, the
 latest stable VT tag and the Ghostty source version. The 20 status checks
 passed, including network-free Locked, numeric version ordering, and missing or
 moved tag fixtures. Online observed the same `vt-1.0.2` tag object and a newer
-Ghostty development commit.
+Ghostty development commit. A fresh signed-source x64 run passed both
+`test-lib-vt` and `test-lib-vt-build` in Debug, with 114 build steps, 7,252
+passing tests and 72 upstream skips. The header witnesses covered C11, C23
+and C++17. The raw report is `.build/I59/native-x64-upstream/zig.stderr.log`.
 
 #### Original x64 end-to-end speed gate
 
@@ -1413,8 +1416,9 @@ nearest-rank p95 in microseconds.
 The incumbent replay used the original retained build and runtime. Its hosted
 render p95 was within 47 microseconds of the next 1.0.2 trial. A standalone hidden
 960 by 640 Direct2D window measured 33.626 ms p95 inside `EndDraw` and 33.694 ms
-after the package build completed. The probe ran on `DISPLAY1` with a 120 Hz
-display and compositor. The original speed gate remains open at 7,478
+after the package build completed. It measured 33.662 ms again after the
+x64 Debug build. The probe ran on `DISPLAY1` at 120 Hz. The original speed
+gate remains open at 7,478
 microseconds. The frozen snapshot median was 2,970 microseconds and the trial
 medians were 3,294 and 3,325 microseconds. Kitty placement and pipeline
 counters matched. The repeat reported 70,991,872 peak private bytes and
@@ -1446,15 +1450,36 @@ its original PTY output and snapshot digests. The rollback receipt is in
 
 #### Hosted native qualification
 
-The exact runtime source checkpoint was dispatched to the native ARM64 product
-qualification and the Full Release suite for both architectures. The
-separate comparison run restores the frozen incumbent's pinned CI engine and
-builds the incumbent and candidate on one native ARM64 runner. That run owns
-the paired speed and rollback results. P6 remains open until native
-qualification and the original speed gate pass. P7 follows P6.
+The exact runtime source checkpoint built an ARM64 Debug Product on the native
+Arm64 OS and PowerShell process. The runtime and Terminal ABI self-tests
+passed. The build receipt is
+`b43a43981d6fb199a35579d11efbdd0166a1c8077480de89afa3494579e8d4bd`.
+The upstream signed-source suite passed both build targets, with 58 build
+steps, 7,252 tests passed and 72 upstream skips. Native Python verified all
+217 ABI types against the Product DLL. That DLL has 209 exports and SHA-256
+`2fd06d32d802a57bb11a703570c543a2e28ed3516d31f3f2c05523b4ec069579`.
 
-- [Native ARM64 ABI, upstream suite and portable product](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518551321)
+The original hosted Commands run stopped before case launch. Its saved
+foreground focus could not authorize the desktop boundary and restoration.
+The product workflow now selects the same stock preparation and console-host
+policy as the canonical native ARM64 Commands role. All 183 Release workflow
+and hosted desktop fixture checks passed. Live Commands coverage remains
+open.
+
+The portable lane verified warm reuse and a byte-identical forced offline
+rebuild of the ARM64 DLL. Its Release build and clean ZIP smoke follow the
+pinned dependency restore. The comparison lane restores the incumbent's pinned CI engine and
+builds the incumbent and candidate on one native ARM64 runner for its speed
+and rollback checks.
+
+The local x64 Debug Product also built without warnings. The local Commands
+run recorded its foreground cases as pending. The Full Release suite owns
+the broader runtime coverage for both architectures. P6 remains open until
+native qualification and the original speed gate pass. P7 follows P6.
+
+- [Native ARM64 ABI, Commands, and upstream suite](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518551321)
 - [Native ARM64 speed comparison and runtime rollback](https://github.com/RedSalamanders/RedSalamander/actions/runs/47521494248)
+- [Native ARM64 offline archive and portable ZIP qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/47523355419)
 - [Full Release suite](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385)
 
 ### Implementation acceptance
