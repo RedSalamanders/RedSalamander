@@ -1026,7 +1026,10 @@ Describe 'Release workflow source contracts' {
         $ghosttyProductWorkflow | Should Match 'PluginContractTests\.exe --terminal-selftests'
         $ghosttyProductWorkflow | Should Match '(?s)Verify native VT archive reuse and forced offline rebuild.*?inputs\.i59_portable_only.*?-Platform ARM64 -Offline -PassThru.*?-Platform ARM64 -Force -Offline -PassThru.*?arm64-offline-archive\.json'
         $ghosttyProductWorkflow | Should Match '(?s)Run representative embedded-terminal Commands natively.*?id: native-commands.*?continue-on-error: true.*?Build and execute native ARM64 portable smoke.*?Require representative native ARM64 Commands.*?steps\.native-commands\.outcome'
-        $ghosttyProductWorkflow | Should Match '(?s)Invoke-RSTerminalVtProductCorpus .*?-Lane ''i59-incumbent-arm64''.*?Invoke-RSTerminalVtProductCorpus .*?-Lane ''i59-vt102-arm64''.*?-BaselineBuildOutputPath \$original\.BuildOutput -CandidateBuildOutputPath \$candidate\.BuildOutput.*?Invoke-RSTerminalVtProductRollback'
+        $ghosttyProductWorkflow | Should Match '(?s)git switch --detach \$incumbent.*?Invoke-RSTerminalVtProductCorpus @common -RepoRoot \$root -Lane ''i59-incumbent-arm64''.*?Move-Item -LiteralPath \$activeOutput -Destination \$incumbentOutput.*?git switch --detach \$candidateCommit.*?Invoke-RSTerminalVtProductCorpus @common -RepoRoot \$root -Lane ''i59-vt102-arm64''.*?-BaselineBuildOutputPath \$original\.BuildOutput -CandidateBuildOutputPath \$candidate\.BuildOutput.*?Invoke-RSTerminalVtProductRollback'
+        $ghosttyProductWorkflow | Should Not Match 'git worktree add'
+        $ghosttyProductWorkflow | Should Match '\.build/I59/arm64-candidate-evidence/'
+        $ghosttyProductWorkflow | Should Match '\.build/I59/arm64-incumbent-release/Plugins/TerminalRuntime/'
         $ghosttyProductWorkflow | Should Match "'terminal_'"
         $ghosttyProductWorkflow | Should Match "'cmd_pane_embedded_terminal_'"
         $ghosttyProductWorkflow | Should Match '(?s)Run representative embedded-terminal Commands natively.*?QualificationScope = ''CommandsHandoff''.*?Get-RSHostedStockPreparationRequest @role.*?Set-RSHostedConsoleHostDelegation @role.*?RS_HOSTED_ARM64_STOCK_PREPARATION'', \$stockRequest, ''Process''.*?RS_HOSTED_ARM64_STOCK_PREPARATION'', \$priorStockRequest, ''Process'''

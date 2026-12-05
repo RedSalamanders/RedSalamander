@@ -273,40 +273,50 @@ jobs:
             }
           }
 
-      - name: Build frozen incumbent and VT candidate Release on this ARM64 host
+      - name: Build and compare both ARM64 Release products in one checkout
         if: ${{ inputs.i59_pair || inputs.i59_pair_only }}
-        id: i59-pair-build
+        id: i59-pair
         continue-on-error: true
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $root = $env:GITHUB_WORKSPACE
           $incumbent = 'c3d4f3b880a75c06eb977789e363c20d1188c553'
-          $evidenceRoot = Join-Path $env:GITHUB_WORKSPACE '.build/I59'
-          $baseline = Join-Path $evidenceRoot 'arm64-incumbent'
-          [void][IO.Directory]::CreateDirectory($evidenceRoot)
-          git worktree add --detach $baseline $incumbent
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to materialize the frozen incumbent checkout.' }
-
-          $engine = Join-Path $env:GITHUB_WORKSPACE '.ci-engine'
-          $baselineEngine = Join-Path $baseline '.ci-engine'
-          $baselinePin = (Get-Content -LiteralPath (Join-Path $baseline '.ci/project.json') -Raw | ConvertFrom-Json).engine
-          if ($baselinePin.repository -cne 'RedSalamanders/.github' -or $baselinePin.ref -cnotmatch '^[a-f0-9]{40}$') {
-            throw 'The frozen baseline shared CI engine pin is invalid.'
+          $candidateCommit = $env:GITHUB_SHA
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $candidateCommit) {
+            throw 'The paired lane must start on its exact candidate commit.'
           }
-          $activePin = (git -C $engine rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $activePin -cne $baselinePin.ref) {
-            throw 'The native lane must supply the pinned CI engine for the frozen baseline.'
+          $trackedChanges = @(git status --porcelain --untracked-files=no)
+          if ($LASTEXITCODE -ne 0 -or $trackedChanges.Count -ne 0) {
+            throw 'The paired lane requires a clean tracked checkout.'
           }
-          git clone --quiet --no-checkout --no-hardlinks -- $engine $baselineEngine
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to stage the frozen baseline CI engine.' }
-          git -C $baselineEngine checkout --quiet --detach $baselinePin.ref
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to select the frozen baseline CI engine pin.' }
-          git -C $baselineEngine remote set-url origin https://github.com/RedSalamanders/.github.git
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to restore the baseline CI engine origin.' }
 
-          # The harness patch only qualifies and records the actual native architecture.
+          $dependencyPins = @('.ci/project.json', 'Dependencies/DxUi.lock.json', 'Dependencies/RedMonitor.lock.json',
+              'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-triplets')
+          $pinChanges = @(git diff --name-only $incumbent $candidateCommit -- $dependencyPins)
+          if ($LASTEXITCODE -ne 0 -or $pinChanges.Count -ne 0) {
+            throw 'The frozen incumbent and candidate must share the restored dependency pins.'
+          }
+          $enginePin = (Get-Content -LiteralPath '.ci/project.json' -Raw | ConvertFrom-Json).engine
+          $activePin = (git -C .ci-engine rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $enginePin.repository -cne 'RedSalamanders/.github' -or
+              $enginePin.ref -cnotmatch '^[a-f0-9]{40}$' -or $activePin -cne $enginePin.ref) {
+            throw 'The paired lane must supply the pinned CI engine for both source commits.'
+          }
+
+          Import-Module ./Tools/Modules/Build/ArtifactOperationLock.psm1
+          Import-Module ./Tools/TerminalEngine/GhosttyVtProductQualification.psm1
+          $evidenceRoot = Join-Path $root '.build/I59'
+          $activeOutput = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path '.build/ARM64/Release'
+          $incumbentOutput = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path '.build/I59/arm64-incumbent-release'
+          if ((Test-Path -LiteralPath $activeOutput) -or (Test-Path -LiteralPath $incumbentOutput)) {
+            throw 'The paired lane requires fresh Release output directories.'
+          }
+
+          # This patch adds native architecture metadata to the frozen observer.
           $runner = 'Tests/PluginContractTests/PluginContract.Tests.Runner.cpp'
           $patch = Join-Path $evidenceRoot 'arm64-corpus-receipt.patch'
           $metadataCommit = '98ef8c72a1b5095afc54995d6ead071b93a7324a'
@@ -315,51 +325,64 @@ jobs:
               (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne 'bf3d9c4140b467ac29287ca66706df6c7f491460beebc997c68646851c48cefc') {
             throw 'The frozen baseline requires the reviewed ARM64 corpus metadata patch.'
           }
-          git -C $baseline apply $patch
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to install ARM64 corpus metadata in the baseline harness.' }
 
-          Push-Location $baseline
-          try {
-            Import-Module ./Tools/Modules/Build/VcpkgInstallSafety.psm1 -Force
-            $context = Initialize-RSVcpkgToolContext -RepoRoot $baseline
-            .\vcpkg-install.ps1 -Platform ARM64 -VcpkgExe .\.build\vcpkg-tool\vcpkg.exe -VcpkgRoot $context.RegistryRoot -ReuseCurrent
-            if ($LASTEXITCODE -ne 0) { throw 'Frozen incumbent vcpkg restore failed.' }
-            .\build.ps1 -Configuration Release -Platform ARM64 -BuildNumber ([int]$env:RS_BUILD_NUMBER) `
-              -EnableTests -Rebuild -ProjectNames Terminal,PluginContractTests -MaxCpuCount 4
-            if ($LASTEXITCODE -ne 0) { throw 'Frozen incumbent Release build failed.' }
-          }
-          finally {
-            Pop-Location
-          }
-
-          .\build.ps1 -Configuration Release -Platform ARM64 -BuildNumber ([int]$env:RS_BUILD_NUMBER) `
-            -EnableTests -Rebuild -ProjectNames Terminal,PluginContractTests -MaxCpuCount 4
-          if ($LASTEXITCODE -ne 0) { throw 'VT candidate test-enabled Release build failed.' }
-
-      - name: Measure original and candidate ARM64 end-to-end speed
-        if: ${{ (inputs.i59_pair || inputs.i59_pair_only) && steps.i59-pair-build.outcome == 'success' }}
-        id: i59-pair
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Import-Module ./Tools/TerminalEngine/GhosttyVtProductQualification.psm1
-          $baseline = Join-Path $env:GITHUB_WORKSPACE '.build/I59/arm64-incumbent'
           $common = @{
-              ArchiveRepoRoot = $env:GITHUB_WORKSPACE
+              ArchiveRepoRoot = $root
               Platform = 'ARM64'
               TestRoot = $env:REDSALAMANDER_TEST_ROOT
           }
-          $original = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $baseline -Lane 'i59-incumbent-arm64'
-          $candidate = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $env:GITHUB_WORKSPACE -Lane 'i59-vt102-arm64'
-          [void][IO.Directory]::CreateDirectory('.build/I59/arm64-candidate-receipt')
-          Copy-Item -LiteralPath (Join-Path $candidate.BuildOutput 'build-receipt.json') -Destination '.build/I59/arm64-candidate-receipt'
-          pwsh -NoProfile -File ./Tools/Test-TestRunArchive.ps1 `
+          $buildArguments = @{
+              Configuration = 'Release'
+              Platform = 'ARM64'
+              BuildNumber = [int]$env:RS_BUILD_NUMBER
+              EnableTests = $true
+              Rebuild = $true
+              ProjectNames = @('Terminal', 'PluginContractTests')
+              MaxCpuCount = 4
+          }
+
+          git switch --detach $incumbent
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to select the frozen incumbent in this checkout.' }
+          $observerPatched = $false
+          try {
+            git apply $patch
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to install the reviewed ARM64 observer metadata.' }
+            $observerPatched = $true
+            .\build.ps1 @buildArguments
+            if ($LASTEXITCODE -ne 0) { throw 'Frozen incumbent Release build failed.' }
+            $original = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $root -Lane 'i59-incumbent-arm64'
+            $activeOutput = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path $activeOutput
+            $incumbentOutput = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path $incumbentOutput
+            Move-Item -LiteralPath $activeOutput -Destination $incumbentOutput
+            $original.BuildOutput = $incumbentOutput
+          }
+          finally {
+            if ($observerPatched) {
+              git apply --reverse $patch
+              if ($LASTEXITCODE -ne 0) { throw 'Unable to restore the frozen observer source.' }
+            }
+            git switch --detach $candidateCommit
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to restore the exact candidate commit.' }
+          }
+
+          .\build.ps1 @buildArguments
+          if ($LASTEXITCODE -ne 0) { throw 'VT candidate test-enabled Release build failed.' }
+          $candidate = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $root -Lane 'i59-vt102-arm64'
+
+          $retainedCandidate = Join-Path $evidenceRoot 'arm64-candidate-evidence'
+          foreach ($file in @('build-receipt.json', 'PluginContractTests.exe', 'Plugins/Terminal.dll',
+              'Plugins/TerminalRuntime/ghostty-vt.dll', 'Plugins/TerminalRuntime/terminal-runtime-identity.json')) {
+            $destination = Join-Path $retainedCandidate $file
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+            [IO.File]::Copy((Join-Path $candidate.BuildOutput $file), $destination)
+          }
+
+          $comparison = pwsh -NoProfile -File ./Tools/Test-TestRunArchive.ps1 `
             -BaselineRunPath $original.Archive -CandidateRunPath $candidate.Archive `
-            -BaselineBuildOutputPath $original.BuildOutput -CandidateBuildOutputPath $candidate.BuildOutput |
-            Tee-Object -FilePath .build/I59/arm64-speed-comparison.txt
+            -BaselineBuildOutputPath $original.BuildOutput -CandidateBuildOutputPath $candidate.BuildOutput 2>&1
           $comparisonExit = $LASTEXITCODE
-          Invoke-RSTerminalVtProductRollback -RepoRoot $env:GITHUB_WORKSPACE -Original $original -Candidate $candidate -OutputRoot .build/I59/arm64-rollback
+          $comparison | Tee-Object -FilePath '.build/I59/arm64-speed-comparison.txt'
+          Invoke-RSTerminalVtProductRollback -RepoRoot $root -Original $original -Candidate $candidate -OutputRoot '.build/I59/arm64-rollback'
           if ($comparisonExit -ne 0) { throw 'The original ARM64 speed and behavior gate failed.' }
 
       - name: Build production Release ARM64 product
@@ -456,14 +479,13 @@ jobs:
         if: ${{ (inputs.i59_pair || inputs.i59_pair_only) && always() }}
         shell: pwsh
         env:
-          PAIR_BUILD_OUTCOME: ${{ steps.i59-pair-build.outcome }}
           PAIR_OUTCOME: ${{ steps.i59-pair.outcome }}
           UPSTREAM_OUTCOME: ${{ steps.i59-upstream.outcome }}
           REQUIRE_UPSTREAM: ${{ !inputs.i59_pair_only }}
         run: |
-          if ($env:PAIR_BUILD_OUTCOME -ne 'success' -or $env:PAIR_OUTCOME -ne 'success' -or
+          if ($env:PAIR_OUTCOME -ne 'success' -or
               ($env:REQUIRE_UPSTREAM -ceq 'true' -and $env:UPSTREAM_OUTCOME -ne 'success')) {
-            throw "I59 native evidence failed. Build=$env:PAIR_BUILD_OUTCOME, comparison and rollback=$env:PAIR_OUTCOME, upstream=$env:UPSTREAM_OUTCOME."
+            throw "I59 native evidence failed. Build, comparison and rollback=$env:PAIR_OUTCOME, upstream=$env:UPSTREAM_OUTCOME."
           }
 
       - name: Require representative native ARM64 Commands
@@ -489,9 +511,11 @@ jobs:
             .build/I59/arm64-speed-comparison.txt
             .build/I59/arm64-rollback/rollback.json
             .build/I59/arm64-upstream/*.log
-            .build/I59/arm64-candidate-receipt/
-            .build/I59/arm64-incumbent/.build/logs/
-            .build/I59/arm64-incumbent/.build/ARM64/Release/build-receipt.json
+            .build/I59/arm64-candidate-evidence/
+            .build/I59/arm64-incumbent-release/build-receipt.json
+            .build/I59/arm64-incumbent-release/PluginContractTests.exe
+            .build/I59/arm64-incumbent-release/Plugins/Terminal.dll
+            .build/I59/arm64-incumbent-release/Plugins/TerminalRuntime/
             Measurements/TestRuns/*/Terminal/*_i59-incumbent-arm64/
             Measurements/TestRuns/*/Terminal/*_i59-vt102-arm64/
             .build/ARM64/Debug/build-receipt.json
