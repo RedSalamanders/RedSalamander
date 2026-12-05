@@ -890,6 +890,44 @@ function Get-RSTestRunArchiveViolations {
     return @($violations)
 }
 
+function Read-RSTerminalVtBuildEvidence {
+    param(
+        [Parameter(Mandatory)][string]$RepoRoot,
+        [Parameter(Mandatory)][string]$BuildOutputPath,
+        [Parameter(Mandatory)][object]$Results
+    )
+
+    Import-Module (Join-Path $PSScriptRoot '..\Build\ArtifactOperationLock.psm1') -Scope Local -ErrorAction Stop
+    Import-Module (Join-Path $PSScriptRoot '..\Build\BuildEvidence.psm1') -Scope Local -ErrorAction Stop
+
+    $output = Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot '.build' -Path $BuildOutputPath
+    $receipt = Read-RSBuildReceipt -BuildOutputDir $output -SchemaPath (Join-Path $RepoRoot 'Specs\Build\BuildReceipt.schema.json')
+    $platform = if ($Results.environment.architecture -ceq 'AMD64') { 'x64' } else { 'ARM64' }
+    if ($null -eq $receipt -or $receipt.receipt_id -cne $Results.buildReceiptId -or
+        $receipt.git_head -cne $Results.repositoryCommit -or $receipt.platform -cne $platform -or
+        $receipt.configuration -cne 'Release' -or -not $receipt.tests_enabled) {
+        throw 'VT performance evidence requires its exact source-bound, test-enabled Release build receipt.'
+    }
+
+    $manifestPath = 'Plugins/TerminalRuntime/terminal-runtime-identity.json'
+    foreach ($path in @('PluginContractTests.exe', 'Plugins/Terminal.dll', 'Plugins/TerminalRuntime/ghostty-vt.dll', $manifestPath)) {
+        $receiptPath = ".build/$platform/Release/$path"
+        $record = @($receipt.outputs | Where-Object relative_path -CEQ $receiptPath)
+        $file = Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot '.build' -Path (Join-Path $output $path)
+        if ($record.Count -ne 1 -or -not (Test-Path -LiteralPath $file -PathType Leaf) -or
+            (Get-Item -LiteralPath $file).Length -ne $record[0].size_bytes -or
+            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record[0].sha256) {
+            throw "VT performance evidence artifact does not match the retained build receipt: $path"
+        }
+        if ($path -ceq $manifestPath -and $record[0].sha256 -cne $Results.runtimeIdentitySha256) {
+            throw 'VT performance evidence runtime identity does not match the retained build receipt.'
+        }
+    }
+
+    return $receipt
+}
+
+
 function Compare-RSTerminalVtUpgradeEvidence {
     [CmdletBinding()]
     param(
@@ -903,7 +941,10 @@ function Compare-RSTerminalVtUpgradeEvidence {
         [string]$CandidateRunPath,
 
         [AllowEmptyCollection()]
-        [string[]]$ZigToolchainTransition = @()
+        [string[]]$ZigToolchainTransition = @(),
+
+        [string]$BaselineBuildOutputPath = '',
+        [string]$CandidateBuildOutputPath = ''
     )
 
     if ($ZigToolchainTransition.Count -notin @(0, 2) -or
@@ -911,6 +952,11 @@ function Compare-RSTerminalVtUpgradeEvidence {
         ($ZigToolchainTransition.Count -eq 2 -and $ZigToolchainTransition[0] -ceq $ZigToolchainTransition[1])) {
         throw 'ZigToolchainTransition requires exactly two distinct reviewed versions in baseline,candidate order.'
     }
+    $bindBuildReceipts = $BaselineBuildOutputPath.Length -ne 0 -or $CandidateBuildOutputPath.Length -ne 0
+    if ($bindBuildReceipts -and ($BaselineBuildOutputPath.Length -eq 0 -or $CandidateBuildOutputPath.Length -eq 0)) {
+        throw 'BaselineBuildOutputPath and CandidateBuildOutputPath must be supplied together.'
+    }
+
     $violations = [System.Collections.Generic.List[object]]::new()
     try {
         $baseline = Read-RSTerminalVtUpgradeEvidence -RepoRoot $RepoRoot -RunPath $BaselineRunPath
@@ -940,7 +986,21 @@ function Compare-RSTerminalVtUpgradeEvidence {
             -Message $Message))
     }
 
-    foreach ($property in @('repositoryCommit', 'repositoryBranch', 'machineHash', 'configuration')) {
+    $identityFields = @('machineHash', 'configuration')
+    if ($bindBuildReceipts) {
+        try {
+            $baselineReceipt = Read-RSTerminalVtBuildEvidence -RepoRoot $RepoRoot -BuildOutputPath $BaselineBuildOutputPath -Results $baselineResults
+            $candidateReceipt = Read-RSTerminalVtBuildEvidence -RepoRoot $RepoRoot -BuildOutputPath $CandidateBuildOutputPath -Results $candidateResults
+            if ($baselineReceipt.repo_identity -cne $candidateReceipt.repo_identity) {
+                & $addViolation 'The retained Terminal VT build receipts belong to different repositories.'
+            }
+        } catch {
+            & $addViolation $_.Exception.Message
+        }
+    } else {
+        $identityFields += @('repositoryCommit', 'repositoryBranch')
+    }
+    foreach ($property in $identityFields) {
         if ($baselineResults.$property -cne $candidateResults.$property) {
             & $addViolation "Pair identity '$property' differs between baseline and candidate."
         }

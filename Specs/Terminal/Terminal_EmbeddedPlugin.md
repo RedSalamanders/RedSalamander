@@ -734,18 +734,13 @@ draws. Neither condition may degrade silently.
 The canonical product lock is
 `External/TerminalEngine/GhosttyRuntimeLock.v1.json`, validated against
 `Specs/Terminal/GhosttyRuntimeLock.schema.json`. It is the only source of the
-active upstream commit/tree/archive, Ghostty version, Zig archive and executable
-identity, dependency archives, normalized overlay identity and concern set,
-build tuple, platform/machine/size envelopes, import/export ABI, eight notices,
-and runtime pairing contract. Builder-local copies of those values are
-prohibited. The current lock selects Ghostty commit
-`83fb95624b0439ee660c2679b43b38c8b63769cd` (Ghostty `v1.4.0`), tree
-`4dbd485a3b72c6ced65ad7ea447644a5967e382e`, one Zig 0.17.0 archive per build
-host (ARM64 `zig-aarch64-windows-0.17.0.zip` SHA-256
-`0a59d91fa1cb40cf068e9b0954434ce973500c7a2ea749f1e01af62cdab52d26`, x64
-`zig-x86_64-windows-0.17.0.zip` SHA-256
-`b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428`),
-`fast`, SIMD disabled, stripped output, and no themes/terminfo/termcap emission.
+active upstream tag, commit, tree, source and dependency bundle, Zig archive and
+executable identity, normalized overlay identity and concern set, build tuple,
+platform/machine/size envelopes, import/export ABI, notices, and runtime pairing
+contract. The release record binds the independent libghostty-vt `1.0.2` tag
+`vt-1.0.2` to its signed source and dependency archives. The build uses a native
+Zig 0.17.0 host archive, `ReleaseFast`, SIMD disabled, stripped output, and no
+themes/terminfo/termcap emission.
 The two archives ship the same `lib` tree and license; only `zig.exe` differs.
 `Get-RSGhosttyRuntimeHostPlatform` maps the machine's OS architecture (not the
 PowerShell process architecture) to `toolchain.archives[].hostPlatform`, and
@@ -756,8 +751,8 @@ under emulation: there its first-use maker bootstrap (the `zig fetch` and
 making progress and never exited, which held hosted ARM64 jobs until their
 six-hour limit. A lock without exactly one archive for the build host fails
 before any download.
-Ghostty and libghostty have separate release cycles; this pins the libghostty-vt
-source shipped with Ghostty 1.4.0. The tracked Windows overlay selects LLVM/LLD
+The loader checks the independent libghostty-vt version and each required feature.
+The reviewed Windows overlay selects LLVM/LLD
 and propagates stripping to `libghostty-vt`. The static companion is built but
 never staged or shipped. Zig/LLD does not promise byte-identical output for
 this source graph: clean builds may have different timestamps, CodeView IDs,
@@ -803,8 +798,11 @@ Zig 0.17 builds use `Expand-RSGhosttyRuntimeLockedPackages` to materialize a
 dedicated, guarded hash-named package directory from the lock's verified content
 archives. The builder passes it to `--system`, which disables remote package
 fetching, including transitive lazy dependencies. Source-local `zig-pkg` caches
-and default user caches are not input authority. Native qualification must
-reuse this package staging helper and the candidate's complete closure.
+and default user caches are not input authority. The official release route verifies raw archive hashes, safe tar member plans,
+the pristine and patched source inventories, and the complete dependency and
+license inventory before running Zig with `--system`. Its schema 6 receipt
+binds the release record and both archives, plus the same raw DLL pairing.
+The legacy Git candidate route retains schema 5.
 The build receipt and CI runtime-cache input closure includes the guarded-path
 module plus the canonical JSON helper's DxUi/process helpers. A helper change
 must invalidate both identities. Canonical archives produced by local `zig fetch`
@@ -1162,7 +1160,7 @@ normalized SHA-256. The diagnostic normalization zeros only the structurally
 located COFF/debug timestamps and RSDS PDB GUID; it is never the runtime trust
 decision and never hides code-layout changes.
 
-The reviewed runtime ABI is exactly 207 exports. The lock stores the full sorted
+The reviewed runtime ABI is exactly 209 exports. The lock stores the full sorted
 set, the full sorted loader-required subset, the derived count, and the
 sorted-name SHA-256
 `ed27a2250374deab6e91a2c986ef66e33167499c47913b3b55bd5774468679d0`;
@@ -1259,8 +1257,7 @@ in C++. It records the input and pairing contract here and in
 full RedSalamander suite, clean portable extraction, and before/after
 performance scenarios. Do not combine an engine upgrade with unrelated product
 behavior. Rollback restores the prior source/tool/overlay tuple and ships the
-previous `Terminal.dll`, private DLL, identity JSON, and all eight notices as one
-atomic manifest unit.
+previous `Terminal.dll`, private DLL, identity JSON, and all locked notices as one atomic manifest unit.
 
 ## Verification and release qualification
 
@@ -1335,9 +1332,16 @@ claim-bearing archive also records untimed PTY-output and semantic-snapshot
 control digests from the same corpus with all declared expected-delta steps
 omitted. Those control digests must match the current-pin control byte for
 byte; this prevents a named parser correction from masking unrelated drift.
-The original current-pin archive predates these additive control fields and
-remains schema-valid; admission requires a same-commit Product control archive
-and candidate archive that both contain them.
+Historical archives that predate the control fields remain schema-valid.
+Admission requires the original Product and candidate archives with both
+control digests. Both runs must execute natively on the same x64 or ARM64 host.
+A cross-source comparison supplies `-BaselineBuildOutputPath` and
+`-CandidateBuildOutputPath` to the paired command. Each named directory under
+`.build` must contain its immutable test-enabled Release build receipt, the
+test executable, Terminal DLL, runtime DLL, and runtime identity. The
+comparator verifies the receipt projection, recorded source commit and
+architecture, and exact artifact bytes for each run. Without the retained
+build paths the command requires the same source commit and branch.
 
 Every claim-bearing run retains exactly 200 raw Release samples for VT writes,
 snapshot copies, and steady-state hosted renders, plus p50/p95 and a frozen

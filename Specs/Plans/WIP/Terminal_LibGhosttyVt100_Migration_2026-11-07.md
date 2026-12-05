@@ -1,6 +1,6 @@
-# I59 libghostty-vt 1.0 migration, ABI review, and terminal opportunities
+# I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **DECISION — proposal for owner review; implementation has not started.**
+Status: **ACTIVE — runtime archive implementation and x64 baseline evidence in progress. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -12,22 +12,31 @@ base is `c60bee829d6a325c2019f664c32bb797f7ad194c`; its changes since the
 planned-at commit do not change the reviewed Terminal source, runtime lock,
 overlay, or owning Terminal contract. The original review baseline is retained.
 
-This is a non-normative implementation proposal. The request authorizes this
-document and its static review, not a dependency change, feature implementation,
-build, release, or publication. Current requirements remain in the owning specs.
+Owner direction, 2026-12-05, selects `libghostty-vt 1.0.2` and DxUi
+graphical surfaces for every RedSalamander-owned Terminal question. I59 keeps
+both commitments in one plan with separate qualification and rollback. It
+keeps the original end-to-end speed ceiling for the final candidate. This
+revision reviewed RedSalamander `c3d4f3b880a75c06eb977789e363c20d1188c553`.
+The owning Terminal spec describes the current implementation until each
+checkpoint's product changes are integrated.
 
 ## Reading guide
 
 - [1. Outcome and important findings](#1-outcome-and-important-findings)
 - [2. Sources, identities, and review limits](#2-sources-identities-and-review-limits)
 - [3. Existing architecture and requirements to preserve](#3-existing-architecture-and-requirements-to-preserve)
+  - [DxUi graphical questions](#31-dxui-graphical-questions)
 - [4. ABI migration review](#4-abi-migration-review)
-- [5. What we patch today, why, and the 1.0 disposition](#5-what-we-patch-today-why-and-the-10-disposition)
+- [5. What we patch today, why, and the 1.0.2 disposition](#5-what-we-patch-today-why-and-the-102-disposition)
 - [6. Ordered implementation work](#6-ordered-implementation-work)
+  - [Runtime qualification and Product admission](#p6--admit-and-package-the-102-runtime)
+  - [DxUi questions qualification and Product admission](#p8--qualify-and-admit-dxui-questions)
 - [7. Unused interface and possible terminal improvements](#7-unused-interface-and-possible-terminal-improvements)
+  - [Released changes and adoption order](#73-released-changes-and-adoption-order)
 - [8. Validation and acceptance matrix](#8-validation-and-acceptance-matrix)
+  - [Detailed speed review and Windows measurements](#84-detailed-speed-review-and-windows-measurements)
 - [9. Risks, stop conditions, and rollback](#9-risks-stop-conditions-and-rollback)
-- [10. Decisions requested during document review](#10-decisions-requested-during-document-review)
+- [10. Recorded and remaining decisions](#10-recorded-and-remaining-decisions)
 - [11. Completion checklist and review evidence](#11-completion-checklist-and-review-evidence)
 - [Appendix A: every target function](#appendix-a-complete-target-function-inventory)
 - [Appendix B: every incumbent loader requirement](#appendix-b-every-incumbent-loader-requirement)
@@ -42,21 +51,24 @@ build, release, or publication. Current requirements remain in the owning specs.
 
 Migrate the embedded and floating Terminal plugin from the pre-stable
 libghostty-vt source in **Ghostty application 1.4.0** to the independently
-released **libghostty-vt 1.0.0**, tag `vt-1.0.0`. Preserve today's terminal
-behavior, resource bounds, security policy, performance envelope, plugin ABI,
-and portable packaging. Optional experience improvements are a separate backlog
-in section 7; adopting 1.0 must not silently implement them.
-
-This is a source/API/ABI migration, not a version-string or DLL replacement.
+released **libghostty-vt 1.0.2**, tag `vt-1.0.2`. Rebuild the private
+runtime and its consumers together. Preserve resource bounds, security policy,
+performance, plugin ABI, and portable packaging. Qualify and admit that
+runtime first. Then migrate RedSalamander's Terminal questions to DxUi
+controls and qualify their behavior and performance against the admitted
+runtime. Each checkpoint owns its rollback. Section 7 ranks later product
+improvements.
 
 | Finding | Evidence and consequence | Required response |
 |---|---|---|
-| Private option collision | Our overlay assigns placement limits to terminal option **48**. Upstream 1.0 assigns **48** to `RESIZE_WINDOW`; upstream inserted `INVALID=0` and shifted all 48 previous terminal options. | Rederive the overlay. Subject to the frozen target remaining unchanged, allocate placement limits **49** and Kitty clipboard-write enable **50**. Change C and Zig together and prove the ranges do not overlap. |
+| Private option collision | Our overlay assigns placement limits to terminal option **48**. Upstream 1.0 assigns **48** to `RESIZE_WINDOW`; upstream inserted `INVALID=0` and shifted all 48 previous terminal options. | Rederive the overlay. Placement limits **49** and Kitty clipboard-write enable **50** fit the frozen target. Verify the selected assignments in C/Zig against the public ranges in P3. |
 | Four currently required symbols disappear | Selection formatting and three encoder setters in our 71-symbol loader no longer exist under their old names. | Replace the encoder exports and rebuild selection copy around the formatter API. A header-only change cannot fix runtime lookup. |
 | Data layout changes behind unchanged names | `GhosttyGridRef`, `GhosttySelection`, `GhosttyStyle`, allocator vtables, and several callback payloads change layout. | Recompile every consumer; remove obsolete `.size` initialization only from types that lost it; update renderer and capture canonicalization. Validate native layouts on x64 and ARM64. |
-| Kitty pixel getter changes output type | Image data key 7 changes from a pointer output to `GhosttyString`; key 8 becomes expected pixel length. | Update the batched getter's output storage and pending-image handling. Reusing the old pointer/length addresses is unsafe even though the generic function prototype is unchanged. |
+| Kitty pixel getter changes output type | Key 7 returns a `GhosttyString`, key 8 returns the expected byte length, and the batch stops at the first error. | Use typed storage and query metadata before optional pixels. Verify the number of outputs written, distinguish pending from failure, and retain the prior ready image during a replacement. |
 | Existing update observation reports the application version | Candidate/status tooling reads `.version` from `build.zig.zon`, rather than the independent library release. | Carry explicit library release identity through the lock, descriptors, status, runtime identity, and workflows. Do not compare app 1.4 with library 1.0 as one version sequence. |
-| Stable symbols do not prove enabled features | 1.0 preserves exports for feature-disabled builds and can return `GHOSTTY_UNSUPPORTED`. | Validate required build features and handle unsupported optional capabilities explicitly. Keep exact plugin/runtime pairing. |
+| Required features need runtime admission | Feature-disabled 1.x builds preserve exports and can return `GHOSTTY_UNSUPPORTED`. | Check required build features and optional capability outcomes. Bind the plugin to its exact private runtime pair. |
+| Application questions need DxUi controls | Current unsafe paste, clipboard-write, and hyperlink confirmations share a custom Direct2D overlay and Terminal key handling. | Give each RedSalamander-owned question a graphical DxUi surface with actual controls, scoped focus, and one result. Preserve ConPTY input and output semantics. |
+| Patch releases change observable VT behavior | 1.0.1 and 1.0.2 fix reflow, rendering recovery, image replacement, grapheme width and line edits under margins. | Add focused witnesses and review intended deltas before freezing the acceptance corpus. Use the paired Windows measurements in section 8.4. |
 
 These are **confirmed static migration incompatibilities**, not claims that the
 currently pinned product is broken: its public terminal range ends at 47, so
@@ -72,11 +84,20 @@ describe future migration work, not reproduced defects in the current product.
 | ID / priority | Exact evidence | Effort / fix risk / confidence |
 |---|---|---|
 | M1 / P0 admission prerequisite | `Tools/TerminalEngine/Patches/Ghostty-WindowsPrivateRuntime.patch:68`; target `include/ghostty/vt/terminal.h:2653` assigns `RESIZE_WINDOW=48` | M / HIGH: wrong generic option interprets a different input type / HIGH static confidence |
-| M2 / P0 load prerequisite | `Plugins/Terminal/TerminalRuntimeLoader.cpp:470-537`; all four removed required names are mapped in Appendix B and the target headers | M / MED: load table, formatter ownership, event handling / HIGH static confidence |
+| M2 / P0 load prerequisite | `Plugins/Terminal/TerminalRuntimeLoader.cpp:443-523`; all four removed required names are mapped in Appendix B and the target headers | M / MED: load table, formatter ownership, event handling / HIGH static confidence |
 | M3 / P0 native ABI prerequisite | Target `include/ghostty/vt/grid_ref.h:109`, `style.h` and selection/callback definitions; current renderer fields at `Plugins/Terminal/TerminalVt.cpp:2037` | L / HIGH: unchanged type names with changed storage / HIGH static confidence, native layout unverified |
-| M4 / P0 image correctness prerequisite | `Plugins/Terminal/TerminalVt.cpp:1415`; target `include/ghostty/vt/kitty_graphics.h:355` changes key-7 output to `GhosttyString` | M / HIGH: old getter output storage is too small / HIGH static confidence |
-| M5 / P1 release identity | `Tools/TerminalEngine/GhosttyCandidateReview.psm1:407-410`; `GhosttyRuntimeStatus.psm1:203`; current lock schema has no distinct library release identity | M/L / MED: schema, receipt and cache compatibility / HIGH static confidence |
-| M6 / P1 capability admission | `Plugins/Terminal/TerminalRuntimeLoader.cpp:548-551`; target `include/ghostty/vt/build_info.h:153` and subsequent feature selectors | M / MED: required feature checks and rollback / HIGH static confidence |
+| M4 / P0 image correctness prerequisite | `Plugins/Terminal/TerminalVt.cpp:1402-1425`; target `include/ghostty/vt/kitty_graphics.h:355` changes key-7 output to `GhosttyString` | M / HIGH: old getter output storage is too small / HIGH static confidence |
+| M5 / P1 release identity | `Tools/TerminalEngine/GhosttyCandidateReview.psm1:412-414` and `GhosttyRuntimeStatus.psm1:258-262`; current lock schema has no distinct library release identity | M/L / MED: schema, receipt and cache compatibility / HIGH static confidence |
+| M6 / P1 capability admission | `TerminalRuntimeLoader.cpp` required-symbol and build-info checks, and target `include/ghostty/vt/build_info.h` feature selectors | M / MED: required feature checks and rollback / HIGH static confidence |
+| M7 / P1 advisory provenance | `External/TerminalEngine/GhosttyAdvisoryDispositions.v1.json` misidentifies the commit reached by OSV's `fixed` mapping | S / LOW: source-bound explanation only / HIGH static confidence |
+| M8 / P7 DxUi question surface | `TerminalSecurity.cpp` confirmation admission, resolution and custom drawing, and `Terminal.cpp` input routing | M/L / HIGH: focus, keyboard, clipboard, and lifetime boundaries / HIGH static confidence |
+
+The build review found a concrete release-input gap. The current lifecycle
+expects a Git checkout with exactly two Windows fuzz-path deletions and
+materializes separately locked dependency archives. The signed 1.0.2 source
+tarball contains neither the Git metadata nor the two files. P1/P2 therefore
+require a distinct archive verification and offline bundle materialization
+path with package-level checks. [Current lifecycle](../../../Tools/TerminalEngine/GhosttyRuntimeLifecycle.psm1)
 
 Fix estimates overlap; they must not be added as an elapsed-time commitment.
 
@@ -87,10 +108,11 @@ Fix estimates overlap; they must not be added as an elapsed-time commitment.
 | Item | Current product | Reviewed target |
 |---|---|---|
 | Product being versioned | Ghostty application source containing libghostty-vt | Independent libghostty-vt release |
-| Version/tag | Application `v1.4.0` | Library `1.0.0`, tag `vt-1.0.0` |
-| Commit | `83fb95624b0439ee660c2679b43b38c8b63769cd` | `0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec` |
-| Tree | `4dbd485a3b72c6ced65ad7ea447644a5967e382e` | `f46e4660b796da41ab5bda9501fc51afc90d264d` |
-| Annotated release tag object | Existing application release | `6b38d55f04e66ebecc472d8be19946edcc6d2e9d` |
+| Version/tag | Application `v1.4.0` | Library `1.0.2`, tag `vt-1.0.2`, released 2026-11-24 |
+| Version sources | Application lock and source version | Release tarball `LIB_VERSION=1.0.2`, Git build fallback `1.0.2-dev`, app `build.zig.zon` version `1.4.1-dev` |
+| Commit | `83fb95624b0439ee660c2679b43b38c8b63769cd` | `573c4a21e02311ae87844af26b6a7a179f82858e` |
+| Tree | `4dbd485a3b72c6ced65ad7ea447644a5967e382e` | `debe1ec1d0651d73f26a76722b7ed6fd94f033f8` |
+| Annotated release tag object | Existing application release | `4e09d42384dfb538e2700ac31d9ba8568dfc7bc5` |
 | Zig | Locked 0.17.0, native archive per build-host architecture | `minimum_zig_version` remains 0.17.0; keep exact existing archives unless a separately justified issue requires a change |
 | Native public functions | 205 declarations; locked DLL exports also include two CRT helpers, for 207 total | 209 names in upstream's committed native symbol baseline; actual Windows exports still require inspection |
 | Public headers | 35 existing headers examined | 36 headers, including new `version.h` |
@@ -100,53 +122,61 @@ Current raw lock SHA-256:
 Current normalized overlay SHA-256:
 `995cc2b9d39907dfb4b6dac179e844b3f7a7c4279a81df502a693ff7834c8a1d`.
 
-The proposed source is the [official 1.0.0 source tarball](https://release.files.ghostty.org/libghostty-vt/1.0.0/libghostty-vt-1.0.0.tar.gz),
-with its matching [dependencies tarball](https://release.files.ghostty.org/libghostty-vt/1.0.0/libghostty-vt-1.0.0-deps.tar.gz).
-Published [SHA256SUMS](https://release.files.ghostty.org/libghostty-vt/1.0.0/SHA256SUMS):
+The proposed source is the [official 1.0.2 source tarball](https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2.tar.gz),
+with its matching [dependencies tarball](https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2-deps.tar.gz).
+Published [SHA256SUMS](https://release.files.ghostty.org/libghostty-vt/1.0.2/SHA256SUMS):
 
 | Artifact | Published SHA-256 | This review |
 |---|---|---|
-| `libghostty-vt-1.0.0.tar.gz` | `4a6ef758be721923e1969e7b81b443dcc92d8dd3fb5a39600c03a8817a753676` | Downloaded into memory; all 4,487,852 bytes hash to this value; contents inspected without extraction or execution. |
-| `libghostty-vt-1.0.0-deps.tar.gz` | `4d5ea5e448e4c7ea8fb55ccbaa8668f2a97d44f438cee831e2b7ecd162d85c29` | Checksum read; archive not downloaded, inspected, or authenticated in this review. |
+| `libghostty-vt-1.0.2.tar.gz` | `1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e` | All 4,549,025 bytes matched this hash. Inspected `LIB_VERSION`, the version header and the third-party manifest in memory. |
+| `libghostty-vt-1.0.2-deps.tar.gz` | `c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d` | All 5,865,305 bytes matched this hash. The archive gate verified the member inventory and five-package closure. |
 
-GitHub's tag and commit metadata both report signature verification `valid`.
-This is an observed hosting-service assertion, not local signature verification.
-The source tarball's `.minisig`, signed checksum list, dependency signature, and
-independent repeat download still require verification at the provenance gate.
-The three most consequential target headers (`terminal.h`, `style.h`,
-`kitty_graphics.h`) and `build.zig.zon` match their immutable commit files exactly.
+GitHub reported the annotated tag and commit signatures as valid. Local
+Minisign checks for the source, dependencies, and signed checksum list passed.
+Independent repeat downloads matched all three signed files. The release manifest also
+lists x86-64 and AArch64 Windows GNU archives. These provide upstream
+reference builds. RedSalamander admission uses the source-built Windows MSVC
+targets, private overlay, and exact product pairing. [Upstream Windows packaging](https://github.com/ghostty-org/ghostty/blob/vt-1.0.2/dist/libghostty-vt/README-windows.md)
 
 ### 2.2 Primary upstream references
 
 - [Release announcement, November 6](https://mitchellh.com/writing/libghostty-1-0): independent stable library release.
-- [Immutable release source](https://github.com/ghostty-org/ghostty/tree/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec).
-- [Version-matched packaging contract](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/PACKAGING-LIBGHOSTTY.md).
-- [1.0.0 API reference](https://lib.ghostty.org/vt/1.0.0/) and its [stability contract](https://lib.ghostty.org/vt/1.0.0/stability.html).
-- [Native public symbol baseline](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/src/terminal/c/abi/symbols.txt)
-  and [ABI checker](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/src/terminal/c/abi/check.zig).
+- [Immutable release source](https://github.com/ghostty-org/ghostty/tree/573c4a21e02311ae87844af26b6a7a179f82858e).
+- [Version-matched packaging contract](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/PACKAGING-LIBGHOSTTY.md).
+- [1.0.2 API reference](https://lib.ghostty.org/vt/1.0.2/) and its [stability contract](https://lib.ghostty.org/vt/1.0.2/stability.html).
+- [Native public symbol baseline](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/src/terminal/c/abi/symbols.txt)
+  and [ABI checker](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/src/terminal/c/abi/check.zig).
 
-Live `main` already advertises `1.1.0-dev`; it is not the migration target.
-The compare API reports the target 266 commits ahead of our pin, with no
-divergence. Its file list hit GitHub's 300-file limit. That response is **not**
-a complete changed-path review; execution must derive the full path set from
-the authenticated Git objects and inspect every path in the governed VT scope.
+- [Upstream release notes, including 1.0.1 and 1.0.2](https://lib.ghostty.org/vt/release-notes.html).
+- [Exact base-to-target comparison](https://github.com/ghostty-org/ghostty/compare/83fb95624b0439ee660c2679b43b38c8b63769cd...573c4a21e02311ae87844af26b6a7a179f82858e).
+
+On 2026-12-05, the latest stable VT tag was `vt-1.0.2`. The upstream
+development branch advertised `1.0.3-dev`. The exact release commit is 463
+commits ahead of the installed source with no divergence. A local Git tree
+comparison found 482 changed files across the whole upstream repository.
+Derive the complete VT header, source, overlay and build closure from the
+verified Git objects at P1. The compare API's file list is capped at 300.
 
 ### 2.3 What this review establishes
 
-All target public headers, native symbol names, current required loader names,
-normalized C function declarations, aggregate definitions, enum members and
-values, callback typedefs, and public macros were compared. Implicit old enum
-values were accounted for: making key-code values explicit does not itself
-renumber those keys. Generic getter/setter documentation was inspected for the
-changed types that our consumer uses. The current seven-file overlay and its
-host consumers were read.
+The November review compared the Ghostty application 1.4.0 pin with
+`vt-1.0.0`. The December refresh compared all three stable tags with the
+current pin and rechecked the current loader at `c3d4f3b88`. The stable tags
+have the same 209 native symbols. Headers at 1.0.0 and 1.0.2 have the same
+214 public function declarations, including five Wasm-only helpers.
+Their changes are mouse and Unicode behavior documentation plus version
+macros. The native ABI baselines and the private collision analysis carry
+forward. The current loader still requires 71 exports, of which four are
+absent from 1.0.2 and 16 surviving declarations differ in text from the
+incumbent. The complete base-to-target declaration counts are 10 additions,
+six removals, and 30 changes. The appendices retain the original inventory
+and link to the current exact target.
 
-This is static source review. It does not establish MSVC/Zig binary layout,
-actual exports/imports, symbol calling behavior, absence of parser regressions,
-native ARM64 operation, package integrity, signature authentication, or paired
-performance. No build, native test, fixture-producing test, desktop capture,
-dependency install, lock edit, workflow dispatch, commit, or push was performed.
-The appendices are a review inventory, not a substitute for native ABI probes.
+This establishes the release identity and static migration surface. Native
+Windows ABI layouts and calls, built PE exports and imports, candidate
+signatures, product behavior, package integrity and paired timing remain
+implementation evidence gates. Section 8.4 identifies the existing
+measurements and the work each new comparison must prove.
 
 ### 2.4 Drift and other plan owners
 
@@ -155,8 +185,8 @@ and compare the actual affected path history:
 
 ```powershell
 git status --short --untracked-files=all
-git diff 7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81 -- External/TerminalEngine Plugins/Terminal Common/PlugInterfaces/Terminal.h Tools/TerminalEngine Tools/Build-GhosttyTerminalRuntime.ps1 Tools/Get-GhosttyTerminalRuntimeStatus.ps1 Tools/New-GhosttyTerminalRuntimeCandidateReview.ps1 Tools/New-GhosttyTerminalRuntimeCandidateOverlayReview.ps1 Specs/Terminal RuntimeDependencies.props Directory.Build.targets .github/workflows
-git log --oneline 7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81..HEAD -- External/TerminalEngine Plugins/Terminal Tools/TerminalEngine Specs/Terminal
+git diff c3d4f3b880a75c06eb977789e363c20d1188c553 -- External/TerminalEngine Plugins/Terminal Common/PlugInterfaces/Terminal.h Tools/TerminalEngine Tools/Build-GhosttyTerminalRuntime.ps1 Tools/Get-GhosttyTerminalRuntimeStatus.ps1 Tools/New-GhosttyTerminalRuntimeCandidateReview.ps1 Tools/New-GhosttyTerminalRuntimeCandidateOverlayReview.ps1 Specs/Terminal RuntimeDependencies.props Directory.Build.targets .github/workflows
+git log --oneline c3d4f3b880a75c06eb977789e363c20d1188c553..HEAD -- External/TerminalEngine Plugins/Terminal Tools/TerminalEngine Specs/Terminal
 ```
 
 The public `ITerminal` boundary is declared in
@@ -170,6 +200,17 @@ which retains older paired-evidence remediation. Do not close either using this
 proposal. [I56](CI_HostedAcceptance_2026-10-31.md) owns shared hosted acceptance;
 this plan owns the new library's source-bound native acceptance. Historical
 permissions for timed desktop work are not fresh permission for a future run.
+
+The incumbent-to-target ancestry is linear. The target is also reachable
+from the upstream development branch in the December review. Keep the
+candidate ancestry check for this upgrade. A later genuinely divergent
+stable release needs a separately reviewed provenance decision backed by
+its signed tag, tree, and specific history.
+
+The questions checkpoint uses the
+[pinned DxUi API 4](../../../Dependencies/DxUi.lock.json).
+[H5](DxUiApi6Adoption_2026-11-25.md) retains API 6 adoption and its
+qualification as separate held work.
 
 ## 3. Existing architecture and requirements to preserve
 
@@ -221,6 +262,94 @@ Preserve these invariants throughout the upgrade:
 7. Keep baseline CPU policy and SIMD disabled for this migration. Evaluating
    SIMD, feature pruning, a GNU/MSVC target switch, or debug-symbol shipment is
    a separately measured decision, not an automatic consequence of packaging docs.
+
+### 3.1 DxUi graphical questions
+
+Every RedSalamander-owned Terminal question uses native graphical DxUi
+controls. This covers confirmation, consent, retry or recovery choices,
+pickers, and any answer field the application introduces. The initial
+inventory is unsafe paste, clipboard writes under the `ask` policy, and
+OSC 8 hyperlink activation under `ask`. The current implementation
+draws these in a custom overlay. Any future Terminal feature in section 7
+that asks a question uses this same interaction policy.
+[Current confirmation implementation](../../../Plugins/Terminal/TerminalSecurity.cpp)
+
+| Application question | Admission and result |
+|---|---|
+| Unsafe paste | Hold one bounded pending paste. Deliver the encoded paste only on explicit approval. Preserve bracketed-paste mode and scrub the pending bytes on every resolution. |
+| OSC 52/1337 clipboard write | Reuse the async UI-thread consent route after the engine's single bounded synchronous reply. Approval publishes to the standard clipboard on the UI thread. Denial, stale requests and close discard and scrub the payload. Kitty writes and clipboard reads keep their existing engine controls. |
+| OSC 8 hyperlink | Show the validated destination through a localized graphical confirmation. Resolve the same pending URI once, through the existing Windows launch route. |
+| Any new chooser, question or text response | Use an appropriate graphical DxUi control and a typed response belonging to the active session or command. Apply it only to the admitted request and provide keyboard and UI Automation access. |
+
+Prototype a session-owned child HWND with a real `DxUi::WindowHost` on
+the pinned API 4 revision in P7. The existing Terminal HWND clips its child
+windows and owns its Direct2D render target and terminal text UIA provider.
+The question child owns its own rendering, control tree and UIA entry point.
+Forward the child window's messages, including registered focus/accessibility
+messages and teardown, through the DxUi host. Prove the child host's clipping,
+DPI, focus, and accessibility behavior in both embedded and floating modes
+before settling the design. Keep the interaction modeless and session-scoped.
+[DxUi hosting guide](../../../docs/DxUi.md#lifetime-and-rendering) · [Terminal host](../../../Plugins/Terminal/Terminal.cpp)
+
+Derive the prompt palette from the existing Terminal theme inputs and the
+pinned DxUi defaults. The host already supplies its accent through
+`TerminalTheme::hyperlinkArgb`. Verify light, dark, high contrast, DPI and
+reduced motion. If a necessary theme input is missing, review a
+size-gated theme record extension against both callers and the current
+`SetTheme` full-record check. Keep the existing `ITerminal` UUID and vtable
+and its release-lockstep contract. [Theme inputs](../../../RedSalamander/TerminalHostSupport.cpp) · [Terminal ABI](../../../Common/PlugInterfaces/Terminal.h)
+
+Use the [DxUi visual and interaction contract](../../UI/UI_DxUiWinUIDesign.md).
+Keep one nonblocking interaction owner per Terminal session. Bind admission,
+rendering and completion to the owning pane or floating window and current
+session/request generation. Present and resolve questions without holding the Ghostty/session lock.
+Perform any authorized clipboard action on the UI thread after resolution.
+Use localized strings and real DxUi action controls with accessible names
+and focus navigation. Honor the host
+theme, high contrast, DPI, reduced motion and keyboard routing.
+
+Present application questions and collect their answers outside the Ghostty
+grid, ConPTY stream, scrollback, and terminal copy/Find text. Consume their
+keyboard and pointer input in the graphical surface. Preserve the existing
+Enter/Cancel/Escape behavior for the three migrated confirmations and route
+focus back to the still-live original owner after resolution when that
+surface still owns focus. Shell or TUI questions emitted by the child process
+continue through ordinary terminal I/O and render as terminal content.
+
+Both host pretranslators recognize descendant HWNDs, and the Terminal
+shortcut route currently blocks configured commands while a confirmation is
+visible. Assign key ownership using the actual live question HWND and
+session/request generation. The shortcut request carries instance/generation
+and key data. Use the actual target at the host routing boundary or verify
+focus on the owning UI thread. Deliver Tab, arrows, Space, Enter and Escape
+to the focused DxUi control when it owns those keys, including configured
+shortcuts that would otherwise be blocked. Suppress conflicting Terminal
+commands and duplicate character/key-up routing. Keep shell text UIA
+available through Terminal and expose question actions through the DxUi
+provider without duplicate focus announcements.
+[Embedded routing](../../../RedSalamander/FolderWindow.Interaction.cpp) · [Floating routing](../../../RedSalamander/FloatingTerminalWindow.cpp) · [Shortcut request and handling](../../../Common/PlugInterfaces/Terminal.h)
+
+The questions checkpoint migrates the three confirmations in the table.
+Current Find, history Suggestions, and the dismissible font notice are
+separate existing command and information surfaces. Review a redesign of
+those surfaces independently. Any future application-owned question follows
+this section.
+
+Qualify both embedded and floating hosts. Drive genuine DxUi controls with
+pointer and keyboard routes and verify UIA focus, names, Invoke and
+dismissal. Capture PTY I/O and terminal text with synthetic fixtures so a
+graphical question and its response leave the expected byte stream intact.
+Interleave two sessions, output under a prompt, stale payloads, denial,
+repeated input, screen transitions and owner close. Verify single completion,
+payload retirement, restored focus when still owned, and separate child-shell
+input. Hidden sessions stay focus-neutral. Section 8.4 measures question
+latency, bounded pending work and settled redraw independently of VT speed.
+
+At P8, put the enduring question behavior in the
+[Terminal contract](../../Terminal/Terminal_EmbeddedPlugin.md) and update
+the [Terminal user guide](../../../docs/Terminal.md) with the qualified
+interaction. The existing public `ITerminal` interface owns the host/plugin
+boundary throughout.
 
 ## 4. ABI migration review
 
@@ -300,10 +429,15 @@ Review every used option/data key with its candidate documentation and Zig
   renamed for readability; their encoded values must be checked against the
   appendix rather than inferred from names.
 - Kitty image `...DATA_PIXELS` returns a **`GhosttyString`**, and
-  `...DATA_EXPECTED_LEN` returns a **`size_t`**. An incomplete transmission may
-  report expected storage before `PIXELS` has a value. Retrieve valid storage
-  types, check per-element success/failure and bounds, then copy under the
-  engine lock before asynchronous conversion. Do not retain engine pixel pointers.
+  `...DATA_EXPECTED_LEN` returns a **`size_t`**. Query required metadata and
+  expected length before optional pixels. A multi-get returns the first error
+  and `out_written` is the count of initialized outputs. Consume only that prefix.
+  `GHOSTTY_NO_VALUE` on pixels means pending. Replace the old compression
+  selector and pointer/length pair with the decoded pixel contract. Check
+  format, dimensions, checked byte arithmetic, storage limits and
+  `pixels.len` before copying owned bytes under the engine lock. Preserve the
+  last ready image during a chunked replacement and retire it on a completed
+  replacement or an actual removal. [Pixel and batch contracts](https://github.com/ghostty-org/ghostty/blob/vt-1.0.2/include/ghostty/vt/kitty_graphics.h#L322-L373)
 - Clipboard, PTY, PNG, and other existing named callback function typedefs have
   unchanged declaration shapes in this comparison. That does not preserve the
   layout of their pointees, allocator vtables, callback lifetime, or reentrancy
@@ -319,18 +453,18 @@ Review every used option/data key with its candidate documentation and Zig
 Recommended runtime admission is still exact raw hash + PE + size pairing,
 followed by resolving the required 1.0 symbols, checking `ghostty_version()` and
 the numeric build-info version, and checking required feature flags. Check for
-the reviewed 1.0.0 identity, including release/pre-release status, rather than
+the reviewed 1.0.2 identity, including release/pre-release status, rather than
 accepting an arbitrary 1.x DLL. Future 1.x upgrades still use this review process.
 
 Make library release identity explicit in machine contracts. The recommended
 shape is a typed library-release identity (`product=libghostty-vt`,
-`version=1.0.0`, `tag=vt-1.0.0`) alongside the existing repository commit/tree
+`version=1.0.2`, `tag=vt-1.0.2`) alongside the existing repository commit/tree
 and source-version metadata. Do not silently reinterpret an application's
 `upstream.version` field. Version any incompatible lock/identity/descriptor
 schema change, retain explicit historical readers as needed, and reject old
 evidence as admission for new inputs. Section 6 assigns the full consumer work.
 
-## 5. What we patch today, why, and the 1.0 disposition
+## 5. What we patch today, why, and the 1.0.2 disposition
 
 The single tracked [Windows/private-runtime patch](../../../Tools/TerminalEngine/Patches/Ghostty-WindowsPrivateRuntime.patch)
 has **five concerns across seven upstream files**, recorded as 372 insertions
@@ -349,7 +483,7 @@ the intended linker/debug-information behavior and keeps the production layout
 consistent with our verification and size envelopes. It does **not** guarantee
 identical DLL bytes across clean builds; raw hash pairing records each real build.
 
-**1.0 disposition:** investigate removing the hunk using supported build flags
+**1.0.2 disposition:** investigate removing the hunk using supported build flags
 only if clean x64 and ARM64 builds prove equivalent behavior. 1.0's Windows
 branch still does not contain our three forced settings; LLVM/LLD selection in
 its ELF branch does not satisfy Windows. Compare actual strip/PDB/output/import
@@ -374,10 +508,11 @@ metadata indistinguishable from legacy writes at the current callback, so
 rejecting them later in the host cannot implement this protocol policy reliably.
 The public 256 KiB write cap limits decoded data; it does not replace the gate.
 
-**1.0 disposition:** retain the concern unless a public 1.0 mechanism can reject
+**1.0.2 disposition:** retain the concern unless a public 1.0 mechanism can reject
 this exact protocol before buffering while preserving legacy writes and reply
-timing. No equivalent boolean option appears in 1.0's complete public terminal
-range. Rederive it as private option **50**, subject to the frozen-range check.
+timing. The complete public terminal range has no equivalent boolean
+option. Use the private assignment selected in P3, with **50** as the
+verified contiguous value.
 Keep public read callback null and the decoded-data cap as independent controls.
 
 **Proof required:** disabled transaction never buffers or calls the host; one
@@ -395,7 +530,7 @@ alignment, and allocated capacity rather than logical entry size alone.
 `count * sizeof(value)` estimate shows. We need exact engine retention evidence,
 not merely the number of placements the renderer chooses to display.
 
-**1.0 disposition:** retain or replace with an equivalent upstream accounting
+**1.0.2 disposition:** retain or replace with an equivalent upstream accounting
 primitive only after checking the target's map representation and Zig 0.17's
 allocator/hash-map layout. The source review did not find the private accounting
 methods in 1.0. Revalidate the mirrored map-header and capacity calculation;
@@ -417,7 +552,7 @@ validates all initialized screens before applying a limit change to any screen.
 failed allocation/admission must not partially mutate IDs, generations, counts,
 map allocation, or tracked pins. The caller retains a rejected placement/pin.
 
-**1.0 disposition:** retain this product requirement. Upstream 1.0's placement
+**1.0.2 disposition:** retain this product requirement. Upstream 1.0's placement
 implementation has changed, including parent/relative-placement handling; port
 the invariant into that implementation rather than replacing its newer logic
 with the old patched function. Confirm regular, virtual, relative, and alternate
@@ -438,11 +573,16 @@ keys 3–6. C/Zig compile-time guards protect the allocated numbers.
 **Why:** the host must lower/verify the limits and record actual engine
 retention. Renderer-local counters cannot prove the runtime obeys its bounds.
 
-**1.0 disposition:** rederive placement option as **49**; keep Kitty data keys
-**3–6** only after verifying upstream's entire Kitty data range still ends at
-2. These are separate enum spaces: terminal option 49 says nothing about Kitty
-data key 3. Recheck the sized private struct against the Windows native ABI and
-keep exact-pair admission. Add guards that would reject a future upstream collision.
+**1.0.2 disposition.** The verified contiguous assignments are placement
+option **49**, clipboard-write option **50**, and Kitty data keys **3–6**.
+Terminal options and Kitty data keys have independent ranges. Probe a
+higher local private block such as `0x40000000` in both C and Zig using the
+frozen 1.0.2 enum and ABI tools. Check the signed C integer representation,
+dispatch, native x64/ARM64 readback, and every public value and sentinel.
+The range would be a RedSalamander convention. Retain the verified
+contiguous assignments if the probe fails or the added complexity lacks
+value. Record the selected values in P3 and keep exact-pair admission and
+guards against future collisions in either enum space.
 
 **Proof required:** candidate C/Zig equality and uniqueness, old number-48
 collision rejection, wrong-size/zero/over-hard-limit requests, valid lower limits,
@@ -471,8 +611,20 @@ separate decision; renaming or merging concerns must not hide extra behavior.
 
 ## 6. Ordered implementation work
 
-Each phase delivers code, meaningful coverage, and current owning specs together.
-Unchecked work is intentional: this request is for review of the proposal.
+I59 has two separately reviewable and admissible checkpoints. The runtime
+checkpoint is P0–P6. The questions checkpoint is P7–P8. The runtime can
+qualify, merge and be packaged with the current confirmation surface.
+Begin question qualification on that admitted 1.0.2 Product. A hosting
+prototype may proceed independently of runtime qualification.
+
+| Checkpoint | Gate and evidence owned here | Rollback |
+|---|---|---|
+| 1.0.2 runtime | Exact private runtime/Terminal pair, native stack, existing Terminal behavior, Product ZIPs, and original Product → 1.0.2 speed gate | Restore the frozen incumbent deployment tuple from P0. |
+| DxUi questions | Embedded and floating question surfaces, same-runtime question comparison, final Product ZIPs, and original Product → final end-to-end speed gate | Restore the admitted 1.0.2 Terminal presentation from P6 with its matching runtime closure. |
+
+Record qualification and rollback evidence at each checkpoint. The two
+checkpoints are required for I59 to move to Done. Internal admission and
+external publication follow their existing independent controls.
 
 ### P0 — Freeze the incumbent and the accepted migration scope
 
@@ -486,18 +638,22 @@ Unchecked work is intentional: this request is for review of the proposal.
 - [ ] Confirm the actual supported profiles/packaging gates and select already
       initialized, marked `X:\RedSalamander.Perf` roots. Do not initialize a new
       drive-root path or infer authorization from historical E:/C: evidence.
-- [ ] Freeze upgrade-only scope; optional section-7 features stay out. Freeze the
-      corpus, semantic serialization, and performance limits before measuring.
+- [ ] Freeze the runtime and ABI adaptation scope, with the current
+      confirmation surface as a runtime regression control. Freeze original
+      Product samples and ceilings, corpus, semantic serialization, and
+      expected deltas before measuring. Retain the incumbent Product receipts
+      and compatible artifacts for the final end-to-end comparison at P8.
+      The optional section-7 work has its own later scope.
 
 Exit: reproducible baseline and rollback packet; scope and evidence identities
 recorded. No canonical pin change.
 
 ### P1 — Authenticate and model the independent release
 
-- [ ] Resolve `vt-1.0.0` tag/object/commit/tree and ancestry locally; verify release
+- [x] Resolve `vt-1.0.2` tag/object/commit/tree and ancestry; verify release
       signatures using the trusted upstream signing key through the governed
       archive/provenance workflow, including signed checksum and dependency archive.
-- [ ] Repeat independent source downloads; compare hashes. Preserve both the
+- [x] Repeat independent source downloads; compare hashes. Preserve both the
       pristine authenticated Git source needed by candidate review and the
       official pruned release tarball; explain their intentional packaging differences.
 - [ ] Add explicit independent-library release/version identity to the lock and
@@ -510,13 +666,27 @@ recorded. No canonical pin change.
       `src/terminal/c/abi/**`, version/header generation, and their imported build
       dependencies, in addition to the existing governed VT scope. Derive the
       actual closure; do not rely on the truncated compare API file list.
-- [ ] Adapt candidate-freeze and overlay-review provenance so verified Git trees
-      and release tarballs remain linked without weakening clean-source or
-      repeat-archive requirements. Do not pretend a pruned tarball is a Git checkout.
+- [ ] Bind the verified Git tree, signed source archive and signed dependency
+      bundle separately in the descriptor and receipts. Map build-relevant
+      paths in the release tree to the reviewed Git blobs. Record the release
+      version file, other intentional packaging differences and approved
+      omissions. Keep repeat-download and clean-source checks on both routes.
+      Preserve the descendant requirement for this exact target and record
+      a future divergent release as a separate review if it occurs.
 - [ ] Update status observation/release preflight to identify stable `vt-*`
       releases separately from application `v*` tags and development branch head.
       Preserve Locked's zero-network mode, exact Candidate no-substitution,
       OSV commit queries, time bounds, and read-only workflow permissions.
+- [ ] Rebuild the lock-bound advisory disposition against the candidate. The
+      existing [disposition](../../../External/TerminalEngine/GhosttyAdvisoryDispositions.v1.json)
+      previously labeled OSV's `108cacb17ed8990840cd14abfce43d8ed8503ca1` an application fix.
+      [OSV](https://osv.dev/vulnerability/CVE-2024-56803) points to the
+      [VT 1.0.1-dev version change](https://github.com/ghostty-org/ghostty/commit/108cacb17ed8990840cd14abfce43d8ed8503ca1).
+      The [actual Ghostty application fix](https://github.com/ghostty-org/ghostty/commit/25a4a89ee3d31e35148d7e75064214efe2a057a1)
+      predates and is an ancestor of both pins. Record that ancestry and the
+      candidate's lib-only reachability, then bind the corrected disposition
+      to the new lock digest and source commit. Cover the app-tag versus
+      VT-tag collision in the advisory/status tests.
 - [ ] Cover wrong release product/tag, app/library version confusion, prerelease,
       moved tag, commit mismatch, invalid signature, stale descriptor, source/deps
       mix, missing `LIB_VERSION`, no-network Locked, and oversized/truncated
@@ -531,13 +701,31 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
 
 ### P2 — Reconcile build inputs, dependencies, and notices
 
-- [ ] Recommend building the signed, library-specific source tarball with the
-      matching offline dependency set. Keep authenticated Git sources for diff/
-      overlay review. If the current builder cannot support the pruned archive,
-      implement that support first rather than falling back silently to `main`.
-- [ ] Handle the release's `LIB_VERSION=1.0.0` correctly. Its `build.zig`
-      fallback still says `1.0.0-dev`; do not edit it into a fake release or read
-      only the application's `.version`. Verify the built runtime reports 1.0.0.
+- [ ] Build from the signed library source and matching signed bundle selected
+      in P1. Keep the Git tree for ABI/source review and overlay derivation.
+      Give the pruned archive its own source-admission path. The current
+      lifecycle checks Git status for exactly two tracked Windows fuzz-file
+      deletions, and the official release tarball contains neither path.
+      Keep that exception scoped to the legacy Git input.
+- [ ] Validate the signed source archive hash and layout before materializing
+      it in a fresh owned root. Reuse guarded archive checks for paths,
+      types, required members, case collisions, and reparse/link rejection.
+      Verify the extracted files against their approved member manifest
+      and the P1 Git-to-release comparisons. The archive lane uses that
+      pristine inventory in place of the Git-status and fuzz-file predicate.
+      Keep any temporary Git index or patch check confined to the extraction
+      so it cannot discover or modify the enclosing Product worktree.
+- [ ] Check the normalized overlay against the pristine extracted bytes.
+      After application, compare the affected files and full extraction
+      inventory against the reviewed overlay and P1 manifest. Fail closed
+      on unexpected differences, missing members, stale staged bytes, or
+      patch drift. Restore a verified pristine extraction after interrupted
+      application.
+- [ ] Consume the official archive's `LIB_VERSION=1.0.2` and verify the
+      header macros, runtime string and numeric build info agree. Add negative
+      controls for the Git fallback `1.0.2-dev` and app `build.zig.zon` version
+      `1.4.1-dev`. Use the upstream Windows GNU ZIPs for reference only. Build
+      the private source-based pair for Windows MSVC x64 and ARM64.
 - [ ] Inspect actual target build options. Existing lock spelling includes
       `-Doptimize=fast`; 1.0 packaging documents `ReleaseFast`, while the exact Zig
       source uses `standardOptimizeOption`. Verify accepted spelling using the
@@ -552,6 +740,18 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
       and Wuffs; build-only and feature-disabled inputs do not all become shipped
       code. Do not copy the incumbent Aro/Pixels/uucode/translate_c closure or
       its eight notices unchanged.
+- [ ] Use the signed `-deps.tar.gz` as the release transport. Preserve
+      per-package identity, member content hashes, and license paths and
+      hashes when staging its Zig package directories for offline
+      `--system`. Carry the bundle and constituent identities through the
+      candidate lock, cache keys, notices, and build receipts. Verify that
+      the selected build graph and notice extraction consume only reviewed
+      members, with explicit dispositions for unused packages.
+- [ ] Test malformed layouts, unexpected and missing members, case/path
+      aliases, mismatched source and dependency releases, modified files,
+      missing licenses, interrupted extraction/overlay, stale cache
+      contents, and an isolated forced offline rebuild. Retain the
+      legacy path's existing clean-source and offline controls.
 - [ ] For every reached package and vendored source, record transport/content
       hashes, license identity, purpose, feature condition, and shipped notices.
       Inspect embedded simdutf even if SIMD stays disabled; prove why an unused
@@ -562,19 +762,21 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
 - [ ] Update archive layout/root detection, offline materialization, stale cache
       invalidation, runtime outputs/header locations, PE size envelopes, notices,
       and generated identity as required. Keep candidate mode out of Product.
-- [ ] Finish the build-hunk retain/remove proof from section 5.1. Record fresh
-      Windows export sets and per-platform size bounds from actual verified builds.
+- [ ] Finish the build-hunk retain/remove proof from section 5.1. After P3,
+      bind the final Windows exports, imports and size envelopes to the exact
+      patched candidate. Keep any pristine build observations as diagnostics.
 
 Exit: isolated x64/ARM64 candidate build definitions and complete lawful package
 closure; no canonical admission.
 
 ### P3 — Rederive and verify the five-concern overlay
 
-- [ ] Port each concern using section 5's invariants and current 1.0 source.
+- [ ] Port each concern using section 5's invariants and the 1.0.2 source.
       Preserve upstream parent/relative-placement and decoder fixes.
-- [ ] Reallocate terminal private options to 49/50 and revalidate Kitty data 3–6.
-      Update C/Zig guards, documented allocations, source-contract fixtures, and
-      the negative control for the specific old option-48 collision.
+- [ ] Select the private assignments using the C/Zig probe in section 5.5.
+      Record the chosen range and per-enum values, including the verified
+      49/50 and 3–6 assignments if the higher block is declined. Update
+      guards, source-contract fixtures and the option-48 negative control.
 - [ ] Exercise engine-level clipboard and placement behavioral controls before
       relying on production host tests. Check exact map bytes against allocation
       observations, not a duplicate of the accounting formula.
@@ -599,6 +801,10 @@ Exit: independently reproducible overlay diff and approved concern ledger.
       document, not the last selection. Preserve privacy and clearing behavior.
 - [ ] Convert style field reads/semantic serialization, cursor/layer/scroll/mode
       names, byte buffers, result handling, and Kitty pixel getter output types.
+- [ ] Query Kitty metadata and expected length before optional pixels, consume
+      only the initialized output prefix, and qualify first upload and
+      chunked replacement with the real capture/pipeline. Cover pending
+      pixels, old visible generation, promotion, cancellation and retention.
 - [ ] Review every used data/option key against C docs and Zig types. Exercise
       wrong-type hazards with valid typed probe storage, not deliberate writes
       through undersized buffers.
@@ -611,36 +817,46 @@ Exit: independently reproducible overlay diff and approved concern ledger.
 - [ ] Do not change `ITerminal` UUID/vtable or settings solely for this upgrade.
       If compatibility cannot be preserved, stop for a separate explicit design.
 
-Exit: new plugin/runtime pair passes native ABI and focused behavioral coverage.
+P4 completes when the new plugin/runtime pair passes native ABI and
+focused behavior, including the existing confirmations, clipboard policy
+and PTY behavior. P7 implements the new UI.
 
 ### P5 — Qualify correctness and performance before admission
 
 - [ ] Execute upstream lib-vt C/Zig/example/header tests on native x64 and ARM64
-      through the governed runner. Inspect actual 1.0 target names/availability
-      before reusing the old three-target workflow. Unsupported upstream ABI
+      through the governed runner. Check the actual 1.0.2 test targets and their
+      availability before reusing the old three-target workflow. Unsupported upstream ABI
       golden targets remain declared separately from our Windows probe.
 - [ ] Run focused Terminal contracts plus the normal-order/predecessor/repeat
       coverage for affected Commands. Preserve readiness, shutdown, timeout,
       identity, desktop-restoration, and no-activation assertions.
-- [ ] Rebuild test-enabled Release corpora against the correct old/new headers
-      in isolated lanes. Keep the same scenario and semantic canonicalization.
-      A temporary compatibility adapter must not change either measured product
-      algorithm or silently update expected behavior.
+- [ ] Rebuild test-enabled Release corpora against the correct old/new
+      headers in isolated lanes. Compare the original Product with the
+      runtime candidate using the existing confirmation surface. Run the
+      targeted suite in sections 7.3 and 8.4 and preserve the original
+      Product corpus, controls, machine identities and p95 ceiling for P8.
+      Exercise and record the existing confirmation flow through the new ABI.
 - [ ] Collect exactly 200 raw samples each for VT ingest, snapshot, and hosted
       render on the same machine/profile, along with control digests and all
       existing Kitty/process memory counters. Run the authoritative paired
-      validator; require candidate p95 at most `ceil(baseline p95 * 1.10)`.
+      validator and require candidate p95 at most `ceil(original Product p95 × 1.10)`.
 - [ ] Preserve the currently normative x64 paired gate. The proposed ARM64
       acceptance in D6 also requires native paired measurements: explicitly
       extend the corpus/receipt contract if its current x64-only route cannot
       capture ARM64, then compare old/new ARM64 on the same ARM64 machine with
       the same 200-sample protocol and 1.10 ceiling. Never compare x64 timings
       with ARM64 or count a cross-built executable as a native measurement.
-- [ ] Investigate every semantic/PTY/control difference. The existing named
-      `dcs-high-byte-preservation` allowance is not a blanket approval for other
-      1.0 changes; both current 1.4 and target may already share that correction.
-      Any genuinely intended new behavior needs predeclared, reviewed corpus/
-      normative-spec changes before a new claim-bearing comparison.
+- [ ] Characterize reviewed semantic changes before freezing the timed corpus.
+      Add independent expectations for emoji width with mode 2027, resize and
+      prompt redraw, soft wraps and prompt marks with margins, Kitty
+      placeholders and chunked replacement, and OSC 72 fallback. Preserve
+      the reviewed `dcs-high-byte-preservation` disposition. For any present
+      difference in the paired corpus, identify the exact expected-delta step
+      and update the owning contract and validator before running an admitting
+      pair. The unchanged PTY-output and snapshot control digests must match.
+      Record the existing confirmation and PTY controls. P8 owns the new
+      question surface. Same-cell mouse deduplication belongs to the
+      opt-in follow-up.
 - [ ] Complete the full suite required by the Terminal upgrade contract and
       relevant native profiles; scoped/PrePush/PR passes alone do not close it.
       Record missing interactive time or native equipment as pending gates.
@@ -648,14 +864,16 @@ Exit: new plugin/runtime pair passes native ABI and focused behavioral coverage.
 Exit: accepting source-bound correctness, native-platform, and paired performance
 evidence, with original failures preserved.
 
-### P6 — Atomic product admission, packaging, and closeout
+### P6 — Admit and package the 1.0.2 runtime
 
 - [ ] Promote only the exact reviewed source/tool/overlay/dependency tuple.
       Rebuild Product via its canonical builder, generate the pairing header
       before compiling `Terminal.dll`, and verify non-force cache reuse plus
       forced offline rebuild behavior on both architectures.
-- [ ] Re-run focused tests against the **admitted Product** bytes; isolated
-      candidate evidence alone does not qualify a newly built product pair.
+- [ ] Run focused tests on the exact Product built for admission. Bind the
+      P5 paired result to the Product receipts. Repeat the required paired
+      validation when build or runtime identities change and existing
+      evidence cannot qualify the new Product.
 - [ ] Update `RuntimeDependencies.props` for actual added/removed notices or
       outputs. Keep staging/portable packaging driven by that same manifest.
       Verify clean extraction, no stale DLL/notices, exact binary identity, load,
@@ -667,13 +885,56 @@ evidence, with original failures preserved.
       portable contracts for durable changes; update tooling inventory/help/
       callers/cache closure and a dated change fragment. Never hand-edit the
       generated changelog or fold a feature's own fragment.
-- [ ] Keep optional features as reviewed separate work. Reconcile I51/I15/I56
-      boundaries; move this record to Done only after acceptance and the exact
-      reviewed Done-path admission, updating its WIP index entry accordingly.
+- [ ] Verify runtime rollback to the P0 Product tuple. Freeze the admitted
+      1.0.2 source, runtime pair, existing question presentation, notices,
+      package receipts and acceptance evidence. Use that exact Product as
+      the questions checkpoint's baseline and rollback target.
 
-Exit: accepted version-1.0 product with a tested rollback tuple and all required
-native/runtime/package/performance gates closed. Release publication remains a
-separate user action unless explicitly authorized during implementation.
+P6 closes when the 1.0.2 runtime Product passes its native, behavior,
+package, speed and rollback gates. P6 records the runtime checkpoint's
+acceptance in I59.
+
+### P7 — Design and implement DxUi questions
+
+- [ ] Confirm the hosting design with the API 4 prototype in section 3.1.
+      Verify modeless child hosting, DPI and theme, UIA provider navigation,
+      registered messages, focus transitions, shortcut ownership and
+      teardown in both Terminal hosts. Record whether the existing theme
+      data suffices before considering any record extension.
+- [ ] Implement graphical unsafe-paste, clipboard-write, and hyperlink
+      questions on the admitted 1.0.2 runtime. Bind input and completion to
+      the current question and session. Verify that only authorized
+      actions affect the clipboard, shell input and link launch.
+- [ ] Add targeted single-completion, inactive session, focus handoff,
+      repeated Enter/Escape, prompt overlap, pending-payload, closing and
+      reopening witnesses. Keep the old confirmation behavior available
+      through the P6 rollback tuple.
+
+### P8 — Qualify and admit DxUi questions
+
+- [ ] Qualify the exact DxUi Terminal Product on native x64 and ARM64
+      with the admitted 1.0.2 runtime identity. Verify embedded and
+      floating hosts and the no-activation cases in section 3.1.
+      Qualify real keyboard, pointer, clipboard and assistive-technology
+      focus using the governed desktop admission.
+- [ ] Compare question latency and idle/resource behavior against the
+      admitted 1.0.2 Product with the same runtime and separate Terminal
+      build receipts. Run the original end-to-end gate against the frozen
+      pre-upgrade Product as specified in section 8.4. Keep both results
+      and their original threshold, raw samples, behavior controls and
+      exact executable identities.
+- [ ] Verify the final paired Product and portable ZIPs with the required
+      native qualification. Exercise question-only rollback to the P6
+      presentation and repeat the scoped behavior and package checks.
+      Record stable 1.0.2 runtime identity and notices in both receipts.
+- [ ] Update the owning question interaction and user-guide contracts.
+      Reconcile I51/I15/I56 boundaries, then move I59 to Done through its
+      exact-path admission after both checkpoints pass. Update the index
+      and preserve optional features as separately reviewed work.
+
+P8 closes after the final Product passes question behavior, rollback,
+package, and the original end-to-end speed gate. Publication follows the
+separately authorized release workflow.
 
 ## 7. Unused interface and possible terminal improvements
 
@@ -703,7 +964,7 @@ accessibility/localization, performance, privacy, and teardown decisions.
 
 | Option | Public capability currently unused | Existing experience and possible improvement | Work, limits, and recommendation |
 |---|---|---|---|
-| E1 Native search model | `ghostty_search_*`, including next/previous selection, match and viewport getters | Find currently formats a bounded plain snapshot and filters off-thread. Engine search could navigate/highlight matches in scrollback using engine coordinates. | L, MED/HIGH risk. 1.0 search folds ASCII case only; current Find uses Windows ordinal case-insensitive matching. Resolve that Unicode behavior difference before replacement, then compare wrapping, live updates, cancellation, and retention. Keep its UI/privacy contract. Recommended first design spike after upgrade. |
+| E1 Native search model | `ghostty_search_*`, including next/previous selection, match and viewport getters | Find currently formats a bounded plain snapshot and filters off-thread. Engine search could navigate/highlight matches in scrollback using engine coordinates. | L, MED/HIGH risk. 1.0 search folds ASCII case only; current Find uses Windows ordinal case-insensitive matching. Retain the current Find path until a spike proves equivalent non-ASCII matching and navigation. Compare wrapping, live updates, cancellation, retention, and highlight accuracy. |
 | E2 Rich selection gestures | `ghostty_selection_gesture_*`, line/output selection and selection adjust/order/contains helpers | Character/rectangle/word/all selection already exists. Shared gesture handling could add consistent triple-click line selection, extension, and platform repeat-distance behavior. | M/L, MED risk. Validate Windows double-click timing, drag threshold, autoscroll, high DPI, rectangles, and UIA mapping; avoid two competing gesture state machines. |
 | E3 Prompt/output navigation | Semantic-prompt callback, prompt-delta scrolling, `ghostty_terminal_select_output` | Existing authenticated shell integration follows cwd and supplies history/path actions. Optional prompt markers could support previous/next command, selecting command output, and completion status. | L, HIGH risk. Preserve authenticated cwd/path trust; terminal-reported strings/exit states are untrusted content. Add shell/protocol support deliberately and bound retained markers. |
 | E4 Progress and completion indicators | Progress/program-status callbacks, desktop notification and bell callbacks | Surface long-running command progress in a terminal tab or passive notification without requiring the user to inspect output. | M/L, MED risk. Define opt-in/coalescing, inactive-tab behavior, rate limits, notification ownership, and privacy. Never let child output activate windows or impersonate trusted app notices. |
@@ -722,10 +983,51 @@ accessibility/localization, performance, privacy, and teardown decisions.
 
 For a later selected feature, record its owning files/tests, p95 and retained
 memory metrics, host trust boundaries, and teardown proof before implementation.
-Suggested review order is E1, E2/E3, then E4; evaluate E5 with profiling. E7,
-E10, E11, E12 and E15 deserve separate product decisions rather than inclusion
-in the 1.0 migration. Wasm helpers, Unix packaging/SONAMEs, Apple frameworks,
-Android distribution, and a Ghostty GUI replacement are out of scope.
+### 7.3 Released changes and adoption order
+
+Use these upstream changes to choose focused migration witnesses.
+[Upstream release notes](https://lib.ghostty.org/vt/release-notes.html) · [Tagged source comparison](https://github.com/ghostty-org/ghostty/compare/vt-1.0.0...vt-1.0.2)
+
+| Release change | RedSalamander coverage or follow-through |
+|---|---|
+| 1.0.0 stable API, updated buffering and row/style paths | Use the frozen 1.x C declarations through the compatibility adapter and confirm exact Windows pairing. Characterize mixed-width and ANSI-dense output, blank-region clearing, terminal column editing, and Kitty placement/eviction order against the incumbent. |
+| 1.0.1 redraw and resize | Exercise a full-line prompt during a width change and a combined more-rows/fewer-columns resize with scrollback. Compare the combined resize against the intended one-axis sequence. Assert correct prompt and scrollback after redraw. |
+| 1.0.1 render failure and image replacement | Inject a render preparation failure and verify the next successful update rebuilds the dirty rows. Observe actual frame and generation output while a chunked image replacement preserves the previous image and then promotes the complete replacement. |
+| 1.0.1 bounded scrollback, restore capacity and parsing improvements | Benchmark explicit line and byte caps in separate paired rows. Record the existing Product limit behavior. Include invalid UTF-8 recovery, style-heavy CSI, enum-key lookups and render-state completion. Revisit restored-page allocation with snapshot work E12. |
+| 1.0.1 Windows and platform packaging | Verify upstream relocatable GNU Windows x64/ARM64 packages as reference inputs, and qualify RedSalamander's MSVC pair from its own source build. Record Linux glibc, Darwin static linking and AVX-512 system-simdutf changes as platform/configuration-specific. |
+| 1.0.2 mouse encoder | Verify the new sync/reset behavior in ABI fixtures. Later enable same-cell tracking only for cell-based reports with a correct consumed-with-zero-bytes outcome. Keep tests for Shift selection, SGR pixel motion, resize, mode changes, and press/release order. |
+| 1.0.2 grapheme width | In grapheme mode, cover skin-tone sequences on a text-default base. Assert two-cell geometry and check screen rendering, copy, selection, and UIA together. Keep the engine's measured grid width as the source for those boundaries. |
+| 1.0.2 Kitty drag/drop | The C API ignores OSC 72, including queries. Exercise the child application's fallback and make host drag/drop semantics a separate product decision. |
+| 1.0.2 line insert/delete with margins | Preserve soft wraps, OSC 133 prompt marks, and Kitty Unicode placeholders when rows move. Scroll rows vertically inside left and right margins as in side-by-side tmux/Neovim splits. Measure styled row moves and include width-changing page clones and resize integrity in the upstream suite. |
+| 1.0.2 snapshot restore | Verify upstream pending-wrap restoration for both active and saved cursor with a right margin. If E12 adds product restore, repeat those tests through its bounded decoder and versioned format. The fix preserves the existing snapshot format. Current render/text snapshots use different product paths. |
+| 1.0.2 cursor, hyperlink and erase speed | Compare CR and absolute-column streams, hyperlink-heavy output, and erase-heavy redraws against the incumbent. Prove matching final cells, links, style and update work. |
+
+Prioritize later product improvements in this order.
+
+1. **Mouse report deduplication.** `Terminal::encodeMouse` already syncs mode
+   and size per event. Its boolean result treats zero bytes as unhandled.
+   Separate consumed-without-output, forwarded, and unhandled input before
+   enabling tracking. Measure host/PTY bytes per motion and input-to-frame
+   latency under the same scripted movement.
+   [Current encoder and return handling](../../../Plugins/Terminal/TerminalVt.cpp)
+2. **Prompt navigation and output selection (E2/E3).** Start with
+   previous/next prompt, line selection and copy command output. Retain the
+   authenticated cwd and shell trust path. Treat OSC 133 marks as terminal
+   content metadata and use DxUi for any RedSalamander-owned chooser or
+   question.
+3. **Search and rendering prototypes (E1/E5).** Compare native search with
+   current ordinal case-insensitive Find for non-ASCII matching, scrollback
+   coordinates, highlights and cancellation. Keep Find as the working path
+   while the gap remains. Profile dirty-row preparation, terminal lock hold,
+   DirectWrite work and image upload before selecting a renderer change.
+   In-process `*_get_multi` calls alone have no demonstrated speedup.
+4. **Other focused opportunities.** Consider passive command progress (E4),
+   focus/theme/size reporting (E9), and composition improvements (E8) after
+   collecting a concrete user scenario. Gate scrollback limits and inactive
+   compression (E10), unified and animated Kitty graphics (E6/E7), richer
+   export (E11), session restore (E12), geometry/palette work (E13/E14),
+   MIME paste (E15), and diagnostics (E16) on their own behavior, resource,
+   and performance evidence. Every user question follows section 3.1.
 
 ## 8. Validation and acceptance matrix
 
@@ -733,19 +1035,23 @@ Android distribution, and a Ghostty GUI replacement are out of scope.
 
 | Gate | Evidence required | Acceptance / negative controls |
 |---|---|---|
-| Provenance/release | Verified tag/commit/tree, repeat downloads, signed source/checksum/deps, complete diff scope | Correct `vt-1.0.0` only; invalid signatures, moved refs, app tags, wrong archive/deps and stale descriptors rejected. |
+| Runtime provenance/release | Verified tag/commit/tree, repeat downloads, signed source/checksum/deps, complete diff scope | Correct `vt-1.0.2`, with negative controls for invalid signatures, moved refs, app tags, wrong archive/deps and stale descriptors. |
+| Runtime archive and offline build | Member manifest, reviewed Git-to-release comparison, normalized overlay delta and locked bundle contents | Enforce pristine extraction and exact patch scope. Validate member and license hashes, reject stale or unapproved data, and prove clean forced offline materialization. Keep legacy Git input coverage. |
 | Header/API inventory | Regenerated function/type/enum/macro/selectors inventory and reviewed used data types | All 71 incumbent requirements disposed; removed names absent from new lookup table; no private/public collisions. |
 | Native ABI | MSVC caller plus actual Zig DLL, native x64 and ARM64 | Sizes/alignments/offsets, enums/flags, callback calls, strings, alloc/free ownership, getters, buffer query/retry, new return values. No Windows pass inferred from Linux goldens. |
 | Build/runtime identity | Clean, reuse and offline forced builds; actual PE/import/export/size/hash identities | Zero actionable warnings/errors in required first-party profiles; no unknown imports/exports; exact generated pair; mismatched or missing/corrupt DLL fails safely. |
 | Feature admission | Version/pre-release and `build_info` feature queries | Required disabled feature fails initialization even when symbol exists; optional unsupported feature stays unavailable. |
 | Formatter/selection/render | Real styled/Unicode/selection snapshots, plain copy, Find, UIA, scrollbar/cursor/image output | Deleted layouts gone; new flags preserve appearance; copy cannot narrow subsequent Find/UIA; snapshots show the newest completed generation. |
-| Key/mouse/paste | Existing terminal contracts plus failure paths | Application modes, UTF-8/IME, modifier keys, repeats/releases, mouse reports, bracketed paste, unsafe paste, buffer bounds, scroll status. |
+| Key/mouse/paste | Existing terminal contracts plus failure paths | Application modes, UTF-8/IME, modifiers, repeats/releases, mouse reports, bracketed paste, unsafe paste, buffer bounds and scroll status. |
+| DxUi questions | Real controls in embedded and floating hosts, with safe no-activation fixtures and separate authorized real focus coverage | Unsafe paste, clipboard writes and hyperlink questions show one scoped UIA-accessible surface. Verify mouse, keyboard, cancellation, child output during the question, session races, and exact PTY isolation. |
+| Versioned VT behavior | Predeclared release-note fixtures and independently known expected results | Reflow, render recovery, image replacement, soft wraps, prompt marks, Kitty placeholders, mode-2027 widths and OSC 72 fallback. Untimed control digests remain exact. |
 | Clipboard policy | Engine gate plus production callback/consent tests | No reads; Kitty rejects before buffering; OSC 52/1337 policy intact; 256 KiB boundaries; one reply; rollback/close with pending prompt. |
-| Kitty retention/decoder | Allocator-observed map bytes and real production capture/conversion | Count/byte admission, pin ownership, replacement, relative-parent correctness, pending pixels, max PNG/RGBA, generation/cache invalidation, queue cancellation and teardown. |
+| Kitty retention/decoder | Allocator-observed map bytes and real production capture/conversion | Typed metadata and pixel reads, first-error count, pending/ready replacement, exact count/byte admission, pin ownership, relative parents, bounded PNG/RGBA, generation/cache invalidation, and cancellation/teardown. |
 | Lifecycle/concurrency | Initialization-stage fault injection, repeated close/reopen, active output/PNG callback, late payloads | All objects/workers/callback users released at quiet point; no deadlock, module use after unload, leaked pin, stale HWND delivery, or independently killed process. |
-| Performance | Same-machine test-enabled Release pair, exactly 200 samples per existing metric | Recomputed p95 <= baseline * 1.10; corpus/controls match; memory/high-water counters included; no payload text archived. |
+| Original end-to-end speed | Original Product paired against the runtime Product at P5/P6 and against the final DxUi Product at P8. Same-machine test-enabled Release with exactly 200 samples per existing gate metric | Both comparisons use `ceil(original Product p95 × 1.10)` per metric, matching control digests and complete raw, memory and Kitty evidence. |
+| Question performance | Admitted 1.0.2 Product and final DxUi Product with the same runtime identity and separate Terminal receipts | Compare question latency, redraw/idle work, and bounded resource use with the same outcomes. This comparison provides attribution for the question change. The original end-to-end gate remains required. |
 | Product integration | Affected iteration, PrePush obligations, required Full, native Debug/Release and applicable ASan | Original failed evidence retained; missing foreground/hardware/native cases pending; source/build/scope receipts exact. |
-| Portable packages | Production x64/ARM64 ZIPs, manifest/hash/notice checks, clean extraction/lifecycle | No stale previous-runtime output; exact pair; required notices present; both native Release branches accepted before production packaging. |
+| Product packaging and rollback | Independent x64/ARM64 Product and rollback receipts for both checkpoints | Each deliverable and rollback package has an exact runtime pair, complete notices, and a clean extraction/lifecycle witness. Both native Release branches pass before each production packaging step. |
 
 Any optional improvement later activated adds its own behavioral and performance
 gate; its absence is not a failed upgrade.
@@ -762,11 +1068,11 @@ the selected marked sandbox and are published with the existing archive tooling.
 .\Test-Changes.ps1 -Explain
 
 # Once exact library-aware candidate observation/review support is implemented:
-.\Tools\Get-GhosttyTerminalRuntimeStatus.ps1 -Mode Candidate -CandidateCommit 0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec -PassThru
+.\Tools\Get-GhosttyTerminalRuntimeStatus.ps1 -Mode Candidate -CandidateCommit 573c4a21e02311ae87844af26b6a7a179f82858e -PassThru
 
 # Explicit isolated candidate inputs; never a fallback to Product.
-.\Tools\Build-GhosttyTerminalRuntime.ps1 -Platform x64 -CandidateLockPath .build\TerminalEngineUpgrade\0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec\candidate.lock.json -CandidateOutputRoot .build\TerminalEngineUpgrade\0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec\x64 -Force -PassThru
-.\Tools\Build-GhosttyTerminalRuntime.ps1 -Platform ARM64 -CandidateLockPath .build\TerminalEngineUpgrade\0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec\candidate.lock.json -CandidateOutputRoot .build\TerminalEngineUpgrade\0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec\ARM64 -Force -PassThru
+.\Tools\Build-GhosttyTerminalRuntime.ps1 -Platform x64 -CandidateLockPath .build\TerminalEngineUpgrade\573c4a21e02311ae87844af26b6a7a179f82858e\candidate.lock.json -CandidateOutputRoot .build\TerminalEngineUpgrade\573c4a21e02311ae87844af26b6a7a179f82858e\x64 -Force -PassThru
+.\Tools\Build-GhosttyTerminalRuntime.ps1 -Platform ARM64 -CandidateLockPath .build\TerminalEngineUpgrade\573c4a21e02311ae87844af26b6a7a179f82858e\candidate.lock.json -CandidateOutputRoot .build\TerminalEngineUpgrade\573c4a21e02311ae87844af26b6a7a179f82858e\ARM64 -Force -PassThru
 
 # After implementation: execute the affected plan, then account for PrePush.
 .\Test-Changes.ps1
@@ -799,82 +1105,298 @@ historical engine-selection tooling as if it qualified the current product.
 
 ### 8.3 Evidence packet and limitations
 
-Archive under `Specs/TestRuns/<MachineHash>/Terminal/<RunId>/` through the owning
-publisher: source/lock/overlay/dependency digests; candidate and immutable P4
-descriptors; signature verification record; all declaration/type/enum review
-dispositions; native ABI layouts/call results; exact receipts and runtime pairs;
-upstream/C-example outcomes; raw performance samples/controls; resource counters;
-portable manifests and smoke results. Keep complete failure records and explicit
-skips. Store synthetic fixture content only, not terminal queries/output,
-clipboard contents, personal paths, accounts, hostnames, or process command lines.
+Use the [curated evidence contract](../../Testing/Testing_RunEvidence.md#curated-repository-archives)
+and publish new Terminal evidence under
+`Measurements/TestRuns/<Profile>/Terminal/<RunId>/`. Retain source, lock,
+overlay and dependency digests, exact candidate descriptors and receipts,
+signature verification, native ABI layouts and call results, upstream
+suite outcomes, raw timing and control records, graphical-question
+witnesses, resource counters, and portable manifests and smoke results.
+Preserve existing historical `Specs/TestRuns` evidence and original failures.
+Archive synthetic fixture IDs or digests and sanitized counters. Keep live
+terminal text, clipboard data, personal paths and command lines out of the
+archive.
 
 Upstream acceptance of Windows x64 does not replace native Windows ARM64
 qualification. The announcement describes ARM64 build coverage, while the
 packaging platform table is more conservative about its tier. Our own native
 ARM64 acceptance remains required under either description.
 
+### 8.4 Detailed speed review and Windows measurements
+
+#### Previously measured in RedSalamander
+
+[I51's 2026-10-28 x64 Release pair](Terminal_Ghostty140_Integration_2026-10-28.md)
+measured the previous Ghostty runtime migration, including Zig 0.16.0 to
+0.17.0. Each metric had 200 raw samples. The pair validator accepted these
+numbers under the ceiling for that comparison.
+
+| Historical metric | Previous Product p95 | Ghostty 1.4.0 candidate p95 | Elapsed-time change |
+|---|---:|---:|---:|
+| VT write | 2,198 µs | 1,108 µs | −49.6% |
+| Snapshot copy | 11,333 µs | 3,776 µs | −66.7% |
+| Hosted Direct2D render | 29,944 µs | 30,135 µs | +0.6% |
+
+This is a prior measured result with different source/tool/runtime identities.
+It shows that faster engine and snapshot work can coexist with similar
+hosted render time. Establish a fresh 1.4.0-source Product baseline at P0.
+Treat 1.0.2 Windows speed and the cost of the new graphical surface as open.
+
+#### Upstream measurements and where to expect an effect
+
+These figures describe upstream workloads and platforms and guide fixture
+selection. Windows performance claims use the product comparisons below.
+Measure each workload independently before attributing an end-to-end change. [Upstream 1.0.1 and 1.0.2 measurements](https://lib.ghostty.org/vt/release-notes.html)
+
+| Upstream change | Reported workload and result | Windows relevance and proposed witness |
+|---|---|---|
+| 1.0.0 pre-stable-to-stable VT core | Source changes batch SGR attributes, pack styles, reuse page capacity, handle mixed-width print runs, and skip blank work. | Establish same-stream Windows ASCII/Unicode, ANSI-dense, hyperlink and blank-region rows. These gains may already overlap the later parser and blank-row changes. [Pre-stable to stable diff](https://github.com/ghostty-org/ghostty/compare/v1.4.0...vt-1.0.0) |
+| 1.0.1 line-limited scrollback | Upstream reported 298 → 1,983 MB/s on Linux and 2,214 → 4,093 MB/s on macOS with a 1,000-line cap. Avoiding repeated decommit/page faults was the mechanism. | Product construction currently uses the runtime defaults. Characterize those first, then compare explicit line and byte caps in separate rows with equivalent retention intent. Record committed memory, faults and retained rows as well as MB/s. [Current Terminal initialization](../../../Plugins/Terminal/Terminal.cpp) |
+| 1.0.1 UTF-8 and CSI | Upstream reported 6–10% for input containing invalid UTF-8, and up to 5% for style-heavy streams from faster CSI parameter parsing. | Replay identical valid UTF-8, invalid UTF-8 with fixed recovery points, and SGR/CSI streams. Match final graphemes and styles, then report VT write throughput and tail latency separately for each. |
+| 1.0.1 render completion and enum validation | Lower per-segment render completion cost and simpler enum checks. Upstream gives no separate percentage for these changes. | Attribute begin/end-update, dirty-row preparation, and supported/unsupported key lookups separately from DirectWrite and GPU upload. Keep the failed-update recovery test outside the steady-state timing sample. |
+| 1.0.1 full pooled page after snapshot restore | A first post-restore write can use existing capacity. | Measure first write and allocation after restore only if E12 becomes a product feature. The present snapshot-copy metric covers Terminal rendering/text state. |
+| 1.0.1 platform-specific changes | Upstream glibc results include ASCII gains of 23% on ARM64 and 10% on x64 and faster resizes. Darwin static linking and AVX-512 system-simdutf changes also landed. | These rely on other platform/runtime configurations. The Windows comparison uses the MSVC target and the existing disabled-SIMD setting. |
+| 1.0.2 styled insert/delete lines within margins | Upstream x86-64 1,716 → 936 ms and M1 Pro 1,100 → 695 ms, about 45% and 37% less elapsed time on the stated workload. | A targeted two-pane tmux/Neovim-style trace is the strongest candidate for visible improvement. Hold row, style, wrap, prompt marker and placeholder expectations constant. Report operation rate and input/output-to-frame tail latency. |
+| 1.0.2 OSC 8 hyperlink hashing | Upstream reported about 1.3× throughput on a recursive hyperlink listing. | Replay a synthetic path listing with many repeated and distinct OSC 8 targets. Measure engine write throughput, retained page bytes, redraw, and link lookups separately. |
+| 1.0.2 CR and absolute column moves | Upstream reported up to 6% for scrolling streams after avoiding repeated row lookup for CR, CHA and HPA. | Replay CR progress redraw and absolute-column streams with fixed cursor and visible-cell results. Separate terminal processing from wake/paint coalescing. |
+| 1.0.2 blank-row erase | Upstream reported 3–6% on erase-heavy streams from skipping blank rows and releasing styles in runs. | Compare blank and styled redraw fixtures and verify equal final cells, colors and redraw work. |
+| 1.0.2 same-cell mouse tracking | Preserves encoder state across unchanged sync/size updates. Eliminates duplicate cell-motion reports when tracking is enabled. | In a separate opt-in pair, count motion events, accepted events, and PTY bytes. Measure cross-cell and same-cell scenarios, SGR pixel mode, size/mode transitions, Shift selection and press/release order. |
+
+#### Windows comparisons and metrics
+
+- **Carry the same original gate through both checkpoints.** At P0 freeze
+  the pre-upgrade Product with its Ghostty 1.4.0-source runtime, receipts,
+  exact corpus and raw baseline. At P5/P6 compare that Product with
+  the 1.0.2 runtime Product using the current presentation. At P8 compare
+  the same original Product with the complete 1.0.2 + DxUi candidate.
+  For both gates calculate each ceiling from the original Product's p95.
+- **Measure question changes with the runtime held fixed.** At P8 compare
+  the admitted P6 Product with the DxUi candidate using identical 1.0.2
+  runtime, dependencies, session script, input and question outcomes, and
+  distinct Terminal build receipts. Use scoped question timing evidence
+  for this comparison. The existing upgrade-pair validator requires
+  distinct runtime identities.
+  [Pair validator](../../../Tools/Modules/Testing/TestRunArchive.psm1)
+- **Preserve claim-bearing conditions.** Run each architecture natively on
+  its own same Windows machine, with the same test-enabled Release profile,
+  CPU/power mode, compiler configuration, fixture bytes and timing points,
+  host, DPI, theme/font, renderer mode, and display conditions. Freeze warmup
+  and trial order and alternate the pair when collecting repeat evidence.
+  Record cold initialization separately. Keep every raw sample and
+  original failure. Repeat noisy pairs with their controls when the
+  supported result is inconclusive.
+- **Keep the existing gate.** Record exactly 200 ordered raw samples each
+  for timed VT write, snapshot copy and steady-state hosted render. Use the
+  owning paired validator for nearest-rank p50/p95 and
+  `ceil(original Product p95 × 1.10)` per metric at both gates. Reuse the
+  original ceiling explicitly in the final record. Keep the authoritative
+  corpus, exact untimed PTY/snapshot controls, bounded named deltas and
+  receipt checks. The validator currently requires matching repository
+  commit and branch within a comparison. Qualify through compatible
+  paired configurations with exact receipts. If P8 needs to consume the
+  retained baseline across comparison source identities, review a
+  validator/receipt route that binds that exact frozen incumbent and the
+  final candidate, matches the corpus, environment and controls, and
+  rejects substituted baselines. Carry the original raw samples and
+  ceiling forward without relabeling historical receipts.
+  Extend the x64-only corpus runner, evidence schema and validator
+  as needed for D6 native ARM64 acceptance. Keep targeted timing rows
+  outside the admitting corpus until reviewers accept their fixtures and
+  delta policy.
+  [Terminal corpus and gate](../../Terminal/Terminal_EmbeddedPlugin.md#vt-runtime-upgrade-comparison-corpus)
+- **Attribute engine, host, and end-to-end work.** For engine-only rows,
+  report input bytes or operations per second, wall time and owner CPU.
+  For hosted rows, record terminal-lock hold/wait, snapshot preparation
+  before and after releasing the lock, DirectWrite/D2D work, and GPU
+  submission or completed draw at the defined boundary. Reuse
+  `terminal.render.frame_us`, `terminal.frame_total_us`,
+  `terminal.input_to_frame_us` and `terminal.output_to_frame_us` where their
+  existing timing boundaries apply. A completed draw is the metric here.
+  Measure presentation separately for any display-latency claim.
+  [Current host timings](../../../Plugins/Terminal/TerminalVt.cpp)
+- **Measure graphical questions without human wait time.** Use synthetic
+  open/answer/dismiss actions. Time admitted request to first completed DxUi
+  draw, action to committed result or cancellation, and close to quiet.
+  Exercise output arriving while a question is open. Count queue depth,
+  allocation and wakeups, repaint/submit counts, and pending payload bytes.
+  Compare active, idle, hidden, and close states. Preserve existing
+  event-driven idle behavior and verify focus neutrality for hidden hosts.
+  Keep real keyboard, pointer, clipboard, and UIA focus validation within
+  the existing desktop admission rules.
+- **Bind gains to equivalent work.** Keep eligible rows/cells, bytes,
+  PTY responses, visible image generations, submitted frames, outcomes,
+  and resource counters for each row. Reuse Kitty capture-lock,
+  conversion, upload, cache, pinning and queue metrics. Track working set,
+  private bytes, retained scrollback and temporary peaks in the bounded
+  multi-tab and image-replacement rows. Report absolute and percentage
+  changes, p50/p95, work units, and sample spread. Escalate a repeatable
+  regression under the existing performance contract.
+  [Performance and resource policy](../../Core/Core_PerformanceAndResources.md)
+
 ## 9. Risks, stop conditions, and rollback
 
 | Risk | Consequence | Control |
 |---|---|---|
 | Old/new DLL/header mix | Symbol failures or type confusion behind generic getters | Exact raw pair, complete rebuild, version/features and negative load tests. |
-| Private enum collision | A placement value may be interpreted as a resize callback | Allocate after the full public ranges; C/Zig and behavioral guards. |
+| Private enum collision | A placement value may be interpreted as a resize callback | Check every public value and sentinel in each enum. Verify chosen private assignments with C/Zig and native behavior. |
 | Mechanical overlay rebase | Loss of newer relative-placement/ownership fixes | Rederive invariants against 1.0; preserve upstream changes; allocator/pin tests. |
+| Question UI changes keyboard, focus or PTY semantics | A confirmation response can reach the shell or a stale pane can act on a different session | Use one DxUi result bound to the owning request and prove focused UIA, PTY, cancellation and ownership behavior. |
 | Copy formatter state leaks | Find/UIA/export sees only a previous selection | Restore options or use separate owned formatter; sequential interaction tests. |
 | Resource-limit regression | Unbounded placement/frame/map retention | Exact allocator-backed counters, all entry paths, high-water and teardown tests. |
 | Release/version ambiguity | Dev/app source mislabeled as stable 1.0 | Signed source + LIB_VERSION + typed release identity + runtime check. |
 | Archive/build-system drift | Wrong graph, dependencies, flags, notices or stale cache | Fresh isolated builds and complete dependency/cache closure. |
-| Performance comparison drift | Apparent gain hides changed formatting/capture work | Frozen corpus/control serialization, compatible adapters, same environment and raw samples. |
+| Performance comparison drift | Apparent gain hides changed formatting/capture work. Successive thresholds could also compound. | Freeze the original Product corpus, controls and raw p95. Use that ceiling at runtime and final admission, and the admitted runtime only for the same-runtime question comparison. |
 
-Stop admission when provenance/identity is unresolved; a required feature is
-unsupported; a private value collides; overlay caps are exceeded; typed getter
-storage is unreviewed; a layout/call probe fails; a bound, semantic control,
-native acceptance, required Full, or paired performance gate fails; or package
-identity/notices are incomplete. Missing user agreement to foreground timing
-stops that phase, not independent document or no-activation work.
+Stop the runtime checkpoint when provenance, archive/overlay identity,
+required features, native ABI, resource bounds, correctness, Full, paired
+speed, or package acceptance fails. Stop the questions checkpoint for a
+host/UX, PTY, focus, UIA, resource, timing, package or rollback failure.
+A missing desktop lease holds the cases that require it. Preserve all
+failure evidence and advance independent work under its own gates.
 
-Rollback restores the previous **complete tuple**: source/tool/dependency lock,
-overlay, built `Terminal.dll`, private runtime DLL, identity, generated pairing
-header, and the tuple's own notice manifest. Do not swap only the runtime DLL,
-keep a 1.0 plugin with a 1.4-source runtime, or restore a hard-coded “eight
-notices” assumption after the closure changes. Preserve candidate evidence for
-diagnosis. Verify old-pair load/lifecycle and clean portable staging after rollback.
+### 9.1 Runtime rollback
 
-## 10. Decisions requested during document review
+Restore the P0 **complete incumbent tuple** together. It includes the
+source, tool and dependency lock, overlay, matching `Terminal.dll` and
+private runtime DLL, generated pairing header and identity, notices, and
+build/package receipts. Revalidate exact-pair load, lifecycle, portable
+extraction and the deployed confirmation behavior. If the questions
+checkpoint has landed, unwind it or rebuild a compatible incumbent host
+before replacing the runtime pair.
 
-| Decision | Recommendation | Effect |
-|---|---|---|
-| D1 Migration scope | Upgrade and preserve existing experience; keep E1–E16 optional | Keeps acceptance attributable to the dependency migration. |
-| D2 Source distribution | Signed 1.0 source/dependency tarballs for builds, authenticated Git source for review | Requires builder/provenance adaptation; avoids building the entire app distribution as the library package. |
-| D3 Private controls | Retain placement/clipboard invariants; reallocate 49/50; remove build hunk only with proof | Maintains current behavior without claiming the private derivative is upstream ABI-only. |
-| D4 Capability/CPU policy | Keep current SIMD-disabled baseline and full intended feature set; assert required capabilities | Avoids bundling a throughput/size tradeoff into ABI migration. |
-| D5 Future experience | First investigate E1 search, E2/E3 selection/prompt navigation, E4 passive progress; profile E5 | This is a suggested review order, not authorization to implement these features. |
-| D6 Native acceptance | Require real x64 and ARM64 product/ABI/performance/package evidence | Cross-build/PR green is insufficient; foreground tests wait for an agreed run time. |
+### 9.2 DxUi questions rollback
 
-If a recommendation changes, revise this document's phases and acceptance
-criteria before implementation. No answer is needed to finish the document.
+Restore the P6 question presentation, routing, resources and matching
+Terminal/plugin build from the admitted 1.0.2 checkpoint. Rebuild and
+restage its **exact 1.0.2 pair** using that checkpoint's runtime, lock,
+overlay and notices. Quiesce question callbacks and pending requests,
+restore focus only when still owned, and verify both host surfaces, PTY
+input/clipboard/link behavior, unload and clean package staging.
+Keep the P6 runtime receipt and the P8 failure evidence.
+
+## 10. Recorded and remaining decisions
+
+### Decided
+
+- **D1** selects `libghostty-vt 1.0.2`, one I59 plan, separate runtime and
+  DxUi question qualification and rollback, and the original end-to-end
+  performance ceiling for the final Product.
+- **D7** requires graphical DxUi controls for every RedSalamander-owned
+  Terminal question, in both hosts. The initial scope covers the three
+  existing confirmations.
+
+### Resolve at the owning checkpoint
+
+| Decision | Checkpoint and recommended treatment |
+|---|---|
+| D2 Source and dependency distribution | P1/P2. Use signed 1.0.2 source and bundle inputs, authenticated Git review, verified staged members, and package-level identity and notice receipts. Record the schema and cache design before building. |
+| D3 Private controls | P3. Keep the placement and clipboard invariants. Choose the probed local block or the verified fallback assignments and record the build-hunk disposition. |
+| D4 Compatibility and CPU | P2/P4. Keep the existing SIMD-disabled baseline and verify the intended feature set. |
+| D6 Native acceptance | P5/P8. Set up real x64 and ARM64 product and paired performance evidence, plus the required ABI and packaging checks in their owning checkpoint. Reserve foreground tests through the run-time desktop lease. |
+| DxUi hosting and theme | P7. Prove a modeless child `WindowHost` on the pinned API 4 surface, including owned focus and UIA. Prefer current theme inputs and review a record extension only when a required value is missing. |
+
+Resolve each design choice before its dependent work. Baseline capture
+and source verification can proceed once execution is authorized.
+
+### Later product work
+
+**D5** follows qualification. Evaluate mouse deduplication first, then
+prompt navigation and output selection. Keep the Unicode-aware Find spike
+and the rendering profile as the next evidence-driven options in section
+7.3. Re-diff the affected ABI inventories against any future exact tag
+and document the checked tables in the retargeting record.
 
 ## 11. Completion checklist and review evidence
 
 ### Proposal deliverable
 
-- [x] Resolve the current pin and exact 1.0 library release independently of app versioning.
+- [x] Resolve the current pin and exact 1.0.2 library release independently of app versioning.
 - [x] Compare the complete public header/native symbol surface and current loader.
 - [x] Identify concrete ABI/source incompatibilities and the private option collision.
 - [x] Explain each existing patch concern and evidence needed for its disposition.
 - [x] Inventory unused APIs and bounded, separate experience opportunities.
 - [x] Define ordered work, validation, stop/rollback and normative closeout requirements.
-- [ ] Owner reviews the proposal and selects/adjusts recommendations.
+- [x] Record the owner's target and DxUi graphical-question direction dated 2026-12-05.
+- [x] Review the 1.0.1/1.0.2 changes and prioritize RedSalamander follow-ups.
+- [x] Record separate checkpoint acceptance and rollback, the archive input checks,
+      and the original end-to-end speed gate.
+- [x] Record execution authorization on 2026-12-05. Resolve remaining choices
+      at their owning checkpoints.
 
-### Implementation acceptance — all pending
+### Implementation evidence on 2026-12-05
+
+Execution is authorized on `ej/i59-libghostty-vt-1.0.2`. The worktree starts
+at `c3d4f3b880a75c06eb977789e363c20d1188c553`. The runtime checkpoint is
+active and the DxUi checkpoint follows P6.
+
+- **P0, x64.** The incumbent test-enabled Release build has receipt
+  `323363d8ef096364d72404225f4784c0bfe4161053fa1e95630c0d8b9afd648f`.
+  Its immutable copies, runtime identity, headers, notices, build receipts,
+  lock and overlay are recorded in the local `.build/I59` rollback packet.
+  The original corpus passed and its three-file archive validated.
+  [Incumbent x64 evidence](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_105101_i59-incumbent-x64/results.json)
+- **P1/P2, archive evidence.** The annotated tag points to the exact recorded
+  descendant. Minisign 0.12 verified the checksum manifest and both archives
+  against the Ghostty release key. Independent repeat downloads matched.
+  The source archive has 1,405 files. All 1,404 retained Git files have the
+  same bytes, and the release packager adds `LIB_VERSION`. The archive omits
+  4,605 Git paths, including the two legacy Windows fuzz paths. The bundle
+  has 422 files in five package directories. simdutf is vendored in the
+  source archive. The preflight validates member and license hashes, stages
+  both trees in a new directory, applies the exact overlay, and verifies the
+  patched inventory.
+  [Candidate input identities](../../../External/TerminalEngine/GhosttyVtReleaseCandidate.v1.json)
+  [Archive checker](../../../Tools/Test-GhosttyVtReleaseArchives.ps1)
+- **P3/P4, runtime diagnostics.** The overlay uses terminal options 49 and
+  50 and Kitty data keys 3 through 6. The 1.0.2 type registry also needs
+  `GhosttyKittyPlacementLimits` to describe the private option. Fresh Zig
+  0.17.0 `--system` builds with `ReleaseFast` and SIMD disabled produced a
+  2,014,208-byte x64 DLL and a 1,771,520-byte ARM64 cross-build DLL. Each has
+  the same 209 exports, name-set digest
+  `95dfe304f34c8e3f845985ab6e88121c82e8242d9505c9f3e3de91c4c1996bda`, and
+  the incumbent import-module set. The x64 vcruntime140 import list adds
+  `memset`. The x64 DLL reproduced its raw hash, reported 1.0.2 and the
+  required feature and optimization flags, and matched MSVC in 26 layout
+  checks. The x64 private option probe validated the default caps, a lower
+  cap and reset, and the clipboard-write option setter. Product ABI and
+  native ARM64 acceptance remain pending.
+- **P5, upstream x64 suite.** The patched archive passed all 113 build
+  steps for `test-lib-vt` with Windows MSVC x64, Zig 0.17.0, SIMD disabled and
+  the reviewed `--system` package closure. Debug reported 7,249 passes and
+  72 upstream skips. The initial ReleaseFast test compile hit the suite's
+  `slow_runtime_safety` assertion. Keep this upstream suite in Debug and
+  run the separate Product speed comparison in test-enabled Release.
+- **P6, staged x64 rollback rehearsal.** Incumbent Terminal rejected the
+  swapped 1.0.2 DLL. Restoring all 231 files of the frozen test-enabled
+  Release copy restored the exact hashes. The hidden corpus then passed and
+  reproduced the incumbent PTY and snapshot digests. Full admitted Product
+  rollback and clean-extraction package checks remain P6 work.
+
+| Original x64 gate metric | p95 (µs) | Candidate ceiling (µs) |
+| --- | ---: | ---: |
+| VT write | 892 | 982 |
+| Snapshot | 3,619 | 3,981 |
+| Hosted render | 6,798 | 7,478 |
+
+Native ARM64 baseline and candidate runs remain required. Compare each native
+candidate against the original baseline for its own host and architecture.
+The comparison accepts cross-source pairs with both retained, verified build
+receipts and keeps the existing corpus, control digests, sample count, and
+p95 ceiling. Run the same original gate again for the final DxUi Product.
+
+
+### Implementation acceptance
 
 - [ ] P0 baseline and rollback packet.
 - [ ] P1 authenticated library-aware release/descriptor/status model.
 - [ ] P2 correct build/dependency/notice closure.
 - [ ] P3 reviewed five-concern overlay with collision-free private ABI.
 - [ ] P4 adapted plugin and native x64/ARM64 ABI proof.
-- [ ] P5 source-bound behavioral/Full/performance acceptance.
-- [ ] P6 admitted-product/package acceptance, enduring spec updates, and reviewed Done admission.
+- [ ] P5 source-bound runtime correctness, Full and original Product performance pair.
+- [ ] P6 admitted 1.0.2 Product/package and verified runtime rollback.
+- [ ] P7 proven API 4 hosting and graphical questions in both hosts.
+- [ ] P8 question-specific qualification, final original-baseline speed gate,
+      verified question-only rollback, enduring specs, and reviewed Done admission.
 
 Document checks performed while authoring are recorded at the end of this
 document. They establish documentation/inventory integrity only. They do not
@@ -1857,8 +2379,8 @@ Added macros not already accounted for by the rename table:
 - `GHOSTTY_VT_VERSION_H`: `(header guard)`
 - `GHOSTTY_VT_VERSION_MAJOR`: `1`
 - `GHOSTTY_VT_VERSION_MINOR`: `0`
-- `GHOSTTY_VT_VERSION_PATCH`: `0`
-- `GHOSTTY_VT_VERSION`: `"1.0.0"`
+- `GHOSTTY_VT_VERSION_PATCH`: `2`
+- `GHOSTTY_VT_VERSION`: `"1.0.2"`
 - `GHOSTTY_VT_VERSION_AT_LEAST`: `(maj, min, pat) (GHOSTTY_VT_VERSION_MAJOR > (maj) \|\| (GHOSTTY_VT_VERSION_MAJOR == (maj) && (GHOSTTY_VT_VERSION_MINOR > (min) \|\| (GHOSTTY_VT_VERSION_MINOR == (min) && GHOSTTY_VT_VERSION_PATCH >= (pat)))))`
 
 `GHOSTTY_ENUM_TYPED` changes its conditional definition branches: the old header also used fixed-enum extensions in older Clang/GCC C modes, while 1.0 keeps fixed `int` enums for C++11+/supported MSVC C++ and C23, and uses the fallback in older C modes. The MSVC C++ branch is unchanged. All other surviving macro names retain their normalized definitions in this comparison. Check all conditional definitions, not just the final `#define` seen for a name; MSVC C/C++ header probes and enum layout checks remain required.
@@ -1875,48 +2397,48 @@ Every current header is represented: 35 current headers, 36 target headers, and 
 
 | Public header | Current / target declared functions | Target source |
 |---|---:|---|
-| `include/ghostty/vt.h` | 0 / 0 | [vt.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt.h) |
-| `include/ghostty/vt/allocator.h` | 2 / 2 | [vt/allocator.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/allocator.h) |
-| `include/ghostty/vt/build_info.h` | 1 / 2 | [vt/build_info.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/build_info.h) |
-| `include/ghostty/vt/color.h` | 11 / 11 | [vt/color.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/color.h) |
-| `include/ghostty/vt/color_scheme.h` | 1 / 1 | [vt/color_scheme.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/color_scheme.h) |
-| `include/ghostty/vt/device.h` | 0 / 0 | [vt/device.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/device.h) |
-| `include/ghostty/vt/focus.h` | 1 / 1 | [vt/focus.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/focus.h) |
-| `include/ghostty/vt/formatter.h` | 5 / 7 | [vt/formatter.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/formatter.h) |
-| `include/ghostty/vt/grid_ref.h` | 5 / 5 | [vt/grid_ref.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/grid_ref.h) |
-| `include/ghostty/vt/grid_ref_tracked.h` | 5 / 5 | [vt/grid_ref_tracked.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/grid_ref_tracked.h) |
-| `include/ghostty/vt/io.h` | 0 / 0 | [vt/io.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/io.h) |
-| `include/ghostty/vt/key.h` | 0 / 0 | [vt/key.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/key.h) |
-| `include/ghostty/vt/key/encoder.h` | 5 / 5 | [vt/key/encoder.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/key/encoder.h) |
-| `include/ghostty/vt/key/event.h` | 16 / 16 | [vt/key/event.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/key/event.h) |
-| `include/ghostty/vt/kitty_graphics.h` | 17 / 17 | [vt/kitty_graphics.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/kitty_graphics.h) |
-| `include/ghostty/vt/modes.h` | 1 / 1 | [vt/modes.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/modes.h) |
-| `include/ghostty/vt/mouse.h` | 0 / 0 | [vt/mouse.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/mouse.h) |
-| `include/ghostty/vt/mouse/encoder.h` | 6 / 6 | [vt/mouse/encoder.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/mouse/encoder.h) |
-| `include/ghostty/vt/mouse/event.h` | 11 / 11 | [vt/mouse/event.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/mouse/event.h) |
-| `include/ghostty/vt/osc.h` | 8 / 8 | [vt/osc.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/osc.h) |
-| `include/ghostty/vt/paste.h` | 3 / 3 | [vt/paste.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/paste.h) |
-| `include/ghostty/vt/point.h` | 0 / 0 | [vt/point.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/point.h) |
-| `include/ghostty/vt/render.h` | 27 / 27 | [vt/render.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/render.h) |
-| `include/ghostty/vt/screen.h` | 4 / 4 | [vt/screen.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/screen.h) |
-| `include/ghostty/vt/search.h` | 8 / 10 | [vt/search.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/search.h) |
-| `include/ghostty/vt/selection.h` | 21 / 19 | [vt/selection.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/selection.h) |
-| `include/ghostty/vt/sgr.h` | 9 / 9 | [vt/sgr.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/sgr.h) |
-| `include/ghostty/vt/size_report.h` | 1 / 1 | [vt/size_report.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/size_report.h) |
-| `include/ghostty/vt/snapshot.h` | 12 / 12 | [vt/snapshot.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/snapshot.h) |
-| `include/ghostty/vt/style.h` | 2 / 2 | [vt/style.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/style.h) |
-| `include/ghostty/vt/sys.h` | 2 / 2 | [vt/sys.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/sys.h) |
-| `include/ghostty/vt/terminal.h` | 18 / 18 | [vt/terminal.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/terminal.h) |
-| `include/ghostty/vt/types.h` | 1 / 2 | [vt/types.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/types.h) |
-| `include/ghostty/vt/unicode.h` | 2 / 2 | [vt/unicode.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/unicode.h) |
-| `include/ghostty/vt/version.h` | 0 / 0 | [vt/version.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/version.h) |
-| `include/ghostty/vt/wasm.h` | 5 / 5 | [vt/wasm.h](https://github.com/ghostty-org/ghostty/blob/0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec/include/ghostty/vt/wasm.h) |
+| `include/ghostty/vt.h` | 0 / 0 | [vt.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt.h) |
+| `include/ghostty/vt/allocator.h` | 2 / 2 | [vt/allocator.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/allocator.h) |
+| `include/ghostty/vt/build_info.h` | 1 / 2 | [vt/build_info.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/build_info.h) |
+| `include/ghostty/vt/color.h` | 11 / 11 | [vt/color.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/color.h) |
+| `include/ghostty/vt/color_scheme.h` | 1 / 1 | [vt/color_scheme.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/color_scheme.h) |
+| `include/ghostty/vt/device.h` | 0 / 0 | [vt/device.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/device.h) |
+| `include/ghostty/vt/focus.h` | 1 / 1 | [vt/focus.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/focus.h) |
+| `include/ghostty/vt/formatter.h` | 5 / 7 | [vt/formatter.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/formatter.h) |
+| `include/ghostty/vt/grid_ref.h` | 5 / 5 | [vt/grid_ref.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/grid_ref.h) |
+| `include/ghostty/vt/grid_ref_tracked.h` | 5 / 5 | [vt/grid_ref_tracked.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/grid_ref_tracked.h) |
+| `include/ghostty/vt/io.h` | 0 / 0 | [vt/io.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/io.h) |
+| `include/ghostty/vt/key.h` | 0 / 0 | [vt/key.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/key.h) |
+| `include/ghostty/vt/key/encoder.h` | 5 / 5 | [vt/key/encoder.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/key/encoder.h) |
+| `include/ghostty/vt/key/event.h` | 16 / 16 | [vt/key/event.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/key/event.h) |
+| `include/ghostty/vt/kitty_graphics.h` | 17 / 17 | [vt/kitty_graphics.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/kitty_graphics.h) |
+| `include/ghostty/vt/modes.h` | 1 / 1 | [vt/modes.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/modes.h) |
+| `include/ghostty/vt/mouse.h` | 0 / 0 | [vt/mouse.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/mouse.h) |
+| `include/ghostty/vt/mouse/encoder.h` | 6 / 6 | [vt/mouse/encoder.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/mouse/encoder.h) |
+| `include/ghostty/vt/mouse/event.h` | 11 / 11 | [vt/mouse/event.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/mouse/event.h) |
+| `include/ghostty/vt/osc.h` | 8 / 8 | [vt/osc.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/osc.h) |
+| `include/ghostty/vt/paste.h` | 3 / 3 | [vt/paste.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/paste.h) |
+| `include/ghostty/vt/point.h` | 0 / 0 | [vt/point.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/point.h) |
+| `include/ghostty/vt/render.h` | 27 / 27 | [vt/render.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/render.h) |
+| `include/ghostty/vt/screen.h` | 4 / 4 | [vt/screen.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/screen.h) |
+| `include/ghostty/vt/search.h` | 8 / 10 | [vt/search.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/search.h) |
+| `include/ghostty/vt/selection.h` | 21 / 19 | [vt/selection.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/selection.h) |
+| `include/ghostty/vt/sgr.h` | 9 / 9 | [vt/sgr.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/sgr.h) |
+| `include/ghostty/vt/size_report.h` | 1 / 1 | [vt/size_report.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/size_report.h) |
+| `include/ghostty/vt/snapshot.h` | 12 / 12 | [vt/snapshot.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/snapshot.h) |
+| `include/ghostty/vt/style.h` | 2 / 2 | [vt/style.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/style.h) |
+| `include/ghostty/vt/sys.h` | 2 / 2 | [vt/sys.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/sys.h) |
+| `include/ghostty/vt/terminal.h` | 18 / 18 | [vt/terminal.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/terminal.h) |
+| `include/ghostty/vt/types.h` | 1 / 2 | [vt/types.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/types.h) |
+| `include/ghostty/vt/unicode.h` | 2 / 2 | [vt/unicode.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/unicode.h) |
+| `include/ghostty/vt/version.h` | 0 / 0 | [vt/version.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/version.h) |
+| `include/ghostty/vt/wasm.h` | 5 / 5 | [vt/wasm.h](https://github.com/ghostty-org/ghostty/blob/573c4a21e02311ae87844af26b6a7a179f82858e/include/ghostty/vt/wasm.h) |
 
 ## Appendix H. Option and data selector adoption
 
 Every target `*Option`, `*Data`, and build-info enum is covered. The source-mention column includes production code and test-enabled diagnostics in `Plugins/Terminal`; it is an inventory lead, not proof that a callback is registered or that all behavior behind a selector is supported. Section 7 distinguishes current host behavior from extension proposals. A missing mention does not mean the engine does not use a feature internally. The all-values sentinel is excluded because it is not a usable selector.
 
-Storage annotations reproduce the candidate type contract, not a standalone calling example: enum-keyed setters/getters still take an address of the documented value (or the documented function-pointer form), and iterator-population getters require an initialized owned handle. Null/reset semantics, borrowed lifetimes, per-key return codes, and alignment must be checked in the owning header and Zig binding before adoption.
+Storage annotations reproduce the candidate type contract, not a standalone calling example: enum-keyed setters/getters still take an address of the documented value (or the documented function-pointer form), and iterator-population getters require an initialized owned handle. Check null/reset behavior, borrowed lifetimes, storage type and alignment in the owning header and Zig binding. Batches that stop at the first error expose only the initialized output prefix through `out_written`.
 
 ### GhosttyBuildInfo
 
@@ -2369,7 +2891,18 @@ Storage annotations reproduce the candidate type contract, not a standalone call
 
 Private placement selectors and the clipboard gate do not occur in these unmodified upstream headers. Their independent current/new allocations and host uses are reviewed in section 5; never interpret their absence here as permission to remove their controls.
 
-## Authoring checks — 2026-11-07
+## Retargeting review — 2026-12-05
+
+The static review checked remote stable tags, annotated tag and commit
+identity, the release source hash and embedded version, upstream 1.0.1 and
+1.0.2 changes, current loader uses, and the 1.x ABI and private overlay
+boundaries. The follow-up review verified the current archive, dependency
+staging, shortcut routing and theme constraints. It records separate
+runtime and questions checkpoints and an original-baseline speed gate
+applied to each. Provenance authentication, builds, native ABI and product
+verification, and paired speed results remain pending in P1–P8.
+
+## Original 1.0.0 authoring checks — 2026-11-07
 
 - `Tools/Get-SpecInventory.ps1 -FailOnFindings`: completed successfully during authoring with **0 blocking findings**. It validates local links, heading anchors, WIP ownership, and current specification inventory; it does not validate native ABI behavior.
 - `Tools/Test-Changelog.ps1`: passed; nine valid pending fragments at this checkpoint. No generated changelog edit.

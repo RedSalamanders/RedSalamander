@@ -263,6 +263,8 @@ private:
         wil::com_ptr<ID2D1Bitmap> bitmap;
         KittyImageState state              = KittyImageState::Missing;
         uint64_t pendingRequestId          = 0u;
+        uint64_t fallbackGeneration        = 0u;
+        GhosttyKittyGraphics graphics      = nullptr;
         uint64_t lastVisibleEpoch          = 0u;
         size_t deferredPinnedBytes         = 0u;
         size_t deferredVisibleKeyCount     = 0u;
@@ -357,6 +359,7 @@ private:
     void flushShortcutRouteMetrics() noexcept;
     [[nodiscard]] bool copySelection(bool* selectionPresent = nullptr) noexcept;
     [[nodiscard]] bool hasSelection() noexcept;
+    [[nodiscard]] bool setSelectionFormatter() noexcept;
     void clearSelection() noexcept;
     [[nodiscard]] bool updateSelection(POINT clientPoint) noexcept;
     void stopSelection() noexcept;
@@ -393,7 +396,7 @@ private:
     [[nodiscard]] static bool needsKittyReplacementWork(const KittyImageSnapshot& image, uint64_t currentRequestId, bool retryDeferred) noexcept;
     [[nodiscard]] static bool isCurrentKittyConversionResult(const KittyImageSnapshot& image, uint64_t requestId) noexcept;
     void consumeKittyReady() noexcept;
-    void drawKittyLayer(GhosttyKittyPlacementLayer layer) noexcept;
+    void drawKittyLayer(GhosttyImageLayer layer) noexcept;
     [[nodiscard]] KittyBitmapUploadResult ensureKittyBitmap(KittyImageSnapshot& image) noexcept;
     [[nodiscard]] bool recoverKittyDeviceAfterFrame(HWND hwnd) noexcept;
     void clearRenderDirtyState() noexcept;
@@ -423,6 +426,7 @@ private:
     TerminalRuntimeLoader _runtime;
     GhosttyTerminal _ghosttyTerminal                              = nullptr;
     GhosttyFormatter _formatter                                   = nullptr;
+    GhosttyFormatter _selectionFormatter                          = nullptr;
     GhosttyRenderState _renderState                               = nullptr;
     GhosttyRenderStateRowIterator _renderRows                     = nullptr;
     GhosttyRenderStateRowCells _renderCells                       = nullptr;

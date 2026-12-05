@@ -2,6 +2,7 @@
 
 #include <red_salamander/terminal_runtime_identity.generated.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bcrypt.h>
@@ -40,6 +41,17 @@ concept HasSizeMember = requires(T value) { value.size; };
 static_assert(std::is_standard_layout_v<GhosttyTerminalModeConfig>);
 static_assert(! HasSizeMember<GhosttyTerminalModeConfig>);
 static_assert(offsetof(GhosttyTerminalModeConfig, value) == sizeof(GhosttyMode));
+static_assert(sizeof(GhosttyGridRef) == 16u && offsetof(GhosttyGridRef, x) == 8u);
+static_assert(sizeof(GhosttySelection) == 40u && offsetof(GhosttySelection, rectangle) == 32u);
+static_assert(sizeof(GhosttyStyle) == 16u && offsetof(GhosttyStyle, flags) == 12u);
+static_assert(sizeof(GhosttyString) == 16u && offsetof(GhosttyString, len) == 8u);
+static_assert(sizeof(GhosttyClipboardWrite) == 64u && offsetof(GhosttyClipboardWrite, reply) == 56u);
+static_assert(! HasSizeMember<GhosttyClipboardWrite>);
+static_assert(sizeof(GhosttyKittyPlacementLimits) == 24u && offsetof(GhosttyKittyPlacementLimits, maximum_bytes) == 16u);
+static_assert(GHOSTTY_TERMINAL_OPT_KITTY_PLACEMENT_LIMITS == 49);
+static_assert(GHOSTTY_TERMINAL_OPT_KITTY_CLIPBOARD_WRITE_ENABLED == 50);
+static_assert(GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_COUNT == 3 && GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_BYTES_LIMIT == 6);
+static_assert(GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS == 7 && GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_EXPECTED_LEN == 8);
 } // namespace
 
 TerminalPngDecodeThreadContext::TerminalPngDecodeThreadContext() noexcept
@@ -441,10 +453,10 @@ HRESULT TerminalRuntimeLoader::Load() noexcept
     }
 
     const bool complete =
-        ResolveFunction(module.get(), "ghostty_build_info", buildInfo) && ResolveFunction(module.get(), "ghostty_terminal_new", terminalNew) &&
-        ResolveFunction(module.get(), "ghostty_terminal_free", terminalFree) && ResolveFunction(module.get(), "ghostty_terminal_resize", terminalResize) &&
-        ResolveFunction(module.get(), "ghostty_terminal_set", terminalSet) && ResolveFunction(module.get(), "ghostty_terminal_get", terminalGet) &&
-        ResolveFunction(module.get(), "ghostty_terminal_grid_ref", terminalGridRef) &&
+        ResolveFunction(module.get(), "ghostty_version", version) && ResolveFunction(module.get(), "ghostty_build_info", buildInfo) &&
+        ResolveFunction(module.get(), "ghostty_terminal_new", terminalNew) && ResolveFunction(module.get(), "ghostty_terminal_free", terminalFree) &&
+        ResolveFunction(module.get(), "ghostty_terminal_resize", terminalResize) && ResolveFunction(module.get(), "ghostty_terminal_set", terminalSet) &&
+        ResolveFunction(module.get(), "ghostty_terminal_get", terminalGet) && ResolveFunction(module.get(), "ghostty_terminal_grid_ref", terminalGridRef) &&
         ResolveFunction(module.get(), "ghostty_grid_ref_hyperlink_uri", gridRefHyperlinkUri) &&
         ResolveFunction(module.get(), "ghostty_terminal_grid_ref_track", terminalGridRefTrack) &&
         ResolveFunction(module.get(), "ghostty_tracked_grid_ref_free", trackedGridRefFree) &&
@@ -452,7 +464,6 @@ HRESULT TerminalRuntimeLoader::Load() noexcept
         ResolveFunction(module.get(), "ghostty_terminal_vt_write", terminalVtWrite) &&
         ResolveFunction(module.get(), "ghostty_terminal_select_word", terminalSelectWord) &&
         ResolveFunction(module.get(), "ghostty_terminal_select_all", terminalSelectAll) &&
-        ResolveFunction(module.get(), "ghostty_terminal_selection_format_buf", terminalSelectionFormatBuffer) &&
         ResolveFunction(module.get(), "ghostty_terminal_scroll_viewport", terminalScrollViewport) &&
         ResolveFunction(module.get(), "ghostty_paste_is_safe", pasteIsSafe) && ResolveFunction(module.get(), "ghostty_paste_encode", pasteEncode) &&
         ResolveFunction(module.get(), "ghostty_render_state_new", renderStateNew) &&
@@ -471,7 +482,7 @@ HRESULT TerminalRuntimeLoader::Load() noexcept
         ResolveFunction(module.get(), "ghostty_render_state_row_cells_next", renderRowCellsNext) &&
         ResolveFunction(module.get(), "ghostty_render_state_row_cells_get", renderRowCellsGet) && ResolveFunction(module.get(), "ghostty_cell_get", cellGet) &&
         ResolveFunction(module.get(), "ghostty_key_encoder_new", keyEncoderNew) && ResolveFunction(module.get(), "ghostty_key_encoder_free", keyEncoderFree) &&
-        ResolveFunction(module.get(), "ghostty_key_encoder_setopt_from_terminal", keyEncoderSetFromTerminal) &&
+        ResolveFunction(module.get(), "ghostty_key_encoder_set_from_terminal", keyEncoderSetFromTerminal) &&
         ResolveFunction(module.get(), "ghostty_key_encoder_encode", keyEncoderEncode) && ResolveFunction(module.get(), "ghostty_key_event_new", keyEventNew) &&
         ResolveFunction(module.get(), "ghostty_key_event_free", keyEventFree) &&
         ResolveFunction(module.get(), "ghostty_key_event_set_action", keyEventSetAction) &&
@@ -481,8 +492,8 @@ HRESULT TerminalRuntimeLoader::Load() noexcept
         ResolveFunction(module.get(), "ghostty_key_event_set_unshifted_codepoint", keyEventSetUnshiftedCodepoint) &&
         ResolveFunction(module.get(), "ghostty_mouse_encoder_new", mouseEncoderNew) &&
         ResolveFunction(module.get(), "ghostty_mouse_encoder_free", mouseEncoderFree) &&
-        ResolveFunction(module.get(), "ghostty_mouse_encoder_setopt", mouseEncoderSetOption) &&
-        ResolveFunction(module.get(), "ghostty_mouse_encoder_setopt_from_terminal", mouseEncoderSetFromTerminal) &&
+        ResolveFunction(module.get(), "ghostty_mouse_encoder_set", mouseEncoderSetOption) &&
+        ResolveFunction(module.get(), "ghostty_mouse_encoder_set_from_terminal", mouseEncoderSetFromTerminal) &&
         ResolveFunction(module.get(), "ghostty_mouse_encoder_encode", mouseEncoderEncode) &&
         ResolveFunction(module.get(), "ghostty_mouse_event_new", mouseEventNew) && ResolveFunction(module.get(), "ghostty_mouse_event_free", mouseEventFree) &&
         ResolveFunction(module.get(), "ghostty_mouse_event_set_action", mouseEventSetAction) &&
@@ -493,6 +504,7 @@ HRESULT TerminalRuntimeLoader::Load() noexcept
         ResolveFunction(module.get(), "ghostty_free", free) && ResolveFunction(module.get(), "ghostty_sys_set", sysSet) &&
         ResolveFunction(module.get(), "ghostty_kitty_graphics_get", kittyGraphicsGet) &&
         ResolveFunction(module.get(), "ghostty_kitty_graphics_image", kittyGraphicsImage) &&
+        ResolveFunction(module.get(), "ghostty_kitty_graphics_image_get", kittyGraphicsImageGet) &&
         ResolveFunction(module.get(), "ghostty_kitty_graphics_image_get_multi", kittyGraphicsImageGetMulti) &&
         ResolveFunction(module.get(), "ghostty_kitty_graphics_placement_iterator_new", kittyPlacementIteratorNew) &&
         ResolveFunction(module.get(), "ghostty_kitty_graphics_placement_iterator_free", kittyPlacementIteratorFree) &&
@@ -500,6 +512,7 @@ HRESULT TerminalRuntimeLoader::Load() noexcept
         ResolveFunction(module.get(), "ghostty_kitty_graphics_placement_get", kittyPlacementGet) &&
         ResolveFunction(module.get(), "ghostty_kitty_graphics_placement_render_info", kittyPlacementRenderInfo) &&
         ResolveFunction(module.get(), "ghostty_formatter_terminal_new", formatterTerminalNew) &&
+        ResolveFunction(module.get(), "ghostty_formatter_set", formatterSet) &&
         ResolveFunction(module.get(), "ghostty_formatter_format_buf", formatterFormatBuffer) &&
         ResolveFunction(module.get(), "ghostty_formatter_free", formatterFree);
     if (! complete)
@@ -509,11 +522,33 @@ HRESULT TerminalRuntimeLoader::Load() noexcept
         return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
     }
 
-    bool simd                    = true;
-    bool kittyGraphics           = false;
-    GhosttyOptimizeMode optimize = GHOSTTY_OPTIMIZE_DEBUG;
-    if (buildInfo(GHOSTTY_BUILD_INFO_SIMD, &simd) != GHOSTTY_SUCCESS || buildInfo(GHOSTTY_BUILD_INFO_KITTY_GRAPHICS, &kittyGraphics) != GHOSTTY_SUCCESS ||
-        buildInfo(GHOSTTY_BUILD_INFO_OPTIMIZE, &optimize) != GHOSTTY_SUCCESS || simd || ! kittyGraphics || optimize != GHOSTTY_OPTIMIZE_RELEASE_FAST)
+    static_assert(GHOSTTY_VT_VERSION_MAJOR == 1 && GHOSTTY_VT_VERSION_MINOR == 0 && GHOSTTY_VT_VERSION_PATCH == 2);
+    const char* const runtimeVersion = version();
+    size_t major                     = 0u;
+    size_t minor                     = 0u;
+    size_t patch                     = 0u;
+    bool simd                        = true;
+    GhosttyOptimizeMode optimize     = GHOSTTY_OPTIMIZE_DEBUG;
+    constexpr std::array requiredFeatures{
+        GHOSTTY_BUILD_INFO_KITTY_GRAPHICS,
+        GHOSTTY_BUILD_INFO_FEATURE_FORMATTER,
+        GHOSTTY_BUILD_INFO_FEATURE_SELECTION,
+        GHOSTTY_BUILD_INFO_FEATURE_RENDER_STATE,
+        GHOSTTY_BUILD_INFO_FEATURE_INPUT_ENCODE,
+        GHOSTTY_BUILD_INFO_FEATURE_COLOR,
+        GHOSTTY_BUILD_INFO_FEATURE_GRID_INTROSPECTION,
+    };
+    const bool hasRequiredFeatures = std::ranges::all_of(requiredFeatures,
+                                                         [this](GhosttyBuildInfo feature) noexcept
+    {
+        bool enabled = false;
+        return buildInfo(feature, &enabled) == GHOSTTY_SUCCESS && enabled;
+    });
+    if (runtimeVersion == nullptr || std::string_view(runtimeVersion) != "1.0.2" || buildInfo(GHOSTTY_BUILD_INFO_VERSION_MAJOR, &major) != GHOSTTY_SUCCESS ||
+        major != GHOSTTY_VT_VERSION_MAJOR || buildInfo(GHOSTTY_BUILD_INFO_VERSION_MINOR, &minor) != GHOSTTY_SUCCESS || minor != GHOSTTY_VT_VERSION_MINOR ||
+        buildInfo(GHOSTTY_BUILD_INFO_VERSION_PATCH, &patch) != GHOSTTY_SUCCESS || patch != GHOSTTY_VT_VERSION_PATCH ||
+        buildInfo(GHOSTTY_BUILD_INFO_SIMD, &simd) != GHOSTTY_SUCCESS || simd || buildInfo(GHOSTTY_BUILD_INFO_OPTIMIZE, &optimize) != GHOSTTY_SUCCESS ||
+        optimize != GHOSTTY_OPTIMIZE_RELEASE_FAST || ! hasRequiredFeatures)
     {
         Unload();
         _errorText = LoadStringResource(g_hInstance, IDS_TERMINAL_RUNTIME_BUILD_OPTIONS_ERROR);
@@ -568,6 +603,7 @@ void TerminalRuntimeLoader::Unload() noexcept
     kittyPlacementIteratorFree    = nullptr;
     kittyPlacementIteratorNew     = nullptr;
     kittyGraphicsImageGetMulti    = nullptr;
+    kittyGraphicsImageGet         = nullptr;
     kittyGraphicsImage            = nullptr;
     kittyGraphicsGet              = nullptr;
     sysSet                        = nullptr;
@@ -613,11 +649,11 @@ void TerminalRuntimeLoader::Unload() noexcept
     renderStateFree               = nullptr;
     renderStateNew                = nullptr;
     formatterFree                 = nullptr;
+    formatterSet                  = nullptr;
     formatterFormatBuffer         = nullptr;
     formatterTerminalNew          = nullptr;
     pasteEncode                   = nullptr;
     pasteIsSafe                   = nullptr;
-    terminalSelectionFormatBuffer = nullptr;
     terminalScrollViewport        = nullptr;
     terminalSelectAll             = nullptr;
     terminalSelectWord            = nullptr;
@@ -632,6 +668,7 @@ void TerminalRuntimeLoader::Unload() noexcept
     terminalFree                  = nullptr;
     terminalNew                   = nullptr;
     buildInfo                     = nullptr;
+    version                       = nullptr;
     _module.reset();
     _runtimeFile.reset();
 }

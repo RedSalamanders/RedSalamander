@@ -27,6 +27,11 @@
 .PARAMETER ZigToolchainTransition
     Declares two distinct reviewed Zig versions in baseline,candidate order for a complete-upgrade comparison. Both recorded versions must match exactly. All other gates remain mandatory. Requires paired comparison; omission requires identical Zig versions.
 
+.PARAMETER BaselineBuildOutputPath
+    Optionally binds the baseline to a retained Release build output directory under .build for a cross-source pair. Also supply CandidateBuildOutputPath.
+
+.PARAMETER CandidateBuildOutputPath
+    Binds the candidate to its exact test-enabled Release build receipt and staged Terminal/runtime bytes. Use both output paths to compare across source revisions.
 .PARAMETER MaxFileBytes
     Sets the maximum allowed size for one archived file.
 
@@ -61,6 +66,8 @@ param(
     [string]$BaselineRunPath = '',
     [string]$CandidateRunPath = '',
     [string[]]$ZigToolchainTransition = @(),
+    [string]$BaselineBuildOutputPath = '',
+    [string]$CandidateBuildOutputPath = '',
     [long]$MaxFileBytes = 2MB,
     [long]$MaxRunBytes = 5MB
 )
@@ -78,6 +85,9 @@ if ($pairRequested -and ([string]::IsNullOrWhiteSpace($BaselineRunPath) -or
 }
 if (-not $pairRequested -and $ZigToolchainTransition.Count -ne 0) {
     throw '-ZigToolchainTransition requires paired Terminal VT comparison.'
+}
+if (-not $pairRequested -and ($BaselineBuildOutputPath.Length -ne 0 -or $CandidateBuildOutputPath.Length -ne 0)) {
+    throw 'Build output paths require paired Terminal VT comparison.'
 }
 if (($Inventory -and $RunPath.Count -ne 0) -or ($pairRequested -and ($Inventory -or $RunPath.Count -ne 0))) {
     throw '-Inventory, -RunPath, and paired Terminal VT comparison are mutually exclusive.'
@@ -111,7 +121,9 @@ if ($pairRequested -and $violations.Count -eq 0) {
         -RepoRoot $RepoRoot `
         -BaselineRunPath $BaselineRunPath `
         -CandidateRunPath $CandidateRunPath `
-        -ZigToolchainTransition $ZigToolchainTransition
+        -ZigToolchainTransition $ZigToolchainTransition `
+        -BaselineBuildOutputPath $BaselineBuildOutputPath `
+        -CandidateBuildOutputPath $CandidateBuildOutputPath
     $violations = @($comparison.Violations)
 }
 

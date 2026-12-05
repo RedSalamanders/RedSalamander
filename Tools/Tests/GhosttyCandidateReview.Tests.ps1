@@ -168,6 +168,11 @@ Describe 'Ghostty exact candidate review' {
     It 'classifies every review category deterministically' {
         Get-RSGhosttyCandidatePathCategory 'include/ghostty/vt/terminal.h' | Should Be 'public-abi'
         Get-RSGhosttyCandidatePathCategory 'build.zig' | Should Be 'build-toolchain'
+        Get-RSGhosttyCandidatePathCategory 'PACKAGING-LIBGHOSTTY.md' | Should Be 'build-toolchain'
+        Get-RSGhosttyCandidatePathCategory 'src/build/Config.zig' | Should Be 'build-toolchain'
+        Get-RSGhosttyCandidatePathCategory 'src/terminal/build_options.zig' | Should Be 'build-toolchain'
+        Get-RSGhosttyCandidatePathCategory 'src/terminal/c/abi/types.zig' | Should Be 'public-abi'
+        Get-RSGhosttyCandidatePathCategory 'pkg/simdutf/vendor/LICENSE-MIT' | Should Be 'licenses'
         Get-RSGhosttyCandidatePathCategory 'src/terminal/kitty/graphics.zig' | Should Be 'kitty-graphics'
         Get-RSGhosttyCandidatePathCategory 'src/terminal/snapshot/reader.zig' | Should Be 'snapshot-serialization'
         Get-RSGhosttyCandidatePathCategory 'src/terminal/osc.zig' | Should Be 'clipboard-security'
@@ -282,7 +287,8 @@ Describe 'Ghostty exact candidate review' {
         }
         $lockDirectory = Join-Path $owner 'External/TerminalEngine'
         [void](New-Item -ItemType Directory -Path $lockDirectory -Force)
-        $lock = Get-Content (Join-Path $repoRoot 'External/TerminalEngine/GhosttyRuntimeLock.v1.json') -Raw | ConvertFrom-Json -Depth 100
+        $legacyLock = Join-Path $repoRoot 'Specs/TestRuns/4cb089111a23/Terminal/20261028_174540_ghostty140-product/provenance/runtime.lock.json'
+        $lock = Get-Content -LiteralPath $legacyLock -Raw | ConvertFrom-Json -Depth 100
         $lock.upstream.commit = $fixture.Base
         $lock.upstream.tree = Invoke-RSGhosttyCandidateTestGit -Root $source -Arguments @('rev-parse', "$($fixture.Base)^{tree}") | Select-Object -First 1
         $lock | ConvertTo-Json -Depth 100 | Set-Content (Join-Path $lockDirectory 'GhosttyRuntimeLock.v1.json')

@@ -199,6 +199,49 @@ function New-RSTerminalVtArchiveFixture {
     }
 }
 
+function New-RSTerminalVtRetainedBuildFixture {
+    param([string]$Root, [string]$Run, [string]$Name, [string]$Commit)
+
+    Import-Module (Join-Path $repoRoot 'Tools\Modules\Build\BuildEvidence.psm1') -Scope Local -ErrorAction Stop
+    $schema = Join-Path $Root 'Specs\Build\BuildReceipt.schema.json'
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $schema))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'Specs\Build\BuildReceipt.schema.json') -Destination $schema -Force
+    $output = Join-Path $Root '.build\x64\Release'
+    $relative = @('PluginContractTests.exe', 'Plugins/Terminal.dll', 'Plugins/TerminalRuntime/ghostty-vt.dll',
+        'Plugins/TerminalRuntime/terminal-runtime-identity.json')
+    $artifacts = foreach ($path in $relative) {
+        $file = Join-Path $output $path
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
+        [IO.File]::WriteAllText($file, "Synthetic $Name $path")
+        New-RSBuildArtifactRecord -RepoRoot $Root -LiteralPath $file
+    }
+    $identity = [pscustomobject]@{
+        RepoIdentity = '8' * 64
+        ToolchainIdentityDigest = '9' * 64
+        VcpkgIdentityDigest = 'a' * 64
+        GhosttyRuntimeIdentity = 'b' * 64
+        ProjectGraphDigest = 'c' * 64
+        RuntimeDependencyDigest = 'd' * 64
+    }
+    $source = [pscustomobject]@{ SnapshotId = 'c' * 64; GitHead = $Commit }
+    $receipt = New-RSBuildReceipt -SourceSnapshot $source -Identity $identity -Platform x64 -Configuration Release `
+        -Target 'selected-projects' -ProjectSelection @('Plugins/Terminal/Terminal.vcxproj', 'Tests/PluginContractTests/PluginContractTests.vcxproj') `
+        -TestsEnabled $true -OfficialRelease $false -StartedUtc ([DateTime]::UtcNow) -EndedUtc ([DateTime]::UtcNow) `
+        -Duration ([TimeSpan]::FromSeconds(1)) -Outputs $artifacts
+    $receipt = Publish-RSBuildReceipt -BuildOutputDir $output -Receipt $receipt -SchemaPath $schema
+    $runPath = Join-Path (Join-Path $Root $Run) 'results.json'
+    $results = Get-Content -LiteralPath $runPath -Raw | ConvertFrom-Json
+    $results.repositoryCommit = $Commit
+    $results.repositoryBranch = "ej/synthetic-vt-$Name"
+    $results.buildReceiptId = $receipt.receipt_id
+    $results.runtimeIdentitySha256 = ($artifacts | Where-Object relative_path -like '*/terminal-runtime-identity.json').sha256
+    $results | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $runPath -Encoding utf8
+    $retained = Join-Path $Root ".build\$Name"
+    Copy-Item -LiteralPath $output -Destination $retained -Recurse
+    return $retained
+}
+
+
 function Invoke-RSArchiveValidatorProcess {
     param(
         [Parameter(Mandatory = $true)]
@@ -464,6 +507,37 @@ Describe 'TestRuns archive contract' {
         $failing.Outcome | Should Be 'fail'
         ($failing.Violations.Message -join "`n") | Should Match 'candidate p95 9000 exceeds baseline ceiling 8123'
     }
+
+    It 'binds each cross-source comparison side to its retained build and preserves the original p95 gate' {
+        $fixture = New-RSTerminalVtArchiveFixture
+        $baseline = New-RSTerminalVtRetainedBuildFixture -Root $fixture.Root -Run $fixture.Baseline -Name 'frozen' -Commit ('a' * 40)
+        $candidate = New-RSTerminalVtRetainedBuildFixture -Root $fixture.Root -Run $fixture.Candidate -Name 'candidate' -Commit ('b' * 40)
+        $pair = @{ RepoRoot = $fixture.Root; BaselineRunPath = $fixture.Baseline; CandidateRunPath = $fixture.Candidate }
+
+        $withoutReceipts = Compare-RSTerminalVtUpgradeEvidence @pair
+        $withoutReceipts.Outcome | Should Be 'fail'
+        ($withoutReceipts.Violations.Message -join ' ') | Should Match "Pair identity 'repositoryCommit'"
+
+        $bound = Compare-RSTerminalVtUpgradeEvidence @pair -BaselineBuildOutputPath $baseline -CandidateBuildOutputPath $candidate
+        $bound.Outcome | Should Be 'pass'
+        ($bound.Measurements | Where-Object Name -eq 'hostedRender').CandidateMaximumP95 | Should Be 8123
+
+        $resultsPath = Join-Path (Join-Path $fixture.Root $fixture.Candidate) 'results.json'
+        $results = Get-Content -LiteralPath $resultsPath -Raw | ConvertFrom-Json
+        $results.measurements.hostedRender.samples = @(9000) * 200
+        $results.measurements.hostedRender.p50 = 9000
+        $results.measurements.hostedRender.p95 = 9000
+        $results.measurements.hostedRender.candidateMaximumP95 = 9900
+        $results | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $resultsPath -Encoding utf8
+
+        [IO.File]::AppendAllText((Join-Path $candidate 'Plugins/TerminalRuntime/ghostty-vt.dll'), 'modified')
+        $rejected = Compare-RSTerminalVtUpgradeEvidence @pair -BaselineBuildOutputPath $baseline -CandidateBuildOutputPath $candidate
+        $rejected.Outcome | Should Be 'fail'
+        $reasons = $rejected.Violations.Message -join ' '
+        $reasons | Should Match 'artifact does not match the retained build receipt'
+        $reasons | Should Match 'candidate p95 9000 exceeds baseline ceiling 8123'
+    }
+
 
     It 'accepts only the exact reviewed Zig transition and otherwise requires equal versions' {
         $fixture = New-RSTerminalVtArchiveFixture

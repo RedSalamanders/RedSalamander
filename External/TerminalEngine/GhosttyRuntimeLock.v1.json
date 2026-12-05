@@ -1,7 +1,7 @@
 {
   "abi": {
-    "exportCount": 207,
-    "exportSetSha256": "ed27a2250374deab6e91a2c986ef66e33167499c47913b3b55bd5774468679d0",
+    "exportCount": 209,
+    "exportSetSha256": "95dfe304f34c8e3f845985ab6e88121c82e8242d9505c9f3e3de91c4c1996bda",
     "exports": [
       "ghostty_alloc",
       "ghostty_build_info",
@@ -19,13 +19,13 @@
       "ghostty_color_scheme_report_encode",
       "ghostty_color_x11_name_count",
       "ghostty_color_x11_names",
-      "ghostty_crt_xc_a",
-      "ghostty_crt_xc_z",
       "ghostty_focus_encode",
       "ghostty_formatter_format",
       "ghostty_formatter_format_alloc",
       "ghostty_formatter_format_buf",
       "ghostty_formatter_free",
+      "ghostty_formatter_get",
+      "ghostty_formatter_set",
       "ghostty_formatter_terminal_new",
       "ghostty_free",
       "ghostty_grid_ref_cell",
@@ -36,8 +36,8 @@
       "ghostty_key_encoder_encode",
       "ghostty_key_encoder_free",
       "ghostty_key_encoder_new",
-      "ghostty_key_encoder_setopt",
-      "ghostty_key_encoder_setopt_from_terminal",
+      "ghostty_key_encoder_set",
+      "ghostty_key_encoder_set_from_terminal",
       "ghostty_key_event_free",
       "ghostty_key_event_get_action",
       "ghostty_key_event_get_composing",
@@ -76,8 +76,8 @@
       "ghostty_mouse_encoder_free",
       "ghostty_mouse_encoder_new",
       "ghostty_mouse_encoder_reset",
-      "ghostty_mouse_encoder_setopt",
-      "ghostty_mouse_encoder_setopt_from_terminal",
+      "ghostty_mouse_encoder_set",
+      "ghostty_mouse_encoder_set_from_terminal",
       "ghostty_mouse_event_clear_button",
       "ghostty_mouse_event_free",
       "ghostty_mouse_event_get_action",
@@ -134,6 +134,8 @@
       "ghostty_search_get_multi",
       "ghostty_search_new",
       "ghostty_search_run",
+      "ghostty_search_select_next",
+      "ghostty_search_select_prev",
       "ghostty_search_set",
       "ghostty_search_tick",
       "ghostty_selection_gesture_event",
@@ -155,6 +157,7 @@
       "ghostty_sgr_unknown_full",
       "ghostty_sgr_unknown_partial",
       "ghostty_size_report_encode",
+      "ghostty_sized_init",
       "ghostty_snapshot_decoder_decode",
       "ghostty_snapshot_decoder_free",
       "ghostty_snapshot_decoder_get",
@@ -195,8 +198,6 @@
       "ghostty_terminal_selection_adjust",
       "ghostty_terminal_selection_contains",
       "ghostty_terminal_selection_equal",
-      "ghostty_terminal_selection_format_alloc",
-      "ghostty_terminal_selection_format_buf",
       "ghostty_terminal_selection_order",
       "ghostty_terminal_selection_ordered",
       "ghostty_terminal_set",
@@ -209,7 +210,8 @@
       "ghostty_tracked_grid_ref_snapshot",
       "ghostty_type_json",
       "ghostty_unicode_codepoint_width",
-      "ghostty_unicode_grapheme_width"
+      "ghostty_unicode_grapheme_width",
+      "ghostty_version"
     ],
     "importModules": [
       "api-ms-win-crt-heap-l1-1-0.dll",
@@ -226,13 +228,14 @@
       "ghostty_cell_get",
       "ghostty_formatter_format_buf",
       "ghostty_formatter_free",
+      "ghostty_formatter_set",
       "ghostty_formatter_terminal_new",
       "ghostty_free",
       "ghostty_grid_ref_hyperlink_uri",
       "ghostty_key_encoder_encode",
       "ghostty_key_encoder_free",
       "ghostty_key_encoder_new",
-      "ghostty_key_encoder_setopt_from_terminal",
+      "ghostty_key_encoder_set_from_terminal",
       "ghostty_key_event_free",
       "ghostty_key_event_new",
       "ghostty_key_event_set_action",
@@ -242,6 +245,7 @@
       "ghostty_key_event_set_utf8",
       "ghostty_kitty_graphics_get",
       "ghostty_kitty_graphics_image",
+      "ghostty_kitty_graphics_image_get",
       "ghostty_kitty_graphics_image_get_multi",
       "ghostty_kitty_graphics_placement_get",
       "ghostty_kitty_graphics_placement_iterator_free",
@@ -251,8 +255,8 @@
       "ghostty_mouse_encoder_encode",
       "ghostty_mouse_encoder_free",
       "ghostty_mouse_encoder_new",
-      "ghostty_mouse_encoder_setopt",
-      "ghostty_mouse_encoder_setopt_from_terminal",
+      "ghostty_mouse_encoder_set",
+      "ghostty_mouse_encoder_set_from_terminal",
       "ghostty_mouse_event_clear_button",
       "ghostty_mouse_event_free",
       "ghostty_mouse_event_new",
@@ -287,11 +291,11 @@
       "ghostty_terminal_scroll_viewport",
       "ghostty_terminal_select_all",
       "ghostty_terminal_select_word",
-      "ghostty_terminal_selection_format_buf",
       "ghostty_terminal_set",
       "ghostty_terminal_vt_write",
       "ghostty_tracked_grid_ref_free",
-      "ghostty_tracked_grid_ref_snapshot"
+      "ghostty_tracked_grid_ref_snapshot",
+      "ghostty_version"
     ]
   },
   "build": {
@@ -300,7 +304,7 @@
       "-j1",
       "-fno-incremental",
       "-Demit-lib-vt",
-      "-Doptimize=fast",
+      "-Doptimize=ReleaseFast",
       "-Dsimd=false",
       "-Dstrip=true",
       "-Demit-themes=false",
@@ -313,107 +317,21 @@
     "platforms": [
       {
         "machine": "ARM64",
-        "maximumDllSizeBytes": 1732608,
-        "minimumDllSizeBytes": 1732608,
+        "maximumDllSizeBytes": 1771520,
+        "minimumDllSizeBytes": 1771520,
         "platform": "ARM64",
         "target": "aarch64-windows-msvc"
       },
       {
         "machine": "AMD64",
-        "maximumDllSizeBytes": 1973248,
-        "minimumDllSizeBytes": 1973248,
+        "maximumDllSizeBytes": 2014208,
+        "minimumDllSizeBytes": 2014208,
         "platform": "x64",
         "target": "x86_64-windows-msvc"
       }
     ]
   },
-  "dependencies": [
-    {
-      "contentArchive": {
-        "fileName": "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa-zig-0.17.0.tar.gz",
-        "internalRoot": "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa/arocc",
-        "sha256": "dc101a593bbc6a06148ebc79790c2b8b16599dd2e6435bfa840c786dad4b6f70"
-      },
-      "id": "aro",
-      "licenseArchiveRelativePath": "LICENSE",
-      "licenseSha256": "0dd70fe17c4cffeba2c47f45af831acf5b83a063d2f561e4495740c162b663ac",
-      "packageName": "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa",
-      "sourceArchive": {
-        "fileName": "aro-d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b.tar.gz",
-        "internalRoot": "arocc",
-        "sha256": "42f5ac4d1fb7c55ad4073dc462b02d485ace4da6d7fc29b35acfa99e28f2cb7d",
-        "url": "https://codeberg.org/ziglang/arocc/archive/d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b.tar.gz"
-      }
-    },
-    {
-      "contentArchive": {
-        "fileName": "N-V-__8AADYiAAB_80AWnH1AxXC0tql9thT-R-DYO1gBqTLc-zig-0.17.0.tar.gz",
-        "internalRoot": "N-V-__8AADYiAAB_80AWnH1AxXC0tql9thT-R-DYO1gBqTLc/pixels-d843c2714d32e15b48b8d7eeb480295af537f877",
-        "sha256": "9130736893b52ff67ad08550c4b1b4e638c3b8f28b5040a832c1b63ce8bf9943"
-      },
-      "id": "pixels",
-      "licenseArchiveRelativePath": "LICENSE",
-      "licenseSha256": "6a1ee543e5282cd9061881edf462e6fdab181f328da71fc2c9a6950a80e94d01",
-      "packageName": "N-V-__8AADYiAAB_80AWnH1AxXC0tql9thT-R-DYO1gBqTLc",
-      "sourceArchive": {
-        "fileName": "pixels-12207ff340169c7d40c570b4b6a97db614fe47e0d83b5801a932dcd44917424c8806.tar.gz",
-        "internalRoot": "pixels-d843c2714d32e15b48b8d7eeb480295af537f877",
-        "sha256": "55e83b16d091082502bf149bf457f31f42092c5982650e3ffbae7b48871bf11a",
-        "url": "https://deps.files.ghostty.org/pixels-12207ff340169c7d40c570b4b6a97db614fe47e0d83b5801a932dcd44917424c8806.tar.gz"
-      }
-    },
-    {
-      "contentArchive": {
-        "fileName": "translate_c-2.0.0-Q_BUWltOBwBYABF84EUL208pIFeUIwbBs29FmVBaafN5-zig-0.17.0.tar.gz",
-        "internalRoot": "translate_c-2.0.0-Q_BUWltOBwBYABF84EUL208pIFeUIwbBs29FmVBaafN5/translate-c",
-        "sha256": "d9ba6d509691d5a80930db2e09d0871626881d73d1999e2f9055e0b39f8ce1cc"
-      },
-      "id": "translate-c",
-      "licenseArchiveRelativePath": "LICENSE",
-      "licenseSha256": "5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177",
-      "packageName": "translate_c-2.0.0-Q_BUWltOBwBYABF84EUL208pIFeUIwbBs29FmVBaafN5",
-      "sourceArchive": {
-        "fileName": "translate_c-02ff0c523fb92a38939b04d0145c4a9602a74d56.tar.gz",
-        "internalRoot": "translate-c",
-        "sha256": "e344433bcce14759529e58ea600e67d7c39846b1775b122f88db7cb4dad58591",
-        "url": "https://deps.files.ghostty.org/translate_c-02ff0c523fb92a38939b04d0145c4a9602a74d56.tar.gz"
-      }
-    },
-    {
-      "contentArchive": {
-        "fileName": "uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg-zig-0.17.0.tar.gz",
-        "internalRoot": "uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg/uucode-ea62149739404a73c202b48a33bf6dd2af4bd9b0",
-        "sha256": "fc63687c79f09cc068543909073e1d48c4d7c2846e39675ee54fc53390750dd5"
-      },
-      "id": "uucode",
-      "licenseArchiveRelativePath": "LICENSE.md",
-      "licenseSha256": "312e901e142be2477b4ca859e9311f9e3f80d33372991759b7921c1893605f33",
-      "packageName": "uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg",
-      "sourceArchive": {
-        "fileName": "uucode-ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz",
-        "internalRoot": "uucode-ea62149739404a73c202b48a33bf6dd2af4bd9b0",
-        "sha256": "f37c4071a217853450d084cb9c12b6d4b68f887eb9cb42fe77a84f86056eacbf",
-        "url": "https://deps.files.ghostty.org/uucode-ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz"
-      }
-    },
-    {
-      "contentArchive": {
-        "fileName": "N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI-zig-0.17.0.tar.gz",
-        "internalRoot": "N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI/N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI",
-        "sha256": "3e893632b22d73f2585dcd0adc8555033ff5ef68ba1f6bf5ffb47fb6379bcf37"
-      },
-      "id": "wuffs",
-      "licenseArchiveRelativePath": "LICENSE",
-      "licenseSha256": "f8ac2c75e7f629a87565c80d61ff9fe5aa15cdea0bda997d52a4dc13fdbd19cb",
-      "packageName": "N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI",
-      "sourceArchive": {
-        "fileName": "wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz",
-        "internalRoot": "N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI",
-        "sha256": "17877d346f7988651d6c62e45b2e3b05c86809a6442c5e34612374b2a9719a1c",
-        "url": "https://deps.files.ghostty.org/wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz"
-      }
-    }
-  ],
+  "dependencies": [],
   "formatId": "red-salamander-ghostty-runtime-lock",
   "notices": [
     {
@@ -421,8 +339,8 @@
       "normalizedTextSha256": "0dd70fe17c4cffeba2c47f45af831acf5b83a063d2f561e4495740c162b663ac",
       "outputRelativePath": "share/licenses/terminal-runtime/LICENSE-Aro.txt",
       "source": {
-        "dependencyId": "aro",
-        "kind": "dependency",
+        "kind": "bundle",
+        "packageName": "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa",
         "path": "LICENSE"
       }
     },
@@ -432,16 +350,6 @@
       "outputRelativePath": "share/licenses/terminal-runtime/LICENSE-Ghostty.txt",
       "source": {
         "kind": "upstream",
-        "path": "LICENSE"
-      }
-    },
-    {
-      "id": "pixels",
-      "normalizedTextSha256": "6a1ee543e5282cd9061881edf462e6fdab181f328da71fc2c9a6950a80e94d01",
-      "outputRelativePath": "share/licenses/terminal-runtime/LICENSE-Pixels.txt",
-      "source": {
-        "dependencyId": "pixels",
-        "kind": "dependency",
         "path": "LICENSE"
       }
     },
@@ -459,8 +367,8 @@
       "normalizedTextSha256": "312e901e142be2477b4ca859e9311f9e3f80d33372991759b7921c1893605f33",
       "outputRelativePath": "share/licenses/terminal-runtime/LICENSE-uucode.txt",
       "source": {
-        "dependencyId": "uucode",
-        "kind": "dependency",
+        "kind": "bundle",
+        "packageName": "uucode-0.2.0-ZZjBPm6FVgBcY-79AHV8ckQj86z0JwOyVyj89VeZrEiv",
         "path": "LICENSE.md"
       }
     },
@@ -478,8 +386,8 @@
       "normalizedTextSha256": "f8ac2c75e7f629a87565c80d61ff9fe5aa15cdea0bda997d52a4dc13fdbd19cb",
       "outputRelativePath": "share/licenses/terminal-runtime/LICENSE-Wuffs.txt",
       "source": {
-        "dependencyId": "wuffs",
-        "kind": "dependency",
+        "kind": "bundle",
+        "packageName": "N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI",
         "path": "LICENSE"
       }
     },
@@ -501,14 +409,14 @@
       "kitty.placement-capacity",
       "kitty.private-placement-abi"
     ],
-    "normalizedTextSha256": "995cc2b9d39907dfb4b6dac179e844b3f7a7c4279a81df502a693ff7834c8a1d",
-    "path": "Tools/TerminalEngine/Patches/Ghostty-WindowsPrivateRuntime.patch"
+    "normalizedTextSha256": "6867a55b0c9cc129c22342b2598da450ca3750b4aba9e74fd11f6110d78b42db",
+    "path": "Tools/TerminalEngine/Patches/Ghostty-Vt102-WindowsPrivateRuntime.patch"
   },
   "runtimeIdentity": {
     "formatId": "red-salamander-ghostty-runtime",
     "generatedIdentityHeader": "include/red_salamander/terminal_runtime_identity.generated.h",
     "pairingContract": "generated-raw-sha256-v1",
-    "schemaVersion": 5
+    "schemaVersion": 6
   },
   "schemaVersion": 1,
   "toolchain": {
@@ -534,13 +442,17 @@
   },
   "upstream": {
     "archive": {
-      "fileName": "ghostty-83fb95624b0439ee660c2679b43b38c8b63769cd.tar.gz",
-      "sha256": "7759929eadaddf602d6fd5ad6b3403d854b91b7083975cd984bb525bc8275187",
-      "url": "https://github.com/ghostty-org/ghostty/archive/83fb95624b0439ee660c2679b43b38c8b63769cd.tar.gz"
+      "fileName": "libghostty-vt-1.0.2.tar.gz",
+      "sha256": "1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e",
+      "url": "https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2.tar.gz"
     },
-    "commit": "83fb95624b0439ee660c2679b43b38c8b63769cd",
+    "commit": "573c4a21e02311ae87844af26b6a7a179f82858e",
+    "releaseRecord": {
+      "normalizedTextSha256": "c094052e28a25840c4a1fca25ffac28a38c859e28a92c9b8b48afce2d6d7b172",
+      "path": "External/TerminalEngine/GhosttyVtReleaseCandidate.v1.json"
+    },
     "repository": "https://github.com/ghostty-org/ghostty.git",
-    "tree": "4dbd485a3b72c6ced65ad7ea447644a5967e382e",
-    "version": "1.4.0"
+    "tree": "debe1ec1d0651d73f26a76722b7ed6fd94f033f8",
+    "version": "1.4.1-dev"
   }
 }

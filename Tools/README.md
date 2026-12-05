@@ -595,6 +595,7 @@ cost without invoking the C++ compiler.
 | Build the selected terminal runtime | `./Tools/Build-GhosttyTerminalRuntime.ps1` |
 | Check the selected Ghostty runtime | `./Tools/Get-GhosttyTerminalRuntimeStatus.ps1 -Mode Locked` |
 | Freeze and review an exact Ghostty candidate | `./Tools/New-GhosttyTerminalRuntimeCandidateReview.ps1` |
+| Verify and stage I59 signed release inputs | `./Tools/Test-GhosttyVtReleaseArchives.ps1` |
 | Validate a rederived Ghostty candidate overlay | `./Tools/New-GhosttyTerminalRuntimeCandidateOverlayReview.ps1` |
 | Inspect test coverage | `./Tools/Get-TestInventory.ps1` |
 | Validate repository guidance and inventories | `./validate.ps1` |

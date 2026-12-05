@@ -22,7 +22,7 @@
       "properties": {
         "windowsBuild": {"type": "string", "minLength": 1, "maxLength": 32},
         "cpu": {"type": "string", "minLength": 1, "maxLength": 160},
-        "architecture": {"const": "AMD64"},
+        "architecture": {"enum": ["AMD64", "ARM64"]},
         "compiler": {"type": "string", "minLength": 1, "maxLength": 96},
         "windowsSdk": {"type": "string", "minLength": 1, "maxLength": 64},
         "zig": {"type": "string", "minLength": 1, "maxLength": 96},

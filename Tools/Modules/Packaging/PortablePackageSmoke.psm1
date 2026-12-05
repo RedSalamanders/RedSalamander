@@ -85,13 +85,30 @@ function Test-RSPortableGhosttyRuntime {
     $expectedImports = [string[]]@($lock.abi.importModules)
     $actualImports = [string[]]@($identity.importModules)
     if ([string]$identity.formatId -cne 'red-salamander-ghostty-runtime' -or
-        [int]$identity.schemaVersion -ne 5 -or
+        [int]$identity.schemaVersion -ne [int]$lock.runtimeIdentity.schemaVersion -or
         [string]$identity.ghosttyCommit -cne [string]$lock.upstream.commit -or
         [string]$identity.machine -cne $expectedMachine -or
         [int]$identity.exportCount -ne [int]$lock.abi.exportCount -or
         [string]$identity.exportSetSha256 -cne [string]$lock.abi.exportSetSha256 -or
         ($actualImports -join "`0") -cne ($expectedImports -join "`0")) {
         throw "Portable Ghostty runtime identity does not match the canonical $Platform lock contract."
+    }
+
+    if ($null -ne $lock.upstream.PSObject.Properties['releaseRecord']) {
+        $releaseRecordPath = Join-Path $RepoRoot ([string]$lock.upstream.releaseRecord.path)
+        Import-Module (Join-Path $RepoRoot 'Tools/TerminalEngine/TerminalEngineTextIdentity.psm1') -Scope Local -ErrorAction Stop
+        $releaseRecord = Get-RSTerminalLfTextIdentity -LiteralPath $releaseRecordPath
+        $release = $releaseRecord.Text | ConvertFrom-Json
+        if ($releaseRecord.Sha256 -cne [string]$lock.upstream.releaseRecord.normalizedTextSha256 -or
+            [string]$identity.releaseRecordSha256 -cne $releaseRecord.Sha256 -or
+            [string]$identity.libraryVersion -cne [string]$release.version -or
+            [string]$identity.upstreamTag -cne [string]$release.tag -or
+            [string]$identity.upstreamTagObject -cne [string]$release.upstreamTagObject -or
+            [string]$identity.upstreamTree -cne [string]$release.upstreamTree -or
+            [string]$identity.sourceArchiveSha256 -cne [string]$release.source.sha256 -or
+            [string]$identity.dependencyBundleSha256 -cne [string]$release.dependencyBundle.sha256) {
+            throw 'Portable Ghostty runtime identity does not match the reviewed VT release archives.'
+        }
     }
 
     $packageDllSha256 = (Get-FileHash -LiteralPath $packageDllPath -Algorithm SHA256).Hash.ToLowerInvariant()

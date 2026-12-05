@@ -132,6 +132,35 @@ function Assert-RSGhosttyRuntimeLockShape {
     }
 }
 
+function Get-RSGhosttyRuntimeReleaseRecord {
+    param([string]$RepoRoot, [pscustomobject]$Lock)
+
+    $record = $Lock.upstream.PSObject.Properties['releaseRecord']
+    if ($null -eq $record) {
+        return
+    }
+
+    $path = Resolve-RSGhosttyRuntimeLockPath -RepoRoot $RepoRoot -RelativePath $record.Value.path -Field 'upstream.releaseRecord.path'
+    $identity = Get-RSTerminalLfTextIdentity -LiteralPath $path
+    if ($identity.Sha256 -cne [string]$record.Value.normalizedTextSha256) {
+        throw 'Ghostty release record does not match the reviewed normalized text SHA-256.'
+    }
+    $release = $identity.Text | ConvertFrom-Json -Depth 20 -DateKind String -ErrorAction Stop
+    $version = [string]$release.version
+    if ([int]$release.schemaVersion -ne 1 -or $version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+        [string]$release.tag -cne "vt-$version" -or [string]$release.upstreamTagObject -cnotmatch '^[0-9a-f]{40}$' -or
+        [string]$release.upstreamCommit -cne [string]$Lock.upstream.commit -or [string]$release.upstreamTree -cne [string]$Lock.upstream.tree -or
+        [string]$release.upstreamAppVersion -cne [string]$Lock.upstream.version -or
+        [string]$release.source.sha256 -cne [string]$Lock.upstream.archive.sha256 -or
+        [string]$Lock.upstream.archive.fileName -cne "libghostty-vt-$version.tar.gz" -or
+        [string]$Lock.upstream.archive.url -cne "https://release.files.ghostty.org/libghostty-vt/$version/libghostty-vt-$version.tar.gz" -or
+        [string]$release.overlay.path -cne [string]$Lock.overlay.path -or
+        [string]$release.overlay.normalizedTextSha256 -cne [string]$Lock.overlay.normalizedTextSha256) {
+        throw 'Ghostty release record and Product source or overlay lock disagree.'
+    }
+    return $release
+}
+
 function Assert-RSGhosttyRuntimeLockSemantics {
     param(
         [Parameter(Mandatory = $true)][pscustomobject]$Lock,
@@ -157,7 +186,7 @@ function Assert-RSGhosttyRuntimeLockSemantics {
     }
 
     Assert-RSGhosttyRuntimeLockSortedUniqueStrings -Field 'toolchain.archives.hostPlatform' -Values @($Lock.toolchain.archives.hostPlatform)
-    Assert-RSGhosttyRuntimeLockSortedUniqueStrings -Field 'dependencies.id' -Values @($Lock.dependencies.id)
+    Assert-RSGhosttyRuntimeLockSortedUniqueStrings -Field 'dependencies.id' -Values @($Lock.dependencies | ForEach-Object { $_.id })
     Assert-RSGhosttyRuntimeLockSortedUniqueStrings -Field 'overlay.concernIds' -Values @($Lock.overlay.concernIds)
     Assert-RSGhosttyRuntimeLockSortedUniqueStrings -Field 'build.environmentAllowlist' -Values @($Lock.build.environmentAllowlist)
     Assert-RSGhosttyRuntimeLockSortedUniqueStrings -Field 'build.platforms.platform' -Values @($Lock.build.platforms.platform)
@@ -175,7 +204,7 @@ function Assert-RSGhosttyRuntimeLockSemantics {
     Assert-RSGhosttyRuntimeLockUniqueStrings `
         -Field 'dependencies.packageName' `
         -CaseInsensitive `
-        -Values @($Lock.dependencies.packageName)
+        -Values @($Lock.dependencies | ForEach-Object { $_.packageName })
     Assert-RSGhosttyRuntimeLockUniqueStrings `
         -Field 'notices.outputRelativePath' `
         -CaseInsensitive `
@@ -223,6 +252,7 @@ function Assert-RSGhosttyRuntimeLockSemantics {
         throw "Ghostty runtime lock field 'overlay.normalizedTextSha256' does not match '$($Lock.overlay.path)': $($overlayIdentity.Sha256)"
     }
 
+    $release = Get-RSGhosttyRuntimeReleaseRecord -RepoRoot $RepoRoot -Lock $Lock
     $dependencyIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($dependency in @($Lock.dependencies)) {
         [void]$dependencyIds.Add([string]$dependency.id)
@@ -243,6 +273,16 @@ function Assert-RSGhosttyRuntimeLockSemantics {
             if ([string]$notice.source.path -cne [string]$dependency.licenseArchiveRelativePath -or
                 [string]$notice.normalizedTextSha256 -cne [string]$dependency.licenseSha256) {
                 throw "Ghostty runtime lock notice '$($notice.id)' does not match dependency '$($dependency.id)' license identity."
+            }
+        }
+        elseif ([string]$notice.source.kind -ceq 'bundle') {
+            if ($null -eq $release) {
+                throw "Ghostty notice '$($notice.id)' requires an official dependency bundle."
+            }
+            $license = @($release.packages | Where-Object { $_.packageName -ceq $notice.source.packageName } |
+                ForEach-Object { $_.licenses } | Where-Object { $_.path -ceq $notice.source.path })
+            if ($license.Count -ne 1 -or [string]$license[0].sha256 -cne [string]$notice.normalizedTextSha256) {
+                throw "Ghostty notice '$($notice.id)' does not match a locked bundle license."
             }
         }
         elseif ([string]$notice.source.kind -ceq 'repository') {
@@ -551,7 +591,7 @@ function Invoke-RSGhosttyRuntimeBuild {
     $runtimeLockDigest = Get-RSGhosttyRuntimeLockDigest -Lock $runtimeLock
     $runtimePlatform = Get-RSGhosttyRuntimeLockPlatform -Lock $runtimeLock -Platform $Platform
     $dependencyLocks = @($runtimeLock.dependencies)
-    $uucodeLock = Get-RSGhosttyRuntimeLockDependency -Lock $runtimeLock -Id 'uucode'
+    $release = Get-RSGhosttyRuntimeReleaseRecord -RepoRoot $repoRoot -Lock $runtimeLock
     $hostPlatform = Get-RSGhosttyRuntimeHostPlatform
     $hostToolchainArchives = @($runtimeLock.toolchain.archives | Where-Object { [string]$_.hostPlatform -ceq $hostPlatform })
     if ($hostToolchainArchives.Count -ne 1) {
@@ -568,16 +608,6 @@ function Invoke-RSGhosttyRuntimeBuild {
     $zigArchiveUri = [string]$zigArchiveLock.url
     $zigArchiveSha256 = [string]$zigArchiveLock.sha256
     $zigExecutableSha256 = [string]$zigArchiveLock.executableSha256
-    $uucodePackageName = [string]$uucodeLock.packageName
-    $uucodeSourceArchiveName = [string]$uucodeLock.sourceArchive.fileName
-    $uucodeSourceArchiveUri = [string]$uucodeLock.sourceArchive.url
-    $uucodeSourceArchiveSha256 = [string]$uucodeLock.sourceArchive.sha256
-    $uucodeSourceInternalRoot = [string]$uucodeLock.sourceArchive.internalRoot
-    $uucodePackageCacheFileName = [string]$uucodeLock.contentArchive.fileName
-    $uucodePackageArchiveSha256 = [string]$uucodeLock.contentArchive.sha256
-    $uucodePackageInternalRoot = [string]$uucodeLock.contentArchive.internalRoot
-    $uucodeLicenseArchiveRelativePath = [string]$uucodeLock.licenseArchiveRelativePath
-    $uucodeLicenseSha256 = [string]$uucodeLock.licenseSha256
     $buildArguments = [string[]]@($runtimeLock.build.arguments)
     $contentHashNormalization = [string]$runtimeLock.build.contentHashNormalization
     $canonicalBuildDrive = [string]$runtimeLock.build.canonicalDrive
@@ -616,10 +646,36 @@ function Invoke-RSGhosttyRuntimeBuild {
                 ContentArchive = Join-Path $downloadsRoot ([string]$_.contentArchive.fileName)
             }
         })
-    $uucodeState = @($dependencyStates | Where-Object { $_.Id -ceq 'uucode' })[0]
-    $uucodeSourceArchive = [string]$uucodeState.SourceArchive
-    $uucodePackageArchive = [string]$uucodeState.ContentArchive
-    $legacyUucodePackageArchive = Join-Path $cacheRoot "zig-global-$zigVersion\p\$uucodePackageName.tar.gz"
+    if ($null -eq $release) {
+        $uucodeLock = Get-RSGhosttyRuntimeLockDependency -Lock $runtimeLock -Id 'uucode'
+        $uucodeState = @($dependencyStates | Where-Object { $_.Id -ceq 'uucode' })[0]
+        $uucodePackageArchive = [string]$uucodeState.ContentArchive
+        $uucodePackageArchiveSha256 = [string]$uucodeLock.contentArchive.sha256
+        $legacyUucodePackageArchive = Join-Path $cacheRoot "zig-global-$zigVersion\p\$($uucodeLock.packageName).tar.gz"
+        $sourceIdentityLocks = [ordered]@{
+            uucodePackageName = [string]$uucodeLock.packageName
+            uucodeSourceArchiveUri = [string]$uucodeLock.sourceArchive.url
+            uucodeSourceArchiveCacheFileName = [string]$uucodeLock.sourceArchive.fileName
+            uucodeSourceArchiveSha256 = [string]$uucodeLock.sourceArchive.sha256
+            uucodeSourceInternalRoot = [string]$uucodeLock.sourceArchive.internalRoot
+            uucodePackageCacheFileName = [string]$uucodeLock.contentArchive.fileName
+            uucodePackageArchiveSha256 = $uucodePackageArchiveSha256
+            uucodePackageInternalRoot = [string]$uucodeLock.contentArchive.internalRoot
+            uucodeLicenseArchiveRelativePath = [string]$uucodeLock.licenseArchiveRelativePath
+            uucodeLicenseSha256 = [string]$uucodeLock.licenseSha256
+        }
+    }
+    else {
+        $sourceIdentityLocks = [ordered]@{
+            libraryVersion = [string]$release.version
+            upstreamTag = [string]$release.tag
+            upstreamTagObject = [string]$release.upstreamTagObject
+            upstreamTree = [string]$release.upstreamTree
+            releaseRecordSha256 = [string]$runtimeLock.upstream.releaseRecord.normalizedTextSha256
+            sourceArchiveSha256 = [string]$release.source.sha256
+            dependencyBundleSha256 = [string]$release.dependencyBundle.sha256
+        }
+    }
     $privateRuntimeOverlayPatch = Join-Path $repoRoot ([string]$runtimeLock.overlay.path).Replace('/', '\')
     if (-not (Test-Path -LiteralPath $privateRuntimeOverlayPatch -PathType Leaf)) {
         throw "Ghostty private-runtime Windows overlay patch is missing: $privateRuntimeOverlayPatch"
@@ -867,6 +923,7 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
         }
     }
 
+    $releaseStage = ''
     $repositoryMutexName = Get-RSGhosttyRuntimeRepositoryMutexName -RepoRoot $repoRoot
     $repositoryMutex = [Threading.Mutex]::new($false, $repositoryMutexName)
     $repositoryMutexAcquired = $false
@@ -929,6 +986,7 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
         throw "Expected Zig $zigVersion but found '$actualZigVersion'."
     }
 
+    if ($null -eq $release) {
     $gitCommand = Get-Command git.exe -ErrorAction Stop
     if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot '.git') -PathType Container)) {
         if ($Offline) {
@@ -1127,6 +1185,46 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
         throw "Ghostty source checkout has unexpected tracked drift: $($sourceStatus -join '; ')"
     }
 
+    }
+    else {
+        Import-Module (Join-Path $PSScriptRoot 'GhosttyReleaseArchive.psm1') -Scope Local -ErrorAction Stop
+        $releaseSourceArchive = Join-Path $downloadsRoot $runtimeLock.upstream.archive.fileName
+        $bundleName = "libghostty-vt-$($release.version)-deps.tar.gz"
+        $releaseBundleArchive = Join-Path $downloadsRoot $bundleName
+        $releaseBaseUri = "https://release.files.ghostty.org/libghostty-vt/$($release.version)"
+        foreach ($inputArchive in @(
+                @{ Path = $releaseSourceArchive; Uri = [string]$runtimeLock.upstream.archive.url; Sha256 = [string]$release.source.sha256 },
+                @{ Path = $releaseBundleArchive; Uri = "$releaseBaseUri/$bundleName"; Sha256 = [string]$release.dependencyBundle.sha256 })) {
+            if (-not (Test-Path -LiteralPath $inputArchive.Path -PathType Leaf)) {
+                if ($Offline) {
+                    throw "Offline verification requires the pinned Ghostty release archive: $($inputArchive.Path)"
+                }
+                $downloadStage = Join-Path $downloadsRoot ([IO.Path]::GetFileName($inputArchive.Path) + '.download')
+                Remove-TerminalBuildDirectory -Path $downloadStage
+                [void](New-Item -ItemType Directory -Path $downloadStage)
+                $temporaryArchive = Join-Path $downloadStage 'archive.tar.gz'
+                $curl = Get-Command curl.exe -ErrorAction Stop
+                $downloadCompleted = $false
+                try {
+                    [void](Invoke-CheckedProcess -FilePath $curl.Source `
+                        -ArgumentList (Get-RSGhosttyRuntimeDownloadArguments -Uri $inputArchive.Uri -Destination $temporaryArchive) `
+                        -WorkingDirectory $downloadsRoot)
+                    if ((Get-FileHash -LiteralPath $temporaryArchive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $inputArchive.Sha256) {
+                        throw "Ghostty release archive SHA-256 mismatch: $($inputArchive.Uri)"
+                    }
+                    Move-Item -LiteralPath $temporaryArchive -Destination $inputArchive.Path
+                    $downloadCompleted = $true
+                }
+                finally {
+                    Remove-TerminalBuildDirectory -Path $downloadStage -PreservePrimaryError:(-not $downloadCompleted)
+                }
+            }
+            if ((Get-FileHash -LiteralPath $inputArchive.Path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $inputArchive.Sha256) {
+                throw "Cached Ghostty release archive SHA-256 mismatch: $($inputArchive.Path)"
+            }
+        }
+    }
+
     $noticeStates = @($runtimeLock.notices | ForEach-Object {
             $notice = $_
             $identityKey = if ([string]$notice.id -ceq 'uucode-bjoern-hoehrmann') {
@@ -1135,38 +1233,12 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
             else {
                 [string]$notice.id
             }
-            $sourceKind = [string]$notice.source.kind
-            $sourcePath = $null
-            $text = $null
-            if ($sourceKind -ceq 'dependency') {
-                $dependencyState = @($dependencyStates | Where-Object {
-                        $_.Id -ceq [string]$notice.source.dependencyId
-                    })[0]
-                $text = [string]$dependencyState.LicenseText
-            }
-            else {
-                $sourceBase = switch ($sourceKind) {
-                    'repository' { $repoRoot }
-                    'upstream' { $sourceRoot }
-                    'toolchain' { $zigRoot }
-                    default { throw "Unsupported Terminal runtime notice source kind '$sourceKind'." }
-                }
-                $sourcePath = Join-Path $sourceBase ([string]$notice.source.path).Replace('/', '\')
-                if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
-                    throw "Terminal runtime license input is missing: $sourcePath"
-                }
-                $sourceIdentity = Get-RSTerminalLfTextIdentity -LiteralPath $sourcePath
-                if ($sourceIdentity.Sha256 -cne [string]$notice.normalizedTextSha256) {
-                    throw "Terminal runtime notice '$($notice.id)' SHA-256 mismatch: $($sourceIdentity.Sha256)"
-                }
-                $text = [string]$sourceIdentity.Text
-            }
             [pscustomobject]@{
                 Id = [string]$notice.id
                 IdentityKey = $identityKey
                 OutputRelativePath = ([string]$notice.outputRelativePath).Replace('/', '\')
                 ExpectedSha256 = [string]$notice.normalizedTextSha256
-                Text = $text
+                Source = $notice.source
             }
         })
     $expectedLicenseHashes = [ordered]@{}
@@ -1185,22 +1257,15 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
                 licenseSha256 = [string]$dependency.licenseSha256
             }
         })
+    if ($null -ne $release) {
+        $dependencyIdentities = @($release.packages)
+    }
     $expectedIdentity = [ordered]@{
         formatId = [string]$runtimeLock.runtimeIdentity.formatId
         schemaVersion = [int]$runtimeLock.runtimeIdentity.schemaVersion
         ghosttyCommit = $ghosttyCommit
         zigVersion = $zigVersion
         zigArchiveSha256 = $zigArchiveSha256
-        uucodePackageName = $uucodePackageName
-        uucodeSourceArchiveUri = $uucodeSourceArchiveUri
-        uucodeSourceArchiveCacheFileName = $uucodeSourceArchiveName
-        uucodeSourceArchiveSha256 = $uucodeSourceArchiveSha256
-        uucodeSourceInternalRoot = $uucodeSourceInternalRoot
-        uucodePackageCacheFileName = $uucodePackageCacheFileName
-        uucodePackageArchiveSha256 = $uucodePackageArchiveSha256
-        uucodePackageInternalRoot = $uucodePackageInternalRoot
-        uucodeLicenseArchiveRelativePath = $uucodeLicenseArchiveRelativePath
-        uucodeLicenseSha256 = $uucodeLicenseSha256
         dependencies = $dependencyIdentities
         target = $target
         buildArguments = $buildArguments
@@ -1217,17 +1282,9 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
         exportSetSha256 = $expectedExportSetSha256
         licenseSha256 = $expectedLicenseHashes
     }
-    $uucodeIdentityLockNames = @(
-        'uucodePackageName',
-        'uucodeSourceArchiveUri',
-        'uucodeSourceArchiveCacheFileName',
-        'uucodeSourceArchiveSha256',
-        'uucodeSourceInternalRoot',
-        'uucodePackageCacheFileName',
-        'uucodePackageArchiveSha256',
-        'uucodePackageInternalRoot',
-        'uucodeLicenseArchiveRelativePath',
-        'uucodeLicenseSha256')
+    foreach ($lockName in $sourceIdentityLocks.Keys) {
+        $expectedIdentity[$lockName] = $sourceIdentityLocks[$lockName]
+    }
     $expectedDependencyIdentitySha256 = Get-RSCanonicalJsonDigest -InputObject $dependencyIdentities
     $peIdentityModule = Join-Path $repoRoot 'Tools\TerminalEngine\TerminalEnginePeIdentity.psm1'
     Import-Module $peIdentityModule -Force -ErrorAction Stop
@@ -1250,12 +1307,12 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
         $currentDependenciesMatch = $null -ne $currentDependenciesProperty -and
             (Get-RSCanonicalJsonDigest -InputObject @($currentDependenciesProperty.Value)) -ceq
                 $expectedDependencyIdentitySha256
-        $currentUucodeLocksMatch = $true
-        foreach ($lockName in $uucodeIdentityLockNames) {
+        $currentSourceLocksMatch = $true
+        foreach ($lockName in $sourceIdentityLocks.Keys) {
             $lockProperty = $currentIdentity.PSObject.Properties[$lockName]
             if ($null -eq $lockProperty -or
                 [string]$lockProperty.Value -cne [string]$expectedIdentity[$lockName]) {
-                $currentUucodeLocksMatch = $false
+                $currentSourceLocksMatch = $false
                 break
             }
         }
@@ -1264,7 +1321,7 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
             $currentIdentity.ghosttyCommit -ceq $ghosttyCommit -and
             $currentIdentity.zigVersion -ceq $zigVersion -and
             $currentIdentity.zigArchiveSha256 -ceq $zigArchiveSha256 -and
-            $currentUucodeLocksMatch -and
+            $currentSourceLocksMatch -and
             $currentDependenciesMatch -and
             $currentIdentity.target -ceq $target -and
             (@($currentIdentity.buildArguments) -join "`0") -ceq ($buildArguments -join "`0") -and
@@ -1352,7 +1409,15 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
         }
         $closedPackages = ''
         $semanticZigVersion = [version]($zigVersion.Split('-')[0].Split('+')[0])
-        if ($semanticZigVersion -ge [version]'0.17.0') {
+        if ($null -ne $release) {
+            $releaseStage = Join-Path $reproducibleCacheRoot 'release'
+            $stage = Expand-RSGhosttyReleaseArchiveInputs -RepoRoot $repoRoot -Release $release `
+                -SourceArchivePath $releaseSourceArchive -DependencyArchivePath $releaseBundleArchive -DestinationRoot $releaseStage
+            Set-RSGhosttyReleaseArchiveOverlay -RepoRoot $repoRoot -Release $release -SourceRoot $stage.SourceRoot
+            $sourceRoot = $stage.SourceRoot
+            $closedPackages = $stage.PackageRoot
+        }
+        elseif ($semanticZigVersion -ge [version]'0.17.0') {
             $closedPackages = Expand-RSGhosttyRuntimeLockedPackages -RepoRoot $repoRoot -RuntimeLock $runtimeLock `
                 -DownloadsRoot $downloadsRoot -DestinationRoot (Join-Path $reproducibleCacheRoot 'packages')
         }
@@ -1395,11 +1460,13 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
                         -WorkingDirectory $repoRoot)
                 $mappingCreated = $true
 
-                [void](Invoke-CheckedProcess `
-                        -FilePath $gitCommand.Source `
-                        -ArgumentList @('apply', $normalizedPrivateRuntimeOverlayPatch) `
-                        -WorkingDirectory $sourceRoot)
-                $privateRuntimeOverlayApplied = $true
+                if ($null -eq $release) {
+                    [void](Invoke-CheckedProcess `
+                            -FilePath $gitCommand.Source `
+                            -ArgumentList @('apply', $normalizedPrivateRuntimeOverlayPatch) `
+                            -WorkingDirectory $sourceRoot)
+                    $privateRuntimeOverlayApplied = $true
+                }
                 $mappedRepoRoot = "$canonicalBuildDrive\"
                 $mappedSourceRoot = Join-Path $mappedRepoRoot ([IO.Path]::GetRelativePath($repoRoot, $sourceRoot))
                 $mappedZigExecutable = Join-Path $mappedRepoRoot ([IO.Path]::GetRelativePath($repoRoot, $zigExecutable))
@@ -1447,7 +1514,9 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
                         }
                     }
                     finally {
-                        Remove-TerminalBuildDirectory -Path $reproducibleCacheRoot
+                        if ($null -eq $release) {
+                            Remove-TerminalBuildDirectory -Path $reproducibleCacheRoot
+                        }
                     }
                 }
             }
@@ -1498,10 +1567,23 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
         foreach ($noticeState in $noticeStates) {
             $licensePath = Join-Path $partialProduct $noticeState.OutputRelativePath
             [void](New-Item -ItemType Directory -Path (Split-Path -Parent $licensePath) -Force)
-            [IO.File]::WriteAllText(
-                $licensePath,
-                [string]$noticeState.Text,
-                [Text.UTF8Encoding]::new($false))
+            $source = $noticeState.Source
+            if ($source.kind -ceq 'dependency') {
+                $dependencyState = @($dependencyStates | Where-Object { $_.Id -ceq [string]$source.dependencyId })[0]
+                $text = [string]$dependencyState.LicenseText
+            }
+            else {
+                $sourceBase = switch ($source.kind) {
+                    'repository' { $repoRoot }
+                    'upstream' { $sourceRoot }
+                    'toolchain' { $zigRoot }
+                    'bundle' { Join-Path $closedPackages $source.packageName }
+                    default { throw "Unsupported Terminal runtime notice source kind '$($source.kind)'." }
+                }
+                $sourcePath = Join-Path $sourceBase $source.path
+                $text = (Get-RSTerminalLfTextIdentity -LiteralPath $sourcePath).Text
+            }
+            [IO.File]::WriteAllText($licensePath, $text, [Text.UTF8Encoding]::new($false))
         }
         foreach ($licenseName in $licenseRelativePaths.Keys) {
             $licensePath = Join-Path $partialProduct $licenseRelativePaths[$licenseName]
@@ -1546,7 +1628,7 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
         (@($result.importModules) -join "`0") -cne ($expectedImportModules -join "`0")) {
         throw "Cached Ghostty runtime has an unexpected private dependency: $($actualProductImportModules -join ', ')"
     }
-    foreach ($lockName in $uucodeIdentityLockNames) {
+    foreach ($lockName in $sourceIdentityLocks.Keys) {
         if ([string]$result.$lockName -cne [string]$expectedIdentity[$lockName]) {
             throw "Cached Ghostty runtime identity has the wrong '$lockName' lock."
         }
@@ -1598,10 +1680,17 @@ inline constexpr std::wstring_view kSha256 = L"$Sha256";
         Write-Host "Ghostty terminal runtime ready: mode=$($buildPlan.Mode) platform=$Platform pairedRaw=$($result.dllSha256) normalizedDiagnostic=$($result.dllNormalizedSha256)"
     }
     } finally {
-        if ($repositoryMutexAcquired) {
-            $repositoryMutex.ReleaseMutex()
+        try {
+            if ($releaseStage) {
+                Remove-TerminalBuildDirectory -Path $reproducibleCacheRoot -PreservePrimaryError
+            }
         }
-        $repositoryMutex.Dispose()
+        finally {
+            if ($repositoryMutexAcquired) {
+                $repositoryMutex.ReleaseMutex()
+            }
+            $repositoryMutex.Dispose()
+        }
     }
 
 

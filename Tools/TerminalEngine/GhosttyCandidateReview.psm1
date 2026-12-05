@@ -10,8 +10,19 @@ $script:OfficialRepository = 'https://github.com/ghostty-org/ghostty.git'
 $script:ReviewPathFilter = @(
     'build.zig',
     'build.zig.zon',
+    'CMakeLists.txt',
+    'LIB_VERSION',
+    'PACKAGING-LIBGHOSTTY.md',
+    'deps/libghostty-vt.txt',
+    'deps/libghostty-vt-third-party.json',
+    'include/ghostty/vt.h',
     'include/ghostty/vt',
-    'src/build/GhosttyLibVt.zig',
+    'nix/libghostty-vt.nix',
+    'pkg/highway',
+    'pkg/simdutf',
+    'pkg/translate-c',
+    'pkg/wuffs',
+    'src/build',
     'src/lib_vt.zig',
     'src/terminal')
 
@@ -54,14 +65,18 @@ function Get-RSGhosttyCandidatePathCategory {
     param([Parameter(Mandatory = $true)][string]$Path)
 
     $path = $Path.Replace('\', '/')
-    if ($path.StartsWith('include/ghostty/vt/', [StringComparison]::Ordinal)) { return 'public-abi' }
-    if ($path -in @('build.zig', 'build.zig.zon', 'src/build/GhosttyLibVt.zig', 'src/lib_vt.zig')) { return 'build-toolchain' }
+    if ($path -ceq 'include/ghostty/vt.h' -or
+        $path.StartsWith('include/ghostty/vt/', [StringComparison]::Ordinal) -or
+        $path.StartsWith('src/terminal/c/abi/', [StringComparison]::Ordinal)) { return 'public-abi' }
+    if ($path -match '(?i)(?:license|copying|notice)') { return 'licenses' }
+    if ($path -cin @('CMakeLists.txt', 'LIB_VERSION', 'PACKAGING-LIBGHOSTTY.md', 'build.zig', 'build.zig.zon', 'nix/libghostty-vt.nix', 'src/lib_vt.zig') -or
+        $path -cmatch '^(?:deps/libghostty-vt[.-]|pkg/(?:highway|simdutf|translate-c|wuffs)/|src/build/)' -or
+        $path -ceq 'src/terminal/build_options.zig') { return 'build-toolchain' }
     if ($path.StartsWith('src/terminal/kitty/', [StringComparison]::Ordinal)) { return 'kitty-graphics' }
     if ($path.StartsWith('src/terminal/snapshot/', [StringComparison]::Ordinal)) { return 'snapshot-serialization' }
     if ($path -match '(?i)(?:^|/)(?:osc|clipboard|paste)(?:[_.\/]|$)') { return 'clipboard-security' }
     if ($path -match '(?i)(?:alloc|capacity|page|grapheme|ring|memory)') { return 'allocation-memory' }
     if ($path.StartsWith('src/terminal/', [StringComparison]::Ordinal)) { return 'parser-state' }
-    if ($path -match '(?i)(?:license|copying|notice)') { return 'licenses' }
     if ($path -match '(?i)(?:^|/)(?:test|tests)(?:/|$)') { return 'tests' }
     return 'irrelevant-to-lib-vt'
 }

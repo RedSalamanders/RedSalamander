@@ -102,7 +102,7 @@ GhosttyClipboardWriteResult Terminal::handleGhosttyClipboardWrite(const ::Ghostt
 
 void Terminal::GhosttyClipboardWrite(GhosttyTerminal /*terminal*/, void* userData, const ::GhosttyClipboardWrite* write) noexcept
 {
-    if (write == nullptr || ! GhosttySizedFieldPresent(write->size, offsetof(::GhosttyClipboardWrite, reply), sizeof(write->reply)) || write->reply == nullptr)
+    if (write == nullptr || write->reply == nullptr)
     {
         return;
     }
@@ -213,7 +213,7 @@ bool Terminal::encodePasteSource(std::string source) noexcept
     {
         return false;
     }
-    std::vector<char> encoded(source.size() + kBracketedPasteWrapperBytes);
+    std::vector<uint8_t> encoded(source.size() + kBracketedPasteWrapperBytes);
     const auto wipeEncoded     = wil::scope_exit([&encoded]() noexcept { SecureZeroMemory(encoded.data(), encoded.size()); });
     size_t written             = 0u;
     const GhosttyResult result = _runtime.pasteEncode(source.data(), source.size(), bracketed, encoded.data(), encoded.size(), &written);
@@ -221,7 +221,7 @@ bool Terminal::encodePasteSource(std::string source) noexcept
     {
         return false;
     }
-    if (! writeInput(std::string_view(encoded.data(), written)))
+    if (! writeInput(std::string_view(reinterpret_cast<const char*>(encoded.data()), written)))
     {
         return false;
     }
@@ -467,7 +467,6 @@ void Terminal::handleOsc52Clipboard(std::unique_ptr<Osc52ClipboardPayload> paylo
 bool Terminal::activateHyperlinkAt(POINT clientPoint) noexcept
 {
     GhosttyGridRef cell{};
-    cell.size = sizeof(cell);
     std::vector<uint8_t> bytes;
     size_t required = 0u;
     {

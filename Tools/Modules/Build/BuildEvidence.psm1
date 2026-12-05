@@ -705,6 +705,7 @@ function Get-RSFileSetDigest {
 function Get-RSGhosttyRuntimeIdentityInputPaths {
     return [string[]]@(
         'External\TerminalEngine\GhosttyRuntimeLock.v1.json',
+        'External\TerminalEngine\GhosttyVtReleaseCandidate.v1.json',
         'Specs\Terminal\GhosttyRuntimeLock.schema.json',
         'Tools\Build-GhosttyTerminalRuntime.ps1',
         'Tools\Modules\Build\ArtifactOperationLock.psm1',
@@ -714,6 +715,8 @@ function Get-RSGhosttyRuntimeIdentityInputPaths {
         'Tools\Modules\Build\SanitizedEnvironment.psm1',
         'Tools\Modules\Testing\ValidationFingerprint.psm1',
         'Tools\TerminalEngine\GhosttyRuntimeLifecycle.psm1',
+        'Tools\TerminalEngine\GhosttyReleaseArchive.psm1',
+        'Tools\TerminalEngine\Patches\Ghostty-Vt102-WindowsPrivateRuntime.patch',
         'Tools\TerminalEngine\Patches\Ghostty-WindowsPrivateRuntime.patch',
         'Tools\TerminalEngine\TerminalEngineArchive.psm1',
         'Tools\TerminalEngine\TerminalEnginePeIdentity.psm1',

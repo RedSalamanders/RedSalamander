@@ -4290,6 +4290,24 @@ void WriteSamples(std::ofstream& output, const std::array<uint64_t, TerminalVtUp
 
 [[nodiscard]] bool WriteTerminalVtUpgradeArchive(const std::filesystem::path& outputDirectory, const TerminalVtUpgradeTestContract::Evidence& evidence)
 {
+#if defined(_M_X64)
+    constexpr USHORT expectedMachine        = IMAGE_FILE_MACHINE_AMD64;
+    constexpr std::string_view architecture = "AMD64";
+#elif defined(_M_ARM64)
+    constexpr USHORT expectedMachine        = IMAGE_FILE_MACHINE_ARM64;
+    constexpr std::string_view architecture = "ARM64";
+#else
+#error The Terminal VT upgrade corpus requires a supported Windows architecture
+#endif
+    USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+    USHORT nativeMachine  = IMAGE_FILE_MACHINE_UNKNOWN;
+    if (! IsWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine) || processMachine != IMAGE_FILE_MACHINE_UNKNOWN ||
+        nativeMachine != expectedMachine)
+    {
+        std::wcerr << L"VT upgrade evidence requires native execution on the recorded architecture.\n";
+        return false;
+    }
+
     const std::wstring repositoryCommit = GetRequiredEnvironmentValue(L"RS_VT_REPOSITORY_COMMIT");
     const std::wstring branch           = GetRequiredEnvironmentValue(L"RS_VT_BRANCH");
     const std::wstring machineHash      = GetRequiredEnvironmentValue(L"RS_VT_MACHINE_HASH");
@@ -4376,7 +4394,7 @@ void WriteSamples(std::ofstream& output, const std::array<uint64_t, TerminalVtUp
             << "  \"environment\": {\n"
             << "    \"windowsBuild\": \"" << EscapeJsonAscii(NarrowAscii(windowsBuild)) << "\",\n"
             << "    \"cpu\": \"" << EscapeJsonAscii(NarrowAscii(cpu)) << "\",\n"
-            << "    \"architecture\": \"AMD64\",\n"
+            << "    \"architecture\": \"" << architecture << "\",\n"
             << "    \"compiler\": \"" << EscapeJsonAscii(NarrowAscii(compiler)) << "\",\n"
             << "    \"windowsSdk\": \"" << EscapeJsonAscii(NarrowAscii(sdk)) << "\",\n"
             << "    \"zig\": \"" << EscapeJsonAscii(NarrowAscii(zig)) << "\",\n"

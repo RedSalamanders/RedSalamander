@@ -7,6 +7,11 @@ name: Ghostty Runtime Product Qualification
         description: Positive build number used for both build receipts and package identity
         required: true
         type: string
+      i59_pair:
+        description: Run the frozen incumbent and VT release comparison on this native host
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       build_number:
@@ -14,6 +19,11 @@ name: Ghostty Runtime Product Qualification
         required: true
         default: "1"
         type: string
+      i59_pair:
+        description: Run the frozen incumbent and VT release comparison on this native host
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -187,6 +197,77 @@ jobs:
             }
           }
 
+      - name: Build frozen incumbent and VT candidate Release on this ARM64 host
+        if: ${{ inputs.i59_pair }}
+        id: i59-pair-build
+        continue-on-error: true
+        shell: pwsh
+        env:
+          RS_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $incumbent = 'c3d4f3b880a75c06eb977789e363c20d1188c553'
+          $evidenceRoot = Join-Path $env:GITHUB_WORKSPACE '.build/I59'
+          $baseline = Join-Path $evidenceRoot 'arm64-incumbent'
+          [void][IO.Directory]::CreateDirectory($evidenceRoot)
+          git worktree add --detach $baseline $incumbent
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to materialize the frozen incumbent checkout.' }
+
+          # The harness patch only qualifies and records the actual native architecture.
+          $runner = 'Tests/PluginContractTests/PluginContract.Tests.Runner.cpp'
+          $patch = Join-Path $evidenceRoot 'arm64-corpus-receipt.patch'
+          git diff --full-index --no-color --no-ext-diff "--output=$patch" $incumbent $env:GITHUB_SHA -- $runner
+          if ($LASTEXITCODE -ne 0 -or
+              (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne 'bf3d9c4140b467ac29287ca66706df6c7f491460beebc997c68646851c48cefc') {
+            throw 'The frozen baseline requires the reviewed ARM64 corpus metadata patch.'
+          }
+          git -C $baseline apply $patch
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install ARM64 corpus metadata in the baseline harness.' }
+
+          Push-Location $baseline
+          try {
+            Import-Module ./Tools/Modules/Build/VcpkgInstallSafety.psm1 -Force
+            $context = Initialize-RSVcpkgToolContext -RepoRoot $baseline
+            .\vcpkg-install.ps1 -Platform ARM64 -VcpkgExe .\.build\vcpkg-tool\vcpkg.exe -VcpkgRoot $context.RegistryRoot -ReuseCurrent
+            if ($LASTEXITCODE -ne 0) { throw 'Frozen incumbent vcpkg restore failed.' }
+            .\build.ps1 -Configuration Release -Platform ARM64 -BuildNumber ([int]$env:RS_BUILD_NUMBER) `
+              -EnableTests -Rebuild -ProjectNames Terminal,PluginContractTests -MaxCpuCount 4
+            if ($LASTEXITCODE -ne 0) { throw 'Frozen incumbent Release build failed.' }
+          }
+          finally {
+            Pop-Location
+          }
+
+          .\build.ps1 -Configuration Release -Platform ARM64 -BuildNumber ([int]$env:RS_BUILD_NUMBER) `
+            -EnableTests -Rebuild -ProjectNames Terminal,PluginContractTests -MaxCpuCount 4
+          if ($LASTEXITCODE -ne 0) { throw 'VT candidate test-enabled Release build failed.' }
+
+      - name: Measure original and candidate ARM64 end-to-end speed
+        if: ${{ inputs.i59_pair && steps.i59-pair-build.outcome == 'success' }}
+        id: i59-pair
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module ./Tools/TerminalEngine/GhosttyVtProductQualification.psm1
+          $baseline = Join-Path $env:GITHUB_WORKSPACE '.build/I59/arm64-incumbent'
+          $common = @{
+              ArchiveRepoRoot = $env:GITHUB_WORKSPACE
+              Platform = 'ARM64'
+              TestRoot = $env:REDSALAMANDER_TEST_ROOT
+          }
+          $original = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $baseline -Lane 'i59-incumbent-arm64'
+          $candidate = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $env:GITHUB_WORKSPACE -Lane 'i59-vt102-arm64'
+          [void][IO.Directory]::CreateDirectory('.build/I59/arm64-candidate-receipt')
+          Copy-Item -LiteralPath (Join-Path $candidate.BuildOutput 'build-receipt.json') -Destination '.build/I59/arm64-candidate-receipt'
+          pwsh -NoProfile -File ./Tools/Test-TestRunArchive.ps1 `
+            -BaselineRunPath $original.Archive -CandidateRunPath $candidate.Archive `
+            -BaselineBuildOutputPath $original.BuildOutput -CandidateBuildOutputPath $candidate.BuildOutput |
+            Tee-Object -FilePath .build/I59/arm64-speed-comparison.txt
+          $comparisonExit = $LASTEXITCODE
+          Invoke-RSTerminalVtProductRollback -RepoRoot $env:GITHUB_WORKSPACE -Original $original -Candidate $candidate -OutputRoot .build/I59/arm64-rollback
+          if ($comparisonExit -ne 0) { throw 'The original ARM64 speed and behavior gate failed.' }
+
       - name: Build production Release ARM64 product
         shell: pwsh
         env:
@@ -214,6 +295,73 @@ jobs:
             -BuildNumber ([int]$env:RS_BUILD_NUMBER)
           if ($LASTEXITCODE -ne 0) { throw "Native ARM64 portable qualification failed with exit code $LASTEXITCODE." }
 
+      - name: Exercise the signed upstream VT archive with native ARM64 Zig
+        if: ${{ inputs.i59_pair && always() }}
+        id: i59-upstream
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module ./Tools/TerminalEngine/GhosttyRuntimeLifecycle.psm1
+          Import-Module ./Tools/TerminalEngine/GhosttyReleaseArchive.psm1
+          Import-Module ./Tools/Modules/Build/ProcessStreaming.psm1
+          $runtime = .\Tools\Build-GhosttyTerminalRuntime.ps1 -Platform ARM64 -Offline -PassThru
+          if ($runtime.libraryVersion -cne '1.0.2' -or $runtime.machine -cne 'ARM64') {
+            throw 'The upstream check requires the paired native VT 1.0.2 Product.'
+          }
+          $lock = Read-RSGhosttyRuntimeLock -LiteralPath ./External/TerminalEngine/GhosttyRuntimeLock.v1.json `
+            -SchemaPath ./Specs/Terminal/GhosttyRuntimeLock.schema.json -RepoRoot $env:GITHUB_WORKSPACE
+          $release = Get-Content -LiteralPath $lock.upstream.releaseRecord.path -Raw | ConvertFrom-Json
+          $root = Join-Path $env:GITHUB_WORKSPACE '.build/I59/arm64-upstream'
+          $stage = Expand-RSGhosttyReleaseArchiveInputs -RepoRoot $env:GITHUB_WORKSPACE -Release $release `
+            -SourceArchivePath (Join-Path '.build/TerminalEngine/Downloads' $lock.upstream.archive.fileName) `
+            -DependencyArchivePath ".build/TerminalEngine/Downloads/libghostty-vt-$($release.version)-deps.tar.gz" `
+            -DestinationRoot (Join-Path $root 'archives')
+          Set-RSGhosttyReleaseArchiveOverlay -RepoRoot $env:GITHUB_WORKSPACE -Release $release -SourceRoot $stage.SourceRoot
+
+          $zigLock = @($lock.toolchain.archives | Where-Object hostPlatform -CEQ 'ARM64')[0]
+          $zig = Join-Path $env:GITHUB_WORKSPACE (Join-Path '.build/TerminalEngine/Toolchains' $zigLock.executableRelativePath)
+          if ((Get-FileHash -LiteralPath $zig).Hash.ToLowerInvariant() -cne $zigLock.executableSha256) {
+            throw 'Native ARM64 Zig does not match the pinned executable.'
+          }
+          $cache = @{
+              GIT_CEILING_DIRECTORIES = (Split-Path -Parent $stage.SourceRoot)
+              ZIG_GLOBAL_CACHE_DIR = (Join-Path $root 'zig-global')
+              ZIG_LOCAL_CACHE_DIR = (Join-Path $root 'zig-local')
+          }
+          $arguments = @('build', '--color', 'off', '--seed=0', '-j1', 'test-lib-vt', 'test-lib-vt-build',
+              '-Doptimize=Debug', '-Dsimd=false', '-Dtarget=aarch64-windows-msvc', '--system', $stage.PackageRoot, '--summary', 'all')
+          $exit = Invoke-RSStreamingProcess -FilePath $zig -Arguments $arguments -WorkingDirectory $stage.SourceRoot `
+            -AdditionalEnvironment $cache -LogPath (Join-Path $root 'zig.stdout.log') -ErrorLogPath (Join-Path $root 'zig.stderr.log') `
+            -TimeoutMilliseconds 1800000
+          if ($exit -ne 0) { throw "Native upstream VT tests failed with exit code $exit." }
+
+          $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
+          $architecture = (& $python -c 'import platform; print(platform.machine())').Trim()
+          if ($LASTEXITCODE -ne 0 -or $architecture -cne 'ARM64') { throw 'The ABI schema check requires native ARM64 Python.' }
+          $packages = Join-Path $root 'python-packages'
+          & $python -m pip install --disable-pip-version-check --no-cache-dir --no-warn-script-location --target $packages jsonschema==4.26.0
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned ABI schema verifier dependency failed to install.' }
+          $pythonArguments = @((Join-Path $stage.SourceRoot 'src/terminal/c/types-schema-verify.py'),
+              (Join-Path $stage.SourceRoot 'src/terminal/c/types.schema.json'),
+              (Join-Path $env:GITHUB_WORKSPACE '.build/TerminalEngine/Product/ARM64/bin/ghostty-vt.dll'))
+          $exit = Invoke-RSStreamingProcess -FilePath $python -Arguments $pythonArguments -WorkingDirectory $root `
+            -AdditionalEnvironment @{ PYTHONPATH = $packages } -LogPath (Join-Path $root 'schema.stdout.log') `
+            -ErrorLogPath (Join-Path $root 'schema.stderr.log') -TimeoutMilliseconds 60000
+          if ($exit -ne 0) { throw "Native upstream VT type schema check failed with exit code $exit." }
+
+      - name: Require the I59 native comparison result
+        if: ${{ inputs.i59_pair && always() }}
+        shell: pwsh
+        env:
+          PAIR_BUILD_OUTCOME: ${{ steps.i59-pair-build.outcome }}
+          PAIR_OUTCOME: ${{ steps.i59-pair.outcome }}
+          UPSTREAM_OUTCOME: ${{ steps.i59-upstream.outcome }}
+        run: |
+          if ($env:PAIR_BUILD_OUTCOME -ne 'success' -or $env:PAIR_OUTCOME -ne 'success' -or $env:UPSTREAM_OUTCOME -ne 'success') {
+            throw "I59 native evidence failed. Build=$env:PAIR_BUILD_OUTCOME, comparison and rollback=$env:PAIR_OUTCOME, upstream=$env:UPSTREAM_OUTCOME."
+          }
+
       - name: Upload native product qualification evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -221,6 +369,15 @@ jobs:
           name: ghostty-product-native-arm64-${{ github.run_id }}
           path: |
             .build/logs/
+            .build/I59/arm64-corpus-receipt.patch
+            .build/I59/arm64-speed-comparison.txt
+            .build/I59/arm64-rollback/rollback.json
+            .build/I59/arm64-upstream/*.log
+            .build/I59/arm64-candidate-receipt/
+            .build/I59/arm64-incumbent/.build/logs/
+            .build/I59/arm64-incumbent/.build/ARM64/Release/build-receipt.json
+            Measurements/TestRuns/*/Terminal/*_i59-incumbent-arm64/
+            Measurements/TestRuns/*/Terminal/*_i59-vt102-arm64/
             .build/ARM64/Debug/build-receipt.json
             .build/ARM64/Debug/receipts/
             .build/ARM64/Debug/toolchain-identity.json
