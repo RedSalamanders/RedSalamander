@@ -666,7 +666,7 @@ recorded. No canonical pin change.
       `src/terminal/c/abi/**`, version/header generation, and their imported build
       dependencies, in addition to the existing governed VT scope. Derive the
       actual closure; do not rely on the truncated compare API file list.
-- [ ] Bind the verified Git tree, signed source archive and signed dependency
+- [x] Bind the verified Git tree, signed source archive and signed dependency
       bundle separately in the descriptor and receipts. Map build-relevant
       paths in the release tree to the reviewed Git blobs. Record the release
       version file, other intentional packaging differences and approved
@@ -677,7 +677,7 @@ recorded. No canonical pin change.
       releases separately from application `v*` tags and development branch head.
       Preserve Locked's zero-network mode, exact Candidate no-substitution,
       OSV commit queries, time bounds, and read-only workflow permissions.
-- [ ] Rebuild the lock-bound advisory disposition against the candidate. The
+- [x] Rebuild the lock-bound advisory disposition against the candidate. The
       existing [disposition](../../../External/TerminalEngine/GhosttyAdvisoryDispositions.v1.json)
       previously labeled OSV's `108cacb17ed8990840cd14abfce43d8ed8503ca1` an application fix.
       [OSV](https://osv.dev/vulnerability/CVE-2024-56803) points to the
@@ -701,13 +701,13 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
 
 ### P2 — Reconcile build inputs, dependencies, and notices
 
-- [ ] Build from the signed library source and matching signed bundle selected
+- [x] Build from the signed library source and matching signed bundle selected
       in P1. Keep the Git tree for ABI/source review and overlay derivation.
       Give the pruned archive its own source-admission path. The current
       lifecycle checks Git status for exactly two tracked Windows fuzz-file
       deletions, and the official release tarball contains neither path.
       Keep that exception scoped to the legacy Git input.
-- [ ] Validate the signed source archive hash and layout before materializing
+- [x] Validate the signed source archive hash and layout before materializing
       it in a fresh owned root. Reuse guarded archive checks for paths,
       types, required members, case collisions, and reparse/link rejection.
       Verify the extracted files against their approved member manifest
@@ -715,7 +715,7 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
       pristine inventory in place of the Git-status and fuzz-file predicate.
       Keep any temporary Git index or patch check confined to the extraction
       so it cannot discover or modify the enclosing Product worktree.
-- [ ] Check the normalized overlay against the pristine extracted bytes.
+- [x] Check the normalized overlay against the pristine extracted bytes.
       After application, compare the affected files and full extraction
       inventory against the reviewed overlay and P1 manifest. Fail closed
       on unexpected differences, missing members, stale staged bytes, or
@@ -726,7 +726,7 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
       controls for the Git fallback `1.0.2-dev` and app `build.zig.zon` version
       `1.4.1-dev`. Use the upstream Windows GNU ZIPs for reference only. Build
       the private source-based pair for Windows MSVC x64 and ARM64.
-- [ ] Inspect actual target build options. Existing lock spelling includes
+- [x] Inspect actual target build options. Existing lock spelling includes
       `-Doptimize=fast`; 1.0 packaging documents `ReleaseFast`, while the exact Zig
       source uses `standardOptimizeOption`. Verify accepted spelling using the
       pinned 0.17.0 toolchain, record it once in the lock, and require the runtime
@@ -757,7 +757,7 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
       Inspect embedded simdutf even if SIMD stays disabled; prove why an unused
       component is excluded. Remove a legacy notice only after proving no
       shipped code still requires it. Keep a complete, ordered lock closure.
-- [ ] Verify no new C++ runtime or external DLL import is introduced. Keep import
+- [x] Verify no new C++ runtime or external DLL import is introduced. Keep import
       policy strict; classify a new import rather than widening its allowlist.
 - [ ] Update archive layout/root detection, offline materialization, stale cache
       invalidation, runtime outputs/header locations, PE size envelopes, notices,
@@ -1342,6 +1342,12 @@ active and the DxUi checkpoint follows P6.
   patched inventory.
   [Candidate input identities](../../../External/TerminalEngine/GhosttyVtReleaseCandidate.v1.json)
   [Archive checker](../../../Tools/Test-GhosttyVtReleaseArchives.ps1)
+  A repeat from the current lock verified the three signatures, both
+  independent downloads, Git member and pruning identities, both archive
+  inventories, and the complete patched inventory. The report is
+  `.build/I59/vt-1.0.2/confirmed-20261205_173958/verification.json`.
+  Both cited upstream ancestry checks agree with the lock-bound advisory
+  disposition for the exact source commit.
 - **P3/P4, runtime diagnostics.** The overlay uses terminal options 49 and
   50 and Kitty data keys 3 through 6. The 1.0.2 type registry also needs
   `GhosttyKittyPlacementLimits` to describe the private option. Fresh Zig
