@@ -14226,6 +14226,18 @@ SelfTest::RunCase(options,
                                        .fullPath    = (caseRoot / L"beta.txt").wstring(),
                                        .name        = L"beta.txt",
                                        .attributes  = FILE_ATTRIBUTE_ARCHIVE});
+            // Grow the rotated database across SQLite's page boundary so the stamp changes
+            // deterministically even when ReplaceVolume completes within one NTFS clock tick,
+            // while keeping *.txt candidate matches unchanged.
+            for (uint32_t padding = 0u; padding < 128u; ++padding)
+            {
+                const std::wstring name = std::format(L"pad-{:03}.log", padding);
+                request.entries.push_back({.fileIdLow   = 100u + padding,
+                                           .parentIdLow = 1u,
+                                           .fullPath    = (caseRoot / name).wstring(),
+                                           .name        = name,
+                                           .attributes  = FILE_ATTRIBUTE_ARCHIVE});
+            }
         }
         return request;
     };

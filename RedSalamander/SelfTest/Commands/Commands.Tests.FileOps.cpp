@@ -11113,6 +11113,7 @@ struct FileOperationsPopupTestFixture final
             fileOps->SetPopupCompactDensity(previousCompactDensity);
             fileOps->SetAutoDismissSuccess(previousAutoDismissSuccess);
             fileOps->SetPopupFooterOnly(previousPopupFooterOnly);
+            static_cast<void>(fileOps->DebugFlushPendingSettingsSaveForSelfTest(5000u));
         }
 
         if (! root.empty())
@@ -11695,8 +11696,10 @@ struct FileOperationsPopupTestFixture final
     const uint64_t expectedSourceBytes      = fixture.expectedSourceBytes;
     const uint64_t expectedDestinationBytes = fixture.expectedDestinationBytes;
 
-    const std::array expectedActions{ConflictAction::Overwrite, ConflictAction::KeepBoth, ConflictAction::Skip, ConflictAction::Cancel};
-    const std::array expectedPrimaryActions{ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::Cancel};
+    const std::array expectedActions{
+        ConflictAction::Overwrite, ConflictAction::KeepBoth, ConflictAction::Skip, ConflictAction::ReplaceLarger, ConflictAction::Cancel};
+    const std::array expectedPrimaryActions{
+        ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::ReplaceLarger, ConflictAction::Cancel};
     const auto matchesPublishedActions = [](const auto& actual, size_t actualCount, const auto& expected) noexcept
     {
         if (actualCount != expected.size())
@@ -12207,11 +12210,12 @@ struct FileOperationsPopupTestFixture final
         return false;
     };
 
-    state.Require(layout.conflictPrimaryActionCount == 4u && layout.conflictPrimaryActions[0] == static_cast<uint8_t>(ConflictAction::KeepBoth) &&
+    state.Require(layout.conflictPrimaryActionCount == 5u && layout.conflictPrimaryActions[0] == static_cast<uint8_t>(ConflictAction::KeepBoth) &&
                       layout.conflictPrimaryActions[1] == static_cast<uint8_t>(ConflictAction::Overwrite) &&
                       layout.conflictPrimaryActions[2] == static_cast<uint8_t>(ConflictAction::Skip) &&
-                      layout.conflictPrimaryActions[3] == static_cast<uint8_t>(ConflictAction::Cancel),
-                  L"An eligible name conflict must publish Keep Both, Replace, Skip and Cancel in that order.");
+                      layout.conflictPrimaryActions[3] == static_cast<uint8_t>(ConflictAction::ReplaceLarger) &&
+                      layout.conflictPrimaryActions[4] == static_cast<uint8_t>(ConflictAction::Cancel),
+                  L"An eligible name conflict must publish Keep Both, Replace, Skip, Replace larger, and Cancel in that order.");
     state.Require(layoutHasPrimaryAction(ConflictAction::Overwrite), L"Conflict prompt should keep Overwrite as a primary action.");
     state.Require(layoutHasPrimaryAction(ConflictAction::KeepBoth), L"Conflict prompt should expose Keep Both as a primary action.");
     state.Require(layoutHasPrimaryAction(ConflictAction::Cancel), L"Conflict prompt should keep its safe Cancel action directly visible.");
@@ -12384,6 +12388,8 @@ struct FileOperationsPopupTestFixture final
     Trace(L"FileOpsPopupPresentation: expanded density restore invoke begin");
     state.Require(DebugInvokeFileOperationsPopup(popup, densityToggle), L"Failed to restore expanded-density file-operation layout.");
     Trace(L"FileOpsPopupPresentation: expanded density restore invoke complete");
+    state.Require(fileOps->DebugFlushPendingSettingsSaveForSelfTest(static_cast<DWORD>(SelfTest::Scale(10'000ms).count())),
+                  L"Expanded-density restore settings write did not complete within the bounded test deadline.");
     PumpPendingMessages();
     Trace(L"FileOpsPopupPresentation: expanded density snapshot begin");
     FileOperationsPopupInternal::PopupLayoutDebugSnapshot expandedDensityLayout{};
@@ -19091,7 +19097,7 @@ namespace
             button.reset();
             RedrawWindow(fixture.popup, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
             return FindMatchingWindowHostRawProvider(
-                       fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES), button.put(), expectedId) &&
+                       fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE), button.put(), expectedId) &&
                    button && TryReadRawProviderStringProperty(*button, UIA_AutomationIdPropertyId, automationId) && automationId == expectedId;
         });
         if (! state.Require(ready, std::format(L"Export More visible provider did not settle: expected={}, observed={}.", expectedId, automationId)))
@@ -19431,7 +19437,7 @@ namespace
                     button.reset();
                     RedrawWindow(fixture.popup, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
                     return FindMatchingWindowHostRawProvider(
-                               fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES), button.put(), expectedId) &&
+                               fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_MORE), button.put(), expectedId) &&
                            button && TryReadRawProviderStringProperty(*button, UIA_AutomationIdPropertyId, automationId) && automationId == expectedId;
                 });
                 if (! state.Require(ready, std::format(L"Show log More visible provider did not settle: expected={}, observed={}.", expectedId, automationId)))

@@ -1221,6 +1221,8 @@ struct SelfTestState
 
     std::wstring failureMessage;
     bool autoDismissSuccessOriginal            = false;
+    bool popupCompactDensityOriginal           = false;
+    bool popupFooterOnlyOriginal               = false;
     ULONGLONG stepStartTick                    = 0;
     ULONGLONG markerTick                       = 0;
     size_t recycleMalformedRound               = 0;
@@ -3344,9 +3346,12 @@ std::optional<std::string> TryGetPropertyFieldValue(IFileSystemIO* io, const wch
 
     if (state.fileOps)
     {
-        AppendLog(L"PerformCleanup: restore auto-dismiss");
+        AppendLog(L"PerformCleanup: restore auto-dismiss and popup density");
         state.fileOps->SetAutoDismissSuccess(state.autoDismissSuccessOriginal);
-        AppendLog(L"PerformCleanup: restore auto-dismiss done");
+        state.fileOps->SetPopupCompactDensity(state.popupCompactDensityOriginal);
+        state.fileOps->SetPopupFooterOnly(state.popupFooterOnlyOriginal);
+        static_cast<void>(state.fileOps->DebugFlushPendingSettingsSaveForSelfTest(5000u));
+        AppendLog(L"PerformCleanup: restore auto-dismiss and popup density done");
     }
 
     if (state.fileOperationsBackedUp)
@@ -7783,6 +7788,8 @@ void FileOperationsSelfTest::Start(HWND mainWindow, const SelfTest::SelfTestOpti
     state.phase10ClipboardSlowGateRelease.store(false, std::memory_order_release);
     state.phase10ClipboardReturnedBeforeReadiness = false;
     state.autoDismissSuccessOriginal              = false;
+    state.popupCompactDensityOriginal             = false;
+    state.popupFooterOnlyOriginal                 = false;
     state.fileOperationsBackedUp                  = false;
     state.fileOperationsOriginal.reset();
     state.appThemeBackedUp = false;
@@ -20793,7 +20800,12 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                 return false;
             }
             AppendLog(L"Setup: resolved file-operations state");
-            state.autoDismissSuccessOriginal               = state.fileOps->GetAutoDismissSuccess();
+            state.autoDismissSuccessOriginal  = state.fileOps->GetAutoDismissSuccess();
+            state.popupCompactDensityOriginal = state.fileOps->GetPopupCompactDensity();
+            state.popupFooterOnlyOriginal     = state.fileOps->GetPopupFooterOnly();
+            state.fileOps->SetPopupCompactDensity(false);
+            state.fileOps->SetPopupFooterOnly(false);
+            static_cast<void>(state.fileOps->DebugFlushPendingSettingsSaveForSelfTest(5000u));
             state.fileOperationsOriginal                   = g_settings.fileOperations;
             state.fileOperationsBackedUp                   = true;
             state.appThemeOriginal                         = state.folderWindow->GetTheme();

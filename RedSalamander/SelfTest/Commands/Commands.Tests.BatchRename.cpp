@@ -1633,7 +1633,7 @@ private:
         const uint32_t syntheticClipboardSequence = nextSyntheticClipboardSequence.fetch_add(1u, std::memory_order_relaxed);
         state.Require(syntheticClipboardSequence != 0u, L"The synthetic clipboard sequence must remain nonzero.");
         uint64_t breadcrumbFailureTaskId = 0u;
-        Common::Files::Testing::FailNextLocalFileTransactionWrite(HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED));
+        Common::Files::Testing::FailNextLocalFileTransactionWriteForTargetPath(HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED), L"MoveBreadcrumbs");
         const HRESULT breadcrumbFailureAdmissionHr = fileOps->AdmitOperation(FILESYSTEM_MOVE,
                                                                              FolderWindow::Pane::Right,
                                                                              FolderWindow::Pane::Left,
