@@ -1120,6 +1120,7 @@ void NavigationView::EnterFullPathPopupEditMode()
             return;
         }
 
+        const DxUi::Failure::Scope failureScope;
         hostState->hwnd.reset(hwnd);
         hostState->host.SetTextInputBackend(DxUi::TextInputBackend::Native);
         hostState->host.SetTheme(MakeNavigationDxEditPalette(_appTheme, _theme));

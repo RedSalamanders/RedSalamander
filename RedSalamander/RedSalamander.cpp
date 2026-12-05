@@ -67,6 +67,7 @@
 #include "CrashHandler.h"
 #include "CrashQuarantine.h"
 #include "DirectoryInfoCache.h"
+#include "DxUiFailureHost.h"
 #include "DxUiThemePalette.h"
 #include "FileActionLauncher.h"
 #include "FileActionResolver.h"
@@ -127,29 +128,37 @@ struct ApplicationContext final
     ApplicationContext& operator=(ApplicationContext&&)      = delete;
 
     HINSTANCE instance = nullptr;
-    FolderWindow folderWindow;
     std::atomic<HWND> folderWindowHandle{nullptr};
     ThemeMode themeMode = ThemeMode::System;
     Common::Settings::Settings settings;
-    RedSalamander::Ui::ThemeCycleOverlayWindow themeCycleOverlay;
 };
 
 ApplicationContext g_applicationContext;
+FolderWindow* g_folderWindowPtr                                    = nullptr;
+RedSalamander::Ui::ThemeCycleOverlayWindow* g_themeCycleOverlayPtr = nullptr;
 
 // Keep the staged migration readable inside this composition-root translation unit. These
 // aliases have internal linkage; production consumers receive explicit narrow dependencies.
-HINSTANCE& g_hInstance                                          = g_applicationContext.instance;
-FolderWindow& g_folderWindow                                    = g_applicationContext.folderWindow;
-std::atomic<HWND>& g_hFolderWindow                              = g_applicationContext.folderWindowHandle;
-ThemeMode& g_themeMode                                          = g_applicationContext.themeMode;
-Common::Settings::Settings& g_settings                          = g_applicationContext.settings;
-RedSalamander::Ui::ThemeCycleOverlayWindow& g_themeCycleOverlay = g_applicationContext.themeCycleOverlay;
+HINSTANCE& g_hInstance                 = g_applicationContext.instance;
+std::atomic<HWND>& g_hFolderWindow     = g_applicationContext.folderWindowHandle;
+ThemeMode& g_themeMode                 = g_applicationContext.themeMode;
+Common::Settings::Settings& g_settings = g_applicationContext.settings;
+
+[[nodiscard]] FolderWindow& GetFolderWindow() noexcept
+{
+    return *g_folderWindowPtr;
+}
+
+[[nodiscard]] RedSalamander::Ui::ThemeCycleOverlayWindow& GetThemeCycleOverlay() noexcept
+{
+    return *g_themeCycleOverlayPtr;
+}
 } // namespace
 
 #ifdef ENABLE_TESTS
 FolderWindow& GetApplicationFolderWindowForSelfTest() noexcept
 {
-    return g_applicationContext.folderWindow;
+    return *g_folderWindowPtr;
 }
 
 Common::Settings::Settings& GetApplicationSettingsForSelfTest() noexcept
@@ -718,6 +727,7 @@ private:
 
     [[nodiscard]] bool OnCreate(HWND hwnd) noexcept
     {
+        const DxUi::Failure::Scope failureScope;
         if (! _dxHost.Attach(hwnd))
         {
             return false;
@@ -1006,6 +1016,7 @@ private:
 
     [[nodiscard]] bool OnCreate(HWND hwnd) noexcept
     {
+        const DxUi::Failure::Scope failureScope;
         if (! _dxHost.Attach(hwnd))
         {
             return false;
@@ -1900,7 +1911,7 @@ void CancelFunctionBarPressedKeyClearTimer(HWND hwnd) noexcept
 void SetFunctionBarPressedKeyState(std::optional<uint32_t> vk) noexcept
 {
     g_functionBarPressedKey = vk;
-    g_folderWindow.SetFunctionBarPressedKey(vk);
+    GetFolderWindow().SetFunctionBarPressedKey(vk);
 }
 
 void ScheduleFunctionBarPressedKeyClear(HWND hwnd, uint32_t vk) noexcept
@@ -2335,15 +2346,15 @@ void CaptureRuntimeSettings(Common::Settings::Settings& settings, HWND hWnd) noe
         }
 
         Common::Settings::FoldersSettings folders;
-        const FolderWindow::Pane activePane = g_folderWindow.GetFocusedPane();
+        const FolderWindow::Pane activePane = GetFolderWindow().GetFocusedPane();
         folders.active                      = activePane == FolderWindow::Pane::Right ? kRightPaneSlot : kLeftPaneSlot;
-        folders.layout.splitRatio           = g_folderWindow.GetSplitRatio();
-        folders.showHiddenFiles             = g_folderWindow.GetShowHiddenFiles();
-        folders.showSystemFiles             = g_folderWindow.GetShowSystemFiles();
-        if (const std::optional<FolderWindow::Pane> zoomedPane = g_folderWindow.GetZoomedPane())
+        folders.layout.splitRatio           = GetFolderWindow().GetSplitRatio();
+        folders.showHiddenFiles             = GetFolderWindow().GetShowHiddenFiles();
+        folders.showSystemFiles             = GetFolderWindow().GetShowSystemFiles();
+        if (const std::optional<FolderWindow::Pane> zoomedPane = GetFolderWindow().GetZoomedPane())
         {
             folders.layout.zoomedPane            = zoomedPane.value() == FolderWindow::Pane::Left ? kLeftPaneSlot : kRightPaneSlot;
-            folders.layout.zoomRestoreSplitRatio = g_folderWindow.GetZoomRestoreSplitRatio();
+            folders.layout.zoomRestoreSplitRatio = GetFolderWindow().GetZoomRestoreSplitRatio();
         }
 
         const std::filesystem::path safeDefault = GetDefaultFolder().value_or(std::filesystem::path(L"C:\\"));
@@ -2354,7 +2365,7 @@ void CaptureRuntimeSettings(Common::Settings::Settings& settings, HWND hWnd) noe
             pane.slot = std::wstring(slot);
 
             std::filesystem::path current                         = safeDefault;
-            const std::optional<std::filesystem::path> currentOpt = g_folderWindow.GetCurrentPath(paneId);
+            const std::optional<std::filesystem::path> currentOpt = GetFolderWindow().GetCurrentPath(paneId);
             if (currentOpt.has_value() && ! currentOpt.value().empty())
             {
                 current = currentOpt.value();
@@ -2362,15 +2373,15 @@ void CaptureRuntimeSettings(Common::Settings::Settings& settings, HWND hWnd) noe
 
             pane.current = current;
 
-            pane.view.display               = DisplayModeToSettings(g_folderWindow.GetDisplayMode(paneId));
-            pane.view.sortBy                = SortByToSettings(g_folderWindow.GetSortBy(paneId));
-            pane.view.sortDirection         = SortDirectionToSettings(g_folderWindow.GetSortDirection(paneId));
-            pane.view.fileExtensionsVisible = g_folderWindow.GetFileExtensionsVisible(paneId);
-            pane.view.thumbnailSizeDip      = g_folderWindow.GetThumbnailSizeDip(paneId);
+            pane.view.display               = DisplayModeToSettings(GetFolderWindow().GetDisplayMode(paneId));
+            pane.view.sortBy                = SortByToSettings(GetFolderWindow().GetSortBy(paneId));
+            pane.view.sortDirection         = SortDirectionToSettings(GetFolderWindow().GetSortDirection(paneId));
+            pane.view.fileExtensionsVisible = GetFolderWindow().GetFileExtensionsVisible(paneId);
+            pane.view.thumbnailSizeDip      = GetFolderWindow().GetThumbnailSizeDip(paneId);
             pane.view.thumbnailsVisible     = false;
-            pane.view.navigationBarVisible  = g_folderWindow.GetNavigationBarVisible(paneId);
-            pane.view.filterBarVisible      = g_folderWindow.GetFilterBarVisible(paneId);
-            pane.view.statusBarVisible      = g_folderWindow.GetStatusBarVisible(paneId);
+            pane.view.navigationBarVisible  = GetFolderWindow().GetNavigationBarVisible(paneId);
+            pane.view.filterBarVisible      = GetFolderWindow().GetFilterBarVisible(paneId);
+            pane.view.statusBarVisible      = GetFolderWindow().GetStatusBarVisible(paneId);
 
             folders.items.push_back(std::move(pane));
         };
@@ -2378,8 +2389,8 @@ void CaptureRuntimeSettings(Common::Settings::Settings& settings, HWND hWnd) noe
         addPane(FolderWindow::Pane::Left, kLeftPaneSlot);
         addPane(FolderWindow::Pane::Right, kRightPaneSlot);
 
-        folders.historyMax = g_folderWindow.GetFolderHistoryMax();
-        folders.history    = g_folderWindow.GetFolderHistory();
+        folders.historyMax = GetFolderWindow().GetFolderHistoryMax();
+        folders.history    = GetFolderWindow().GetFolderHistory();
 
         if (! historyFilters.empty() && ! folders.history.empty())
         {
@@ -2499,11 +2510,11 @@ void SaveAppSettings(HWND hWnd) noexcept
     {
         SendMessageW(floatingTerminal, WM_CLOSE, 0u, 0);
     }
-    g_folderWindow.CloseAllViewers();
+    GetFolderWindow().CloseAllViewers();
     const auto pluginSchemas = CollectPluginConfigurationSchemas(g_settings);
     if (g_hFolderWindow.exchange(nullptr, std::memory_order_acq_rel))
     {
-        g_folderWindow.Destroy();
+        GetFolderWindow().Destroy();
     }
     FileSystemPluginManager::GetInstance().Shutdown(g_settings);
     ViewerPluginManager::GetInstance().Shutdown(g_settings);
@@ -2589,8 +2600,8 @@ void UpdatePluginsMenuChecks() noexcept
         return;
     }
 
-    const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-    std::wstring activeId(g_folderWindow.GetFileSystemPluginId(pane));
+    const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+    std::wstring activeId(GetFolderWindow().GetFileSystemPluginId(pane));
     if (activeId.empty())
     {
         activeId = std::wstring(FileSystemPluginManager::GetInstance().GetActivePluginId());
@@ -3304,12 +3315,12 @@ void UpdatePaneMenuChecks() noexcept
 {
     auto updateSortDisplay = [](FolderWindow::Pane pane, HMENU sortMenu, HMENU displayMenu, UINT sortBase, UINT displayBase)
     {
-        const FolderView::SortBy sortBy = g_folderWindow.GetSortBy(pane);
+        const FolderView::SortBy sortBy = GetFolderWindow().GetSortBy(pane);
         const UINT sortLast             = sortBase + static_cast<UINT>(FolderView::SortBy::None);
         const UINT sortChecked          = sortBase + static_cast<UINT>(sortBy);
         CheckMenuRadioItem(sortMenu, sortBase, sortLast, sortChecked, MF_BYCOMMAND);
 
-        const FolderView::DisplayMode display = g_folderWindow.GetDisplayMode(pane);
+        const FolderView::DisplayMode display = GetFolderWindow().GetDisplayMode(pane);
         const UINT displayChecked             = displayBase + static_cast<UINT>(display);
         CheckMenuRadioItem(displayMenu, displayBase, displayBase + 3, displayChecked, MF_BYCOMMAND);
     };
@@ -3325,42 +3336,44 @@ void UpdatePaneMenuChecks() noexcept
 
     if (g_leftGoToMenu)
     {
-        const UINT backFlags = static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.CanHistoryBack(FolderWindow::Pane::Left) ? MF_ENABLED : MF_GRAYED));
+        const UINT backFlags = static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().CanHistoryBack(FolderWindow::Pane::Left) ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(g_leftGoToMenu, IDM_LEFT_GO_TO_BACK, backFlags);
 
-        const UINT forwardFlags = static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.CanHistoryForward(FolderWindow::Pane::Left) ? MF_ENABLED : MF_GRAYED));
+        const UINT forwardFlags = static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().CanHistoryForward(FolderWindow::Pane::Left) ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(g_leftGoToMenu, IDM_LEFT_GO_TO_FORWARD, forwardFlags);
     }
 
     if (g_rightGoToMenu)
     {
-        const UINT backFlags = static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.CanHistoryBack(FolderWindow::Pane::Right) ? MF_ENABLED : MF_GRAYED));
+        const UINT backFlags = static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().CanHistoryBack(FolderWindow::Pane::Right) ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(g_rightGoToMenu, IDM_RIGHT_GO_TO_BACK, backFlags);
 
-        const UINT forwardFlags = static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.CanHistoryForward(FolderWindow::Pane::Right) ? MF_ENABLED : MF_GRAYED));
+        const UINT forwardFlags = static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().CanHistoryForward(FolderWindow::Pane::Right) ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(g_rightGoToMenu, IDM_RIGHT_GO_TO_FORWARD, forwardFlags);
     }
 
-    const UINT leftStatusCheck  = static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetStatusBarVisible(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
-    const UINT rightStatusCheck = static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetStatusBarVisible(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
+    const UINT leftStatusCheck =
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetStatusBarVisible(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
+    const UINT rightStatusCheck =
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetStatusBarVisible(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
     const UINT leftFileExtensionsCheck =
-        static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetFileExtensionsVisible(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetFileExtensionsVisible(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
     const UINT rightFileExtensionsCheck =
-        static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetFileExtensionsVisible(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetFileExtensionsVisible(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
     const UINT leftPreviewPaneCheck =
-        static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.IsPreviewPaneOpenForSource(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().IsPreviewPaneOpenForSource(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
     const UINT rightPreviewPaneCheck =
-        static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.IsPreviewPaneOpenForSource(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().IsPreviewPaneOpenForSource(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
     const UINT leftFilterBarCheck =
-        static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetFilterBarVisible(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetFilterBarVisible(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
     const UINT rightFilterBarCheck =
-        static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetFilterBarVisible(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetFilterBarVisible(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
     const UINT leftNavigationCheck =
-        static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetNavigationBarVisible(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetNavigationBarVisible(FolderWindow::Pane::Left) ? MF_CHECKED : MF_UNCHECKED));
     const UINT rightNavigationCheck =
-        static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetNavigationBarVisible(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
-    const UINT hiddenFilesCheck = static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetShowHiddenFiles() ? MF_CHECKED : MF_UNCHECKED));
-    const UINT systemFilesCheck = static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.GetShowSystemFiles() ? MF_CHECKED : MF_UNCHECKED));
+        static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetNavigationBarVisible(FolderWindow::Pane::Right) ? MF_CHECKED : MF_UNCHECKED));
+    const UINT hiddenFilesCheck = static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetShowHiddenFiles() ? MF_CHECKED : MF_UNCHECKED));
+    const UINT systemFilesCheck = static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().GetShowSystemFiles() ? MF_CHECKED : MF_UNCHECKED));
 
     if (g_leftPaneMenu)
     {
@@ -3400,25 +3413,25 @@ void UpdatePaneMenuChecks() noexcept
         const UINT functionBarCheck = static_cast<UINT>(MF_BYCOMMAND | (g_functionBarVisible ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(g_viewMenu, IDM_VIEW_FUNCTIONBAR, functionBarCheck);
 
-        const UINT issuesPaneCheck = static_cast<UINT>(MF_BYCOMMAND | (g_folderWindow.IsFileOperationsIssuesPaneVisible() ? MF_CHECKED : MF_UNCHECKED));
+        const UINT issuesPaneCheck = static_cast<UINT>(MF_BYCOMMAND | (GetFolderWindow().IsFileOperationsIssuesPaneVisible() ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(g_viewMenu, IDM_VIEW_FILEOPS_FAILED_ITEMS, issuesPaneCheck);
     }
 
     if (g_editMenu)
     {
-        const bool canRestore   = g_folderWindow.HasSavedSelection();
+        const bool canRestore   = GetFolderWindow().HasSavedSelection();
         const UINT restoreFlags = static_cast<UINT>(MF_BYCOMMAND | (canRestore ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(g_editMenu, IDM_PANE_SELECTION_RESTORE, restoreFlags);
     }
 
     if (g_editAdvancedMenu)
     {
-        const bool canRestore   = g_folderWindow.HasSavedSelection();
+        const bool canRestore   = GetFolderWindow().HasSavedSelection();
         const UINT restoreFlags = static_cast<UINT>(MF_BYCOMMAND | (canRestore ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(g_editAdvancedMenu, IDM_PANE_SELECTION_RESTORE, restoreFlags);
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        const bool canShowHidden      = g_folderWindow.CanShowHiddenNames(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        const bool canShowHidden      = GetFolderWindow().CanShowHiddenNames(pane);
         const UINT showHiddenFlags    = static_cast<UINT>(MF_BYCOMMAND | (canShowHidden ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(g_editAdvancedMenu, IDM_PANE_SELECTION_SHOW_HIDDEN_NAMES, showHiddenFlags);
     }
@@ -3472,7 +3485,7 @@ void ShowSortMenuPopup(HWND hWnd, FolderWindow::Pane pane, POINT screenPoint) no
     };
 
     UINT checkedId = idNone;
-    switch (g_folderWindow.GetSortBy(pane))
+    switch (GetFolderWindow().GetSortBy(pane))
     {
         case FolderView::SortBy::Name: checkedId = idName; break;
         case FolderView::SortBy::Extension: checkedId = idExt; break;
@@ -3493,7 +3506,7 @@ void ShowSortMenuPopup(HWND hWnd, FolderWindow::Pane pane, POINT screenPoint) no
         return item;
     };
 
-    const uint32_t thumbnailSizeDip = g_folderWindow.GetThumbnailSizeDip(pane);
+    const uint32_t thumbnailSizeDip = GetFolderWindow().GetThumbnailSizeDip(pane);
 
     std::vector<DxUi::MenuFlyoutItem> items;
     items.reserve(8u);
@@ -3580,8 +3593,8 @@ void RebuildFileActionMenuDynamicItems(HMENU menu, bool viewerActions)
     auto& menuMap = viewerActions ? g_viewWithMenuIdToActionId : g_editWithMenuIdToActionId;
     menuMap.clear();
 
-    const FolderWindow::Pane pane                          = g_folderWindow.GetFocusedPane();
-    const std::optional<std::filesystem::path> focusedPath = g_folderWindow.GetFocusedItemPath(pane);
+    const FolderWindow::Pane pane                          = GetFolderWindow().GetFocusedPane();
+    const std::optional<std::filesystem::path> focusedPath = GetFolderWindow().GetFocusedItemPath(pane);
     if (! focusedPath.has_value())
     {
         AppendEmptyMenuItem(menu);
@@ -3643,8 +3656,8 @@ void RebuildUserMenuDynamicItems(HMENU menu)
     DeleteMenuItemsFromPosition(menu, 0);
     g_userMenuIdToActionId.clear();
 
-    const FolderWindow::Pane pane                       = g_folderWindow.GetFocusedPane();
-    const std::vector<FolderWindow::UserMenuItem> items = g_folderWindow.CollectUserMenuItems(pane);
+    const FolderWindow::Pane pane                       = GetFolderWindow().GetFocusedPane();
+    const std::vector<FolderWindow::UserMenuItem> items = GetFolderWindow().CollectUserMenuItems(pane);
 
     UINT nextId      = IDM_PANE_USER_MENU_BASE;
     uint64_t written = 0;
@@ -3676,7 +3689,7 @@ void RebuildUserMenuDynamicItems(HMENU menu)
 [[nodiscard]] POINT GetUserMenuPopupAnchor(HWND ownerWindow) noexcept
 {
     RECT rect{};
-    if (const HWND focusedFolderView = g_folderWindow.GetFocusedFolderViewHwnd(); focusedFolderView && GetWindowRect(focusedFolderView, &rect) != FALSE)
+    if (const HWND focusedFolderView = GetFolderWindow().GetFocusedFolderViewHwnd(); focusedFolderView && GetWindowRect(focusedFolderView, &rect) != FALSE)
     {
         return POINT{rect.left + 8, rect.top + 8};
     }
@@ -3722,7 +3735,7 @@ void RebuildShellNewTemplateMenuDynamicItems(HMENU menu, FolderWindow::Pane pane
     DeleteMenuItemsFromPosition(menu, kFirstDynamicPosition);
     g_newTemplateMenuIdToTemplateId.clear();
 
-    const std::vector<FolderWindow::ShellNewTemplateMenuItem> items = g_folderWindow.CollectShellNewTemplateMenuItems(pane);
+    const std::vector<FolderWindow::ShellNewTemplateMenuItem> items = GetFolderWindow().CollectShellNewTemplateMenuItems(pane);
 
     UINT nextId      = IDM_PANE_NEW_TEMPLATE_BASE;
     uint64_t written = 0u;
@@ -3752,7 +3765,7 @@ void RebuildShellNewTemplateMenuDynamicItems(HMENU menu, FolderWindow::Pane pane
 
 void RebuildShellNewTemplateMenuDynamicItems(HMENU menu)
 {
-    RebuildShellNewTemplateMenuDynamicItems(menu, g_folderWindow.GetFocusedPane());
+    RebuildShellNewTemplateMenuDynamicItems(menu, GetFolderWindow().GetFocusedPane());
 }
 
 void RebuildGoToMenuDynamicItems(FolderWindow::Pane pane, HMENU goToMenu, UINT hotPathsCommandId, UINT hotPathBaseId, UINT historyBaseId)
@@ -3809,8 +3822,8 @@ void RebuildGoToMenuDynamicItems(FolderWindow::Pane pane, HMENU goToMenu, UINT h
     }
     AppendMenuW(goToMenu, MF_SEPARATOR, 0, nullptr);
 
-    const std::vector<std::filesystem::path> history   = g_folderWindow.GetFolderHistory(pane);
-    const std::optional<std::filesystem::path> current = g_folderWindow.GetCurrentPath(pane);
+    const std::vector<std::filesystem::path> history   = GetFolderWindow().GetFolderHistory(pane);
+    const std::optional<std::filesystem::path> current = GetFolderWindow().GetCurrentPath(pane);
     const std::wstring currentText                     = current.has_value() ? current.value().wstring() : std::wstring{};
 
     UINT written = 0;
@@ -3959,7 +3972,7 @@ void OnInitMenuPopup(HWND hWnd, HMENU menu)
 
     if (menu == g_filesMenu)
     {
-        const UINT scheduledRenameFlags = g_folderWindow.CanScheduleRename(g_folderWindow.GetActivePane()) ? MF_ENABLED : MF_GRAYED;
+        const UINT scheduledRenameFlags = GetFolderWindow().CanScheduleRename(GetFolderWindow().GetActivePane()) ? MF_ENABLED : MF_GRAYED;
         EnableMenuItem(menu, IDM_PANE_BATCH_RENAME, MF_BYCOMMAND | scheduledRenameFlags);
         EnableMenuItem(menu, IDM_PANE_CHANGE_CASE, MF_BYCOMMAND | scheduledRenameFlags);
         return;
@@ -4533,6 +4546,7 @@ public:
         }
 
         _hwnd.reset(hwnd);
+        const DxUi::Failure::Scope failureScope;
         if (! _host.Attach(hwnd))
         {
             _hwnd.reset();
@@ -4545,7 +4559,7 @@ public:
             {
                 DismissTemporaryBar();
             }
-            static_cast<void>(g_folderWindow.TryRestoreActivePaneFolderViewFocus());
+            static_cast<void>(GetFolderWindow().TryRestoreActivePaneFolderViewFocus());
             return true;
         });
 
@@ -4917,11 +4931,11 @@ private:
         {
             return true;
         }
-        if (g_folderWindow.GetFocusedFolderViewHwnd() != nullptr)
+        if (GetFolderWindow().GetFocusedFolderViewHwnd() != nullptr)
         {
             return true;
         }
-        if (g_folderWindow.TryRestoreActivePaneFolderViewFocus())
+        if (GetFolderWindow().TryRestoreActivePaneFolderViewFocus())
         {
             return true;
         }
@@ -5566,7 +5580,12 @@ private:
 #endif
 };
 
-MainMenuBarHost g_mainMenuBarHost;
+MainMenuBarHost* g_mainMenuBarHostPtr = nullptr;
+
+[[nodiscard]] MainMenuBarHost& GetMainMenuBarHost() noexcept
+{
+    return *g_mainMenuBarHostPtr;
+}
 
 [[nodiscard]] bool ReloadLocalizedMainMenu(HWND hWnd, bool syncMenuBar) noexcept
 {
@@ -5596,7 +5615,7 @@ MainMenuBarHost g_mainMenuBarHost;
 
     if (syncMenuBar)
     {
-        g_mainMenuBarHost.SyncMenuModel();
+        GetMainMenuBarHost().SyncMenuModel();
     }
 
     return true;
@@ -5606,12 +5625,12 @@ MainMenuBarHost g_mainMenuBarHost;
 
 void PopulateShellNewTemplateMenuForFolderView(HMENU menu, HWND folderViewHwnd) noexcept
 {
-    FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-    if (folderViewHwnd == g_folderWindow.GetFolderViewHwnd(FolderWindow::Pane::Left))
+    FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+    if (folderViewHwnd == GetFolderWindow().GetFolderViewHwnd(FolderWindow::Pane::Left))
     {
         pane = FolderWindow::Pane::Left;
     }
-    else if (folderViewHwnd == g_folderWindow.GetFolderViewHwnd(FolderWindow::Pane::Right))
+    else if (folderViewHwnd == GetFolderWindow().GetFolderViewHwnd(FolderWindow::Pane::Right))
     {
         pane = FolderWindow::Pane::Right;
     }
@@ -5637,34 +5656,34 @@ void PopulateShellNewTemplateMenuForFolderView(HMENU menu, HWND folderViewHwnd) 
 
 [[nodiscard]] int DebugGetMainMenuBarSelectedIndex() noexcept
 {
-    const std::optional<size_t> selectedIndex = g_mainMenuBarHost.GetSelectedIndex();
+    const std::optional<size_t> selectedIndex = GetMainMenuBarHost().GetSelectedIndex();
     return selectedIndex.has_value() ? static_cast<int>(selectedIndex.value()) : -1;
 }
 
 [[nodiscard]] int DebugGetMainMenuBarVisualHighlightCount() noexcept
 {
-    return static_cast<int>(g_mainMenuBarHost.GetVisualHighlightCount());
+    return static_cast<int>(GetMainMenuBarHost().GetVisualHighlightCount());
 }
 
 [[nodiscard]] int DebugGetMainMenuBarVisualHighlightIndex() noexcept
 {
-    const std::optional<size_t> highlightIndex = g_mainMenuBarHost.GetVisualHighlightIndex();
+    const std::optional<size_t> highlightIndex = GetMainMenuBarHost().GetVisualHighlightIndex();
     return highlightIndex.has_value() ? static_cast<int>(highlightIndex.value()) : -1;
 }
 
 [[nodiscard]] uint64_t DebugGetMainMenuBarRenderCount() noexcept
 {
-    return g_mainMenuBarHost.GetRenderCount();
+    return GetMainMenuBarHost().GetRenderCount();
 }
 
 [[nodiscard]] bool DebugGetMainMenuBarItemLabel(size_t index, std::wstring& outText) noexcept
 {
-    return g_mainMenuBarHost.GetItemLabel(index, outText);
+    return GetMainMenuBarHost().GetItemLabel(index, outText);
 }
 
 [[nodiscard]] bool DebugGetMainMenuBarItemSourceIndex(size_t index, size_t& outSourceIndex) noexcept
 {
-    return g_mainMenuBarHost.GetItemSourceIndex(index, outSourceIndex);
+    return GetMainMenuBarHost().GetItemSourceIndex(index, outSourceIndex);
 }
 
 [[nodiscard]] bool DebugGetMainMenuBarItemScreenRect(HWND mainWindow, size_t index, RECT& rectPx) noexcept
@@ -5675,7 +5694,7 @@ void PopulateShellNewTemplateMenuForFolderView(HMENU menu, HWND folderViewHwnd) 
         return false;
     }
 
-    return g_mainMenuBarHost.GetItemScreenRect(index, rectPx);
+    return GetMainMenuBarHost().GetItemScreenRect(index, rectPx);
 }
 
 [[nodiscard]] bool DebugHitTestMainMenuBarScreenPoint(HWND mainWindow, POINT screenPoint, size_t& outIndex) noexcept
@@ -5687,12 +5706,12 @@ void PopulateShellNewTemplateMenuForFolderView(HMENU menu, HWND folderViewHwnd) 
         return false;
     }
 
-    return g_mainMenuBarHost.HitTestItemScreenPoint(screenPoint, outIndex);
+    return GetMainMenuBarHost().HitTestItemScreenPoint(screenPoint, outIndex);
 }
 
 void DebugSetMainMenuBarHoverSuppressionCursorOverride(const std::optional<POINT>& screenPoint) noexcept
 {
-    g_mainMenuBarHost.DebugSetHoverSuppressionCursorOverride(screenPoint);
+    GetMainMenuBarHost().DebugSetHoverSuppressionCursorOverride(screenPoint);
 }
 #endif
 
@@ -5919,7 +5938,7 @@ void ReloadShortcutsFromSettings()
     g_shortcutManager.Load(g_settings.shortcuts.value());
     if (g_hFolderWindow.load(std::memory_order_acquire))
     {
-        g_folderWindow.SetShortcutManager(&g_shortcutManager);
+        GetFolderWindow().SetShortcutManager(&g_shortcutManager);
     }
 }
 
@@ -5930,7 +5949,7 @@ void ReloadShortcutsFromSettings()
         return false;
     }
 
-    const HWND folderView = g_folderWindow.GetFocusedFolderViewHwnd();
+    const HWND folderView = GetFolderWindow().GetFocusedFolderViewHwnd();
     if (! folderView)
     {
         return false;
@@ -5947,7 +5966,7 @@ void ReloadShortcutsFromSettings()
         return false;
     }
 
-    const HWND folderView = g_folderWindow.GetFolderViewHwnd(pane);
+    const HWND folderView = GetFolderWindow().GetFolderViewHwnd(pane);
     if (! folderView)
     {
         return false;
@@ -5964,7 +5983,7 @@ void ReloadShortcutsFromSettings()
         return false;
     }
 
-    const HWND folderView = g_folderWindow.GetFolderViewHwnd(pane);
+    const HWND folderView = GetFolderWindow().GetFolderViewHwnd(pane);
     if (! folderView)
     {
         return false;
@@ -6130,7 +6149,7 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
         }
         const HWND focused = GetFocus();
         const bool terminalContext =
-            IsFloatingTerminalInputTarget(focused) || (g_hFolderWindow.load(std::memory_order_acquire) && g_folderWindow.IsTerminalInputTarget(focused));
+            IsFloatingTerminalInputTarget(focused) || (g_hFolderWindow.load(std::memory_order_acquire) && GetFolderWindow().IsTerminalInputTarget(focused));
         const HWND paletteOwner = GetFloatingTerminalWindowHandle() != nullptr && GetAncestor(focused, GA_ROOT) == GetFloatingTerminalWindowHandle()
                                       ? GetFloatingTerminalWindowHandle()
                                       : ownerWindow;
@@ -6168,7 +6187,7 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
         std::optional<FloatingTerminalOpenRequest> request = GetActiveFloatingTerminalRequest();
         if (! request.has_value() && g_hFolderWindow.load(std::memory_order_acquire))
         {
-            const std::optional<std::filesystem::path> path = g_folderWindow.GetActiveTerminalLaunchPath();
+            const std::optional<std::filesystem::path> path = GetFolderWindow().GetActiveTerminalLaunchPath();
             if (path.has_value())
             {
                 request = FloatingTerminalOpenRequest{.profileId = L"builtin/terminal", .providerId = L"builtin/file-system", .canonicalPath = path->wstring()};
@@ -6185,7 +6204,7 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
         {
             return ExecuteFloatingTerminalCommand(commandId);
         }
-        return g_hFolderWindow.load(std::memory_order_acquire) && g_folderWindow.ExecuteTerminalHostCommand(commandId);
+        return g_hFolderWindow.load(std::memory_order_acquire) && GetFolderWindow().ExecuteTerminalHostCommand(commandId);
     }
 
     if (commandId == L"cmd/app/theme/select" && themeId.has_value())
@@ -6230,8 +6249,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandFocusAddressBar(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandFocusAddressBar(pane);
         return true;
     }
 
@@ -6242,8 +6261,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandHistoryBack(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandHistoryBack(pane);
         return true;
     }
 
@@ -6254,8 +6273,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandHistoryForward(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandHistoryForward(pane);
         return true;
     }
 
@@ -6266,8 +6285,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandSetPathFromOtherPane(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandSetPathFromOtherPane(pane);
         return true;
     }
 
@@ -6278,8 +6297,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandGoRootDirectory(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandGoRootDirectory(pane);
         return true;
     }
 
@@ -6302,8 +6321,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.ToggleZoomPanel(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().ToggleZoomPanel(pane);
         return true;
     }
     if (commandId == L"cmd/pane/viewOptions/toggleStatusBar")
@@ -6313,9 +6332,9 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-        const bool visible            = g_folderWindow.GetStatusBarVisible(pane);
-        g_folderWindow.SetStatusBarVisible(pane, ! visible);
+        const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+        const bool visible            = GetFolderWindow().GetStatusBarVisible(pane);
+        GetFolderWindow().SetStatusBarVisible(pane, ! visible);
         UpdatePaneMenuChecks();
         return true;
     }
@@ -6326,9 +6345,9 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-        const bool visible            = g_folderWindow.GetFileExtensionsVisible(pane);
-        g_folderWindow.SetFileExtensionsVisible(pane, ! visible);
+        const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+        const bool visible            = GetFolderWindow().GetFileExtensionsVisible(pane);
+        GetFolderWindow().SetFileExtensionsVisible(pane, ! visible);
         UpdatePaneMenuChecks();
         return true;
     }
@@ -6339,9 +6358,9 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-        const bool visible            = g_folderWindow.GetNavigationBarVisible(pane);
-        g_folderWindow.SetNavigationBarVisible(pane, ! visible);
+        const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+        const bool visible            = GetFolderWindow().GetNavigationBarVisible(pane);
+        GetFolderWindow().SetNavigationBarVisible(pane, ! visible);
         UpdatePaneMenuChecks();
         return true;
     }
@@ -6352,8 +6371,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-        g_folderWindow.SetDisplayMode(pane, FolderView::DisplayMode::Thumbnails);
+        const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+        GetFolderWindow().SetDisplayMode(pane, FolderView::DisplayMode::Thumbnails);
         UpdatePaneMenuChecks();
         return true;
     }
@@ -6364,8 +6383,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-        g_folderWindow.TogglePreviewPane(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+        GetFolderWindow().TogglePreviewPane(pane);
         UpdatePaneMenuChecks();
         return true;
     }
@@ -6376,9 +6395,9 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-        const bool visible            = g_folderWindow.GetFilterBarVisible(pane);
-        g_folderWindow.SetFilterBarVisible(pane, ! visible);
+        const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+        const bool visible            = GetFolderWindow().GetFilterBarVisible(pane);
+        GetFolderWindow().SetFilterBarVisible(pane, ! visible);
         UpdatePaneMenuChecks();
         return true;
     }
@@ -6389,8 +6408,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandViewWith(pane, viewerActionId.value());
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandViewWith(pane, viewerActionId.value());
         return true;
     }
     if (commandId == L"cmd/pane/editWith" && editorActionId.has_value())
@@ -6400,8 +6419,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandEditWith(pane, editorActionId.value());
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandEditWith(pane, editorActionId.value());
         return true;
     }
     if (commandId == L"cmd/pane/userMenu" && userMenuActionId.has_value())
@@ -6411,8 +6430,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandUserMenu(pane, userMenuActionId.value());
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandUserMenu(pane, userMenuActionId.value());
         return true;
     }
     if (commandId == L"cmd/pane/newFromShellTemplate")
@@ -6422,8 +6441,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandNewFromShellTemplate(pane, shellNewTemplateId.value_or(std::wstring_view{}));
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandNewFromShellTemplate(pane, shellNewTemplateId.value_or(std::wstring_view{}));
         return true;
     }
     if (commandId == L"cmd/pane/filter")
@@ -6433,8 +6452,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandFilter(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandFilter(pane);
         return true;
     }
     if (commandId == L"cmd/pane/refresh")
@@ -6444,8 +6463,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return false;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandRefresh(pane);
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandRefresh(pane);
         return true;
     }
     if (commandId == L"cmd/pane/bringFilenameToCommandLine" || commandId == L"cmd/pane/bringFullPathToTerminal")
@@ -6454,8 +6473,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
         {
             return false;
         }
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.CommandInsertFocusedPathInTerminal(pane, commandId == L"cmd/pane/bringFullPathToTerminal");
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().CommandInsertFocusedPathInTerminal(pane, commandId == L"cmd/pane/bringFullPathToTerminal");
         return true;
     }
     if (commandId == L"cmd/pane/executeOpen")
@@ -6495,7 +6514,7 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
         if (driveLetter == 0)
         {
             const std::filesystem::path defaultRoot = GetDefaultFileSystemRoot();
-            g_folderWindow.SetFolderPath(g_folderWindow.GetFocusedPane(), defaultRoot);
+            GetFolderWindow().SetFolderPath(GetFolderWindow().GetFocusedPane(), defaultRoot);
             return true;
         }
 
@@ -6509,9 +6528,9 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
             return true;
         }
 
-        const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-        g_folderWindow.SetActivePane(pane);
-        g_folderWindow.SetFolderPath(pane, std::filesystem::path(driveRoot));
+        const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+        GetFolderWindow().SetActivePane(pane);
+        GetFolderWindow().SetFolderPath(pane, std::filesystem::path(driveRoot));
         return true;
     }
 
@@ -6531,9 +6550,9 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
                 const auto& slot = slots[static_cast<size_t>(slotIdx)].value();
                 if (! slot.path.empty())
                 {
-                    const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-                    g_folderWindow.SetActivePane(pane);
-                    g_folderWindow.SetFolderPath(pane, std::filesystem::path(slot.path));
+                    const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+                    GetFolderWindow().SetActivePane(pane);
+                    GetFolderWindow().SetFolderPath(pane, std::filesystem::path(slot.path));
                 }
             }
         }
@@ -6548,8 +6567,8 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
         }
 
         const int slotIdx                                      = hotPathSlotIndex.value();
-        const FolderWindow::Pane pane                          = g_folderWindow.GetFocusedPane();
-        const std::optional<std::filesystem::path> currentPath = g_folderWindow.GetCurrentPath(pane);
+        const FolderWindow::Pane pane                          = GetFolderWindow().GetFocusedPane();
+        const std::optional<std::filesystem::path> currentPath = GetFolderWindow().GetCurrentPath(pane);
         if (! currentPath.has_value() || currentPath.value().empty())
         {
             return true;
@@ -6601,7 +6620,7 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
         {
             const AppTheme theme = ResolveConfiguredTheme();
             static_cast<void>(ShowPreferencesDialogHotPaths(ownerWindow, kAppId, g_settings, theme));
-            g_folderWindow.ResyncNavigationShellFromFolderView(g_folderWindow.GetActivePane());
+            GetFolderWindow().ResyncNavigationShellFromFolderView(GetFolderWindow().GetActivePane());
         }
         return true;
     }
@@ -6610,7 +6629,7 @@ void ShowCommandNotImplementedMessage(HWND ownerWindow, std::wstring_view comman
     {
         const AppTheme theme = ResolveConfiguredTheme();
         static_cast<void>(ShowPreferencesDialogHotPaths(ownerWindow, kAppId, g_settings, theme));
-        g_folderWindow.ResyncNavigationShellFromFolderView(g_folderWindow.GetActivePane());
+        GetFolderWindow().ResyncNavigationShellFromFolderView(GetFolderWindow().GetActivePane());
         return true;
     }
 
@@ -6778,7 +6797,7 @@ void RememberConsumedTerminalKey(const MSG& msg) noexcept
     TerminalShortcutRoute route = TerminalShortcutRoute::PassThrough;
     const HRESULT routeHr       = IsFloatingTerminalInputTarget(terminalTarget)
                                       ? RouteFloatingTerminalShortcut(terminalTarget, command.value(), msg, modifiers, route)
-                                      : g_folderWindow.RouteTerminalShortcut(terminalTarget, command.value(), msg, modifiers, route);
+                                      : GetFolderWindow().RouteTerminalShortcut(terminalTarget, command.value(), msg, modifiers, route);
     if (FAILED(routeHr))
     {
         return false;
@@ -6815,7 +6834,7 @@ void RememberConsumedTerminalKey(const MSG& msg) noexcept
     const uint32_t vk        = static_cast<uint32_t>(msg.wParam);
     const uint32_t modifiers = GetCurrentShortcutModifiers();
 
-    const bool folderViewFocused = (g_folderWindow.GetFocusedFolderViewHwnd() != nullptr);
+    const bool folderViewFocused = (GetFolderWindow().GetFocusedFolderViewHwnd() != nullptr);
     if (! folderViewFocused)
     {
         // Avoid stealing NavigationView keyboard traversal and text entry, but allow modified chords
@@ -6856,16 +6875,16 @@ void RememberConsumedTerminalKey(const MSG& msg) noexcept
     {
         return false;
     }
-    if (! g_hFolderWindow.load(std::memory_order_acquire) || g_folderWindow.GetFocusedFolderViewHwnd() != nullptr)
+    if (! g_hFolderWindow.load(std::memory_order_acquire) || GetFolderWindow().GetFocusedFolderViewHwnd() != nullptr)
     {
         return false;
     }
-    if (g_folderWindow.IsFocusInNavigationView())
+    if (GetFolderWindow().IsFocusInNavigationView())
     {
         return false;
     }
 
-    return g_folderWindow.TryRestoreActivePaneFolderViewFocus();
+    return GetFolderWindow().TryRestoreActivePaneFolderViewFocus();
 }
 
 [[nodiscard]] bool IsCompareDirectoriesWindowMessageRoot(HWND root) noexcept
@@ -7240,7 +7259,7 @@ bool ResolveCommandRuntimeStateFromWindow(
     }
     if (g_hFolderWindow.load(std::memory_order_acquire))
     {
-        return g_folderWindow.QueryTerminalHostCommandState(invocationOrigin, commandId, state);
+        return GetFolderWindow().QueryTerminalHostCommandState(invocationOrigin, commandId, state);
     }
 
     state.enabled = false;
@@ -7256,59 +7275,59 @@ bool ResolveCommandRuntimeStateFromWindow(
 bool DebugDispatchShortcutCommand(HWND ownerWindow, std::wstring_view commandId) noexcept
 {
     if (commandId == L"cmd/pane/selectCalculateDirectorySizeNext" && g_hFolderWindow.load(std::memory_order_acquire) &&
-        ! g_folderWindow.GetFocusedFolderViewHwnd())
+        ! GetFolderWindow().GetFocusedFolderViewHwnd())
     {
         // UI automation can lose foreground activation between directed input steps. Keep
         // this test-only seam on the real command-to-key route without forcing a focus
         // transition that intentionally exits integrated Quick Search.
-        return SendKeyToFolderView(g_folderWindow.GetActivePane(), VK_SPACE);
+        return SendKeyToFolderView(GetFolderWindow().GetActivePane(), VK_SPACE);
     }
     return DispatchShortcutCommand(ownerWindow, commandId, RedSalamander::Ui::CommandInvocationSource::SelfTest);
 }
 
 RedSalamander::Ui::ThemeCycleOverlayDebugSnapshot DebugGetThemeCycleOverlaySnapshot() noexcept
 {
-    return g_themeCycleOverlay.DebugGetSnapshot();
+    return GetThemeCycleOverlay().DebugGetSnapshot();
 }
 
 HWND DebugGetThemeCycleOverlayWindowHandle() noexcept
 {
-    return g_themeCycleOverlay.GetHwnd();
+    return GetThemeCycleOverlay().GetHwnd();
 }
 
 IRawElementProviderFragmentRoot* DebugCreateThemeCycleOverlayAccessibilityProvider() noexcept
 {
-    return g_themeCycleOverlay.DebugCreateAccessibilityProvider();
+    return GetThemeCycleOverlay().DebugCreateAccessibilityProvider();
 }
 
 bool DebugCaptureThemeCycleOverlayBitmap(DxUi::WindowHostBitmapCapture& capture) noexcept
 {
-    return g_themeCycleOverlay.DebugCaptureBitmap(capture);
+    return GetThemeCycleOverlay().DebugCaptureBitmap(capture);
 }
 
 void DebugHideThemeCycleOverlay() noexcept
 {
-    g_themeCycleOverlay.Hide();
+    GetThemeCycleOverlay().Hide();
 }
 
 void DebugAdvanceThemeCycleOverlayTo(uint64_t nowTickMs) noexcept
 {
-    g_themeCycleOverlay.DebugAdvanceTo(nowTickMs);
+    GetThemeCycleOverlay().DebugAdvanceTo(nowTickMs);
 }
 
 void DebugDismissThemeCycleOverlay() noexcept
 {
-    g_themeCycleOverlay.DebugDismissImmediately();
+    GetThemeCycleOverlay().DebugDismissImmediately();
 }
 
 void DebugSetForceThemeCycleDismissTimerFailure(bool force) noexcept
 {
-    g_themeCycleOverlay.DebugSetForceDismissTimerFailure(force);
+    GetThemeCycleOverlay().DebugSetForceDismissTimerFailure(force);
 }
 
 void DebugSimulateThemeCycleOverlayDeviceLoss() noexcept
 {
-    g_themeCycleOverlay.DebugSimulateDeviceLoss();
+    GetThemeCycleOverlay().DebugSimulateDeviceLoss();
 }
 
 void DebugSelectThemeTarget(HWND ownerWindow, std::wstring_view themeId, RedSalamander::Ui::CommandInvocationSource source) noexcept
@@ -7356,6 +7375,20 @@ bool DebugIsRedSalamanderDiagnosticsEnabledByDefault() noexcept
     return IsRedSalamanderDiagnosticsEnabledByDefault();
 }
 #endif // ENABLE_TESTS
+
+namespace
+{
+[[nodiscard]] HRESULT ReportDxUiFailure(const DxUi::Failure::Record& record) noexcept
+{
+    const EXCEPTION_RECORD* exceptionPtr =
+        ((record.flags & DxUi::Failure::PreferObservedException) != 0u || record.exception.ExceptionCode != 0u) ? &record.exception : nullptr;
+    const CONTEXT* contextPtr = record.context.ContextFlags != 0u ? &record.context : nullptr;
+    const DWORD fallbackCode =
+        record.exception.ExceptionCode != 0u ? record.exception.ExceptionCode : (FAILED(record.result) ? static_cast<DWORD>(record.result) : 0xE0445855u);
+    const DWORD threadId = record.threadId != 0u ? record.threadId : GetCurrentThreadId();
+    return CrashHandler::WriteExceptionDump(exceptionPtr, contextPtr, threadId, fallbackCode);
+}
+} // namespace
 
 // Separate function with C++ objects (cannot use __try/__except)
 static int RunApplication(HINSTANCE hInstance, int nCmdShow)
@@ -7568,7 +7601,6 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
     });
 #endif
 
-    ConfigureHostServices(g_folderWindow, g_hFolderWindow, g_settings);
     if (hasArg(L"--etw"))
     {
         Debug::detail::SetRuntimeMonitorDiagnosticsEnabled(true);
@@ -7829,12 +7861,49 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
         }
     });
 
+    Common::DxUiFailureHost dxUiFailureHost;
+    {
+        Debug::Perf::Scope perf(L"App.Startup.DxUiFailureHost");
+        const HRESULT failureHostHr = dxUiFailureHost.Start(&ReportDxUiFailure);
+        perf.SetHr(failureHostHr);
+        if (FAILED(failureHostHr))
+        {
+            Debug::Error(L"DxUiFailureHost::Start failed: 0x{:08X}", static_cast<unsigned long>(failureHostHr));
+            return 2;
+        }
+    }
+
+    auto uiFolderWindow               = std::make_unique<FolderWindow>();
+    auto uiThemeCycleOverlay          = std::make_unique<RedSalamander::Ui::ThemeCycleOverlayWindow>();
+    auto uiMainMenuBarHost            = std::make_unique<MainMenuBarHost>();
+    g_folderWindowPtr                 = uiFolderWindow.get();
+    g_themeCycleOverlayPtr            = uiThemeCycleOverlay.get();
+    g_mainMenuBarHostPtr              = uiMainMenuBarHost.get();
+    const auto resetUiRuntimePointers = wil::scope_exit([]() noexcept
+    {
+        g_mainMenuBarHostPtr   = nullptr;
+        g_themeCycleOverlayPtr = nullptr;
+        g_folderWindowPtr      = nullptr;
+    });
+    ConfigureHostServices(*uiFolderWindow, g_hFolderWindow, g_settings);
+
     const auto shutdownProcessSingletons = wil::scope_exit([]
     {
         // The splash screen owns a WindowHost on a worker UI thread. Close and join it
-        // before the global DxUi host sweep so teardown cannot race across threads.
+        // before shutting down plugin managers and the global DxUi host sweep so teardown
+        // quiesces cleanly before DxUiFailureHost retires.
         SplashScreen::CloseIfExist();
+        if (g_mainMenuBarHostPtr)
+        {
+            g_mainMenuBarHostPtr->Destroy();
+        }
+        ShutdownCommandPaletteWindow();
+        ShutdownFloatingTerminalWindow();
+        ShutdownHostServicesUi();
+        FileSystemPluginManager::GetInstance().Shutdown(g_settings);
+        ViewerPluginManager::GetInstance().Shutdown(g_settings);
         DxUi::ShutdownAllWindowHostsForProcessExit();
+        DxUi::ShutdownNativeTextInputForCurrentThread();
         IconCache::GetInstance().Shutdown();
 
         if (IsRunningAnySelfTest())
@@ -8176,12 +8245,12 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
         const bool isCompareWindowMessage = IsCompareDirectoriesWindowMessageRoot(root);
         if (isMainWindowMessage && msg.message == WM_MOUSEMOVE && g_hFolderWindow.load(std::memory_order_acquire))
         {
-            static_cast<void>(g_folderWindow.HandlePanePointerFocus(msg.hwnd));
+            static_cast<void>(GetFolderWindow().HandlePanePointerFocus(msg.hwnd));
         }
         const HWND floatingTerminalWindow          = GetFloatingTerminalWindowHandle();
         const bool isFloatingTerminalWindowMessage = floatingTerminalWindow != nullptr && root == floatingTerminalWindow;
         const bool terminalInputTarget = IsFloatingTerminalInputTarget(msg.hwnd) || (isMainWindowMessage && g_hFolderWindow.load(std::memory_order_acquire) &&
-                                                                                     g_folderWindow.IsTerminalInputTarget(msg.hwnd));
+                                                                                     GetFolderWindow().IsTerminalInputTarget(msg.hwnd));
         if ((msg.message == WM_ACTIVATEAPP && msg.wParam == FALSE) || (terminalInputTarget && msg.message == WM_KILLFOCUS))
         {
             g_consumedTerminalKey.reset();
@@ -8242,7 +8311,7 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
                             g_menuBarTemporarilyShown = true;
                             AdjustLayout(*hWnd);
                         }
-                        if (g_mainMenuBarHost.ActivateMnemonic(static_cast<wchar_t>(msg.wParam)))
+                        if (GetMainMenuBarHost().ActivateMnemonic(static_cast<wchar_t>(msg.wParam)))
                         {
                             altDown = false;
                             altUsed = false;
@@ -8264,7 +8333,7 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
                                 g_menuBarTemporarilyShown = true;
                             }
                             AdjustLayout(*hWnd);
-                            static_cast<void>(g_mainMenuBarHost.FocusFirstItem());
+                            static_cast<void>(GetMainMenuBarHost().FocusFirstItem());
 
                             altDown = false;
                             altUsed = false;
@@ -8289,7 +8358,7 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
             if (currentModifiers != functionBarModifiers)
             {
                 functionBarModifiers = currentModifiers;
-                g_folderWindow.SetFunctionBarModifiers(currentModifiers);
+                GetFolderWindow().SetFunctionBarModifiers(currentModifiers);
             }
 
             const uint32_t vk = static_cast<uint32_t>(msg.wParam);
@@ -8312,7 +8381,7 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
             const uint32_t vk = static_cast<uint32_t>(msg.wParam);
             if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
             {
-                if (g_folderWindow.HandleViewWidthAdjustKey(vk))
+                if (GetFolderWindow().HandleViewWidthAdjustKey(vk))
                 {
                     continue;
                 }
@@ -8710,8 +8779,8 @@ std::optional<HWND> InitInstance(HINSTANCE hInstance, int nCmdShow)
         }
 #endif
         ShowWindow(hWnd.get(), showCmd);
-        g_mainMenuBarHost.UpdateLayout();
-        if (const HWND menuBarWindow = g_mainMenuBarHost.GetHwnd(); menuBarWindow && IsWindowVisible(menuBarWindow) != FALSE)
+        GetMainMenuBarHost().UpdateLayout();
+        if (const HWND menuBarWindow = GetMainMenuBarHost().GetHwnd(); menuBarWindow && IsWindowVisible(menuBarWindow) != FALSE)
         {
             RedrawWindow(menuBarWindow, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ERASE);
         }
@@ -8797,14 +8866,14 @@ static void AdjustLayout(HWND hWnd)
 
     const int width  = client.right - client.left;
     const int height = client.bottom - client.top;
-    g_mainMenuBarHost.UpdateLayout();
+    GetMainMenuBarHost().UpdateLayout();
 
     if (! folderWindow)
     {
         return;
     }
 
-    const int menuBarHeight = (g_menuBarVisible || g_menuBarTemporarilyShown) ? g_mainMenuBarHost.GetVisibleHeightPx() : 0;
+    const int menuBarHeight = (g_menuBarVisible || g_menuBarTemporarilyShown) ? GetMainMenuBarHost().GetVisibleHeightPx() : 0;
     MoveWindow(folderWindow, client.left, client.top + menuBarHeight, width, (std::max)(0, height - menuBarHeight), TRUE);
 }
 
@@ -8825,7 +8894,7 @@ static void ApplyAppTheme(HWND hWnd)
 
     if (g_hFolderWindow.load(std::memory_order_acquire))
     {
-        g_folderWindow.ApplyTheme(theme);
+        GetFolderWindow().ApplyTheme(theme);
     }
 
     UpdateShortcutsWindowTheme(theme);
@@ -8840,8 +8909,8 @@ static void ApplyAppTheme(HWND hWnd)
     UpdatePluginConfigurationWindowsTheme(theme);
 
     UpdateThemeMenuChecks();
-    g_mainMenuBarHost.SetTheme(theme);
-    g_mainMenuBarHost.SyncMenuModel();
+    GetMainMenuBarHost().SetTheme(theme);
+    GetMainMenuBarHost().SyncMenuModel();
     SendMessageW(hWnd, WM_SIZE, 0, 0);
     RedrawWindow(hWnd, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN);
 
@@ -8950,7 +9019,7 @@ void ApplyThemeId(HWND hWnd, std::wstring_view themeId, bool preserveThemeCycleO
 {
     if (! preserveThemeCycleOverlay)
     {
-        g_themeCycleOverlay.Hide();
+        GetThemeCycleOverlay().Hide();
     }
     g_settings.theme.currentThemeId = std::wstring(themeId);
     if (const auto* def = FindThemeById(themeId))
@@ -8969,12 +9038,12 @@ void PresentThemeCycleOverlay(HWND hWnd, RedSalamander::Ui::ThemeCycleOverlaySna
 {
     if (! hWnd || IsWindow(hWnd) == FALSE || IsWindowVisible(hWnd) == FALSE || IsWindowEnabled(hWnd) == FALSE || IsIconic(hWnd) != FALSE)
     {
-        g_themeCycleOverlay.Hide();
+        GetThemeCycleOverlay().Hide();
         return;
     }
 
     const AppTheme theme = ResolveConfiguredTheme();
-    const HRESULT hr     = g_themeCycleOverlay.Show(hWnd, MakeAppThemeDxPalette(theme), std::move(snapshot), std::move(accessibility));
+    const HRESULT hr     = GetThemeCycleOverlay().Show(hWnd, MakeAppThemeDxPalette(theme), std::move(snapshot), std::move(accessibility));
     if (FAILED(hr))
     {
         Debug::Warning(L"Theme cycle overlay could not be presented (hr=0x{:08X}).", static_cast<unsigned>(hr));
@@ -8987,7 +9056,7 @@ void SelectAdjacentTheme(HWND hWnd, int direction, RedSalamander::Ui::CommandInv
     const std::vector<RedSalamander::Ui::ThemeCycleOverlayTheme> ring = BuildThemeCycleRing();
     if (ring.empty())
     {
-        g_themeCycleOverlay.Hide();
+        GetThemeCycleOverlay().Hide();
         return;
     }
 
@@ -9060,7 +9129,7 @@ void SelectThemeTarget(HWND hWnd, std::wstring_view themeId, RedSalamander::Ui::
 
 void ApplyCurrentSettingsToRunningApp(HWND hWnd) noexcept
 {
-    g_folderWindow.ApplyFileOperationSettings();
+    GetFolderWindow().ApplyFileOperationSettings();
     if (! hWnd)
     {
         return;
@@ -9086,11 +9155,11 @@ void ApplyCurrentSettingsToRunningApp(HWND hWnd) noexcept
     if (menu.functionBarVisible != g_functionBarVisible)
     {
         g_functionBarVisible = menu.functionBarVisible;
-        g_folderWindow.SetFunctionBarVisible(g_functionBarVisible);
+        GetFolderWindow().SetFunctionBarVisible(g_functionBarVisible);
     }
 
     UpdatePaneMenuChecks();
-    g_mainMenuBarHost.SyncMenuModel();
+    GetMainMenuBarHost().SyncMenuModel();
     AdjustLayout(hWnd);
 
     DirectoryInfoCache::GetInstance().ApplySettings(g_settings);
@@ -9124,9 +9193,9 @@ void ApplyCurrentSettingsToRunningApp(HWND hWnd) noexcept
         }
 
         folderHistoryMax = std::clamp(folderHistoryMax, 1u, 50u);
-        g_folderWindow.SetFolderHistoryMax(folderHistoryMax);
-        g_folderWindow.SetShowHiddenFiles(showHiddenFiles);
-        g_folderWindow.SetShowSystemFiles(showSystemFiles);
+        GetFolderWindow().SetFolderHistoryMax(folderHistoryMax);
+        GetFolderWindow().SetShowHiddenFiles(showHiddenFiles);
+        GetFolderWindow().SetShowSystemFiles(showSystemFiles);
 
         auto applyPane = [&](FolderWindow::Pane pane, const Common::Settings::FolderPane* settingsPane)
         {
@@ -9155,13 +9224,13 @@ void ApplyCurrentSettingsToRunningApp(HWND hWnd) noexcept
                 statusBarVisible     = settingsPane->view.statusBarVisible;
             }
 
-            g_folderWindow.SetFileExtensionsVisible(pane, fileExtensionsVisible);
-            g_folderWindow.SetNavigationBarVisible(pane, navigationBarVisible);
-            g_folderWindow.SetFilterBarVisible(pane, filterBarVisible);
-            g_folderWindow.SetStatusBarVisible(pane, statusBarVisible);
-            g_folderWindow.SetSort(pane, sortBy, sortDirection);
-            g_folderWindow.SetThumbnailSizeDip(pane, thumbnailSizeDip);
-            g_folderWindow.SetDisplayMode(pane, displayMode);
+            GetFolderWindow().SetFileExtensionsVisible(pane, fileExtensionsVisible);
+            GetFolderWindow().SetNavigationBarVisible(pane, navigationBarVisible);
+            GetFolderWindow().SetFilterBarVisible(pane, filterBarVisible);
+            GetFolderWindow().SetStatusBarVisible(pane, statusBarVisible);
+            GetFolderWindow().SetSort(pane, sortBy, sortDirection);
+            GetFolderWindow().SetThumbnailSizeDip(pane, thumbnailSizeDip);
+            GetFolderWindow().SetDisplayMode(pane, displayMode);
         };
 
         applyPane(FolderWindow::Pane::Left, leftSettings);
@@ -9196,38 +9265,38 @@ void RefreshRunningPluginsFromSettings(HWND hWnd) noexcept
     const auto capturePane = [](FolderWindow::Pane pane) -> PaneRestoreState
     {
         return PaneRestoreState{.pane            = pane,
-                                .pluginId        = std::wstring(g_folderWindow.GetFileSystemPluginId(pane)),
-                                .pluginShortId   = std::wstring(g_folderWindow.GetFileSystemPluginShortId(pane)),
-                                .instanceContext = std::wstring(g_folderWindow.GetFileSystemInstanceContext(pane)),
-                                .folderPath      = g_folderWindow.GetCurrentPluginPath(pane)};
+                                .pluginId        = std::wstring(GetFolderWindow().GetFileSystemPluginId(pane)),
+                                .pluginShortId   = std::wstring(GetFolderWindow().GetFileSystemPluginShortId(pane)),
+                                .instanceContext = std::wstring(GetFolderWindow().GetFileSystemInstanceContext(pane)),
+                                .folderPath      = GetFolderWindow().GetCurrentPluginPath(pane)};
     };
 
-    const FolderWindow::Pane activePane = g_folderWindow.GetActivePane();
+    const FolderWindow::Pane activePane = GetFolderWindow().GetActivePane();
     const std::array paneRestoreStates{capturePane(FolderWindow::Pane::Left), capturePane(FolderWindow::Pane::Right)};
 
-    g_folderWindow.CloseAllViewers();
-    g_folderWindow.ReleaseFileSystemPluginsForRefresh();
+    GetFolderWindow().CloseAllViewers();
+    GetFolderWindow().ReleaseFileSystemPluginsForRefresh();
     static_cast<void>(FileSystemPluginManager::GetInstance().Refresh(g_settings));
     static_cast<void>(ViewerPluginManager::GetInstance().Refresh(g_settings));
-    static_cast<void>(g_folderWindow.ReloadFileSystemPlugins());
+    static_cast<void>(GetFolderWindow().ReloadFileSystemPlugins());
 
     for (const PaneRestoreState& saved : paneRestoreStates)
     {
         const bool providerRestored = ! saved.pluginId.empty() && ! saved.pluginShortId.empty() &&
-                                      OrdinalString::EqualsNoCase(g_folderWindow.GetFileSystemPluginId(saved.pane), saved.pluginId) &&
-                                      OrdinalString::EqualsNoCase(g_folderWindow.GetFileSystemPluginShortId(saved.pane), saved.pluginShortId);
+                                      OrdinalString::EqualsNoCase(GetFolderWindow().GetFileSystemPluginId(saved.pane), saved.pluginId) &&
+                                      OrdinalString::EqualsNoCase(GetFolderWindow().GetFileSystemPluginShortId(saved.pane), saved.pluginShortId);
         if (providerRestored && saved.folderPath.has_value())
         {
             const std::filesystem::path displayPath =
                 NavigationLocation::FormatHistoryPath(saved.pluginShortId, saved.instanceContext, saved.folderPath.value());
-            g_folderWindow.SetFolderPath(saved.pane, displayPath);
+            GetFolderWindow().SetFolderPath(saved.pane, displayPath);
         }
-        else if (g_folderWindow.GetCurrentPath(saved.pane).has_value())
+        else if (GetFolderWindow().GetCurrentPath(saved.pane).has_value())
         {
-            g_folderWindow.CommandRefresh(saved.pane);
+            GetFolderWindow().CommandRefresh(saved.pane);
         }
     }
-    g_folderWindow.SetActivePane(activePane);
+    GetFolderWindow().SetActivePane(activePane);
     RebuildPluginsMenuDynamicItems(hWnd);
 }
 
@@ -9314,8 +9383,8 @@ void RereadAssociations(HWND hWnd) noexcept
 #ifdef ENABLE_TESTS
     RereadAssociationsDebugSnapshot snapshot{};
     snapshot.attempted                      = true;
-    snapshot.leftRefreshCountBefore         = g_folderWindow.DebugGetForceRefreshCount(FolderWindow::Pane::Left);
-    snapshot.rightRefreshCountBefore        = g_folderWindow.DebugGetForceRefreshCount(FolderWindow::Pane::Right);
+    snapshot.leftRefreshCountBefore         = GetFolderWindow().DebugGetForceRefreshCount(FolderWindow::Pane::Left);
+    snapshot.rightRefreshCountBefore        = GetFolderWindow().DebugGetForceRefreshCount(FolderWindow::Pane::Right);
     snapshot.associationIconCacheSizeBefore = DebugGetAssociationIconCacheSize();
 #endif
 
@@ -9336,9 +9405,9 @@ void RereadAssociations(HWND hWnd) noexcept
         return;
     }
 
-    const FolderWindow::Pane activePaneBefore                  = g_folderWindow.GetActivePane();
-    const std::optional<std::filesystem::path> liveLeftBefore  = g_folderWindow.GetCurrentPath(FolderWindow::Pane::Left);
-    const std::optional<std::filesystem::path> liveRightBefore = g_folderWindow.GetCurrentPath(FolderWindow::Pane::Right);
+    const FolderWindow::Pane activePaneBefore                  = GetFolderWindow().GetActivePane();
+    const std::optional<std::filesystem::path> liveLeftBefore  = GetFolderWindow().GetCurrentPath(FolderWindow::Pane::Left);
+    const std::optional<std::filesystem::path> liveRightBefore = GetFolderWindow().GetCurrentPath(FolderWindow::Pane::Right);
 
     Common::Settings::Settings runtimeSettings = g_settings;
     CaptureRuntimeSettings(runtimeSettings, hWnd);
@@ -9394,11 +9463,11 @@ void RereadAssociations(HWND hWnd) noexcept
         RebuildShellNewTemplateMenuDynamicItems(g_newTemplateMenu);
     }
     UpdatePaneMenuChecks();
-    g_mainMenuBarHost.SyncMenuModel();
+    GetMainMenuBarHost().SyncMenuModel();
 
-    g_folderWindow.CommandRefresh(FolderWindow::Pane::Left);
-    g_folderWindow.CommandRefresh(FolderWindow::Pane::Right);
-    g_folderWindow.SetActivePane(activePaneBefore);
+    GetFolderWindow().CommandRefresh(FolderWindow::Pane::Left);
+    GetFolderWindow().CommandRefresh(FolderWindow::Pane::Right);
+    GetFolderWindow().SetActivePane(activePaneBefore);
 
     Common::Settings::SettingsFileStamp stamp{};
     if (Common::Settings::TryGetSettingsFileStamp(kAppId, stamp) == S_OK)
@@ -9413,8 +9482,8 @@ void RereadAssociations(HWND hWnd) noexcept
     snapshot.userMenuActionCount             = g_settings.userMenu.actions.size();
     snapshot.viewerExtensionMappingCount     = g_settings.fileActions.viewers.associations.size();
     snapshot.fileSystemExtensionMappingCount = g_settings.extensions.openWithFileSystemByExtension.size();
-    snapshot.leftRefreshCountAfter           = g_folderWindow.DebugGetForceRefreshCount(FolderWindow::Pane::Left);
-    snapshot.rightRefreshCountAfter          = g_folderWindow.DebugGetForceRefreshCount(FolderWindow::Pane::Right);
+    snapshot.leftRefreshCountAfter           = GetFolderWindow().DebugGetForceRefreshCount(FolderWindow::Pane::Left);
+    snapshot.rightRefreshCountAfter          = GetFolderWindow().DebugGetForceRefreshCount(FolderWindow::Pane::Right);
     snapshot.dynamicFileActionMenusRebuilt   = viewWithMenuRebuilt && editWithMenuRebuilt;
     snapshot.userMenuRebuilt                 = userMenuRebuilt;
     snapshot.pluginsRefreshed                = hWnd && IsWindow(hWnd) != FALSE;
@@ -9524,8 +9593,8 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
     }
 
     const AppTheme initialTheme = ResolveConfiguredTheme();
-    g_mainMenuBarHost.SetTheme(initialTheme);
-    if (! g_mainMenuBarHost.EnsureCreated(hWnd))
+    GetMainMenuBarHost().SetTheme(initialTheme);
+    if (! GetMainMenuBarHost().EnsureCreated(hWnd))
     {
         const std::wstring caption = LoadStringResource(nullptr, IDS_CAPTION_ERROR);
         const std::wstring message = L"Failed to create the DxUI main menu bar surface.";
@@ -9533,12 +9602,12 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
         wmCreatePerf.SetHr(E_FAIL);
         return -1;
     }
-    g_mainMenuBarHost.SyncMenuModel();
+    GetMainMenuBarHost().SyncMenuModel();
 
     {
         Debug::Perf::Scope perf(L"App.Startup.FolderWindow.Create");
         perf.SetDetail(kMainWindowId);
-        const HWND folderWindow = g_folderWindow.Create(hWnd, 0, 0, 0, 0);
+        const HWND folderWindow = GetFolderWindow().Create(hWnd, 0, 0, 0, 0);
         g_hFolderWindow.store(folderWindow, std::memory_order_release);
         perf.SetHr(folderWindow ? S_OK : E_FAIL);
     }
@@ -9563,23 +9632,23 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
     }
 #endif
 
-    g_folderWindow.SetSettings(&g_settings);
+    GetFolderWindow().SetSettings(&g_settings);
     // Only the running application's owner publishes the process-wide transfer limit.
-    g_folderWindow.ApplyFileOperationSettings();
+    GetFolderWindow().ApplyFileOperationSettings();
 #ifdef ENABLE_TESTS
     if (IsRunningAnySelfTest())
     {
         SelfTest::AppendSelfTestTrace(L"OnMainWindowCreate: folder settings pointer set");
     }
 #endif
-    g_folderWindow.SetShortcutManager(&g_shortcutManager);
+    GetFolderWindow().SetShortcutManager(&g_shortcutManager);
 #ifdef ENABLE_TESTS
     if (IsRunningAnySelfTest())
     {
         SelfTest::AppendSelfTestTrace(L"OnMainWindowCreate: shortcut manager set");
     }
 #endif
-    g_folderWindow.SetFunctionBarVisible(g_functionBarVisible);
+    GetFolderWindow().SetFunctionBarVisible(g_functionBarVisible);
 #ifdef ENABLE_TESTS
     if (IsRunningAnySelfTest())
     {
@@ -9595,7 +9664,7 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
     }
 #endif
 
-    g_folderWindow.SetShowSortMenuCallback([hWnd](FolderWindow::Pane pane, POINT screenPoint) { ShowSortMenuPopup(hWnd, pane, screenPoint); });
+    GetFolderWindow().SetShowSortMenuCallback([hWnd](FolderWindow::Pane pane, POINT screenPoint) { ShowSortMenuPopup(hWnd, pane, screenPoint); });
 
     {
         Debug::Perf::Scope perf(L"App.Startup.ApplyAppTheme");
@@ -9671,12 +9740,12 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
         }
     }
 
-    g_folderWindow.SetSplitRatio(splitRatio);
-    g_folderWindow.SetActivePane(activePane);
-    g_folderWindow.SetZoomState(zoomedPane, zoomRestoreSplitRatio);
-    g_folderWindow.SetFolderHistoryMax(folderHistoryMax);
-    g_folderWindow.SetShowHiddenFiles(showHiddenFiles);
-    g_folderWindow.SetShowSystemFiles(showSystemFiles);
+    GetFolderWindow().SetSplitRatio(splitRatio);
+    GetFolderWindow().SetActivePane(activePane);
+    GetFolderWindow().SetZoomState(zoomedPane, zoomRestoreSplitRatio);
+    GetFolderWindow().SetFolderHistoryMax(folderHistoryMax);
+    GetFolderWindow().SetShowHiddenFiles(showHiddenFiles);
+    GetFolderWindow().SetShowSystemFiles(showSystemFiles);
 #ifdef ENABLE_TESTS
     if (IsRunningAnySelfTest())
     {
@@ -9728,28 +9797,28 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
                                                                          : L"App.Startup.ApplyPane.Right.SetFileExtensionsVisible");
             callPerf.SetDetail(current.native());
             callPerf.SetValue0(fileExtensionsVisible ? 1u : 0u);
-            g_folderWindow.SetFileExtensionsVisible(pane, fileExtensionsVisible);
+            GetFolderWindow().SetFileExtensionsVisible(pane, fileExtensionsVisible);
         }
         {
             Debug::Perf::Scope callPerf(pane == FolderWindow::Pane::Left ? L"App.Startup.ApplyPane.Left.SetNavigationBarVisible"
                                                                          : L"App.Startup.ApplyPane.Right.SetNavigationBarVisible");
             callPerf.SetDetail(current.native());
             callPerf.SetValue0(navigationBarVisible ? 1u : 0u);
-            g_folderWindow.SetNavigationBarVisible(pane, navigationBarVisible);
+            GetFolderWindow().SetNavigationBarVisible(pane, navigationBarVisible);
         }
         {
             Debug::Perf::Scope callPerf(pane == FolderWindow::Pane::Left ? L"App.Startup.ApplyPane.Left.SetFilterBarVisible"
                                                                          : L"App.Startup.ApplyPane.Right.SetFilterBarVisible");
             callPerf.SetDetail(current.native());
             callPerf.SetValue0(filterBarVisible ? 1u : 0u);
-            g_folderWindow.SetFilterBarVisible(pane, filterBarVisible);
+            GetFolderWindow().SetFilterBarVisible(pane, filterBarVisible);
         }
         {
             Debug::Perf::Scope callPerf(pane == FolderWindow::Pane::Left ? L"App.Startup.ApplyPane.Left.SetStatusBarVisible"
                                                                          : L"App.Startup.ApplyPane.Right.SetStatusBarVisible");
             callPerf.SetDetail(current.native());
             callPerf.SetValue0(statusBarVisible ? 1u : 0u);
-            g_folderWindow.SetStatusBarVisible(pane, statusBarVisible);
+            GetFolderWindow().SetStatusBarVisible(pane, statusBarVisible);
         }
 #ifdef ENABLE_TESTS
         if (IsRunningAnySelfTest())
@@ -9763,14 +9832,14 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
             callPerf.SetDetail(current.native());
             callPerf.SetValue0(static_cast<uint64_t>(sortBy));
             callPerf.SetValue1(static_cast<uint64_t>(sortDirection));
-            g_folderWindow.SetSort(pane, sortBy, sortDirection);
+            GetFolderWindow().SetSort(pane, sortBy, sortDirection);
         }
         {
             Debug::Perf::Scope callPerf(pane == FolderWindow::Pane::Left ? L"App.Startup.ApplyPane.Left.SetThumbnailSize"
                                                                          : L"App.Startup.ApplyPane.Right.SetThumbnailSize");
             callPerf.SetDetail(current.native());
             callPerf.SetValue0(thumbnailSizeDip);
-            g_folderWindow.SetThumbnailSizeDip(pane, thumbnailSizeDip);
+            GetFolderWindow().SetThumbnailSizeDip(pane, thumbnailSizeDip);
         }
 #ifdef ENABLE_TESTS
         if (IsRunningAnySelfTest())
@@ -9783,7 +9852,7 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
                                                                          : L"App.Startup.ApplyPane.Right.SetDisplayMode");
             callPerf.SetDetail(current.native());
             callPerf.SetValue0(static_cast<uint64_t>(displayMode));
-            g_folderWindow.SetDisplayMode(pane, displayMode);
+            GetFolderWindow().SetDisplayMode(pane, displayMode);
         }
 #ifdef ENABLE_TESTS
         if (IsRunningAnySelfTest())
@@ -9798,7 +9867,7 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
             callPerf.SetDetail(current.native());
             if (! useDeterministicSelfTestPaneStartup)
             {
-                g_folderWindow.SetFolderPath(pane, current);
+                GetFolderWindow().SetFolderPath(pane, current);
             }
         }
 #ifdef ENABLE_TESTS
@@ -9832,7 +9901,7 @@ LRESULT OnMainWindowCreate(HWND hWnd, [[maybe_unused]] const CREATESTRUCTW* crea
         Debug::Perf::Scope perf(L"App.Startup.FolderHistory.Set");
         perf.SetDetail(kMainWindowId);
         perf.SetValue0(folderHistory.size());
-        g_folderWindow.SetFolderHistory(folderHistory);
+        GetFolderWindow().SetFolderHistory(folderHistory);
     }
 #ifdef ENABLE_TESTS
     if (IsRunningAnySelfTest())
@@ -10145,13 +10214,13 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
         {
             if (g_hFolderWindow.load(std::memory_order_acquire))
             {
-                if (g_folderWindow.IsViewWidthAdjustActive())
+                if (GetFolderWindow().IsViewWidthAdjustActive())
                 {
-                    g_folderWindow.CommitViewWidthAdjust();
+                    GetFolderWindow().CommitViewWidthAdjust();
                 }
                 else
                 {
-                    g_folderWindow.BeginViewWidthAdjust();
+                    GetFolderWindow().BeginViewWidthAdjust();
                 }
             }
             break;
@@ -10170,30 +10239,30 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
             g_menuBarTemporarilyShown = false;
 
             UpdatePaneMenuChecks();
-            g_mainMenuBarHost.SyncMenuModel();
+            GetMainMenuBarHost().SyncMenuModel();
             AdjustLayout(hWnd);
             break;
         }
         case IDM_VIEW_FUNCTIONBAR:
         {
             g_functionBarVisible = ! g_functionBarVisible;
-            g_folderWindow.SetFunctionBarVisible(g_functionBarVisible);
+            GetFolderWindow().SetFunctionBarVisible(g_functionBarVisible);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_VIEW_WINDOW_MENU: SendMessageW(hWnd, WM_SYSCOMMAND, SC_KEYMENU, static_cast<LPARAM>(' ')); break;
         case IDM_VIEW_SWITCH_PANE_FOCUS:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendKeyToFolderView(pane, VK_TAB));
             break;
         }
         case IDM_VIEW_FILEOPS_FAILED_ITEMS:
-            g_folderWindow.CommandToggleFileOperationsIssuesPane();
+            GetFolderWindow().CommandToggleFileOperationsIssuesPane();
             UpdatePaneMenuChecks();
             break;
-        case IDM_VIEW_FILE_OPERATIONS: g_folderWindow.CommandShowFileOperations(); break;
+        case IDM_VIEW_FILE_OPERATIONS: GetFolderWindow().CommandShowFileOperations(); break;
         case IDM_APP_COMPARE:
         {
             const auto showErrorAlert = [&](unsigned int messageStringId) noexcept
@@ -10229,16 +10298,16 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
                 static_cast<void>(HostShowAlert(request));
             };
 
-            const std::wstring_view leftPluginId  = g_folderWindow.GetFileSystemPluginId(FolderWindow::Pane::Left);
-            const std::wstring_view rightPluginId = g_folderWindow.GetFileSystemPluginId(FolderWindow::Pane::Right);
+            const std::wstring_view leftPluginId  = GetFolderWindow().GetFileSystemPluginId(FolderWindow::Pane::Left);
+            const std::wstring_view rightPluginId = GetFolderWindow().GetFileSystemPluginId(FolderWindow::Pane::Right);
             if (leftPluginId.empty() || rightPluginId.empty())
             {
                 showErrorAlert(IDS_MSG_PANE_OP_REQUIRES_COMPATIBLE_FS);
                 break;
             }
 
-            const std::optional<std::filesystem::path> leftRoot  = g_folderWindow.GetCurrentPluginPath(FolderWindow::Pane::Left);
-            const std::optional<std::filesystem::path> rightRoot = g_folderWindow.GetCurrentPluginPath(FolderWindow::Pane::Right);
+            const std::optional<std::filesystem::path> leftRoot  = GetFolderWindow().GetCurrentPluginPath(FolderWindow::Pane::Left);
+            const std::optional<std::filesystem::path> rightRoot = GetFolderWindow().GetCurrentPluginPath(FolderWindow::Pane::Right);
             if (! leftRoot.has_value() || ! rightRoot.has_value() || leftRoot->empty() || rightRoot->empty())
             {
                 std::wstring_view badPath;
@@ -10258,8 +10327,8 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
                 break;
             }
 
-            const std::optional<std::filesystem::path> leftCurrent  = g_folderWindow.GetCurrentPath(FolderWindow::Pane::Left);
-            const std::optional<std::filesystem::path> rightCurrent = g_folderWindow.GetCurrentPath(FolderWindow::Pane::Right);
+            const std::optional<std::filesystem::path> leftCurrent  = GetFolderWindow().GetCurrentPath(FolderWindow::Pane::Left);
+            const std::optional<std::filesystem::path> rightCurrent = GetFolderWindow().GetCurrentPath(FolderWindow::Pane::Right);
 
             NavigationLocation::Location leftLocation{};
             NavigationLocation::Location rightLocation{};
@@ -10302,31 +10371,31 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
             right.rootPluginPath  = rightRoot.value();
 
             const AppTheme theme = ResolveConfiguredTheme();
-            static_cast<void>(ShowCompareDirectoriesWindow(hWnd, g_folderWindow, g_settings, theme, &g_shortcutManager, std::move(left), std::move(right)));
+            static_cast<void>(ShowCompareDirectoriesWindow(hWnd, GetFolderWindow(), g_settings, theme, &g_shortcutManager, std::move(left), std::move(right)));
             break;
         }
         case IDM_PANE_FIND:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
 
             FindFilesPaneContext context{};
-            context.fileSystem      = g_folderWindow.GetFileSystem(pane);
-            context.pluginId        = std::wstring(g_folderWindow.GetFileSystemPluginId(pane));
-            context.pluginShortId   = std::wstring(g_folderWindow.GetFileSystemPluginShortId(pane));
-            context.instanceContext = std::wstring(g_folderWindow.GetFileSystemInstanceContext(pane));
-            context.rootPluginPath  = g_folderWindow.GetCurrentPluginPath(pane).value_or(std::filesystem::path{});
+            context.fileSystem      = GetFolderWindow().GetFileSystem(pane);
+            context.pluginId        = std::wstring(GetFolderWindow().GetFileSystemPluginId(pane));
+            context.pluginShortId   = std::wstring(GetFolderWindow().GetFileSystemPluginShortId(pane));
+            context.instanceContext = std::wstring(GetFolderWindow().GetFileSystemInstanceContext(pane));
+            context.rootPluginPath  = GetFolderWindow().GetCurrentPluginPath(pane).value_or(std::filesystem::path{});
 
             const AppTheme theme = ResolveConfiguredTheme();
-            static_cast<void>(ShowFindFilesWindow(hWnd, g_folderWindow, g_settings, theme, std::move(context)));
+            static_cast<void>(ShowFindFilesWindow(hWnd, GetFolderWindow(), g_settings, theme, std::move(context)));
             break;
         }
         case IDM_PANE_BATCH_RENAME:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandBatchRename(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandBatchRename(pane);
             break;
         }
-        case IDM_APP_SWAP_PANES: g_folderWindow.SwapPanes(); break;
+        case IDM_APP_SWAP_PANES: GetFolderWindow().SwapPanes(); break;
         case IDM_VIEW_THEME_PREV: SelectAdjacentTheme(hWnd, -1, source); break;
         case IDM_VIEW_THEME_NEXT: SelectAdjacentTheme(hWnd, 1, source); break;
         case IDM_VIEW_THEME_SYSTEM: SelectThemeTarget(hWnd, L"builtin/system", source); break;
@@ -10343,16 +10412,16 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
         case IDM_VIEW_PANE_STATUSBAR_LEFT:
         case IDM_LEFT_STATUSBAR:
         {
-            const bool visible = g_folderWindow.GetStatusBarVisible(FolderWindow::Pane::Left);
-            g_folderWindow.SetStatusBarVisible(FolderWindow::Pane::Left, ! visible);
+            const bool visible = GetFolderWindow().GetStatusBarVisible(FolderWindow::Pane::Left);
+            GetFolderWindow().SetStatusBarVisible(FolderWindow::Pane::Left, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_VIEW_PANE_STATUSBAR_RIGHT:
         case IDM_RIGHT_STATUSBAR:
         {
-            const bool visible = g_folderWindow.GetStatusBarVisible(FolderWindow::Pane::Right);
-            g_folderWindow.SetStatusBarVisible(FolderWindow::Pane::Right, ! visible);
+            const bool visible = GetFolderWindow().GetStatusBarVisible(FolderWindow::Pane::Right);
+            GetFolderWindow().SetStatusBarVisible(FolderWindow::Pane::Right, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
@@ -10360,8 +10429,8 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
         case IDM_LEFT_SHOW_HIDDEN_FILES:
         case IDM_RIGHT_SHOW_HIDDEN_FILES:
         {
-            const bool visible = g_folderWindow.GetShowHiddenFiles();
-            g_folderWindow.SetShowHiddenFiles(! visible);
+            const bool visible = GetFolderWindow().GetShowHiddenFiles();
+            GetFolderWindow().SetShowHiddenFiles(! visible);
             UpdatePaneMenuChecks();
             break;
         }
@@ -10369,164 +10438,164 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
         case IDM_LEFT_SHOW_SYSTEM_FILES:
         case IDM_RIGHT_SHOW_SYSTEM_FILES:
         {
-            const bool visible = g_folderWindow.GetShowSystemFiles();
-            g_folderWindow.SetShowSystemFiles(! visible);
+            const bool visible = GetFolderWindow().GetShowSystemFiles();
+            GetFolderWindow().SetShowSystemFiles(! visible);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_VIEW_PANE_FILE_EXTENSIONS:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-            const bool visible            = g_folderWindow.GetFileExtensionsVisible(pane);
-            g_folderWindow.SetFileExtensionsVisible(pane, ! visible);
+            const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+            const bool visible            = GetFolderWindow().GetFileExtensionsVisible(pane);
+            GetFolderWindow().SetFileExtensionsVisible(pane, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_LEFT_SHOW_FILE_EXTENSIONS:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            const bool visible = g_folderWindow.GetFileExtensionsVisible(FolderWindow::Pane::Left);
-            g_folderWindow.SetFileExtensionsVisible(FolderWindow::Pane::Left, ! visible);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            const bool visible = GetFolderWindow().GetFileExtensionsVisible(FolderWindow::Pane::Left);
+            GetFolderWindow().SetFileExtensionsVisible(FolderWindow::Pane::Left, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_RIGHT_SHOW_FILE_EXTENSIONS:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            const bool visible = g_folderWindow.GetFileExtensionsVisible(FolderWindow::Pane::Right);
-            g_folderWindow.SetFileExtensionsVisible(FolderWindow::Pane::Right, ! visible);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            const bool visible = GetFolderWindow().GetFileExtensionsVisible(FolderWindow::Pane::Right);
+            GetFolderWindow().SetFileExtensionsVisible(FolderWindow::Pane::Right, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_VIEW_PANE_THUMBNAILS:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-            g_folderWindow.SetDisplayMode(pane, FolderView::DisplayMode::Thumbnails);
+            const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+            GetFolderWindow().SetDisplayMode(pane, FolderView::DisplayMode::Thumbnails);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_LEFT_DISPLAY_THUMBNAILS:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.SetDisplayMode(FolderWindow::Pane::Left, FolderView::DisplayMode::Thumbnails);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetDisplayMode(FolderWindow::Pane::Left, FolderView::DisplayMode::Thumbnails);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_RIGHT_DISPLAY_THUMBNAILS:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.SetDisplayMode(FolderWindow::Pane::Right, FolderView::DisplayMode::Thumbnails);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetDisplayMode(FolderWindow::Pane::Right, FolderView::DisplayMode::Thumbnails);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_VIEW_PANE_PREVIEW_PANE:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-            g_folderWindow.TogglePreviewPane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+            GetFolderWindow().TogglePreviewPane(pane);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_LEFT_PREVIEW_PANE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.TogglePreviewPane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().TogglePreviewPane(FolderWindow::Pane::Left);
             UpdatePaneMenuChecks();
             break;
         case IDM_RIGHT_PREVIEW_PANE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.TogglePreviewPane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().TogglePreviewPane(FolderWindow::Pane::Right);
             UpdatePaneMenuChecks();
             break;
         case IDM_VIEW_PANE_FILTER_BAR:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
-            const bool visible            = g_folderWindow.GetFilterBarVisible(pane);
-            g_folderWindow.SetFilterBarVisible(pane, ! visible);
+            const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
+            const bool visible            = GetFolderWindow().GetFilterBarVisible(pane);
+            GetFolderWindow().SetFilterBarVisible(pane, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_LEFT_FILTER_BAR:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            const bool visible = g_folderWindow.GetFilterBarVisible(FolderWindow::Pane::Left);
-            g_folderWindow.SetFilterBarVisible(FolderWindow::Pane::Left, ! visible);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            const bool visible = GetFolderWindow().GetFilterBarVisible(FolderWindow::Pane::Left);
+            GetFolderWindow().SetFilterBarVisible(FolderWindow::Pane::Left, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_RIGHT_FILTER_BAR:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            const bool visible = g_folderWindow.GetFilterBarVisible(FolderWindow::Pane::Right);
-            g_folderWindow.SetFilterBarVisible(FolderWindow::Pane::Right, ! visible);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            const bool visible = GetFolderWindow().GetFilterBarVisible(FolderWindow::Pane::Right);
+            GetFolderWindow().SetFilterBarVisible(FolderWindow::Pane::Right, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
-        case IDM_LEFT_CHANGE_DRIVE: g_folderWindow.CommandOpenDriveMenu(FolderWindow::Pane::Left); break;
-        case IDM_RIGHT_CHANGE_DRIVE: g_folderWindow.CommandOpenDriveMenu(FolderWindow::Pane::Right); break;
-        case IDM_LEFT_GO_TO_BACK: g_folderWindow.CommandHistoryBack(FolderWindow::Pane::Left); break;
-        case IDM_LEFT_GO_TO_FORWARD: g_folderWindow.CommandHistoryForward(FolderWindow::Pane::Left); break;
+        case IDM_LEFT_CHANGE_DRIVE: GetFolderWindow().CommandOpenDriveMenu(FolderWindow::Pane::Left); break;
+        case IDM_RIGHT_CHANGE_DRIVE: GetFolderWindow().CommandOpenDriveMenu(FolderWindow::Pane::Right); break;
+        case IDM_LEFT_GO_TO_BACK: GetFolderWindow().CommandHistoryBack(FolderWindow::Pane::Left); break;
+        case IDM_LEFT_GO_TO_FORWARD: GetFolderWindow().CommandHistoryForward(FolderWindow::Pane::Left); break;
         case IDM_LEFT_GO_TO_PARENT_DIRECTORY:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
             static_cast<void>(SendKeyToFolderView(FolderWindow::Pane::Left, VK_BACK));
             break;
-        case IDM_LEFT_GO_TO_ROOT_DIRECTORY: g_folderWindow.CommandGoRootDirectory(FolderWindow::Pane::Left); break;
-        case IDM_LEFT_GO_TO_PATH_FROM_OTHER_PANE: g_folderWindow.CommandSetPathFromOtherPane(FolderWindow::Pane::Left); break;
+        case IDM_LEFT_GO_TO_ROOT_DIRECTORY: GetFolderWindow().CommandGoRootDirectory(FolderWindow::Pane::Left); break;
+        case IDM_LEFT_GO_TO_PATH_FROM_OTHER_PANE: GetFolderWindow().CommandSetPathFromOtherPane(FolderWindow::Pane::Left); break;
         case IDM_LEFT_HOT_PATHS:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
             const AppTheme theme = ResolveConfiguredTheme();
 #ifdef ENABLE_TESTS
-            if (const auto beforePath = g_folderWindow.GetCurrentPath(FolderWindow::Pane::Left); beforePath.has_value())
+            if (const auto beforePath = GetFolderWindow().GetCurrentPath(FolderWindow::Pane::Left); beforePath.has_value())
             {
                 SelfTest::AppendSelfTestTrace(std::format(L"IDM_LEFT_HOT_PATHS before='{}'", beforePath->wstring()));
             }
 #endif
             static_cast<void>(ShowPreferencesDialogHotPaths(hWnd, kAppId, g_settings, theme));
-            g_folderWindow.ResyncNavigationShellFromFolderView(FolderWindow::Pane::Left);
+            GetFolderWindow().ResyncNavigationShellFromFolderView(FolderWindow::Pane::Left);
 #ifdef ENABLE_TESTS
-            if (const auto afterPath = g_folderWindow.GetCurrentPath(FolderWindow::Pane::Left); afterPath.has_value())
+            if (const auto afterPath = GetFolderWindow().GetCurrentPath(FolderWindow::Pane::Left); afterPath.has_value())
             {
                 SelfTest::AppendSelfTestTrace(std::format(L"IDM_LEFT_HOT_PATHS after='{}'", afterPath->wstring()));
             }
 #endif
             break;
         }
-        case IDM_LEFT_ZOOM_PANEL: g_folderWindow.ToggleZoomPanel(FolderWindow::Pane::Left); break;
-        case IDM_LEFT_FILTER: g_folderWindow.CommandFilter(FolderWindow::Pane::Left); break;
-        case IDM_LEFT_REFRESH: g_folderWindow.CommandRefresh(FolderWindow::Pane::Left); break;
-        case IDM_RIGHT_GO_TO_BACK: g_folderWindow.CommandHistoryBack(FolderWindow::Pane::Right); break;
-        case IDM_RIGHT_GO_TO_FORWARD: g_folderWindow.CommandHistoryForward(FolderWindow::Pane::Right); break;
+        case IDM_LEFT_ZOOM_PANEL: GetFolderWindow().ToggleZoomPanel(FolderWindow::Pane::Left); break;
+        case IDM_LEFT_FILTER: GetFolderWindow().CommandFilter(FolderWindow::Pane::Left); break;
+        case IDM_LEFT_REFRESH: GetFolderWindow().CommandRefresh(FolderWindow::Pane::Left); break;
+        case IDM_RIGHT_GO_TO_BACK: GetFolderWindow().CommandHistoryBack(FolderWindow::Pane::Right); break;
+        case IDM_RIGHT_GO_TO_FORWARD: GetFolderWindow().CommandHistoryForward(FolderWindow::Pane::Right); break;
         case IDM_RIGHT_GO_TO_PARENT_DIRECTORY:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
             static_cast<void>(SendKeyToFolderView(FolderWindow::Pane::Right, VK_BACK));
             break;
-        case IDM_RIGHT_GO_TO_ROOT_DIRECTORY: g_folderWindow.CommandGoRootDirectory(FolderWindow::Pane::Right); break;
-        case IDM_RIGHT_GO_TO_PATH_FROM_OTHER_PANE: g_folderWindow.CommandSetPathFromOtherPane(FolderWindow::Pane::Right); break;
+        case IDM_RIGHT_GO_TO_ROOT_DIRECTORY: GetFolderWindow().CommandGoRootDirectory(FolderWindow::Pane::Right); break;
+        case IDM_RIGHT_GO_TO_PATH_FROM_OTHER_PANE: GetFolderWindow().CommandSetPathFromOtherPane(FolderWindow::Pane::Right); break;
         case IDM_RIGHT_HOT_PATHS:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
             const AppTheme theme = ResolveConfiguredTheme();
             static_cast<void>(ShowPreferencesDialogHotPaths(hWnd, kAppId, g_settings, theme));
-            g_folderWindow.ResyncNavigationShellFromFolderView(FolderWindow::Pane::Right);
+            GetFolderWindow().ResyncNavigationShellFromFolderView(FolderWindow::Pane::Right);
             break;
         }
-        case IDM_RIGHT_ZOOM_PANEL: g_folderWindow.ToggleZoomPanel(FolderWindow::Pane::Right); break;
-        case IDM_RIGHT_FILTER: g_folderWindow.CommandFilter(FolderWindow::Pane::Right); break;
-        case IDM_RIGHT_REFRESH: g_folderWindow.CommandRefresh(FolderWindow::Pane::Right); break;
+        case IDM_RIGHT_ZOOM_PANEL: GetFolderWindow().ToggleZoomPanel(FolderWindow::Pane::Right); break;
+        case IDM_RIGHT_FILTER: GetFolderWindow().CommandFilter(FolderWindow::Pane::Right); break;
+        case IDM_RIGHT_REFRESH: GetFolderWindow().CommandRefresh(FolderWindow::Pane::Right); break;
         case IDM_VIEW_PANE_NAVBAR_LEFT:
         case IDM_LEFT_NAVIGATION_BAR:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            const bool visible = g_folderWindow.GetNavigationBarVisible(FolderWindow::Pane::Left);
-            g_folderWindow.SetNavigationBarVisible(FolderWindow::Pane::Left, ! visible);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            const bool visible = GetFolderWindow().GetNavigationBarVisible(FolderWindow::Pane::Left);
+            GetFolderWindow().SetNavigationBarVisible(FolderWindow::Pane::Left, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_VIEW_PANE_NAVBAR_RIGHT:
         case IDM_RIGHT_NAVIGATION_BAR:
         {
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            const bool visible = g_folderWindow.GetNavigationBarVisible(FolderWindow::Pane::Right);
-            g_folderWindow.SetNavigationBarVisible(FolderWindow::Pane::Right, ! visible);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            const bool visible = GetFolderWindow().GetNavigationBarVisible(FolderWindow::Pane::Right);
+            GetFolderWindow().SetNavigationBarVisible(FolderWindow::Pane::Right, ! visible);
             UpdatePaneMenuChecks();
             break;
         }
@@ -10534,27 +10603,27 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
         case IDM_PANE_USER_MENU: ShowUserMenuPopup(hWnd); break;
         case IDM_PANE_EXECUTE_OPEN:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendCommandToFolderView(pane, IDM_FOLDERVIEW_CONTEXT_OPEN));
             break;
         }
         case IDM_PANE_MOVE_TO_RECYCLE_BIN:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendCommandToFolderView(pane, IDM_FOLDERVIEW_CONTEXT_DELETE));
             break;
         }
         case IDM_PANE_CLIPBOARD_CUT:
         {
-            if (g_folderWindow.TryHandleNavigationEditClipboardCommand(id))
+            if (GetFolderWindow().TryHandleNavigationEditClipboardCommand(id))
             {
                 break;
             }
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
-            if (HWND folderView = g_folderWindow.GetFolderViewHwnd(pane))
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
+            if (HWND folderView = GetFolderWindow().GetFolderViewHwnd(pane))
             {
                 auto* view = reinterpret_cast<FolderView*>(GetWindowLongPtrW(folderView, GWLP_USERDATA));
                 if (view)
@@ -10566,149 +10635,149 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
         }
         case IDM_PANE_CLIPBOARD_COPY:
         {
-            if (g_folderWindow.TryHandleNavigationEditClipboardCommand(id))
+            if (GetFolderWindow().TryHandleNavigationEditClipboardCommand(id))
             {
                 break;
             }
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendCommandToFolderView(pane, IDM_FOLDERVIEW_CONTEXT_COPY));
             break;
         }
         case IDM_PANE_COPY_PATH_AND_FILE_NAME:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandCopyUncPathAndNameAsText(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandCopyUncPathAndNameAsText(pane);
             break;
         }
         case IDM_PANE_COPY_PATH_AND_NAME_AS_TEXT:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandCopyPathAndNameAsText(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandCopyPathAndNameAsText(pane);
             break;
         }
         case IDM_PANE_COPY_NAME_AS_TEXT:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandCopyNameAsText(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandCopyNameAsText(pane);
             break;
         }
         case IDM_PANE_COPY_PATH_AS_TEXT:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandCopyPathAsText(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandCopyPathAsText(pane);
             break;
         }
         case IDM_PANE_SELECTION_SELECT_ALL:
         {
-            if (g_folderWindow.TryHandleNavigationEditClipboardCommand(id))
+            if (GetFolderWindow().TryHandleNavigationEditClipboardCommand(id))
             {
                 break;
             }
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendCommandToFolderView(pane, IDM_FOLDERVIEW_CONTEXT_SELECT_ALL));
             break;
         }
         case IDM_PANE_SELECTION_SELECT_DIALOG:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionSelectDialog(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionSelectDialog(pane);
             break;
         }
         case IDM_PANE_SELECTION_UNSELECT_ALL:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendCommandToFolderView(pane, IDM_FOLDERVIEW_CONTEXT_UNSELECT_ALL));
             break;
         }
         case IDM_PANE_SELECTION_UNSELECT_DIALOG:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionUnselectDialog(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionUnselectDialog(pane);
             break;
         }
         case IDM_PANE_SAVE_SELECTION:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionSave(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionSave(pane);
             break;
         }
         case IDM_PANE_SELECTION_RESTORE:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionRestore(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionRestore(pane);
             break;
         }
         case IDM_PANE_SELECTION_SELECT_SAME_NAME:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionSelectSameName(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionSelectSameName(pane);
             break;
         }
         case IDM_PANE_SELECTION_UNSELECT_SAME_NAME:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionUnselectSameName(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionUnselectSameName(pane);
             break;
         }
         case IDM_PANE_SELECTION_INVERT:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionInvert(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionInvert(pane);
             break;
         }
         case IDM_PANE_SELECTION_SELECT_SAME_EXTENSION:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionSelectSameExtension(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionSelectSameExtension(pane);
             break;
         }
         case IDM_PANE_SELECTION_UNSELECT_SAME_EXTENSION:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionUnselectSameExtension(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionUnselectSameExtension(pane);
             break;
         }
         case IDM_PANE_SELECTION_HIDE_SELECTED_NAMES:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionHideSelectedNames(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionHideSelectedNames(pane);
             break;
         }
         case IDM_PANE_SELECTION_HIDE_UNSELECTED_NAMES:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionHideUnselectedNames(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionHideUnselectedNames(pane);
             break;
         }
         case IDM_PANE_SELECTION_SHOW_HIDDEN_NAMES:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionShowHiddenNames(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionShowHiddenNames(pane);
             break;
         }
         case IDM_PANE_SELECTION_GOTO_PREV_SELECTED_NAME:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionGoToPreviousSelectedName(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionGoToPreviousSelectedName(pane);
             break;
         }
         case IDM_PANE_SELECTION_GOTO_NEXT_SELECTED_NAME:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSelectionGoToNextSelectedName(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSelectionGoToNextSelectedName(pane);
             break;
         }
         case IDM_PANE_CLIPBOARD_PASTE:
         {
-            if (g_folderWindow.TryHandleNavigationEditClipboardCommand(id))
+            if (GetFolderWindow().TryHandleNavigationEditClipboardCommand(id))
             {
                 break;
             }
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendCommandToFolderView(pane, IDM_FOLDERVIEW_CONTEXT_PASTE));
             break;
         }
@@ -10717,19 +10786,19 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
 #ifdef ENABLE_TESTS
             SelfTest::AppendSelfTestTrace(std::format(L"WM_COMMAND PasteShortcut enter focus=0x{:X} focusedPane={} focusedView=0x{:X}",
                                                       reinterpret_cast<uintptr_t>(GetFocus()),
-                                                      static_cast<int>(g_folderWindow.GetFocusedPane()),
-                                                      reinterpret_cast<uintptr_t>(g_folderWindow.GetFocusedFolderViewHwnd())));
+                                                      static_cast<int>(GetFolderWindow().GetFocusedPane()),
+                                                      reinterpret_cast<uintptr_t>(GetFolderWindow().GetFocusedFolderViewHwnd())));
 #endif
-            if (g_folderWindow.TryHandleNavigationEditClipboardCommand(id))
+            if (GetFolderWindow().TryHandleNavigationEditClipboardCommand(id))
             {
 #ifdef ENABLE_TESTS
                 SelfTest::AppendSelfTestTrace(L"WM_COMMAND PasteShortcut handled by navigation edit");
 #endif
                 break;
             }
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
-            if (HWND folderView = g_folderWindow.GetFolderViewHwnd(pane))
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
+            if (HWND folderView = GetFolderWindow().GetFolderViewHwnd(pane))
             {
                 auto* view = reinterpret_cast<FolderView*>(GetWindowLongPtrW(folderView, GWLP_USERDATA));
 #ifdef ENABLE_TESTS
@@ -10747,77 +10816,77 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
         }
         case IDM_PANE_OPEN_PROPERTIES:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendCommandToFolderView(pane, IDM_FOLDERVIEW_CONTEXT_PROPERTIES));
             break;
         }
         case IDM_PANE_OPEN_SECURITY:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandOpenSecurity(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandOpenSecurity(pane);
             break;
         }
         case IDM_PANE_GO_TO_SHORTCUT_OR_LINK_TARGET:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandGoToShortcutOrLinkTarget(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandGoToShortcutOrLinkTarget(pane);
             break;
         }
         case IDM_PANE_CHANGE_ATTRIBUTES:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandChangeAttributes(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandChangeAttributes(pane);
             break;
         }
         case IDM_PANE_CONTEXT_MENU:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendKeyToFolderView(pane, VK_APPS));
             break;
         }
         case IDM_PANE_CONTEXT_MENU_CURRENT_DIRECTORY:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandContextMenuCurrentDirectory(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandContextMenuCurrentDirectory(pane);
             break;
         }
         case IDM_PANE_SELECT_NEXT:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendKeyToFolderView(pane, VK_INSERT));
             break;
         }
         case IDM_PANE_SELECT_CALC_DIR_SIZE_NEXT:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
             static_cast<void>(SendKeyToFolderView(pane, VK_SPACE));
             break;
         }
         case IDM_PANE_CHANGE_DIRECTORY:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandChangeDirectory(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandChangeDirectory(pane);
             break;
         }
         case IDM_PANE_SHOW_FOLDERS_HISTORY:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandShowFolderHistory(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandShowFolderHistory(pane);
             break;
         }
         case IDM_PANE_CONNECT:
         {
             std::optional<std::wstring> remoteName;
 
-            const FolderWindow::Pane pane        = g_folderWindow.GetFocusedPane();
-            const std::wstring_view fileSystemId = g_folderWindow.GetFileSystemPluginId(pane);
+            const FolderWindow::Pane pane        = GetFolderWindow().GetFocusedPane();
+            const std::wstring_view fileSystemId = GetFolderWindow().GetFileSystemPluginId(pane);
             if (fileSystemId == L"builtin/file-system")
             {
-                const std::optional<std::filesystem::path> pathOpt = g_folderWindow.GetCurrentPluginPath(pane);
+                const std::optional<std::filesystem::path> pathOpt = GetFolderWindow().GetCurrentPluginPath(pane);
                 if (pathOpt.has_value())
                 {
                     const std::wstring pathText = pathOpt.value().wstring();
@@ -10896,8 +10965,8 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
 
             if (newDrivePath.has_value())
             {
-                g_folderWindow.SetActivePane(pane);
-                g_folderWindow.SetFolderPath(pane, newDrivePath.value());
+                GetFolderWindow().SetActivePane(pane);
+                GetFolderWindow().SetFolderPath(pane, newDrivePath.value());
             }
             break;
         }
@@ -10909,11 +10978,11 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
             std::optional<std::wstring> localName;
             std::optional<std::wstring> remoteName;
 
-            const FolderWindow::Pane pane        = g_folderWindow.GetFocusedPane();
-            const std::wstring_view fileSystemId = g_folderWindow.GetFileSystemPluginId(pane);
+            const FolderWindow::Pane pane        = GetFolderWindow().GetFocusedPane();
+            const std::wstring_view fileSystemId = GetFolderWindow().GetFileSystemPluginId(pane);
             if (fileSystemId == L"builtin/file-system")
             {
-                const std::optional<std::filesystem::path> pathOpt = g_folderWindow.GetCurrentPluginPath(pane);
+                const std::optional<std::filesystem::path> pathOpt = GetFolderWindow().GetCurrentPluginPath(pane);
                 if (pathOpt.has_value())
                 {
                     std::wstring pathText = pathOpt.value().wstring();
@@ -10947,7 +11016,7 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
                 }
             }
 
-            g_folderWindow.PrepareForNetworkDriveDisconnect(pane);
+            GetFolderWindow().PrepareForNetworkDriveDisconnect(pane);
 
             const HRESULT hr = ShowDisconnectNetworkDriveDialog(hWnd, localName, remoteName);
             if (FAILED(hr) || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED))
@@ -10993,92 +11062,92 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
                 break;
             }
 
-            g_folderWindow.SetActivePane(pane);
-            g_folderWindow.SetFolderPath(pane, GetDefaultFileSystemRoot());
+            GetFolderWindow().SetActivePane(pane);
+            GetFolderWindow().SetFolderPath(pane, GetDefaultFileSystemRoot());
             break;
         }
         case IDM_PANE_CONNECTION_MANAGER:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetActivePane();
+            const FolderWindow::Pane pane = GetFolderWindow().GetActivePane();
             const AppTheme theme          = ResolveConfiguredTheme();
 
-            static_cast<void>(ShowConnectionManagerWindow(hWnd, g_folderWindow, kAppId, g_settings, theme, {}, static_cast<uint8_t>(pane)));
+            static_cast<void>(ShowConnectionManagerWindow(hWnd, GetFolderWindow(), kAppId, g_settings, theme, {}, static_cast<uint8_t>(pane)));
             break;
         }
         case IDM_PANE_MAKE_FILE_LIST:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandMakeFileList(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandMakeFileList(pane);
             break;
         }
         case IDM_PANE_PACK:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandPack(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandPack(pane);
             break;
         }
         case IDM_PANE_UNPACK:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandUnpack(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandUnpack(pane);
             break;
         }
         case IDM_PANE_LIST_OPENED_FILES:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandListOpenedFiles(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandListOpenedFiles(pane);
             break;
         }
         case IDM_PANE_CLEANUP_LEFTOVERS:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandCleanUpLeftovers(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandCleanUpLeftovers(pane);
             break;
         }
         case IDM_PANE_SHARES:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandSharedDirectories(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandSharedDirectories(pane);
             break;
         }
         case IDM_PANE_CHANGE_CASE:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandChangeCase(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandChangeCase(pane);
             break;
         }
         case IDM_PANE_OPEN_COMMAND_SHELL:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandOpenCommandShell(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandOpenCommandShell(pane);
             break;
         }
-        case IDM_LEFT_TERMINAL_PANE: g_folderWindow.CommandOpenCommandShell(FolderWindow::Pane::Left); break;
-        case IDM_RIGHT_TERMINAL_PANE: g_folderWindow.CommandOpenCommandShell(FolderWindow::Pane::Right); break;
+        case IDM_LEFT_TERMINAL_PANE: GetFolderWindow().CommandOpenCommandShell(FolderWindow::Pane::Left); break;
+        case IDM_RIGHT_TERMINAL_PANE: GetFolderWindow().CommandOpenCommandShell(FolderWindow::Pane::Right); break;
         case IDM_TERMINAL_OPEN_FLOATING_WINDOW: static_cast<void>(ExecuteCommandById(hWnd, L"cmd/terminal/openFloatingWindow", source)); break;
         case IDM_PANE_QUICK_SEARCH:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandQuickSearch(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandQuickSearch(pane);
             break;
         }
         case IDM_PANE_BRING_CURRENT_DIR_TO_COMMAND_LINE:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandBringCurrentDirToCommandLine(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandBringCurrentDirToCommandLine(pane);
             break;
         }
         case IDM_PANE_BRING_FILENAME_TO_COMMAND_LINE:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.CommandBringFilenameToCommandLine(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().CommandBringFilenameToCommandLine(pane);
             break;
         }
         case IDM_PANE_BRING_FULL_PATH_TO_TERMINAL: static_cast<void>(ExecuteCommandById(hWnd, L"cmd/pane/bringFullPathToTerminal", source)); break;
         case IDM_PANE_OPEN_CURRENT_FOLDER:
         {
-            const FolderWindow::Pane pane                   = g_folderWindow.GetFocusedPane();
-            const std::optional<std::filesystem::path> path = g_folderWindow.GetCurrentPath(pane);
+            const FolderWindow::Pane pane                   = GetFolderWindow().GetFocusedPane();
+            const std::optional<std::filesystem::path> path = GetFolderWindow().GetCurrentPath(pane);
             if (! path.has_value() || path.value().empty())
             {
                 break;
@@ -11135,25 +11204,25 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
         case IDM_PANE_DELETE:
         case IDM_PANE_PERMANENT_DELETE:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
 
             switch (wmId)
             {
-                case IDM_PANE_RENAME: g_folderWindow.CommandRename(pane); break;
-                case IDM_PANE_VIEW: g_folderWindow.CommandView(pane); break;
-                case IDM_PANE_ALTERNATE_VIEW: g_folderWindow.CommandAlternateView(pane); break;
-                case IDM_PANE_EDIT: g_folderWindow.CommandEdit(pane); break;
-                case IDM_PANE_ALTERNATE_EDIT: g_folderWindow.CommandAlternateEdit(pane); break;
-                case IDM_PANE_EDIT_NEW: g_folderWindow.CommandEditNew(pane); break;
-                case IDM_PANE_VIEW_SPACE: g_folderWindow.CommandViewSpace(pane); break;
-                case IDM_PANE_COPY_TO_OTHER: g_folderWindow.CommandCopyToOtherPane(pane); break;
-                case IDM_PANE_COPY_TO_OTHER_WITH_OPTIONS: g_folderWindow.CommandCopyToOtherPane(pane, true); break;
-                case IDM_PANE_MOVE_TO_OTHER: g_folderWindow.CommandMoveToOtherPane(pane); break;
-                case IDM_PANE_MOVE_TO_OTHER_WITH_OPTIONS: g_folderWindow.CommandMoveToOtherPane(pane, true); break;
-                case IDM_PANE_CREATE_DIR: g_folderWindow.CommandCreateDirectory(pane); break;
-                case IDM_PANE_DELETE: g_folderWindow.CommandDelete(pane); break;
-                case IDM_PANE_PERMANENT_DELETE: g_folderWindow.CommandPermanentDelete(pane); break;
+                case IDM_PANE_RENAME: GetFolderWindow().CommandRename(pane); break;
+                case IDM_PANE_VIEW: GetFolderWindow().CommandView(pane); break;
+                case IDM_PANE_ALTERNATE_VIEW: GetFolderWindow().CommandAlternateView(pane); break;
+                case IDM_PANE_EDIT: GetFolderWindow().CommandEdit(pane); break;
+                case IDM_PANE_ALTERNATE_EDIT: GetFolderWindow().CommandAlternateEdit(pane); break;
+                case IDM_PANE_EDIT_NEW: GetFolderWindow().CommandEditNew(pane); break;
+                case IDM_PANE_VIEW_SPACE: GetFolderWindow().CommandViewSpace(pane); break;
+                case IDM_PANE_COPY_TO_OTHER: GetFolderWindow().CommandCopyToOtherPane(pane); break;
+                case IDM_PANE_COPY_TO_OTHER_WITH_OPTIONS: GetFolderWindow().CommandCopyToOtherPane(pane, true); break;
+                case IDM_PANE_MOVE_TO_OTHER: GetFolderWindow().CommandMoveToOtherPane(pane); break;
+                case IDM_PANE_MOVE_TO_OTHER_WITH_OPTIONS: GetFolderWindow().CommandMoveToOtherPane(pane, true); break;
+                case IDM_PANE_CREATE_DIR: GetFolderWindow().CommandCreateDirectory(pane); break;
+                case IDM_PANE_DELETE: GetFolderWindow().CommandDelete(pane); break;
+                case IDM_PANE_PERMANENT_DELETE: GetFolderWindow().CommandPermanentDelete(pane); break;
             }
             break;
         }
@@ -11163,8 +11232,8 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
         case IDM_PANE_SORT_SIZE:
         case IDM_PANE_SORT_ATTRIBUTES:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
 
             FolderView::SortBy sortBy = FolderView::SortBy::Name;
             switch (wmId)
@@ -11176,22 +11245,22 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
                 case IDM_PANE_SORT_ATTRIBUTES: sortBy = FolderView::SortBy::Attributes; break;
             }
 
-            g_folderWindow.CycleSortBy(pane, sortBy);
+            GetFolderWindow().CycleSortBy(pane, sortBy);
             break;
         }
         case IDM_PANE_SORT_NONE:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
-            g_folderWindow.SetSort(pane, FolderView::SortBy::None, FolderView::SortDirection::Ascending);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
+            GetFolderWindow().SetSort(pane, FolderView::SortBy::None, FolderView::SortDirection::Ascending);
             break;
         }
         case IDM_PANE_DISPLAY_BRIEF:
         case IDM_PANE_DISPLAY_DETAILED:
         case IDM_PANE_DISPLAY_EXTRA_DETAILED:
         {
-            const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-            g_folderWindow.SetActivePane(pane);
+            const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+            GetFolderWindow().SetActivePane(pane);
 
             FolderView::DisplayMode mode = FolderView::DisplayMode::Brief;
             switch (wmId)
@@ -11200,279 +11269,279 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
                 case IDM_PANE_DISPLAY_DETAILED: mode = FolderView::DisplayMode::Detailed; break;
                 case IDM_PANE_DISPLAY_EXTRA_DETAILED: mode = FolderView::DisplayMode::ExtraDetailed; break;
             }
-            g_folderWindow.SetDisplayMode(pane, mode);
+            GetFolderWindow().SetDisplayMode(pane, mode);
             UpdatePaneMenuChecks();
             break;
         }
         case IDM_LEFT_SORT_NAME:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Name);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Name);
             break;
         case IDM_LEFT_SORT_EXTENSION:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Extension);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Extension);
             break;
         case IDM_LEFT_SORT_TIME:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Time);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Time);
             break;
         case IDM_LEFT_SORT_SIZE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Size);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Size);
             break;
         case IDM_LEFT_SORT_ATTRIBUTES:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Attributes);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Left, FolderView::SortBy::Attributes);
             break;
         case IDM_LEFT_SORT_NONE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.SetSort(FolderWindow::Pane::Left, FolderView::SortBy::None, FolderView::SortDirection::Ascending);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetSort(FolderWindow::Pane::Left, FolderView::SortBy::None, FolderView::SortDirection::Ascending);
             break;
         case IDM_LEFT_DISPLAY_BRIEF:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.SetDisplayMode(FolderWindow::Pane::Left, FolderView::DisplayMode::Brief);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetDisplayMode(FolderWindow::Pane::Left, FolderView::DisplayMode::Brief);
             UpdatePaneMenuChecks();
             break;
         case IDM_LEFT_DISPLAY_DETAILED:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.SetDisplayMode(FolderWindow::Pane::Left, FolderView::DisplayMode::Detailed);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetDisplayMode(FolderWindow::Pane::Left, FolderView::DisplayMode::Detailed);
             UpdatePaneMenuChecks();
             break;
         case IDM_LEFT_DISPLAY_EXTRA_DETAILED:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.SetDisplayMode(FolderWindow::Pane::Left, FolderView::DisplayMode::ExtraDetailed);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetDisplayMode(FolderWindow::Pane::Left, FolderView::DisplayMode::ExtraDetailed);
             UpdatePaneMenuChecks();
             break;
         case IDM_RIGHT_SORT_NAME:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Name);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Name);
             break;
         case IDM_RIGHT_SORT_EXTENSION:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Extension);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Extension);
             break;
         case IDM_RIGHT_SORT_TIME:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Time);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Time);
             break;
         case IDM_RIGHT_SORT_SIZE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Size);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Size);
             break;
         case IDM_RIGHT_SORT_ATTRIBUTES:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Attributes);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().CycleSortBy(FolderWindow::Pane::Right, FolderView::SortBy::Attributes);
             break;
         case IDM_RIGHT_SORT_NONE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.SetSort(FolderWindow::Pane::Right, FolderView::SortBy::None, FolderView::SortDirection::Ascending);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetSort(FolderWindow::Pane::Right, FolderView::SortBy::None, FolderView::SortDirection::Ascending);
             break;
         case IDM_RIGHT_DISPLAY_BRIEF:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.SetDisplayMode(FolderWindow::Pane::Right, FolderView::DisplayMode::Brief);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetDisplayMode(FolderWindow::Pane::Right, FolderView::DisplayMode::Brief);
             UpdatePaneMenuChecks();
             break;
         case IDM_RIGHT_DISPLAY_DETAILED:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.SetDisplayMode(FolderWindow::Pane::Right, FolderView::DisplayMode::Detailed);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetDisplayMode(FolderWindow::Pane::Right, FolderView::DisplayMode::Detailed);
             UpdatePaneMenuChecks();
             break;
         case IDM_RIGHT_DISPLAY_EXTRA_DETAILED:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.SetDisplayMode(FolderWindow::Pane::Right, FolderView::DisplayMode::ExtraDetailed);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetDisplayMode(FolderWindow::Pane::Right, FolderView::DisplayMode::ExtraDetailed);
             UpdatePaneMenuChecks();
             break;
         case IDM_LEFT_THUMBNAIL_SIZE_SMALL:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.SetThumbnailSizeDip(FolderWindow::Pane::Left, Common::Settings::Thumbnail::StopsDip[0u]);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetThumbnailSizeDip(FolderWindow::Pane::Left, Common::Settings::Thumbnail::StopsDip[0u]);
             break;
         case IDM_LEFT_THUMBNAIL_SIZE_MEDIUM:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.SetThumbnailSizeDip(FolderWindow::Pane::Left, Common::Settings::Thumbnail::StopsDip[1u]);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetThumbnailSizeDip(FolderWindow::Pane::Left, Common::Settings::Thumbnail::StopsDip[1u]);
             break;
         case IDM_LEFT_THUMBNAIL_SIZE_LARGE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.SetThumbnailSizeDip(FolderWindow::Pane::Left, Common::Settings::Thumbnail::StopsDip[2u]);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetThumbnailSizeDip(FolderWindow::Pane::Left, Common::Settings::Thumbnail::StopsDip[2u]);
             break;
         case IDM_LEFT_THUMBNAIL_SIZE_EXTRA_LARGE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.SetThumbnailSizeDip(FolderWindow::Pane::Left, Common::Settings::Thumbnail::StopsDip[3u]);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().SetThumbnailSizeDip(FolderWindow::Pane::Left, Common::Settings::Thumbnail::StopsDip[3u]);
             break;
         case IDM_RIGHT_THUMBNAIL_SIZE_SMALL:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.SetThumbnailSizeDip(FolderWindow::Pane::Right, Common::Settings::Thumbnail::StopsDip[0u]);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetThumbnailSizeDip(FolderWindow::Pane::Right, Common::Settings::Thumbnail::StopsDip[0u]);
             break;
         case IDM_RIGHT_THUMBNAIL_SIZE_MEDIUM:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.SetThumbnailSizeDip(FolderWindow::Pane::Right, Common::Settings::Thumbnail::StopsDip[1u]);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetThumbnailSizeDip(FolderWindow::Pane::Right, Common::Settings::Thumbnail::StopsDip[1u]);
             break;
         case IDM_RIGHT_THUMBNAIL_SIZE_LARGE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.SetThumbnailSizeDip(FolderWindow::Pane::Right, Common::Settings::Thumbnail::StopsDip[2u]);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetThumbnailSizeDip(FolderWindow::Pane::Right, Common::Settings::Thumbnail::StopsDip[2u]);
             break;
         case IDM_RIGHT_THUMBNAIL_SIZE_EXTRA_LARGE:
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.SetThumbnailSizeDip(FolderWindow::Pane::Right, Common::Settings::Thumbnail::StopsDip[3u]);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().SetThumbnailSizeDip(FolderWindow::Pane::Right, Common::Settings::Thumbnail::StopsDip[3u]);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_ERROR:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugShowOverlaySample(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Error);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugShowOverlaySample(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Error);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_WARNING:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugShowOverlaySample(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Warning);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugShowOverlaySample(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Warning);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_INFORMATION:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugShowOverlaySample(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Information);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugShowOverlaySample(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Information);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_BUSY:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugShowOverlaySample(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Busy);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugShowOverlaySample(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Busy);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_HIDE:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugHideOverlaySample(FolderWindow::Pane::Left);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugHideOverlaySample(FolderWindow::Pane::Left);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_ERROR_NONMODAL:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugShowOverlaySampleNonModal(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Error);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugShowOverlaySampleNonModal(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Error);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_WARNING_NONMODAL:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugShowOverlaySampleNonModal(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Warning);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugShowOverlaySampleNonModal(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Warning);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_INFORMATION_NONMODAL:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugShowOverlaySampleNonModal(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Information);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugShowOverlaySampleNonModal(FolderWindow::Pane::Left, FolderView::OverlaySeverity::Information);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_CANCELED:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugShowOverlaySampleCanceled(FolderWindow::Pane::Left);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugShowOverlaySampleCanceled(FolderWindow::Pane::Left);
             break;
         case IDM_LEFT_OVERLAY_SAMPLE_BUSY_WITH_CANCEL:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Left);
-            g_folderWindow.DebugShowOverlaySampleBusyWithCancel(FolderWindow::Pane::Left);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Left);
+            GetFolderWindow().DebugShowOverlaySampleBusyWithCancel(FolderWindow::Pane::Left);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_ERROR:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugShowOverlaySample(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Error);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugShowOverlaySample(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Error);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_WARNING:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugShowOverlaySample(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Warning);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugShowOverlaySample(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Warning);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_INFORMATION:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugShowOverlaySample(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Information);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugShowOverlaySample(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Information);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_BUSY:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugShowOverlaySample(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Busy);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugShowOverlaySample(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Busy);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_HIDE:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugHideOverlaySample(FolderWindow::Pane::Right);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugHideOverlaySample(FolderWindow::Pane::Right);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_ERROR_NONMODAL:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugShowOverlaySampleNonModal(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Error);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugShowOverlaySampleNonModal(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Error);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_WARNING_NONMODAL:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugShowOverlaySampleNonModal(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Warning);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugShowOverlaySampleNonModal(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Warning);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_INFORMATION_NONMODAL:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugShowOverlaySampleNonModal(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Information);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugShowOverlaySampleNonModal(FolderWindow::Pane::Right, FolderView::OverlaySeverity::Information);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_CANCELED:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugShowOverlaySampleCanceled(FolderWindow::Pane::Right);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugShowOverlaySampleCanceled(FolderWindow::Pane::Right);
             break;
         case IDM_RIGHT_OVERLAY_SAMPLE_BUSY_WITH_CANCEL:
             if (! IsOverlaySampleEnabled())
             {
                 break;
             }
-            g_folderWindow.SetActivePane(FolderWindow::Pane::Right);
-            g_folderWindow.DebugShowOverlaySampleBusyWithCancel(FolderWindow::Pane::Right);
+            GetFolderWindow().SetActivePane(FolderWindow::Pane::Right);
+            GetFolderWindow().DebugShowOverlaySampleBusyWithCancel(FolderWindow::Pane::Right);
             break;
         default:
         {
@@ -11480,8 +11549,8 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
             const auto pathIt = g_navigatePathMenuTargets.find(cmdId);
             if (pathIt != g_navigatePathMenuTargets.end())
             {
-                g_folderWindow.SetActivePane(pathIt->second.pane);
-                g_folderWindow.SetFolderPath(pathIt->second.pane, pathIt->second.path);
+                GetFolderWindow().SetActivePane(pathIt->second.pane);
+                GetFolderWindow().SetFolderPath(pathIt->second.pane, pathIt->second.path);
                 break;
             }
 
@@ -11499,9 +11568,9 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
                 const HRESULT hr                 = plugins.SetActivePlugin(pluginIt->second, g_settings);
                 if (SUCCEEDED(hr))
                 {
-                    const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-                    g_folderWindow.SetActivePane(pane);
-                    static_cast<void>(g_folderWindow.SetFileSystemPluginForPane(pane, pluginIt->second));
+                    const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+                    GetFolderWindow().SetActivePane(pane);
+                    static_cast<void>(GetFolderWindow().SetFileSystemPluginForPane(pane, pluginIt->second));
                     UpdatePluginsMenuChecks();
 
                     const HRESULT saveHr = SettingsHotReload::SaveSettingsAndSchema(kAppId, g_settings);
@@ -11511,7 +11580,7 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
                         std::wstring title                       = LoadStringResource(nullptr, IDS_CAPTION_ERROR);
                         std::wstring message =
                             FormatStringResource(nullptr, IDS_FMT_SETTINGS_SAVE_FAILED, settingsPath.wstring(), static_cast<unsigned long>(saveHr));
-                        g_folderWindow.ShowPaneAlertOverlay(
+                        GetFolderWindow().ShowPaneAlertOverlay(
                             pane, FolderView::ErrorOverlayKind::Operation, FolderView::OverlaySeverity::Error, std::move(title), std::move(message), saveHr);
                         DBGOUT_ERROR(L"SaveSettings failed (hr=0x{:08X}) path={}\n", static_cast<unsigned long>(saveHr), settingsPath.wstring());
                     }
@@ -11522,32 +11591,32 @@ LRESULT OnMainWindowCommand(HWND hWnd, UINT id, UINT codeNotify, HWND hwndCtl, R
             const auto viewWithIt = g_viewWithMenuIdToActionId.find(cmdId);
             if (viewWithIt != g_viewWithMenuIdToActionId.end())
             {
-                const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-                g_folderWindow.CommandViewWith(pane, viewWithIt->second);
+                const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+                GetFolderWindow().CommandViewWith(pane, viewWithIt->second);
                 break;
             }
 
             const auto editWithIt = g_editWithMenuIdToActionId.find(cmdId);
             if (editWithIt != g_editWithMenuIdToActionId.end())
             {
-                const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-                g_folderWindow.CommandEditWith(pane, editWithIt->second);
+                const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+                GetFolderWindow().CommandEditWith(pane, editWithIt->second);
                 break;
             }
 
             const auto userMenuIt = g_userMenuIdToActionId.find(cmdId);
             if (userMenuIt != g_userMenuIdToActionId.end())
             {
-                const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-                g_folderWindow.CommandUserMenu(pane, userMenuIt->second);
+                const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+                GetFolderWindow().CommandUserMenu(pane, userMenuIt->second);
                 break;
             }
 
             const auto newTemplateIt = g_newTemplateMenuIdToTemplateId.find(cmdId);
             if (newTemplateIt != g_newTemplateMenuIdToTemplateId.end())
             {
-                const FolderWindow::Pane pane = g_folderWindow.GetFocusedPane();
-                g_folderWindow.CommandNewFromShellTemplate(pane, newTemplateIt->second);
+                const FolderWindow::Pane pane = GetFolderWindow().GetFocusedPane();
+                GetFolderWindow().CommandNewFromShellTemplate(pane, newTemplateIt->second);
                 break;
             }
 
@@ -11577,14 +11646,14 @@ LRESULT OnMainWindowSysCommand(HWND hWnd, WPARAM wParam, LPARAM lParam)
         AdjustLayout(hWnd);
         if (lParam != 0)
         {
-            if (! g_mainMenuBarHost.ActivateMnemonic(static_cast<wchar_t>(lParam)))
+            if (! GetMainMenuBarHost().ActivateMnemonic(static_cast<wchar_t>(lParam)))
             {
-                static_cast<void>(g_mainMenuBarHost.FocusFirstItem());
+                static_cast<void>(GetMainMenuBarHost().FocusFirstItem());
             }
         }
         else
         {
-            static_cast<void>(g_mainMenuBarHost.FocusFirstItem());
+            static_cast<void>(GetMainMenuBarHost().FocusFirstItem());
         }
         return 0;
     }
@@ -11676,7 +11745,7 @@ LRESULT OnMainWindowSize(HWND hWnd, [[maybe_unused]] UINT width, [[maybe_unused]
 
 LRESULT OnMainWindowDpiChanged(HWND hWnd, UINT newDpi, const RECT* prcNew)
 {
-    g_folderWindow.OnDpiChanged(static_cast<float>(newDpi));
+    GetFolderWindow().OnDpiChanged(static_cast<float>(newDpi));
     if (prcNew != nullptr)
     {
         SetWindowPos(hWnd, nullptr, prcNew->left, prcNew->top, prcNew->right - prcNew->left, prcNew->bottom - prcNew->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -11729,11 +11798,11 @@ LRESULT OnMainWindowConnectionManagerConnect([[maybe_unused]] HWND hWnd, WPARAM 
 #endif
 
     const FolderWindow::Pane pane = (wParam == 1u) ? FolderWindow::Pane::Right : FolderWindow::Pane::Left;
-    g_folderWindow.SetActivePane(pane);
+    GetFolderWindow().SetActivePane(pane);
 
     std::wstring target = L"nav:";
     target.append(*name);
-    g_folderWindow.SetFolderPath(pane, std::filesystem::path(std::move(target)));
+    GetFolderWindow().SetFolderPath(pane, std::filesystem::path(std::move(target)));
     return 0;
 }
 
@@ -11851,16 +11920,16 @@ LRESULT OnMainWindowClose(HWND hWnd)
 #ifdef ENABLE_TESTS
     if (ownedProductionClose)
     {
-        OwnedShutdownSelfTest::RecordCloseAttempt(OwnedShutdownSelfTest::OwnerHasActiveOperations(g_folderWindow));
+        OwnedShutdownSelfTest::RecordCloseAttempt(OwnedShutdownSelfTest::OwnerHasActiveOperations(GetFolderWindow()));
     }
 #endif
-    if (! g_folderWindow.ConfirmCancelAllFileOperations(hWnd))
+    if (! GetFolderWindow().ConfirmCancelAllFileOperations(hWnd))
     {
 #ifdef ENABLE_TESTS
         if (ownedProductionClose)
         {
             // Reacquire after consent: no FileOperationState borrow across its pump.
-            OwnedShutdownSelfTest::RecordDeferredClose(OwnedShutdownSelfTest::OwnerHasActiveOperations(g_folderWindow));
+            OwnedShutdownSelfTest::RecordDeferredClose(OwnedShutdownSelfTest::OwnerHasActiveOperations(GetFolderWindow()));
         }
 #endif
         return 0;
@@ -11868,7 +11937,7 @@ LRESULT OnMainWindowClose(HWND hWnd)
 #ifdef ENABLE_TESTS
     if (ownedProductionClose)
     {
-        OwnedShutdownSelfTest::RecordAcceptedQuietClose(! OwnedShutdownSelfTest::OwnerHasActiveOperations(g_folderWindow));
+        OwnedShutdownSelfTest::RecordAcceptedQuietClose(! OwnedShutdownSelfTest::OwnerHasActiveOperations(GetFolderWindow()));
     }
 #endif
 
@@ -11933,7 +12002,7 @@ LRESULT OnMainWindowDestroy(HWND hWnd)
     static_cast<void>(WTSUnRegisterSessionNotification(hWnd));
     HostClearConnectionSessionState();
     SettingsHotReload::StopWatchingForProcessShutdown();
-    g_mainMenuBarHost.Destroy();
+    GetMainMenuBarHost().Destroy();
 
 #ifdef ENABLE_TESTS
     const bool ownedProductionClose =
@@ -11946,11 +12015,11 @@ LRESULT OnMainWindowDestroy(HWND hWnd)
         {
             SendMessageW(floatingTerminal, WM_CLOSE, 0u, 0);
         }
-        g_folderWindow.CloseAllViewers();
-        g_folderWindow.SetSettings(nullptr);
+        GetFolderWindow().CloseAllViewers();
+        GetFolderWindow().SetSettings(nullptr);
         if (g_hFolderWindow.exchange(nullptr, std::memory_order_acq_rel))
         {
-            g_folderWindow.Destroy();
+            GetFolderWindow().Destroy();
         }
         SelfTest::AppendSelfTestTrace(L"OnMainWindowDestroy: folder window destroyed");
         SelfTest::AppendSelfTestTrace(L"OnMainWindowDestroy: file-system plugin shutdown begin");
@@ -12103,16 +12172,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             return OnMainWindowCommand(hWnd, LOWORD(wParam), HIWORD(wParam), reinterpret_cast<HWND>(lParam), source);
         }
         case WndMsg::kFunctionBarInvoke: return OnFunctionBarInvoke(hWnd, wParam, lParam);
-        case WndMsg::kSettingsApplied: g_themeCycleOverlay.Hide(); return OnMainWindowSettingsApplied(hWnd);
+        case WndMsg::kSettingsApplied: GetThemeCycleOverlay().Hide(); return OnMainWindowSettingsApplied(hWnd);
         case WndMsg::kPluginsChanged: return OnMainWindowPluginsChanged(hWnd);
         case WndMsg::kConnectionManagerConnect: return OnMainWindowConnectionManagerConnect(hWnd, wParam, lParam);
-        case WndMsg::kSettingsFileChanged: g_themeCycleOverlay.Hide(); return OnMainWindowSettingsFileChanged(hWnd, lParam);
+        case WndMsg::kSettingsFileChanged: GetThemeCycleOverlay().Hide(); return OnMainWindowSettingsFileChanged(hWnd, lParam);
         case WndMsg::kTerminalSessionExited:
         {
             auto event = TakeMessagePayload<TerminalEvent>(hWnd, message, lParam);
             if (event)
             {
-                g_folderWindow.HandleTerminalSessionExited(*event);
+                GetFolderWindow().HandleTerminalSessionExited(*event);
             }
             return 0;
         }
@@ -12140,18 +12209,18 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             static_cast<void>(SetActiveWindow(hWnd));
             static_cast<void>(Common::RequestForegroundWindow(hWnd));
             RestoreMainWindowFolderFocus(hWnd);
-            if (g_folderWindow.GetFocusedFolderViewHwnd() == nullptr)
+            if (GetFolderWindow().GetFocusedFolderViewHwnd() == nullptr)
             {
-                static_cast<void>(g_folderWindow.TryRestoreActivePaneFolderViewFocus());
+                static_cast<void>(GetFolderWindow().TryRestoreActivePaneFolderViewFocus());
             }
-            return g_folderWindow.GetFocusedFolderViewHwnd() != nullptr ? 1 : 0;
+            return GetFolderWindow().GetFocusedFolderViewHwnd() != nullptr ? 1 : 0;
         }
         case WM_TIMER: return OnMainWindowTimer(hWnd, static_cast<UINT_PTR>(wParam));
         case WM_NCDESTROY: static_cast<void>(DrainPostedPayloadsForWindow(hWnd)); return DefWindowProcW(hWnd, message, wParam, lParam);
         case WM_NCACTIVATE:
             if (g_hFolderWindow.load(std::memory_order_acquire))
             {
-                ApplyTitleBarTheme(hWnd, g_folderWindow.GetTheme(), wParam != FALSE);
+                ApplyTitleBarTheme(hWnd, GetFolderWindow().GetTheme(), wParam != FALSE);
             }
             return DefWindowProcW(hWnd, message, wParam, lParam);
         case WM_SYSCOMMAND: return OnMainWindowSysCommand(hWnd, wParam, lParam);
@@ -12159,30 +12228,30 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE)
             {
-                g_themeCycleOverlay.Hide();
+                GetThemeCycleOverlay().Hide();
             }
             return OnMainWindowActivate(hWnd, LOWORD(wParam));
         case WM_EXITMENULOOP: return OnMainWindowExitMenuLoop(hWnd, static_cast<BOOL>(wParam));
         case WM_SETFOCUS: return OnMainWindowSetFocus(hWnd);
         case WM_PAINT: return OnMainWindowPaint(hWnd);
         case WndMsg::kAppStartupInputReady: return OnMainWindowStartupInputReady(hWnd);
-        case WM_MOVE: g_themeCycleOverlay.OnOwnerGeometryChanged(); return DefWindowProcW(hWnd, message, wParam, lParam);
+        case WM_MOVE: GetThemeCycleOverlay().OnOwnerGeometryChanged(); return DefWindowProcW(hWnd, message, wParam, lParam);
         case WM_SIZE:
         {
             const LRESULT result = OnMainWindowSize(hWnd, LOWORD(lParam), HIWORD(lParam));
-            g_themeCycleOverlay.OnOwnerAvailabilityChanged();
-            g_themeCycleOverlay.OnOwnerGeometryChanged();
+            GetThemeCycleOverlay().OnOwnerAvailabilityChanged();
+            GetThemeCycleOverlay().OnOwnerGeometryChanged();
             return result;
         }
         case WM_DPICHANGED:
         {
             const LRESULT result = OnMainWindowDpiChanged(hWnd, static_cast<UINT>(HIWORD(wParam)), reinterpret_cast<const RECT*>(lParam));
-            g_themeCycleOverlay.OnOwnerGeometryChanged();
+            GetThemeCycleOverlay().OnOwnerGeometryChanged();
             return result;
         }
-        case WM_DISPLAYCHANGE: g_themeCycleOverlay.OnOwnerGeometryChanged(); return DefWindowProcW(hWnd, message, wParam, lParam);
+        case WM_DISPLAYCHANGE: GetThemeCycleOverlay().OnOwnerGeometryChanged(); return DefWindowProcW(hWnd, message, wParam, lParam);
         case WM_ENABLE:
-        case WM_SHOWWINDOW: g_themeCycleOverlay.OnOwnerAvailabilityChanged(); return DefWindowProcW(hWnd, message, wParam, lParam);
+        case WM_SHOWWINDOW: GetThemeCycleOverlay().OnOwnerAvailabilityChanged(); return DefWindowProcW(hWnd, message, wParam, lParam);
         case WM_GETMINMAXINFO:
             if (auto* info = reinterpret_cast<MINMAXINFO*>(lParam))
             {
@@ -12205,15 +12274,25 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 DestroyWindow(hWnd);
             }
             return 0;
-        case WM_QUERYENDSESSION: g_themeCycleOverlay.Hide(); return OnMainWindowQueryEndSession();
-        case WM_ENDSESSION: g_themeCycleOverlay.Hide(); return OnMainWindowEndSession(hWnd, wParam != FALSE);
+        case WM_QUERYENDSESSION: GetThemeCycleOverlay().Hide(); return OnMainWindowQueryEndSession();
+        case WM_ENDSESSION: GetThemeCycleOverlay().Hide(); return OnMainWindowEndSession(hWnd, wParam != FALSE);
         case WM_WTSSESSION_CHANGE: return OnMainWindowSessionChange(wParam);
         case WM_CLOSE: return OnMainWindowClose(hWnd);
         case WM_SETTINGCHANGE:
+            GetThemeCycleOverlay().Hide();
+            if (const HWND menuBarWindow = GetMainMenuBarHost().GetHwnd(); menuBarWindow && IsWindow(menuBarWindow) != FALSE)
+            {
+                SendMessageW(menuBarWindow, WM_SETTINGCHANGE, wParam, lParam);
+            }
+            if (const HWND folderWindow = g_hFolderWindow.load(std::memory_order_acquire); folderWindow && IsWindow(folderWindow) != FALSE)
+            {
+                SendMessageW(folderWindow, WM_SETTINGCHANGE, wParam, lParam);
+            }
+            return OnMainWindowThemeChanged(hWnd);
         case WM_THEMECHANGED:
         case WM_DWMCOLORIZATIONCOLORCHANGED:
-        case WM_SYSCOLORCHANGE: g_themeCycleOverlay.Hide(); return OnMainWindowThemeChanged(hWnd);
-        case WM_DESTROY: g_themeCycleOverlay.Hide(); return OnMainWindowDestroy(hWnd);
+        case WM_SYSCOLORCHANGE: GetThemeCycleOverlay().Hide(); return OnMainWindowThemeChanged(hWnd);
+        case WM_DESTROY: GetThemeCycleOverlay().Hide(); return OnMainWindowDestroy(hWnd);
         default: return DefWindowProcW(hWnd, message, wParam, lParam);
     }
 }

@@ -930,6 +930,25 @@ void ResetOwnedHostWindow(wil::unique_hwnd& hwnd) noexcept
     hwnd.reset();
 }
 
+void RefreshUserSettingsForChildHosts(HWND parent) noexcept
+{
+    if (! parent || IsWindow(parent) == FALSE)
+    {
+        return;
+    }
+
+    EnumChildWindows(parent,
+                     [](HWND child, LPARAM) noexcept -> BOOL
+    {
+        if (auto* host = reinterpret_cast<DxUi::WindowHost*>(GetPropW(child, kPrefsDxHostProp)))
+        {
+            host->RefreshUserSettings();
+        }
+        return TRUE;
+    },
+                     0);
+}
+
 #ifdef ENABLE_TESTS
 size_t CountVisibleRenderedHosts(HWND parent) noexcept
 {

@@ -1,5 +1,6 @@
 #include "Performance.Tests.pch.h"
 
+#include "DxUiFailureHost.h"
 #include "FileSystemPluginManager.h"
 #include "PluginModuleLifecycle.h"
 #include "SettingsStore.h"
@@ -7,9 +8,11 @@
 #include "TestSupport/TestSupport.Tests.FailureReports.h"
 #include "ViewerPluginManager.h"
 
+#include <DxUi/DxUi.h>
 #include <algorithm>
 #include <array>
 #include <stop_token>
+#include <thread>
 #include <vector>
 
 #pragma warning(push)
@@ -19,11 +22,112 @@
 
 using namespace Microsoft::VisualStudio::CppUnitTestFramework;
 
+namespace
+{
+struct PerformanceTests2DxUiHostState final
+{
+    PerformanceTests2DxUiHostState() = default;
+    ~PerformanceTests2DxUiHostState()
+    {
+        if (stopEvent)
+        {
+            static_cast<void>(::SetEvent(stopEvent.get()));
+        }
+    }
+
+    PerformanceTests2DxUiHostState(const PerformanceTests2DxUiHostState&)            = delete;
+    PerformanceTests2DxUiHostState& operator=(const PerformanceTests2DxUiHostState&) = delete;
+    PerformanceTests2DxUiHostState(PerformanceTests2DxUiHostState&&)                 = delete;
+    PerformanceTests2DxUiHostState& operator=(PerformanceTests2DxUiHostState&&)      = delete;
+
+    wil::unique_event_nothrow startedEvent;
+    wil::unique_event_nothrow stopEvent;
+    HRESULT startHr = E_FAIL;
+    std::jthread ownerThread;
+};
+
+PerformanceTests2DxUiHostState g_dxUiHostState;
+
+void StopPerformanceTests2DxUiHost() noexcept
+{
+    if (g_dxUiHostState.stopEvent)
+    {
+        static_cast<void>(::SetEvent(g_dxUiHostState.stopEvent.get()));
+    }
+    if (g_dxUiHostState.ownerThread.joinable())
+    {
+        g_dxUiHostState.ownerThread.join();
+    }
+    g_dxUiHostState.stopEvent.reset();
+    g_dxUiHostState.startedEvent.reset();
+    g_dxUiHostState.startHr = E_FAIL;
+}
+} // namespace
+
 // The test host loads this module, so there is no entry point of ours to route a failed Debug-CRT or STL check away from the modal
 // Abort/Retry/Ignore box: the module initializer runs before any test of the module and does it for the host process.
 TEST_MODULE_INITIALIZE(PerformanceTests2ModuleRouteFailureReports)
 {
     RedSalamander::TestSupport::RouteFailureReportsAwayFromDialogs();
+
+    if (FAILED(g_dxUiHostState.startedEvent.create(wil::EventOptions::ManualReset)) || FAILED(g_dxUiHostState.stopEvent.create(wil::EventOptions::ManualReset)))
+    {
+        Assert::Fail(L"PerformanceTests2 failed to create DxUiFailureHost synchronization events");
+    }
+
+    g_dxUiHostState.startHr     = E_FAIL;
+    g_dxUiHostState.ownerThread = std::jthread([]() noexcept
+    {
+        const HRESULT comHr   = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const auto comCleanup = wil::scope_exit([comHr]() noexcept
+        {
+            if (SUCCEEDED(comHr))
+            {
+                ::CoUninitialize();
+            }
+        });
+
+        Common::DxUiFailureHost host;
+        HRESULT hr              = (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) ? comHr : host.Start();
+        g_dxUiHostState.startHr = hr;
+        static_cast<void>(::SetEvent(g_dxUiHostState.startedEvent.get()));
+        if (FAILED(hr))
+        {
+            return;
+        }
+
+        const HANDLE stopHandle = g_dxUiHostState.stopEvent.get();
+        for (;;)
+        {
+            const DWORD waited = ::MsgWaitForMultipleObjectsEx(1u, &stopHandle, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (waited == WAIT_OBJECT_0 || waited == WAIT_FAILED)
+            {
+                break;
+            }
+            MSG message{};
+            while (::PeekMessageW(&message, nullptr, 0u, 0u, PM_REMOVE))
+            {
+                static_cast<void>(::TranslateMessage(&message));
+                static_cast<void>(::DispatchMessageW(&message));
+            }
+        }
+
+        DxUi::ShutdownAllWindowHostsForProcessExit();
+        DxUi::ShutdownNativeTextInputForCurrentThread();
+        const HRESULT retired = host.Retire(5000u);
+        static_cast<void>(retired);
+    });
+
+    if (::WaitForSingleObject(g_dxUiHostState.startedEvent.get(), 10000u) != WAIT_OBJECT_0 || FAILED(g_dxUiHostState.startHr))
+    {
+        StopPerformanceTests2DxUiHost();
+        Assert::Fail(L"PerformanceTests2 failed to start DxUiFailureHost");
+    }
+}
+
+TEST_MODULE_CLEANUP(PerformanceTests2ModuleCleanupDxUiHost)
+{
+    StopPerformanceTests2DxUiHost();
 }
 
 namespace

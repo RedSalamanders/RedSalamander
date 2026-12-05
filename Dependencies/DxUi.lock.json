@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/RedSalamanders/DxUi",
-  "commit": "7fb2ab71852087d93b3a3e5b3ba504c37f56267c",
-  "apiRevision": 4,
+  "commit": "912cb21f4ba8a0ad9cae3a5cf8f66d3c210ac58e",
+  "apiRevision": 6,
   "targets": [
     "DxUi"
   ]

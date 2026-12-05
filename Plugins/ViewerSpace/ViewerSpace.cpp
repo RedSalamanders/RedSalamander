@@ -3392,7 +3392,21 @@ LRESULT ViewerSpace::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept
             return 0;
         case WM_DPICHANGED: OnDpiChanged(hwnd, static_cast<UINT>(HIWORD(wp)), reinterpret_cast<const RECT*>(lp)); return 0;
         case WM_DPICHANGED_AFTERPARENT: OnDpiChanged(hwnd, GetDpiForWindow(hwnd), nullptr); return 0;
-        case WM_SETTINGCHANGE: OnSettingChange(reinterpret_cast<const wchar_t*>(lp)); return 0;
+        case WM_SETTINGCHANGE:
+            if (const HWND menuBar = _menuBarHost.GetHwnd(); menuBar && IsWindow(menuBar) != FALSE)
+            {
+                SendMessageW(menuBar, msg, wp, lp);
+            }
+            if (const HWND navigation = _navigationHost.GetHwnd(); navigation && IsWindow(navigation) != FALSE)
+            {
+                SendMessageW(navigation, msg, wp, lp);
+            }
+            if (const HWND analysis = _analysisHost.GetHwnd(); analysis && IsWindow(analysis) != FALSE)
+            {
+                SendMessageW(analysis, msg, wp, lp);
+            }
+            OnSettingChange(reinterpret_cast<const wchar_t*>(lp));
+            return 0;
         case WM_GETMINMAXINFO:
             if (! _embeddedMode)
             {

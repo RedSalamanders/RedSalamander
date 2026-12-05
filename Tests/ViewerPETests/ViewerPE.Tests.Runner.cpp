@@ -49,6 +49,7 @@
 #include "Common.Tests.SandboxPath.h"
 #include "Common.Tests.WindowActivationGuard.h"
 #include "ContentDigest.h"
+#include "DxUiFailureHost.h"
 #include "FileSystemRouteProviderBase.h"
 #include "Helpers.h"
 #include "PathUtils.h"
@@ -61,6 +62,7 @@
 #include "TestSupport/TestSupport.Tests.ChildProcess.h"
 #include "TestSupport/TestSupport.Tests.DirectedSelfTestInputWarning.h"
 #include "TestSupport/TestSupport.Tests.FailureReports.h"
+#include "TestSupport/TestSupport.Tests.PluginModule.h"
 #include "TestSupport/TestSupport.Tests.Runner.h"
 #include "TestSupport/TestSupport.Tests.WindowScreenshot.h"
 #include "ViewerImgRaw/ViewerImgRaw.AsyncProtocol.h"
@@ -82,6 +84,7 @@
 #include "WindowMessages.h"
 #include "WindowSizing.h"
 #include "YyjsonHelpers.h"
+#include <DxUi/DxUi.h>
 
 #pragma comment(lib, "windowscodecs")
 #pragma comment(lib, "shlwapi")
@@ -11043,7 +11046,8 @@ private:
     }
     const auto buildDir   = std::filesystem::path(modulePath.data()).parent_path();
     const auto pluginPath = buildDir / L"Plugins" / L"ViewerSpace.dll";
-    wil::unique_hmodule module(LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule module(
+        LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     if (! Check(module.is_valid(), L"Analysis fixture loads ViewerSpace", success))
     {
         return false;
@@ -11844,7 +11848,8 @@ private:
     if (! Check(length > 0u && length < modulePath.size(), L"Playback fixture resolves its binary directory", success))
         return false;
     const auto plugin = std::filesystem::path(modulePath.data()).parent_path() / L"Plugins" / L"ViewerVLC.dll";
-    wil::unique_hmodule library(LoadLibraryExW(plugin.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule library(
+        LoadLibraryExW(plugin.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     if (! Check(static_cast<bool>(library), L"Playback viewer plugin loads", success))
         return false;
     RedSalamanderCreateFn factory = nullptr;
@@ -12207,7 +12212,7 @@ private:
     manifest << "scenario\tdpi\twidthPx\theightPx\tnoActivation\n";
     // Web/JSON/Markdown share one module and native window class. Match the
     // host's module lifetime across all instances, then use its quiet point.
-    std::unordered_map<std::wstring, wil::unique_hmodule> libraries;
+    std::unordered_map<std::wstring, RedSalamander::TestSupport::ScopedPluginModule> libraries;
     const auto shutdownLibraries = wil::scope_exit([&]() noexcept
     {
         for (auto& [name, library] : libraries)
@@ -19188,6 +19193,18 @@ int wmain(int argc, wchar_t** argv)
         {
             CoUninitialize();
         }
+    });
+
+    Common::DxUiFailureHost dxUiFailureHost;
+    if (FAILED(dxUiFailureHost.Start()))
+    {
+        std::wcout << L"[FAIL] ViewerPETests DxUiFailureHost initialization failed.\n";
+        return 1;
+    }
+    const auto shutdownDxUiHosts = wil::scope_exit([]() noexcept
+    {
+        DxUi::ShutdownAllWindowHostsForProcessExit();
+        DxUi::ShutdownNativeTextInputForCurrentThread();
     });
 
     bool success = true;

@@ -14,6 +14,7 @@
 
 // Define the ETW provider for ViewerImgRaw.dll
 #define REDSAL_DEFINE_TRACE_PROVIDER
+#include "DxUiPluginFailureRegistration.h"
 #include "Helpers.h"
 
 #include "PlugInterfaces/Viewer.h"
@@ -48,6 +49,12 @@ namespace
 
 HRESULT CreateInstance(const FactoryOptions* /*factoryOptions*/, IHost* host, void** result) noexcept
 {
+    const HRESULT registrationHr = Common::DxUiPluginFailure::EnsureRegistered();
+    if (FAILED(registrationHr))
+    {
+        return registrationHr;
+    }
+
     auto* instance = new (std::nothrow) ViewerImgRaw();
     if (instance == nullptr)
     {
@@ -84,6 +91,7 @@ extern "C" HRESULT __stdcall RedSalamanderGetConfigurationSchema(REFIID riid, co
 extern "C" PLUGFACTORY_API void __stdcall RedSalamanderPluginShutdown() noexcept
 {
     ShutdownViewerImgRawModuleState();
+    static_cast<void>(Common::DxUiPluginFailure::TryDetach(&CanUnloadViewerImgRawModuleNow));
 }
 
 extern "C" PLUGFACTORY_API BOOL __stdcall RedSalamanderPluginRetainModuleUntilProcessExit() noexcept
@@ -93,5 +101,5 @@ extern "C" PLUGFACTORY_API BOOL __stdcall RedSalamanderPluginRetainModuleUntilPr
 
 extern "C" PLUGFACTORY_API BOOL __stdcall RedSalamanderPluginCanUnloadNow() noexcept
 {
-    return CanUnloadViewerImgRawModuleNow() ? TRUE : FALSE;
+    return Common::DxUiPluginFailure::CanUnloadNow(CanUnloadViewerImgRawModuleNow()) ? TRUE : FALSE;
 }

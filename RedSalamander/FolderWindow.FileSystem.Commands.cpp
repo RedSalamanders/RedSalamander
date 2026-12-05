@@ -1193,6 +1193,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -3543,6 +3544,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -5032,6 +5034,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -5701,6 +5704,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -10121,6 +10125,7 @@ struct FolderWindow::OpenedFilesDialogState final : DxUi::IGridModel, DxUi::IGri
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         columns = {
             {L"file", LoadStringResource(nullptr, IDS_OPENED_FILES_COLUMN_FILE), 260.0f, 140.0f, GridColumnKind::Text, false, false},
@@ -10546,6 +10551,7 @@ void FolderWindow::SharedDirectoriesDialogState::BuildUi()
     }
 
     using namespace DxUi;
+    const DxUi::Failure::Scope failureScope;
 
     columns = {
         {L"share", LoadStringResource(nullptr, IDS_SHARED_DIRECTORIES_COLUMN_NAME), 120.0f, 96.0f, GridColumnKind::Text, false, false},

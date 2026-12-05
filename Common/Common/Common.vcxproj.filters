@@ -21,6 +21,15 @@
     <ClInclude Include="..\DeleteOnCloseTemporaryFile.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\DxUiFailureHost.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\DxUiFailureHostBridge.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\DxUiPluginFailureRegistration.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="..\EmbeddedViewerBase.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -66,6 +75,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Common.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="DxUiFailureHostBridge.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="PerfJsonl.cpp">

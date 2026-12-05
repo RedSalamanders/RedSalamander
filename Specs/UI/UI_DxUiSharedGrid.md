@@ -196,6 +196,8 @@ Related specs:
 - Shell-level stabilization work MAY temporarily keep visible title/footer or page-local chrome on the proven legacy path while the hidden-page host-fanout cleanup is still in progress, but that rollback MUST be recorded explicitly in the migration plan instead of being treated as landed DX coverage.
 - The current cleanup milestone is considered complete only when the broad high-fanout page/dialog slices are back on the proven legacy path, shared host/device-loss hardening is in, hidden child hosts no longer churn swap-chain work while invisible, and the remaining live DX shell is the narrow validated path recorded in the migration plan.
 - Empty-folder focus cues and similar per-frame helper overlays inside retained DX surfaces MUST cache their reusable DWrite layouts and brushes instead of recreating them on every render tick.
+- Consumers on `DxUi` API revision 6+ MUST forward top-level `WM_SETTINGCHANGE` to `DxUi::RefreshUserSettings()` so system metric/accessibility changes refresh cached library settings cleanly.
+- Callers entering `DxUi` APIs outside `WindowHost::HandleMessage` MUST establish a `DxUi::Failure::Scope` on the calling thread, and process exit MUST tear down host-owned DxUi singletons (`ShutdownHostServicesUi()`, `ShutdownCommandPaletteWindow()`, `ShutdownFloatingTerminalWindow()`) before plugin/window-host shutdown and `Common::DxUiFailureHost` retirement.
 
 ## Shared Controls
 

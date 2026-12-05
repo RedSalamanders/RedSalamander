@@ -19,6 +19,7 @@
 
 // Define the ETW provider for ViewerWeb.dll
 #define REDSAL_DEFINE_TRACE_PROVIDER
+#include "DxUiPluginFailureRegistration.h"
 #include "Helpers.h"
 
 #include "ViewerWeb.h"
@@ -28,6 +29,7 @@
 
 extern HINSTANCE g_hInstance;
 void ResetSharedEnvironment() noexcept;
+[[nodiscard]] bool IsViewerWebModuleQuiescentForShutdown() noexcept;
 [[nodiscard]] bool CanUnloadViewerWebModuleNow() noexcept;
 
 namespace
@@ -119,6 +121,9 @@ const char* GetSchemaMarkdown() noexcept
 // Per-entry creation thunks.
 HRESULT CreateInstanceWeb(const FactoryOptions* /*factoryOptions*/, IHost* host, void** result) noexcept
 {
+    const HRESULT registrationHr = Common::DxUiPluginFailure::EnsureRegistered();
+    if (FAILED(registrationHr))
+        return registrationHr;
     auto* instance = new (std::nothrow) ViewerWeb(ViewerWebKind::Web);
     if (! instance)
         return E_OUTOFMEMORY;
@@ -129,6 +134,9 @@ HRESULT CreateInstanceWeb(const FactoryOptions* /*factoryOptions*/, IHost* host,
 }
 HRESULT CreateInstanceJson(const FactoryOptions* /*factoryOptions*/, IHost* host, void** result) noexcept
 {
+    const HRESULT registrationHr = Common::DxUiPluginFailure::EnsureRegistered();
+    if (FAILED(registrationHr))
+        return registrationHr;
     auto* instance = new (std::nothrow) ViewerWeb(ViewerWebKind::Json);
     if (! instance)
         return E_OUTOFMEMORY;
@@ -139,6 +147,9 @@ HRESULT CreateInstanceJson(const FactoryOptions* /*factoryOptions*/, IHost* host
 }
 HRESULT CreateInstanceMarkdown(const FactoryOptions* /*factoryOptions*/, IHost* host, void** result) noexcept
 {
+    const HRESULT registrationHr = Common::DxUiPluginFailure::EnsureRegistered();
+    if (FAILED(registrationHr))
+        return registrationHr;
     auto* instance = new (std::nothrow) ViewerWeb(ViewerWebKind::Markdown);
     if (! instance)
         return E_OUTOFMEMORY;
@@ -173,6 +184,7 @@ extern "C" HRESULT __stdcall RedSalamanderGetConfigurationSchema(REFIID riid, co
 extern "C" PLUGFACTORY_API void __stdcall RedSalamanderPluginShutdown() noexcept
 {
     ResetSharedEnvironment();
+    static_cast<void>(Common::DxUiPluginFailure::TryDetach(&IsViewerWebModuleQuiescentForShutdown));
 }
 
 extern "C" PLUGFACTORY_API BOOL __stdcall RedSalamanderPluginRetainModuleUntilProcessExit() noexcept
@@ -182,5 +194,5 @@ extern "C" PLUGFACTORY_API BOOL __stdcall RedSalamanderPluginRetainModuleUntilPr
 
 extern "C" PLUGFACTORY_API BOOL __stdcall RedSalamanderPluginCanUnloadNow() noexcept
 {
-    return CanUnloadViewerWebModuleNow() ? TRUE : FALSE;
+    return Common::DxUiPluginFailure::CanUnloadNow(CanUnloadViewerWebModuleNow()) ? TRUE : FALSE;
 }

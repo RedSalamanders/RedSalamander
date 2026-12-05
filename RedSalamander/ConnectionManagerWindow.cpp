@@ -1306,6 +1306,7 @@ void WindowImpl::BuildUi()
         return;
     }
 
+    const DxUi::Failure::Scope failureScope;
     _toggleOnLabel  = LoadStringResource(nullptr, IDS_PREFS_COMMON_ON);
     _toggleOffLabel = LoadStringResource(nullptr, IDS_PREFS_COMMON_OFF);
     if (_toggleOnLabel.empty())

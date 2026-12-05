@@ -266,6 +266,7 @@ void UpdateSplashWindowSize(HWND hwnd) noexcept
 
 void LayoutSplashUi(SplashWindowState& state) noexcept
 {
+    const DxUi::Failure::Scope failureScope;
     const auto bounds = state.dxHost.GetClientBoundsDip();
     if (! state.root)
     {
@@ -313,6 +314,7 @@ void LayoutSplashUi(SplashWindowState& state) noexcept
 
 void UpdateSplashLabels(SplashWindowState& state) noexcept
 {
+    const DxUi::Failure::Scope failureScope;
     const std::wstring appTitle = LoadEmbeddedStringResource(GetModuleHandleW(nullptr), IDS_APP_TITLE);
     if (state.titleLabel)
     {
@@ -334,6 +336,7 @@ void UpdateSplashLabels(SplashWindowState& state) noexcept
 
 void BuildSplashUi(SplashWindowState& state) noexcept
 {
+    const DxUi::Failure::Scope failureScope;
     auto root  = std::make_unique<SplashRootControl>(&state);
     state.root = root.get();
 

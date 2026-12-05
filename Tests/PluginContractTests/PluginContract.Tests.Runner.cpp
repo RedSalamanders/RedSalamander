@@ -25,6 +25,7 @@
 
 #define REDSAL_DEFINE_TRACE_PROVIDER
 #include "DeleteOnCloseTemporaryFile.h"
+#include "DxUiFailureHost.h"
 #include "FileSystemPathIdentity.h"
 #include "FileSystemRouteContract.h"
 #include "FileSystemRouteProviderBase.h"
@@ -47,8 +48,10 @@
 #include "TerminalVtUpgrade.Tests.Contract.h"
 #include "TestSupport.Tests.Runner.h"
 #include "TestSupport/TestSupport.Tests.FailureReports.h"
+#include "TestSupport/TestSupport.Tests.PluginModule.h"
 #include "WslDistributionCatalog.h"
 #include "YyjsonHelpers.h"
+#include <DxUi/DxUi.h>
 
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027 28182) // WIL headers
@@ -1793,7 +1796,7 @@ void TestTerminalLocalizedContracts(bool& success, bool runTestOnlyContracts = t
     const std::filesystem::path terminalPath = executableDirectory / relativePath;
 
     {
-        wil::unique_hmodule module(LoadLibraryExW(terminalPath.c_str(), nullptr, 0));
+        RedSalamander::TestSupport::ScopedPluginModule module(LoadLibraryExW(terminalPath.c_str(), nullptr, 0));
         Check(static_cast<bool>(module), L"Terminal.dll: localization contract loads DLL", success);
         if (! module)
         {
@@ -1936,7 +1939,7 @@ void TestTerminalLocalizedContracts(bool& success, bool runTestOnlyContracts = t
 
     std::chrono::steady_clock::time_point unloadDeadline{};
     {
-        wil::unique_hmodule module(LoadLibraryExW(fixtureModulePath.c_str(), nullptr, 0));
+        RedSalamander::TestSupport::ScopedPluginModule module(LoadLibraryExW(fixtureModulePath.c_str(), nullptr, 0));
         Check(static_cast<bool>(module), L"Terminal.dll: isolated missing-runtime fixture loads", success);
         if (! module)
         {
@@ -2156,7 +2159,7 @@ bool TestEnumerateAndSchema(std::wstring_view relPath, const IID& expectedIid, b
     const std::wstring absPath = exeDir + std::wstring(relPath);
 
     const std::wstring loadMsg = std::format(L"{}: DLL loads", relPath);
-    wil::unique_hmodule mod(LoadLibraryExW(absPath.c_str(), nullptr, 0));
+    RedSalamander::TestSupport::ScopedPluginModule mod(LoadLibraryExW(absPath.c_str(), nullptr, 0));
     Check(static_cast<bool>(mod), loadMsg.c_str(), success);
     if (! mod)
     {
@@ -2237,7 +2240,7 @@ bool TestEnumerateAndSchema(std::wstring_view relPath, const IID& expectedIid, b
 void TestViewerSizedRecords(std::wstring_view relPath, bool& success) noexcept
 {
     const std::wstring absPath = GetExeDir() + std::wstring(relPath);
-    wil::unique_hmodule module(LoadLibraryExW(absPath.c_str(), nullptr, 0));
+    RedSalamander::TestSupport::ScopedPluginModule module(LoadLibraryExW(absPath.c_str(), nullptr, 0));
     Check(static_cast<bool>(module), std::format(L"{}: sized-record test loads DLL", relPath).c_str(), success);
     if (! module)
     {
@@ -2305,7 +2308,7 @@ void TestTerminalSizedRecords(bool& success, bool runTestOnlyContracts = true) n
 {
     constexpr std::wstring_view relativePath = L"Plugins\\Terminal.dll";
     const std::wstring absPath               = GetExeDir() + std::wstring(relativePath);
-    wil::unique_hmodule module(LoadLibraryExW(absPath.c_str(), nullptr, 0));
+    RedSalamander::TestSupport::ScopedPluginModule module(LoadLibraryExW(absPath.c_str(), nullptr, 0));
     Check(static_cast<bool>(module), L"Terminal.dll: sized-record test loads DLL", success);
     if (! module)
     {
@@ -3387,7 +3390,7 @@ bool TestCapabilities(std::wstring_view relPath, bool runProviderMutationProofs,
     const std::wstring absPath = exeDir + std::wstring(relPath);
 
     // Module must stay alive while we hold interface pointers from it.
-    wil::unique_hmodule mod(LoadLibraryExW(absPath.c_str(), nullptr, 0));
+    RedSalamander::TestSupport::ScopedPluginModule mod(LoadLibraryExW(absPath.c_str(), nullptr, 0));
     if (! mod)
     {
         // Already reported in enumerate pass; don't double-report.
@@ -3987,7 +3990,7 @@ bool TestBogusPluginId(bool& success) noexcept
     const std::wstring exeDir  = GetExeDir();
     const std::wstring absPath = exeDir + L"Plugins\\FileSystemDummy.dll";
 
-    wil::unique_hmodule mod(LoadLibraryExW(absPath.c_str(), nullptr, 0));
+    RedSalamander::TestSupport::ScopedPluginModule mod(LoadLibraryExW(absPath.c_str(), nullptr, 0));
     Check(static_cast<bool>(mod), L"FileSystemDummy.dll: loads for negative-id test", success);
     if (! mod)
     {
@@ -4036,7 +4039,7 @@ bool TestPluginDebugSelfTests(std::wstring_view relativeDllPath, const char* exp
     const std::wstring exeDir  = GetExeDir();
     const std::wstring absPath = exeDir + std::wstring(relativeDllPath);
 
-    wil::unique_hmodule mod(LoadLibraryExW(absPath.c_str(), nullptr, 0));
+    RedSalamander::TestSupport::ScopedPluginModule mod(LoadLibraryExW(absPath.c_str(), nullptr, 0));
     const std::wstring loadMessage = std::format(L"{}: loads for debug selftests", label);
     Check(static_cast<bool>(mod), loadMessage.c_str(), success);
     if (! mod)
@@ -4090,13 +4093,89 @@ bool RunCapabilitiesPass(std::span<const std::wstring_view> dlls, bool runProvid
     return success;
 }
 
+void TestDxUiPluginHostBridgeLifecycle(std::wstring_view relPath, const IID& iid, bool& success) noexcept
+{
+    const std::wstring absPath = GetExeDir() + std::wstring(relPath);
+    wil::unique_hmodule module(LoadLibraryExW(absPath.c_str(), nullptr, 0));
+    Check(static_cast<bool>(module), std::format(L"{}: DxUi API-6 lifecycle test loads DLL", relPath).c_str(), success);
+    if (! module)
+    {
+        return;
+    }
+
+    const auto enumerate = reinterpret_cast<PfnEnumeratePlugins>(GetProcAddress(module.get(), "RedSalamanderEnumeratePlugins"));
+    const auto create    = reinterpret_cast<PfnCreate>(GetProcAddress(module.get(), "RedSalamanderCreate"));
+    const auto shutdown  = reinterpret_cast<PfnPluginShutdown>(GetProcAddress(module.get(), "RedSalamanderPluginShutdown"));
+    const auto canUnload = reinterpret_cast<PfnPluginCanUnloadNow>(GetProcAddress(module.get(), "RedSalamanderPluginCanUnloadNow"));
+    Check(enumerate != nullptr && create != nullptr && shutdown != nullptr && canUnload != nullptr,
+          std::format(L"{}: DxUi API-6 lifecycle exports resolve", relPath).c_str(),
+          success);
+    if (enumerate == nullptr || create == nullptr || shutdown == nullptr || canUnload == nullptr)
+    {
+        return;
+    }
+
+    const PluginMetaData* metadata = nullptr;
+    unsigned int count             = 0u;
+    Check(enumerate(iid, &metadata, &count) == S_OK && metadata != nullptr && count > 0u,
+          std::format(L"{}: DxUi API-6 lifecycle enumerates metadata", relPath).c_str(),
+          success);
+    if (metadata == nullptr || count == 0u)
+    {
+        return;
+    }
+
+    FactoryOptions options{};
+    void* raw              = nullptr;
+    const HRESULT createHr = create(iid, &options, &g_nullHost, metadata[0].id, &raw);
+    wil::com_ptr_nothrow<IUnknown> instance;
+    instance.attach(static_cast<IUnknown*>(raw));
+    Check(createHr == S_OK && instance != nullptr, std::format(L"{}: DxUi API-6 instance creates under host bridge", relPath).c_str(), success);
+    if (FAILED(createHr) || ! instance)
+    {
+        shutdown();
+        return;
+    }
+
+    Check(canUnload() == FALSE, std::format(L"{}: RedSalamanderPluginCanUnloadNow reports busy before shutdown", relPath).c_str(), success);
+    instance.reset();
+    shutdown();
+    BOOL canUnloadAfterShutdown = canUnload();
+    if (canUnloadAfterShutdown != TRUE)
+    {
+        const ULONGLONG deadline = GetTickCount64() + 2000u;
+        while (canUnloadAfterShutdown != TRUE && GetTickCount64() < deadline)
+        {
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0u, 0u, PM_REMOVE))
+            {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            Sleep(10u);
+            canUnloadAfterShutdown = canUnload();
+        }
+    }
+    Check(canUnloadAfterShutdown == TRUE, std::format(L"{}: RedSalamanderPluginCanUnloadNow reports quiet after shutdown", relPath).c_str(), success);
+
+    if (canUnloadAfterShutdown == TRUE)
+    {
+        module.reset();
+        Check(GetModuleHandleW(absPath.c_str()) == nullptr, std::format(L"{}: cleanly unloads after DxUi module detach", relPath).c_str(), success);
+    }
+    else
+    {
+        static_cast<void>(module.release());
+    }
+}
+
 void TestS3RuntimeUnloadContract(bool& success) noexcept
 {
     const std::wstring absPath            = GetExeDir() + L"Plugins\\FileSystemS3.dll";
     constexpr unsigned int kRefreshCycles = 8u;
     for (unsigned int cycle = 0u; cycle < kRefreshCycles; ++cycle)
     {
-        wil::unique_hmodule module(LoadLibraryExW(absPath.c_str(), nullptr, 0));
+        RedSalamander::TestSupport::ScopedPluginModule module(LoadLibraryExW(absPath.c_str(), nullptr, 0));
         Check(static_cast<bool>(module), std::format(L"FileSystemS3.dll: refresh cycle {} loads the module", cycle + 1u).c_str(), success);
         if (! module)
         {
@@ -4448,7 +4527,7 @@ void WriteSamples(std::ofstream& output, const std::array<uint64_t, TerminalVtUp
 [[nodiscard]] bool RunTerminalVtUpgradeCorpus(const std::filesystem::path& outputDirectory, bool& success) noexcept
 {
     const std::wstring absPath = GetExeDir() + L"Plugins\\Terminal.dll";
-    wil::unique_hmodule module(LoadLibraryExW(absPath.c_str(), nullptr, 0));
+    RedSalamander::TestSupport::ScopedPluginModule module(LoadLibraryExW(absPath.c_str(), nullptr, 0));
     Check(static_cast<bool>(module), L"Terminal.dll: loads for VT upgrade corpus", success);
     if (! module)
     {
@@ -4567,6 +4646,32 @@ int wmain(int argc, wchar_t** argv)
     SetDllDirectoryW(pluginsDir.c_str());
     // AddDllDirectory is also called for LOAD_LIBRARY_SEARCH_USER_DIRS coverage.
     const DLL_DIRECTORY_COOKIE pluginsDirCookie = AddDllDirectory(pluginsDir.c_str());
+
+    const HRESULT comHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE)
+    {
+        std::wcerr << L"PluginContractTests COM initialization failed.\n";
+        return 1;
+    }
+    const auto uninitializeCom = wil::scope_exit([comHr]() noexcept
+    {
+        if (SUCCEEDED(comHr))
+        {
+            ::CoUninitialize();
+        }
+    });
+
+    Common::DxUiFailureHost dxUiFailureHost;
+    if (FAILED(dxUiFailureHost.Start()))
+    {
+        std::wcerr << L"PluginContractTests DxUiFailureHost::Start failed.\n";
+        return 1;
+    }
+    const auto shutdownDxUiHosts = wil::scope_exit([]() noexcept
+    {
+        DxUi::ShutdownAllWindowHostsForProcessExit();
+        DxUi::ShutdownNativeTextInputForCurrentThread();
+    });
 
     if (terminalVtUpgradeCorpus)
     {
@@ -4796,6 +4901,16 @@ int wmain(int argc, wchar_t** argv)
 
     std::wcout << L"[ RUN      ] Step2c: Terminal live localization and diagnostic contracts\n";
     TestTerminalLocalizedContracts(success, ! packageSmoke);
+
+    std::wcout << L"[ RUN      ] Step2d: DxUi API-6 plugin host-bridge registration and unload lifecycle\n";
+    for (const std::wstring_view viewerDll : kViewerDlls)
+    {
+        TestDxUiPluginHostBridgeLifecycle(viewerDll, __uuidof(IViewer), success);
+    }
+    for (const std::wstring_view terminalDll : kTerminalDlls)
+    {
+        TestDxUiPluginHostBridgeLifecycle(terminalDll, __uuidof(ITerminal), success);
+    }
 
     std::wcout << L"[ RUN      ] Step3: typed route validator and provider capabilities\n";
     TestTypedRouteValidatorContracts(success);

@@ -1184,6 +1184,7 @@ template <typename ControlT, typename InitFn>
         return false;
     }
 
+    const DxUi::Failure::Scope failureScope;
     auto dxHost = std::make_unique<WindowHost>();
     if (! dxHost->Attach(hwnd.get()))
     {
@@ -1725,6 +1726,7 @@ void AttachDxFieldHosts(
         return false;
     }
 
+    const DxUi::Failure::Scope failureScope;
     auto button    = std::make_unique<Button>();
     slot.button    = button.get();
     slot.commandId = commandId;
@@ -3923,6 +3925,28 @@ INT_PTR CALLBACK PluginConfigDialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
                 return HandlePluginConfigDialogDxMnemonic(*state, static_cast<wchar_t>(wp)) ? TRUE : FALSE;
             }
             return FALSE;
+        case WM_SETTINGCHANGE:
+            if (state)
+            {
+                EnumChildWindows(dlg,
+                                 [](HWND child, LPARAM) noexcept -> BOOL
+                {
+                    if (auto* buttonHost = reinterpret_cast<DxCommandButtonHost*>(GetPropW(child, kPluginConfigDxButtonHostStateProp)))
+                    {
+                        buttonHost->host.RefreshUserSettings();
+                    }
+                    if (auto* fieldSlot = reinterpret_cast<PluginConfigDxHostSlot*>(GetPropW(child, kPluginConfigDxFieldHostStateProp)))
+                    {
+                        if (fieldSlot->host)
+                        {
+                            fieldSlot->host->RefreshUserSettings();
+                        }
+                    }
+                    return TRUE;
+                },
+                                 0);
+            }
+            return TRUE;
         case WM_COMMAND: return OnPluginConfigDialogCommand(dlg, state, LOWORD(wp), HIWORD(wp), reinterpret_cast<HWND>(lp));
     }
 

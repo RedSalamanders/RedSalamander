@@ -525,6 +525,7 @@ bool CompareDirectoriesWindow::EnsureOptionsDxStaticHosts() noexcept
         return false;
     }
 
+    const DxUi::Failure::Scope failureScope;
     auto dxState = std::make_unique<OptionsDxUiState>();
 
     wil::unique_hwnd hwnd(CreateCompareOptionsDxHostWindow(_optionsPanel.ui.host, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP | SS_NOTIFY));
@@ -676,6 +677,7 @@ bool CompareDirectoriesWindow::EnsureOptionsDxButtonHosts() noexcept
         return false;
     }
 
+    const DxUi::Failure::Scope failureScope;
     auto attachButtonHost = [&](OptionsButtonDx& slot, const int commandId, const bool primary) noexcept
     {
         slot.Detach();
