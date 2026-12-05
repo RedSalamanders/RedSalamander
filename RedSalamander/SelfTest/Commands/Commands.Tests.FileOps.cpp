@@ -16465,6 +16465,10 @@ template <size_t TaskCount>
                                 L"Resolve and focus the exact B task disclosure, without targeting A's identical caption."))
                 return false;
             redraw();
+            if ((route == 0u || route == 1u) &&
+                ! state.Require(FindMatchingWindowHostRawProvider(fixture.popup, UIA_ButtonControlTypeId, caption, provider.put(), id) && provider,
+                                L"Re-resolve the focused B disclosure provider after the focus repaint."))
+                return false;
             // The focus repaint can clip a disclosure that was visible before it. The pointer
             // route needs the exact action in the painted viewport while retaining B's focus.
             if (route == 3u &&
@@ -16483,10 +16487,16 @@ template <size_t TaskCount>
             if (route == 0u)
             {
                 wil::com_ptr_nothrow<IExpandCollapseProvider> disclosure;
-                if (! state.Require(SUCCEEDED(provider->GetPatternProvider(UIA_ExpandCollapsePatternId, pattern.put())) && pattern &&
-                                        SUCCEEDED(pattern.query_to(disclosure.put())) && disclosure &&
-                                        SUCCEEDED(collapse ? disclosure->Collapse() : disclosure->Expand()),
-                                    L"The exact task card must support its real UIA ExpandCollapse pattern."))
+                const HRESULT patternHr        = provider->GetPatternProvider(UIA_ExpandCollapsePatternId, pattern.put());
+                const HRESULT queryInterfaceHr = SUCCEEDED(patternHr) && pattern ? pattern.query_to(disclosure.put()) : E_NOINTERFACE;
+                const HRESULT actionHr = SUCCEEDED(queryInterfaceHr) && disclosure ? (collapse ? disclosure->Collapse() : disclosure->Expand()) : E_FAIL;
+                if (! state.Require(
+                        SUCCEEDED(patternHr) && pattern && SUCCEEDED(queryInterfaceHr) && disclosure && SUCCEEDED(actionHr),
+                        std::format(
+                            L"The exact task card must support its real UIA ExpandCollapse pattern (patternHr=0x{:08X} qiHr=0x{:08X} actionHr=0x{:08X}).",
+                            static_cast<unsigned long>(patternHr),
+                            static_cast<unsigned long>(queryInterfaceHr),
+                            static_cast<unsigned long>(actionHr))))
                     return false;
             }
             else if (route == 1u)
