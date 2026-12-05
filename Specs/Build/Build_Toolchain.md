@@ -1236,7 +1236,7 @@ Under plan H5, `Dependencies/DxUi.lock.json` selects API revision 6 at qualified
 `RSVcpkgTriplet` and `RSBuildCompilerDebugInformation`. Consumer adoption restores matching
 headers and builds the archive with this repository's compiler, CRT, and six-profile flags;
 producer qualification does not replace consumer CI, native ARM64 runtime execution, or
-authorized `RequiresInteractiveDesktop` acceptance tracked in `Specs/Plans/WIP/DxUiApi6Adoption_2026-11-25.md`.
+authorized `RequiresInteractiveDesktop` acceptance, archived in `Specs/Plans/Done/DxUiApi6Adoption_2026-11-25.md` after PR `#512` (`bc0fe4b0a`).
 
 ### Background Git metadata and provisioning launch closure
 
