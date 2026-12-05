@@ -790,7 +790,7 @@ Exit: independently reproducible overlay diff and approved concern ledger.
 
 ### P4 — Adapt the plugin, loader, and exact Windows ABI
 
-- [ ] Update required runtime symbol resolution, member signatures, cleanup,
+- [x] Update required runtime symbol resolution, member signatures, cleanup,
       diagnostic strings/satellites if needed, version/feature admission, and
       required-symbol source contracts.
 - [ ] Complete every change in section 4 and all used entries in the appendices.
@@ -799,7 +799,7 @@ Exit: independently reproducible overlay diff and approved concern ledger.
 - [ ] Rebuild selection formatting with checked formatter configuration; restore
       state after copy and verify Find/UIA snapshots contain the full intended
       document, not the last selection. Preserve privacy and clearing behavior.
-- [ ] Convert style field reads/semantic serialization, cursor/layer/scroll/mode
+- [x] Convert style field reads/semantic serialization, cursor/layer/scroll/mode
       names, byte buffers, result handling, and Kitty pixel getter output types.
 - [ ] Query Kitty metadata and expected length before optional pixels, consume
       only the initialized output prefix, and qualify first upload and
@@ -808,7 +808,7 @@ Exit: independently reproducible overlay diff and approved concern ledger.
 - [ ] Review every used data/option key against C docs and Zig types. Exercise
       wrong-type hazards with valid typed probe storage, not deliberate writes
       through undersized buffers.
-- [ ] Extend rollback injection to new formatter/configuration/admission stages.
+- [x] Extend rollback injection to new formatter/configuration/admission stages.
       Assert no live handles, callback users, queues, workers, or HWND payloads
       remain after each failure and close/reopen loop.
 - [ ] Run a real MSVC-to-Zig C ABI probe on native x64 and ARM64. Compare types
@@ -2912,3 +2912,67 @@ verification, and paired speed results remain pending in P1–P8.
 - `Test-Changes.ps1 -Explain`: emitted a planning-only decision for exactly the three documentation/index/fragment paths. The command returned exit **1**, selected an advisory full build with `SOURCE_INPUT_CHANGED` entries, and listed four interactive groups as pending. No native build or test was executed and no passing test verdict is inferred. The decision was written to the already marked sandbox, `Z:\RedSalamander.Perf\evidence\explain-plan.json`; it is an authoring checkpoint, not qualification of future implementation bytes.
 
 Runtime, dependency, overlay, build scripts, workflows, settings and package outputs are unchanged by this proposal. No implementation acceptance checkbox is complete.
+
+### Runtime integration and qualification on 2026-12-05
+
+The `98ef8c72a1b5095afc54995d6ead071b93a7324a` checkpoint builds the private
+VT 1.0.2 runtime through the ordinary Product entry point. The x64 offline build
+and warm reuse checked the signed release archive hashes and produced the exact
+reviewed DLL with 209 exports. The upstream x64 check validated all 217 ABI types.
+The x64 Release ABI and behavior run passed 177 deterministic self-tests,
+including the selection formatter, fixed-layout clipboard request, replacement
+Kitty image, and 26 engine initialization rollback stages. Its test-enabled
+build receipt is `22d604ac35f46613f6de8ffb1621725a2566ae74378a00d85c8aab4f45f9d4f1`.
+The code and tooling validations included 197 contract checks and 42 archive
+checks.
+
+#### Original x64 end-to-end speed gate
+
+All corpora gathered 200 samples per metric. The paired validator matched
+both behavior control digests and accepted VT ingest and snapshot latency.
+Hosted render exceeded the original ceiling on both trials. The table shows
+nearest-rank p95 in microseconds.
+
+| Metric | Frozen incumbent | Original ceiling | 1.0.2 first | 1.0.2 repeat | Incumbent replay |
+|---|---:|---:|---:|---:|---:|
+| VT ingest | 892 | 982 | 876 | 844 | 1,514 |
+| Snapshot | 3,619 | 3,981 | 3,625 | 3,687 | 5,506 |
+| Hosted render | 6,798 | 7,478 | 30,709 | 30,882 | 30,835 |
+
+The incumbent replay used the original retained build and runtime. Its hosted
+render p95 was within 47 microseconds of the next 1.0.2 trial. A standalone hidden
+960 by 640 Direct2D window measured 33.626 ms p95 inside `EndDraw` and 33.694 ms
+after the package build completed. The probe ran on `DISPLAY1` with a 120 Hz
+display and compositor. The original speed gate remains open at 7,478
+microseconds.
+
+- [First candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_121913_i59-vt102-x64/results.json)
+- [Incumbent replay](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_122227_i59-original-quiet/results.json)
+- [Candidate repeat](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261205_122307_i59-vt102-x64-quiet/results.json)
+
+#### x64 portable package
+
+The test-disabled Release build and clean-extraction smoke passed app startup
+and the native Ghostty and Terminal contracts. The verified ZIP contains the
+pinned DLL, its identity, and seven locked notices. The package SHA-256 is
+`d78f5f2bde4c6885a220b364e1af55817ffc9aa596ec786a09ccf531f143926c`. The shipping
+build receipt is `17a98bf8ecdcac5bf715dc055944843b081016bbea34b67bb74adce16b3cb484`.
+The local package is `.build/AppPackages/RedSalamander-7.0.1-x64-Portable.zip`.
+
+#### x64 runtime rollback
+
+The mixed incumbent Terminal and 1.0.2 DLL exited with code 1 before writing
+corpus evidence. The verified restore copied and hashed all 231 files in the
+frozen Release tree. The restored incumbent exited with code 0 and reproduced
+its original PTY output and snapshot digests. The rollback receipt is in
+`.build/I59/x64-product-rollback-22d604ac35f4/rollback.json`.
+
+#### Hosted native qualification
+
+The exact runtime source checkpoint was dispatched to the native ARM64 product
+qualification and the Full Release suite for both architectures. P6 remains
+open until native qualification and the original speed gate pass. P7 follows
+P6.
+
+- [Native ARM64 product qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518551321)
+- [Full Release suite](https://github.com/RedSalamanders/RedSalamander/actions/runs/47518554385)
