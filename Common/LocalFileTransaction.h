@@ -20,6 +20,7 @@
 
 #ifdef ENABLE_TESTS
 #include <atomic>
+#include <mutex>
 #endif
 
 #pragma warning(push)
@@ -134,6 +135,8 @@ inline thread_local void (*g_beforeGuardedFilePublish)(const std::filesystem::pa
 // One-shot deterministic seams for focused output-transaction fault coverage.
 // They are compiled only into test-enabled binaries and never alter Release behavior.
 inline std::atomic<HRESULT> g_nextWriteFailure{S_OK};
+inline std::mutex g_nextWriteFailureMutex;
+inline std::wstring g_nextWriteFailurePathSubstring;
 inline std::atomic<HRESULT> g_nextFlushFailure{S_OK};
 inline std::atomic<HRESULT> g_nextPublishFailure{S_OK};
 inline std::atomic<HRESULT> g_nextRenameExFailure{S_OK};
@@ -157,6 +160,28 @@ inline void FailNextGuardedBackupDelete() noexcept
 
 inline void FailNextLocalFileTransactionWrite(HRESULT hr) noexcept
 {
+    {
+        std::scoped_lock lock(g_nextWriteFailureMutex);
+        g_nextWriteFailurePathSubstring.clear();
+    }
+    g_nextWriteFailure.store(FAILED(hr) ? hr : E_FAIL, std::memory_order_relaxed);
+}
+
+inline void FailNextLocalFileTransactionWriteForTargetPath(HRESULT hr, std::wstring_view targetPathContains) noexcept
+{
+    std::scoped_lock lock(g_nextWriteFailureMutex);
+    try
+    {
+        g_nextWriteFailurePathSubstring.assign(targetPathContains);
+    }
+    catch (const std::bad_alloc&)
+    {
+        std::terminate();
+    }
+    catch (const std::exception&)
+    {
+        g_nextWriteFailurePathSubstring.clear();
+    }
     g_nextWriteFailure.store(FAILED(hr) ? hr : E_FAIL, std::memory_order_relaxed);
 }
 
@@ -170,9 +195,26 @@ inline void FailNextLocalFileTransactionPublish(HRESULT hr) noexcept
     g_nextPublishFailure.store(FAILED(hr) ? hr : E_FAIL, std::memory_order_relaxed);
 }
 
+[[nodiscard]] inline HRESULT TakeNextLocalFileTransactionWriteFailureForTarget(std::wstring_view targetPath) noexcept
+{
+    std::scoped_lock lock(g_nextWriteFailureMutex);
+    const HRESULT pending = g_nextWriteFailure.load(std::memory_order_relaxed);
+    if (! FAILED(pending))
+    {
+        g_nextWriteFailurePathSubstring.clear();
+        return S_OK;
+    }
+    if (! g_nextWriteFailurePathSubstring.empty() && ! targetPath.empty() && targetPath.find(g_nextWriteFailurePathSubstring) == std::wstring_view::npos)
+    {
+        return S_OK;
+    }
+    g_nextWriteFailurePathSubstring.clear();
+    return g_nextWriteFailure.exchange(S_OK, std::memory_order_relaxed);
+}
+
 [[nodiscard]] inline HRESULT TakeNextLocalFileTransactionWriteFailure() noexcept
 {
-    return g_nextWriteFailure.exchange(S_OK, std::memory_order_relaxed);
+    return TakeNextLocalFileTransactionWriteFailureForTarget({});
 }
 
 [[nodiscard]] inline HRESULT TakeNextLocalFileTransactionFlushFailure() noexcept
@@ -338,7 +380,7 @@ public:
     [[nodiscard]] HRESULT Write(std::span<const std::byte> bytes) noexcept
     {
 #ifdef ENABLE_TESTS
-        const HRESULT injectedFailure = Testing::TakeNextLocalFileTransactionWriteFailure();
+        const HRESULT injectedFailure = Testing::TakeNextLocalFileTransactionWriteFailureForTarget(_targetPath.native());
         if (FAILED(injectedFailure))
         {
             return injectedFailure;
@@ -350,7 +392,7 @@ public:
     [[nodiscard]] HRESULT Write(const void* data, size_t byteCount) noexcept
     {
 #ifdef ENABLE_TESTS
-        const HRESULT injectedFailure = Testing::TakeNextLocalFileTransactionWriteFailure();
+        const HRESULT injectedFailure = Testing::TakeNextLocalFileTransactionWriteFailureForTarget(_targetPath.native());
         if (FAILED(injectedFailure))
         {
             return injectedFailure;

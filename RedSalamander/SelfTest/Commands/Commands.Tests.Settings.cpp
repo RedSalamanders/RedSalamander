@@ -15584,10 +15584,19 @@ struct StoredZipDeclaredEntryForCommandSelfTest
 
     // RS-13: AlertOverlay modifier and system-key witness under non-activating blocker.
     {
-        std::wstring alertWitnessFailure;
-        const bool alertWitnessOk = RedSalamander::Ui::DebugVerifyAlertOverlayModifierAndSysKeyWitness(mainWindow, alertWitnessFailure);
-        state.Require(alertWitnessOk && alertWitnessFailure.empty(),
-                      alertWitnessFailure.empty() ? L"AlertOverlay modifier and system-key witness failed." : alertWitnessFailure);
+        RedSalamander::TestSupport::ScopedWindowActivationBlocker localBlocker;
+        const bool startedLocalBlocker = ! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread();
+        if (startedLocalBlocker)
+        {
+            state.Require(localBlocker.Start(), L"AlertOverlay modifier witness requires ScopedWindowActivationBlocker.");
+        }
+        if (! startedLocalBlocker || RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread())
+        {
+            std::wstring alertWitnessFailure;
+            const bool alertWitnessOk = RedSalamander::Ui::DebugVerifyAlertOverlayModifierAndSysKeyWitness(mainWindow, alertWitnessFailure);
+            state.Require(alertWitnessOk && alertWitnessFailure.empty(),
+                          alertWitnessFailure.empty() ? L"AlertOverlay modifier and system-key witness failed." : alertWitnessFailure);
+        }
     }
 
     // RS-09: Pack ancestor-binding measurement and 4,096-binding quota refusal check, plus

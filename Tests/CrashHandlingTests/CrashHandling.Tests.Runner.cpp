@@ -747,22 +747,31 @@ bool TestCrashProbeChildren()
     const auto productExe = executable.parent_path() / L"RedSalamander.exe";
     if (std::filesystem::exists(productExe, error))
     {
-        const auto selftestCrashRoot = sandbox / L"runs" / runId / L"artifacts" / L"selftest-crashes";
-        std::filesystem::remove_all(selftestCrashRoot, error);
+        // Use a dedicated child run ID so child RotateSelfTestRuns() does not collide
+        // with Run-AllTests.ps1 holding CrashHandlingTests.output.log inside runs/<runId>/artifacts/selftest/last_run.
+        const std::wstring childRunId  = runId + L"-selftest-crash-probe";
+        const auto childRunRoot        = sandbox / L"runs" / childRunId;
+        const auto selftestCrashRoot   = childRunRoot / L"artifacts" / L"selftest-crashes";
+        const auto cleanupChildRunRoot = wil::scope_exit([&]() noexcept
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(childRunRoot, ec);
+        });
+        std::filesystem::remove_all(childRunRoot, error);
         error.clear();
 
         // Unexpected fault during selftest leaves dump + marker under run artifacts/selftest-crashes and keeps original exit code.
-        const auto crashResult = RunChildProcess(
-            {.executablePath       = productExe,
-             .arguments            = {L"--compare-selftest",
-                                      L"--selftest-case=crash_quarantine_synthetic_marker",
-                                      L"--selftest-crash-case=crash_quarantine_synthetic_marker"},
-             .workingDirectory     = productExe.parent_path(),
-             .timeout              = std::chrono::seconds(45),
-             .environmentOverrides = {{std::wstring(kTestRootEnvironmentVariable), sandbox.native()}, {std::wstring(kTestRunIdEnvironmentVariable), runId}}});
-        size_t crashLeafCount = 0;
-        size_t crashDumpCount = 0;
-        bool crashMarkerValid = false;
+        const auto crashResult = RunChildProcess({.executablePath       = productExe,
+                                                  .arguments            = {L"--compare-selftest",
+                                                                           L"--selftest-case=crash_quarantine_synthetic_marker",
+                                                                           L"--selftest-crash-case=crash_quarantine_synthetic_marker"},
+                                                  .workingDirectory     = productExe.parent_path(),
+                                                  .timeout              = std::chrono::seconds(45),
+                                                  .environmentOverrides = {{std::wstring(kTestRootEnvironmentVariable), sandbox.native()},
+                                                                           {std::wstring(kTestRunIdEnvironmentVariable), childRunId}}});
+        size_t crashLeafCount  = 0;
+        size_t crashDumpCount  = 0;
+        bool crashMarkerValid  = false;
         if (std::filesystem::exists(selftestCrashRoot, error))
         {
             for (std::filesystem::directory_iterator dirIt(selftestCrashRoot, error), end; ! error && dirIt != end; dirIt.increment(error))
@@ -788,12 +797,12 @@ bool TestCrashProbeChildren()
               success);
 
         // Clean selftest removes its unused selftest-crashes leaf directory cleanly.
-        const auto cleanResult = RunChildProcess(
-            {.executablePath       = productExe,
-             .arguments            = {L"--compare-selftest", L"--selftest-case=crash_quarantine_synthetic_marker"},
-             .workingDirectory     = productExe.parent_path(),
-             .timeout              = std::chrono::seconds(45),
-             .environmentOverrides = {{std::wstring(kTestRootEnvironmentVariable), sandbox.native()}, {std::wstring(kTestRunIdEnvironmentVariable), runId}}});
+        const auto cleanResult     = RunChildProcess({.executablePath       = productExe,
+                                                      .arguments            = {L"--compare-selftest", L"--selftest-case=crash_quarantine_synthetic_marker"},
+                                                      .workingDirectory     = productExe.parent_path(),
+                                                      .timeout              = std::chrono::seconds(45),
+                                                      .environmentOverrides = {{std::wstring(kTestRootEnvironmentVariable), sandbox.native()},
+                                                                               {std::wstring(kTestRunIdEnvironmentVariable), childRunId}}});
         size_t afterCleanLeafCount = 0;
         if (std::filesystem::exists(selftestCrashRoot, error))
         {

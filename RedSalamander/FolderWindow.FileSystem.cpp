@@ -4235,8 +4235,6 @@ void FolderWindow::ReleaseFileSystemPluginsForRefresh() noexcept
 
     auto resetPane = [](PaneState& state) noexcept
     {
-        state.pluginId.clear();
-        state.pluginShortId.clear();
         state.instanceContext.clear();
         wil::com_ptr_nothrow<IFileSystem> emptyFileSystem;
         state.folderView.SetFileSystem(emptyFileSystem);

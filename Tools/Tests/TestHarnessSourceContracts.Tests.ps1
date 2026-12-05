@@ -4580,7 +4580,7 @@ Specs\TestRuns\local_scratch
         ([regex]::Matches($source, '\[\[nodiscard\]\]\s+ConflictActionPolicy\s+BuildConflictActionPolicy')).Count | Should Be 1
         $source | Should Match 'SetConflictPromptLocked\([\s\S]{0,1200}const\s+ConflictActionPolicy&\s+actionPolicy'
         $source | Should Match 'const\s+ConflictActionPolicy\s+actionPolicy\s*=[\s\S]{0,500}BuildConflictActionPolicy'
-        $source | Should Match 'LoadEligibleConflictDecisionFromCacheLocked\(task,\s*perItemCookie,\s*decisionScope,\s*promptDestinationPath,\s*sameSizeAndDate\);\s*cachedDecision\s*!=\s*nullptr\s*&&\s*IsCachedActionOffered\(actionPolicy,\s*bucket,\s*cachedDecision->action\)'
+        $source | Should Match 'LoadEligibleConflictDecisionFromCacheLocked\(\s*task,\s*perItemCookie,\s*decisionScope,\s*promptDestinationPath,\s*itemComparison\.size\);\s*cachedDecision\s*!=\s*nullptr\s*&&\s*IsCachedActionOffered\(actionPolicy,\s*bucket,\s*cachedDecision->action\)'
         $offered = [regex]::Match($source, '(?s)bool\s+IsCachedActionOffered\([^{};]*\)\s+noexcept\s*\{(?<body>[^{}]*)\}')
         $offered.Success | Should Be $true
         $offered.Groups['body'].Value | Should Match 'return\s+policy\.Contains\(action\)\s*\|\|\s*\(bucket\s*==\s*ConflictBucket::DiskFull\s*&&\s*action\s*==\s*ConflictAction::Skip\s*&&\s*policy\.skipAllEligible\s*&&\s*policy\.Contains\(ConflictAction::SkipAll\)\);'
@@ -4665,7 +4665,7 @@ Specs\TestRuns\local_scratch
         $lookup = [regex]::Match($source, '(?s)const Task::CachedConflictDecision\*\s+LoadEligibleConflictDecisionFromCacheLocked\([^;]*?\)\s+noexcept\s*\{(?<body>.*?)(?=\r?\n// Q2:)')
         $lookup.Success | Should Be $true
         $lookup.Groups['body'].Value | Should Match 'ConflictCacheEntryMatchesScope\(entry\.value\(\),\s*scope\)'
-        $lookup.Groups['body'].Value | Should Match 'IsCachedConflictDecisionEligible\(task,\s*perItemCookie,\s*scope,\s*conflictDestinationPath,\s*entry->action,\s*sameSizeAndDate\)'
+        $lookup.Groups['body'].Value | Should Match 'IsCachedConflictDecisionEligible\(task,\s*perItemCookie,\s*scope,\s*conflictDestinationPath,\s*entry->action,\s*sizeRelation\)'
         $source | Should Not Match '(?<!Eligible)LoadConflictDecisionFromCache'
         # Definition, the prompt lookup, and the Q2 Recycle-grant probe that skips the folder size walk.
         ([regex]::Matches($source, 'LoadEligibleConflictDecisionFromCacheLocked\(')).Count | Should Be 3

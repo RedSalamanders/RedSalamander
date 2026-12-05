@@ -64,21 +64,20 @@ std::mutex g_navigationViewSharedDeviceResourcesMutex;
         D3D_FEATURE_LEVEL featureLevels[] = {
             D3D_FEATURE_LEVEL_11_1,
             D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_10_1,
         };
 
-        hr = D3D11CreateDevice(nullptr,
-                               D3D_DRIVER_TYPE_HARDWARE,
-                               nullptr,
-                               D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                               featureLevels,
-                               ARRAYSIZE(featureLevels),
-                               D3D11_SDK_VERSION,
-                               resources.d3dDevice.put(),
-                               nullptr,
-                               resources.d3dContext.put());
+        UINT creationFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+#if defined(_DEBUG)
+        creationFlags |= D3D11_CREATE_DEVICE_DEBUG;
+#endif
+        D3D_FEATURE_LEVEL createdFeatureLevel = D3D_FEATURE_LEVEL_11_0;
+        D3D_DRIVER_TYPE createdDriverType     = D3D_DRIVER_TYPE_UNKNOWN;
+        hr                                    = DxUi::CreateD3D11DeviceWithWarpFallback(
+            creationFlags, featureLevels, false, resources.d3dDevice.put(), &createdFeatureLevel, resources.d3dContext.put(), &createdDriverType);
         if (FAILED(hr))
         {
-            Debug::Error(L"[NavigationView] D3D11CreateDevice failed (hr=0x{:08X})", static_cast<unsigned long>(hr));
+            Debug::Error(L"[NavigationView] CreateD3D11DeviceWithWarpFallback failed (hr=0x{:08X})", static_cast<unsigned long>(hr));
             return false;
         }
     }
@@ -103,6 +102,70 @@ std::mutex g_navigationViewSharedDeviceResourcesMutex;
 
     return true;
 }
+
+[[nodiscard]] bool AcquireDeviceResourcesForNavigationView(wil::com_ptr<ID2D1Factory1>& outD2DFactory,
+                                                           wil::com_ptr<IDWriteFactory>& outDWriteFactory,
+                                                           wil::com_ptr<ID3D11Device>& outD3DDevice,
+                                                           wil::com_ptr<ID3D11DeviceContext>& outD3DContext,
+                                                           wil::com_ptr<ID2D1Device>& outD2DDevice) noexcept
+{
+    {
+        std::lock_guard lock(g_navigationViewSharedDeviceResourcesMutex);
+        NavigationViewSharedDeviceResources& shared = GetNavigationViewSharedDeviceResources();
+        if (! EnsureNavigationViewSharedDeviceResources(shared))
+        {
+            return false;
+        }
+
+        outD2DFactory    = shared.d2dFactory;
+        outDWriteFactory = shared.dwriteFactory;
+        // Transfer any pre-warmed D3D/D2D device exclusively to this NavigationView so sibling
+        // panes never share an ID3D11Device; otherwise a recovering pane cannot retire its device
+        // while a sibling pane still holds a reference to it.
+        if (shared.d3dDevice && shared.d3dContext && shared.d2dDevice)
+        {
+            outD3DDevice  = std::move(shared.d3dDevice);
+            outD3DContext = std::move(shared.d3dContext);
+            outD2DDevice  = std::move(shared.d2dDevice);
+            return true;
+        }
+    }
+
+    D3D_FEATURE_LEVEL featureLevels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+    };
+    UINT creationFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+#if defined(_DEBUG)
+    creationFlags |= D3D11_CREATE_DEVICE_DEBUG;
+#endif
+    D3D_FEATURE_LEVEL createdFeatureLevel = D3D_FEATURE_LEVEL_11_0;
+    D3D_DRIVER_TYPE createdDriverType     = D3D_DRIVER_TYPE_UNKNOWN;
+    HRESULT hr                            = DxUi::CreateD3D11DeviceWithWarpFallback(
+        creationFlags, featureLevels, false, outD3DDevice.put(), &createdFeatureLevel, outD3DContext.put(), &createdDriverType);
+    if (FAILED(hr) || ! outD3DDevice)
+    {
+        Debug::Error(L"[NavigationView] CreateD3D11DeviceWithWarpFallback (per-pane) failed (hr=0x{:08X})", static_cast<unsigned long>(hr));
+        return false;
+    }
+
+    wil::com_ptr_nothrow<IDXGIDevice> dxgiDevice;
+    hr = outD3DDevice->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()));
+    if (FAILED(hr) || ! dxgiDevice)
+    {
+        Debug::Error(L"[NavigationView] QueryInterface(IDXGIDevice) failed (hr=0x{:08X})", static_cast<unsigned long>(hr));
+        return false;
+    }
+
+    hr = outD2DFactory->CreateDevice(dxgiDevice.get(), outD2DDevice.put());
+    if (FAILED(hr) || ! outD2DDevice)
+    {
+        Debug::Error(L"[NavigationView] ID2D1Factory1::CreateDevice (per-pane) failed (hr=0x{:08X})", static_cast<unsigned long>(hr));
+        return false;
+    }
+    return true;
+}
 } // namespace
 
 bool NavigationView::IsDeviceLossHResult(HRESULT hr) noexcept
@@ -123,19 +186,12 @@ void NavigationView::EnsureD2DResources()
 {
     HRESULT hr = S_OK;
 
+    if (! _d2dFactory || ! _dwriteFactory || ! _d3dDevice || ! _d3dContext || ! _d2dDevice)
     {
-        std::lock_guard lock(g_navigationViewSharedDeviceResourcesMutex);
-        NavigationViewSharedDeviceResources& shared = GetNavigationViewSharedDeviceResources();
-        if (! EnsureNavigationViewSharedDeviceResources(shared))
+        if (! AcquireDeviceResourcesForNavigationView(_d2dFactory, _dwriteFactory, _d3dDevice, _d3dContext, _d2dDevice))
         {
             return;
         }
-
-        _d2dFactory    = shared.d2dFactory;
-        _dwriteFactory = shared.dwriteFactory;
-        _d3dDevice     = shared.d3dDevice;
-        _d3dContext    = shared.d3dContext;
-        _d2dDevice     = shared.d2dDevice;
     }
 
     // Create D2D factory
@@ -406,14 +462,6 @@ void NavigationView::DiscardD2DResources()
     _swapChain          = nullptr;
     _hasPresented       = false; // Reset flag when discarding swap chain
 
-    // Flush the shared D3D11 device context after releasing D2D targets and the Flip swap chain
-    // so DXGI releases the HWND swap-chain association even if a sibling pane holds the shared device.
-    if (oldD3DContext)
-    {
-        oldD3DContext->ClearState();
-        oldD3DContext->Flush();
-    }
-
     _d2dDevice       = nullptr;
     _d3dContext      = nullptr;
     _d3dDevice       = nullptr;
@@ -421,20 +469,28 @@ void NavigationView::DiscardD2DResources()
     _separatorFormat = nullptr;
     _dwriteFactory   = nullptr;
     _d2dFactory      = nullptr;
-    oldD3DContext    = nullptr;
+    IconCache::GetInstance().ClearDeviceCache(oldD2DDevice.get());
+    oldD2DDevice = nullptr;
+
+    // Flush the owned D3D11 device context after releasing D2D targets, D2D device, and the Flip swap chain
+    // so DXGI finishes retiring the HWND swap-chain association before the next EnsureD2DResources() call.
+    if (oldD3DContext)
+    {
+        oldD3DContext->ClearState();
+        oldD3DContext->Flush();
+    }
+    oldD3DContext = nullptr;
 
     {
         std::lock_guard lock(g_navigationViewSharedDeviceResourcesMutex);
         NavigationViewSharedDeviceResources& shared = GetNavigationViewSharedDeviceResources();
-        if ((oldD3DDevice && shared.d3dDevice.get() == oldD3DDevice.get()) || (oldD2DDevice && shared.d2dDevice.get() == oldD2DDevice.get()))
+        if (oldD3DDevice && shared.d3dDevice.get() == oldD3DDevice.get())
         {
             shared.d2dDevice  = nullptr;
             shared.d3dContext = nullptr;
             shared.d3dDevice  = nullptr;
         }
     }
-
-    IconCache::GetInstance().ClearDeviceCache(oldD2DDevice.get());
 }
 
 void NavigationView::HandleSwapChainDeviceLoss(std::wstring_view operation, HRESULT failureHr) noexcept
