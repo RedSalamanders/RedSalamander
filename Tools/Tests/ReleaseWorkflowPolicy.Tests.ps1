@@ -1030,6 +1030,8 @@ Describe 'Release workflow source contracts' {
         $ghosttyProductWorkflow | Should Not Match 'git worktree add'
         $ghosttyProductWorkflow | Should Match '\.build/I59/arm64-candidate-evidence/'
         $ghosttyProductWorkflow | Should Match '\.build/I59/arm64-incumbent-release/Plugins/TerminalRuntime/'
+        $ghosttyProductWorkflow | Should Match '\.build/I59/arm64-incumbent-release/receipts/'
+        $ghosttyProductWorkflow | Should Match 'receipts/\$\(\$candidate\.Receipt\.receipt_id\)\.json'
         $ghosttyProductWorkflow | Should Match "'terminal_'"
         $ghosttyProductWorkflow | Should Match "'cmd_pane_embedded_terminal_'"
         $ghosttyProductWorkflow | Should Match '(?s)Run representative embedded-terminal Commands natively.*?QualificationScope = ''CommandsHandoff''.*?Get-RSHostedStockPreparationRequest @role.*?Set-RSHostedConsoleHostDelegation @role.*?RS_HOSTED_ARM64_STOCK_PREPARATION'', \$stockRequest, ''Process''.*?RS_HOSTED_ARM64_STOCK_PREPARATION'', \$priorStockRequest, ''Process'''

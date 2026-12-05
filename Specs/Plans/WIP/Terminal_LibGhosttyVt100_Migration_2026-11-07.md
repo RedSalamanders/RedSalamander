@@ -1417,7 +1417,8 @@ The incumbent replay used the original retained build and runtime. Its hosted
 render p95 was within 47 microseconds of the next 1.0.2 trial. A standalone hidden
 960 by 640 Direct2D window measured 33.626 ms p95 inside `EndDraw` and 33.694 ms
 after the package build completed. It measured 33.662 ms again after the
-x64 Debug build. The probe ran on `DISPLAY1` at 120 Hz. The original speed
+x64 Debug build and 34.209 ms after ARM64 package qualification. The probe
+ran on `DISPLAY1` at 120 Hz. The original speed
 gate remains open at 7,478
 microseconds. The frozen snapshot median was 2,970 microseconds and the trial
 medians were 3,294 and 3,325 microseconds. Kitty placement and pipeline

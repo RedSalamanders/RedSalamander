@@ -370,8 +370,9 @@ jobs:
           $candidate = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $root -Lane 'i59-vt102-arm64'
 
           $retainedCandidate = Join-Path $evidenceRoot 'arm64-candidate-evidence'
-          foreach ($file in @('build-receipt.json', 'PluginContractTests.exe', 'Plugins/Terminal.dll',
-              'Plugins/TerminalRuntime/ghostty-vt.dll', 'Plugins/TerminalRuntime/terminal-runtime-identity.json')) {
+          foreach ($file in @('build-receipt.json', "receipts/$($candidate.Receipt.receipt_id).json",
+              'PluginContractTests.exe', 'Plugins/Terminal.dll', 'Plugins/TerminalRuntime/ghostty-vt.dll',
+              'Plugins/TerminalRuntime/terminal-runtime-identity.json')) {
             $destination = Join-Path $retainedCandidate $file
             [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
             [IO.File]::Copy((Join-Path $candidate.BuildOutput $file), $destination)
@@ -513,6 +514,7 @@ jobs:
             .build/I59/arm64-upstream/*.log
             .build/I59/arm64-candidate-evidence/
             .build/I59/arm64-incumbent-release/build-receipt.json
+            .build/I59/arm64-incumbent-release/receipts/
             .build/I59/arm64-incumbent-release/PluginContractTests.exe
             .build/I59/arm64-incumbent-release/Plugins/Terminal.dll
             .build/I59/arm64-incumbent-release/Plugins/TerminalRuntime/
