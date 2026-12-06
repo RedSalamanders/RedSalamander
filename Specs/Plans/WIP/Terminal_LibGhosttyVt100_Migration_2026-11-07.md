@@ -1823,6 +1823,50 @@ validator rejected both candidate runs. Durations are p95 in microseconds.
 The original x64 speed gate and ARM64 Full Release are open. Runtime
 admission precedes the production DxUi questions.
 
+#### Synchronized x64 presentation trace and repeat on 2026-12-06
+
+The same retained Product receipts ran on the unlocked, fixed-refresh
+120 Hz x64 console. The primary and secondary display paths reported
+physical and virtual refresh rates of 120 Hz and 60 Hz respectively, with
+dynamic refresh disabled for both. The untraced pairs used the original
+corpus, hidden HWND, synchronized renderer, sample counts and validator.
+Both digests without the named delta matched. Durations are p95 in
+microseconds.
+
+| Untraced order | Incumbent render | Candidate VT ingest | Candidate snapshot | Candidate render | Gate |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Original ceiling | | 982 | 3,981 | 7,478 | |
+| First incumbent-first pair | 6,929 | 1,173 | 3,605 | 6,928 | VT ingest failed |
+| First candidate-first pair | 7,305 | 977 | 3,526 | 6,729 | Passed |
+| Confirmation incumbent-first pair | 31,739 | 914 | 3,155 | 8,532 | Hosted render failed |
+| Confirmation candidate-first pair | 9,128 | 980 | 3,245 | 9,116 | Hosted render failed |
+
+- First [incumbent-first incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_214149_i59-incumbent-x64-trace-free-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_214155_i59-vt102-x64-trace-free-ab/results.json).
+- First [candidate-first 1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_214211_i59-vt102-x64-trace-free-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_214216_i59-incumbent-x64-trace-free-ba/results.json).
+- Confirmation [incumbent-first incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_214956_i59-incumbent-x64-quiet-confirm-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_215009_i59-vt102-x64-quiet-confirm-ab/results.json).
+- Confirmation [candidate-first 1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_215023_i59-vt102-x64-quiet-confirm-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_215029_i59-incumbent-x64-quiet-confirm-ba/results.json).
+
+ETW matched the 200 timed frames to their actual DXGI Present calls
+within the Direct2D paint. Both builds issued `Present(1, 0)` and all
+observed calls returned success. The slow trace put 36.110 ms incumbent
+and 13.561 ms candidate p95 inside Present. The corresponding whole frames
+were 37.246 and 14.515 ms. The remainder of each sampled frame was at
+most 1.394 ms p95. The traces establish the location of the shared delay
+inside synchronized presentation. Its host or driver trigger remains
+unconfirmed. The traced runs serve as diagnostics.
+
+- First trace [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_214120_i59-incumbent-x64-present-etw-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_214126_i59-vt102-x64-present-etw-ab/results.json).
+- Slow trace [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_215056_i59-incumbent-x64-full-present-trace/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_215103_i59-vt102-x64-full-present-trace/results.json).
+
+#### ARM64 Full Release after the fixture fix
+
+The desktop and source-contract suites passed 390 local cases after the
+fixture correction. Native Full Release is running at
+`6f12db060acaae6348470569c33c6bafd70244f1`. The Terminal product source,
+dependency lock and x64 test binaries are the ones from the prior
+qualification.
+[Native ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47706261232/job/146261454014)
+
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.
