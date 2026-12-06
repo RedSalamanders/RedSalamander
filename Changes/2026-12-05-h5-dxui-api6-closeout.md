@@ -1,2 +1,0 @@
-- Archive plan H5 (`Specs/Plans/Done/DxUiApi6Adoption_2026-11-25.md`) after merging PR `#512` (`bc0fe4b0a`) and owner closeout confirmation:
-  - Retire `H5` from `Specs/Plans/WIP/README.md` and `"DxUi API 6 consumer migration"` from `capabilities.json` `"pending"`, register `Specs/Plans/Done/DxUiApi6Adoption_2026-11-25.md` in `Specs/Plans/Done/README.md`, `SpecInformationArchitecture.psm1`, and `SpecInformationArchitecture.Tests.ps1`, and update `Specs/Build/Build_Toolchain.md`.

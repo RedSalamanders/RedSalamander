@@ -1,1 +1,0 @@
-- File Operations can repeat Delete source for eligible same-size Move collisions across different modification dates. The decision card explains the repeat scope and names which file each age or size rule replaces or removes. Same-file aliases keep their source.
