@@ -1309,10 +1309,13 @@ namespace RedSalamander.Testing {
             }
             wslCreationFileTime=created;wslAuthorized=true;
         }
-        public static HostedStockSurface Capture() {
+        public static HostedStockSurface Capture(bool allowUnavailableIdentity) {
             RequireHostedArm64();IntPtr h=GetForegroundWindow();uint pid;uint tid=GetWindowThreadProcessId(h,out pid);RequireDefault(tid);
             if(h==IntPtr.Zero && pid==0 && tid==0 && GetForegroundWindow()==IntPtr.Zero)return new HostedStockSurface(h,0,0,0,null,"","","","","Empty");
-            if(h==IntPtr.Zero || pid==0 || tid==0)throw new InvalidOperationException("Foreground identity is unavailable.");
+            if(h==IntPtr.Zero || pid==0 || tid==0) {
+                if(allowUnavailableIdentity)return null;
+                throw new InvalidOperationException("Foreground identity is unavailable.");
+            }
             uint session,own;if(!ProcessIdToSessionId(pid,out session) || !ProcessIdToSessionId(GetCurrentProcessId(),out own) || session!=own)
                 throw new InvalidOperationException("Foreground and runner session differ or are unavailable.");
             var p=OpenProcess(0x1000,false,pid);if(p==null || p.IsInvalid){int error=Marshal.GetLastWin32Error();if(p!=null)p.Dispose();throw new Win32Exception(error,"Cannot retain the foreground process.");}
@@ -1549,8 +1552,9 @@ function Get-RSHostedWslProcess {
 }
 
 function Get-RSHostedStockSurface {
+    param([switch]$AllowUnavailableIdentity)
     Initialize-RSHostedStockSurfaceNative
-    [RedSalamander.Testing.HostedStockSurface]::Capture()
+    [RedSalamander.Testing.HostedStockSurface]::Capture($AllowUnavailableIdentity.IsPresent)
 }
 
 function Invoke-RSHostedArm64StockPreparation {
@@ -1698,11 +1702,18 @@ function Invoke-RSHostedStockPreparationCore {
     param([Parameter(Mandatory)][string]$Directory,[Parameter(Mandatory)][string]$SourceHead,[int]$ObservationMilliseconds=5000)
     $seen=@{};$timer=[Diagnostics.Stopwatch]::StartNew();$preparationError=$null;$completed=$false;$lastObservation=$null;$firstObservation=$null;$observationCount=0;$extendedCount=0;$failure=$null;$wslCloseRequested=$false
     $startupWsl = $null
+    $afterApprovedClose = $false
     $start=[ordered]@{schema='red-salamander.hosted-stock-preparation.v1';source_head=$SourceHead;started_utc=[DateTimeOffset]::UtcNow.ToString('o')}
     $startBytes=[Text.UTF8Encoding]::new($false).GetBytes(($start|ConvertTo-Json));$startStream=[IO.File]::Open((Join-Path $directory 'start.json'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
     try{$startStream.Write($startBytes,0,$startBytes.Length);$startStream.Flush($true)}finally{$startStream.Dispose()}
     try { while($true){
-        $surface=Get-RSHostedStockSurface
+        $surface=Get-RSHostedStockSurface -AllowUnavailableIdentity:$afterApprovedClose
+        $afterApprovedClose = $false
+        if ($null -eq $surface) {
+            # A retiring stock dialog can leave an incomplete foreground identity during handoff.
+            Start-Sleep -Milliseconds 100
+            $surface=Get-RSHostedStockSurface
+        }
         try {
             $lastObservation=[ordered]@{kind=$surface.Kind;window=$surface.Window;thread=$surface.Thread;process=$surface.Process;session=$surface.Session;title=$surface.Title;class=$surface.Class;image=$surface.Image;application_id=$surface.ApplicationId;foreground_desktop=$surface.ForegroundDesktop;foreground_desktop_error=$surface.ForegroundDesktopError}
             $lastObservation['captured_utc']=$surface.CapturedUtc
@@ -1736,6 +1747,7 @@ function Invoke-RSHostedStockPreparationCore {
                     if ($surface.Kind -ceq 'WslStartup') { $wslCloseRequested = $surface.CloseRequested }
                 }
                 if($surface.Kind -cin @('Account','WslStartup')){$timer.Restart()}
+                $afterApprovedClose = $true
                 continue
             }
         } finally {if($null -ne $surface){$surface.Dispose()}}

@@ -335,7 +335,7 @@ Describe 'Commands attribution and UI prerequisite source contracts' {
     }
     It 'keeps stock baseline snapshots minimal and enriches only the captured Unknown refusal with unchanged authority' {
         $source=Get-RSText 'Tools/Modules/Testing/HostedTestDesktop.psm1'
-        $capture=[regex]::Match($source,'(?ms)^        public static HostedStockSurface Capture\(\).*?^        \}')
+        $capture=[regex]::Match($source,'(?ms)^        public static HostedStockSurface Capture\(bool allowUnavailableIdentity\).*?^        \}')
         $capture.Value|Should Match '(?s)GetProcessTimes\(p,out created.*GetWindowThreadProcessId\(h,out currentPid\).*GetProcessId\(p\)!=pid.*GetForegroundWindow\(\)!=h'
         $first=[regex]::Match($source,'(?ms)^            if\(\$null -eq \$firstObservation\).*?^            \}')
         $first.Value|Should Match 'creation_file_time_100ns=\$surface.CreationFileTime100ns'

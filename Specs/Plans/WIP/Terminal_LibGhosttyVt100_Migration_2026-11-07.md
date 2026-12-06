@@ -1793,6 +1793,17 @@ The native ARM64 job was retried on the original source as attempt 2, using
 the successful x64 result from attempt 1.
 [ARM64 Full Release retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/47543226310/job/146074668528)
 
+Attempt 2 stopped before Commands launched. The host closed the approved
+Microsoft Account prompt, then failed to capture a foreground identity on
+the next observation. The interrupted run has no Full Release verdict.
+Its evidence artifact is `15992451005` with SHA-256
+`9134cbd4d70b040f76108d7d23ce06c79b96725c634139716e2cb72d3958d0ad`.
+The hosted ARM64 fixture now takes one fresh capture after this transition.
+The retry uses the full desktop and identity checks and fails if the
+identity remains unavailable. The Settings ordering case from attempt 1
+still needs a native Full Release result.
+[Hosted desktop fixture](../../../Tools/Modules/Testing/HostedTestDesktop.psm1)
+
 #### Original x64 speed gate after shutdown
 
 The workstation showed a new Windows boot and the same unlocked 120 Hz
