@@ -1858,6 +1858,35 @@ unconfirmed. The traced runs serve as diagnostics.
 - First trace [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_214120_i59-incumbent-x64-present-etw-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_214126_i59-vt102-x64-present-etw-ab/results.json).
 - Slow trace [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_215056_i59-incumbent-x64-full-present-trace/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_215103_i59-vt102-x64-full-present-trace/results.json).
 
+#### x64 display isolation and restored original gate
+
+The user temporarily disconnected the 60 Hz display. With one fixed 120 Hz
+output, the standalone synchronized Direct2D probe reached 33.444 ms p95
+inside `EndDraw`. The two Product builds still showed 30.473 ms incumbent
+and 52.508 ms candidate hosted-render p95. This diagnostic establishes
+that the secondary display is unnecessary to reproduce the stall.
+[Single-display incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_215810_i59-incumbent-x64-solo-display-diag/results.json)
+and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_215822_i59-vt102-x64-solo-display-diag/results.json).
+
+The user restored both fixed-refresh displays. The original validator
+rejected both orders using the retained receipts and all 200 samples.
+Durations are p95 in microseconds.
+
+| Restored order | Incumbent render | Candidate VT ingest | Candidate snapshot | Candidate render |
+| --- | ---: | ---: | ---: | ---: |
+| Original ceiling | | 982 | 3,981 | 7,478 |
+| Incumbent first | 30,544 | 960 | 3,823 | 31,229 |
+| Candidate first | 10,699 | 1,053 | 3,887 | 30,814 |
+
+- [Incumbent-first incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_220043_i59-incumbent-x64-restored-display-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_220054_i59-vt102-x64-restored-display-ab/results.json).
+- [Candidate-first 1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_220119_i59-vt102-x64-restored-display-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_220129_i59-incumbent-x64-restored-display-ba/results.json).
+
+The NVIDIA 617.14 driver logged timeout recovery shortly after boot. The
+reset events predate the timed stalls. The 120 Hz kernel v-blank events
+in the slow trace had a maximum interval of 8.562 ms, while a single
+synchronized Present exceeded 44 ms. The workstation display path
+remains the focus of the diagnosis.
+
 #### ARM64 Full Release after the fixture fix
 
 The desktop and source-contract suites passed 390 local cases after the
