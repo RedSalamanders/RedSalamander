@@ -158,7 +158,8 @@ struct ForceWilTemplateInstantiations
 #include <DxUi/Typography.h>
 #pragma warning(pop)
 
-static FolderWindow& g_folderWindow           = GetApplicationFolderWindowForSelfTest();
+// Resolve lazily after wWinMain constructs the application FolderWindow (and after DxUiFailureHost::Start).
+#define g_folderWindow (GetApplicationFolderWindowForSelfTest())
 static Common::Settings::Settings& g_settings = GetApplicationSettingsForSelfTest();
 
 namespace

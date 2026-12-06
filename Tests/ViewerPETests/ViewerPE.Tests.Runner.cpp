@@ -2013,6 +2013,125 @@ void CheckDxComboHostCompactChrome(HWND viewerWindow, int comboControlId, std::w
     return true;
 }
 
+[[nodiscard]] bool ContainsAsciiCaseInsensitive(std::wstring_view haystack, std::wstring_view needle) noexcept
+{
+    if (needle.empty() || haystack.size() < needle.size())
+    {
+        return false;
+    }
+
+    const auto toLowerAscii = [](wchar_t ch) noexcept -> wchar_t { return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch + (L'a' - L'A')) : ch; };
+
+    for (size_t i = 0u; i + needle.size() <= haystack.size(); ++i)
+    {
+        bool matched = true;
+        for (size_t j = 0u; j < needle.size(); ++j)
+        {
+            if (toLowerAscii(haystack[i + j]) != toLowerAscii(needle[j]))
+            {
+                matched = false;
+                break;
+            }
+        }
+        if (matched)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool HasNativeUiaServerProviderDescription(std::wstring_view desc) noexcept
+{
+    if (desc.empty())
+    {
+        return false;
+    }
+
+    constexpr std::wstring_view kMainMarker = L"Main(parent link):";
+    if (const size_t mainPos = desc.find(kMainMarker); mainPos != std::wstring_view::npos)
+    {
+        desc = desc.substr(mainPos + kMainMarker.size());
+        if (const size_t endPos = desc.find_first_of(L";]"); endPos != std::wstring_view::npos)
+        {
+            desc = desc.substr(0u, endPos);
+        }
+    }
+
+    if (ContainsAsciiCaseInsensitive(desc, L"Unidentified Provider"))
+    {
+        return true;
+    }
+
+    if (desc.find(L"Microsoft: MSAA Proxy") != std::wstring_view::npos || desc.find(L"Microsoft: HWND Proxy") != std::wstring_view::npos)
+    {
+        return false;
+    }
+
+    constexpr std::wstring_view kUnmanagedPrefix = L"(unmanaged:";
+    if (const size_t modulePos = desc.find(kUnmanagedPrefix); modulePos != std::wstring_view::npos)
+    {
+        std::wstring_view module = desc.substr(modulePos + kUnmanagedPrefix.size());
+        if (const size_t closePos = module.find(L')'); closePos != std::wstring_view::npos)
+        {
+            module = module.substr(0u, closePos);
+        }
+        if (ContainsAsciiCaseInsensitive(module, L"uiautomationcore.dll") || ContainsAsciiCaseInsensitive(module, L"oleacc.dll"))
+        {
+            return false;
+        }
+        return ! module.empty();
+    }
+
+    return ! desc.starts_with(L"Microsoft: ");
+}
+
+[[nodiscard]] bool WindowExposesNativeUiaProvider(HWND hwnd) noexcept
+{
+    if (! hwnd || IsWindow(hwnd) == FALSE)
+    {
+        return false;
+    }
+
+    const HRESULT coinitHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(coinitHr) && coinitHr != RPC_E_CHANGED_MODE)
+    {
+        return false;
+    }
+
+    const bool shouldUninitialize = SUCCEEDED(coinitHr);
+    const auto coUninitialize     = wil::scope_exit([shouldUninitialize]() noexcept
+    {
+        if (shouldUninitialize)
+        {
+            CoUninitialize();
+        }
+    });
+
+    wil::com_ptr<IUIAutomation> automation;
+    HRESULT hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(automation.addressof()));
+    if (FAILED(hr) || ! automation)
+    {
+        return false;
+    }
+
+    wil::com_ptr<IUIAutomationElement> root;
+    hr = automation->ElementFromHandle(hwnd, root.addressof());
+    if (FAILED(hr) || ! root)
+    {
+        return false;
+    }
+
+    wil::unique_bstr providerDesc;
+    hr = root->get_CurrentProviderDescription(&providerDesc);
+    if (FAILED(hr) || ! providerDesc)
+    {
+        return false;
+    }
+
+    return HasNativeUiaServerProviderDescription(providerDesc.get());
+}
+
 void CheckDxComboHostAccessibility(HWND viewerWindow, int comboControlId, std::wstring_view viewerName, std::wstring_view expectedSelectionText, bool& success)
 {
     const HWND comboHost = GetDlgItem(viewerWindow, comboControlId);
@@ -2033,7 +2152,7 @@ void CheckDxComboHostAccessibility(HWND viewerWindow, int comboControlId, std::w
         return PumpUntil(
             [&]() noexcept
         {
-            providerReady = SendMessageW(comboHost, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId)) != 0;
+            providerReady = WindowExposesNativeUiaProvider(comboHost);
             if (! providerReady)
             {
                 subtreeReady = false;
@@ -2224,7 +2343,7 @@ void CheckViewerTextPromptAccessibility(
         return PumpUntil(
             [&]() noexcept
         {
-            providerReady = SendMessageW(promptWindow, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId)) != 0;
+            providerReady = WindowExposesNativeUiaProvider(promptWindow);
             if (! providerReady)
             {
                 subtreeReady = false;
@@ -3613,7 +3732,8 @@ private:
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerPE.dll loads successfully", success);
     if (! pluginModule.is_valid())
     {
@@ -4053,8 +4173,19 @@ private:
         if (viewer)
             static_cast<void>(viewer->Close());
         viewer.reset();
+        static_cast<void>(::UiaDisconnectAllProviders());
         shutdownFn();
-        const bool quiet = PumpUntil([&]() noexcept { return canUnloadFn() == TRUE; }, 10000ms);
+        const bool quiet = PumpUntil(
+            [&]() noexcept
+        {
+            if (canUnloadFn() == TRUE)
+            {
+                return true;
+            }
+            static_cast<void>(::UiaDisconnectAllProviders());
+            return false;
+        },
+            10000ms);
         Check(quiet,
               L"ViewerWeb combo fixture retires all COM callbacks before releasing "
               L"its module",
@@ -5224,7 +5355,8 @@ private:
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerImgRaw.dll loads successfully", success);
     if (! pluginModule.is_valid())
     {
@@ -7151,7 +7283,8 @@ private:
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerText.dll loads successfully", success);
     if (! pluginModule.is_valid())
     {
@@ -11125,6 +11258,188 @@ private:
     }
     wil::com_ptr<IInformations> information;
     static_cast<void>(viewer->QueryInterface(__uuidof(IInformations), information.put_void()));
+    std::error_code exportError;
+    const auto exportDirectory = AcquireViewerPETestSandbox(L"viewer-space-export", exportError);
+    if (! Check(! exportError && ! exportDirectory.empty(), L"Export uses an acquired marked sandbox", success))
+        return false;
+    const auto checkPrivateCacheLifetime = [&]() noexcept
+    {
+        ViewerSpaceSyntheticProvider cacheProvider;
+        BuiltinFileSystemStub cacheFileSystem;
+        ViewerSpaceSyntheticProvider reboundProvider;
+        BuiltinFileSystemStub reboundFileSystem;
+        reboundFileSystem.SetDirectoryReadCallback(&ViewerSpaceSyntheticProvider::ReadCallback, &reboundProvider);
+        const std::wstring cacheRoot = (exportDirectory / L"SyntheticReports").native();
+        ViewerSpaceLifecycleReadGate cacheReadGate(cacheProvider, cacheRoot, cacheRoot + L"\\cache-gate-child");
+        if (! Check(cacheReadGate.IsValid(), L"Cache-lifetime provider gate owns its deterministic read-boundary events", success))
+            return false;
+        cacheFileSystem.SetDirectoryReadCallback(&ViewerSpaceLifecycleReadGate::ReadCallback, &cacheReadGate);
+        ViewerSpaceProviderDirectory firstListing;
+        firstListing.entries.push_back({L"report.bin", 4096u, 0u, 1u});
+        cacheProvider.AddDirectory(cacheRoot, std::move(firstListing));
+        const auto closeCacheViewer = wil::scope_exit([&]() noexcept
+        {
+            cacheReadGate.ReleaseAll();
+            static_cast<void>(viewer->Close());
+            Check(PumpUntil([&]() noexcept
+            { return cacheFileSystem.GetReferenceCount() == 1u && reboundFileSystem.GetReferenceCount() == 1u && cacheReadGate.ActiveCalls() == 0; },
+                            8000ms),
+                  L"Cache-lifetime fixture retires its provider before fixture destruction",
+                  success);
+        });
+        if (! Check(information && SUCCEEDED(information->SetConfiguration(
+                                       R"json({"cacheEnabled":true,"cacheTtlSeconds":0,"cacheMaxEntries":4,"scanThreads":1,"topFilesPerDirectory":64})json")),
+                    L"Cache-lifetime fixture enables only this viewer's private cache",
+                    success))
+            return false;
+        ViewerOpenContext cacheContext{.sizeBytes = sizeof(ViewerOpenContext)};
+        cacheContext.fileSystem          = &cacheFileSystem;
+        cacheContext.fileSystemName      = L"Synthetic Local Reports";
+        cacheContext.focusedPath         = cacheRoot.c_str();
+        ViewerOpenContext reboundContext = cacheContext;
+        reboundContext.fileSystem        = &reboundFileSystem;
+        reboundContext.fileSystemName    = L"Rebound Synthetic Local Reports";
+        HWND cacheWindow                 = nullptr;
+        const auto openCacheViewer       = [&](const ViewerOpenContext& openContext) noexcept
+        {
+            const auto previousWindows = CollectVisibleWindowsByClass(kViewerSpaceWindowClassName);
+            if (FAILED(viewer->Open(&openContext)))
+                return false;
+            if (! cacheWindow || ! IsWindow(cacheWindow))
+                cacheWindow = FindNewVisibleWindowByClass(kViewerSpaceWindowClassName, previousWindows);
+            return cacheWindow != nullptr;
+        };
+        enum class CacheWaitPhase : uint8_t
+        {
+            Build,
+            Restore,
+        };
+        const auto cachePhaseReady = [](const WndMsg::ViewerSpacePerfDebugSnapshot& value, uint64_t bytes, CacheWaitPhase phase) noexcept
+        {
+            if (value.scanState != WndMsg::ViewerSpacePerfScanState::Done || value.rootTotalBytes != bytes || value.animationTimerArmed ||
+                value.scanCacheResidentBytes == 0u)
+            {
+                return false;
+            }
+            if (phase == CacheWaitPhase::Restore)
+            {
+                return value.scanCacheRestoreBytes != 0u && value.scanCacheSnapshotBytes == 0u;
+            }
+            return value.scanCacheSnapshotBytes != 0u && value.scanCacheRestoreBytes == 0u && value.scanCacheRestoreUs == 0u;
+        };
+        const auto writeCacheWaitWitness = [&](std::wstring_view phase, const WndMsg::ViewerSpacePerfDebugSnapshot& value, HWND expectedWindow) noexcept
+        {
+            std::wcout << std::format(
+                L"[INFO] ViewerSpace cache wait failed: phase={} hwnd=0x{:X} expectedHwnd=0x{:X} sameHwnd={} hwndValid={} scanState={} displayGeneration={} "
+                L"rootBytes={} buildBytes={} restoreBytes={} residentBytes={} restoreUs={} restorePhase={} timerArmed={} cacheReads={} reboundReads={}\n",
+                phase,
+                reinterpret_cast<std::uintptr_t>(cacheWindow),
+                reinterpret_cast<std::uintptr_t>(expectedWindow),
+                expectedWindow != nullptr && cacheWindow == expectedWindow,
+                cacheWindow != nullptr && IsWindow(cacheWindow),
+                static_cast<uint32_t>(value.scanState),
+                value.displayGeneration,
+                value.rootTotalBytes,
+                value.scanCacheSnapshotBytes,
+                value.scanCacheRestoreBytes,
+                value.scanCacheResidentBytes,
+                value.scanCacheRestoreUs,
+                value.cacheRestorePhase,
+                value.animationTimerArmed,
+                cacheProvider.ReadCount(cacheRoot),
+                reboundProvider.ReadCount(cacheRoot));
+        };
+        const auto settledCache = [&](uint64_t bytes, CacheWaitPhase phase, WndMsg::ViewerSpacePerfDebugSnapshot& value, HWND expectedWindow) noexcept
+        {
+            const bool settled = PumpUntil(
+                [&]() noexcept
+            {
+                return cacheWindow != nullptr && IsWindow(cacheWindow) &&
+                       SendMessageW(cacheWindow, WndMsg::kViewerSpaceDebugGetPerfSnapshot, 0u, reinterpret_cast<LPARAM>(&value)) != FALSE &&
+                       cachePhaseReady(value, bytes, phase);
+            },
+                15000ms);
+            if (! settled)
+            {
+                writeCacheWaitWitness(phase == CacheWaitPhase::Restore ? L"restore" : L"build", value, expectedWindow);
+            }
+            return settled;
+        };
+        WndMsg::ViewerSpacePerfDebugSnapshot cached{};
+        if (! Check(openCacheViewer(cacheContext) && settledCache(4096u, CacheWaitPhase::Build, cached, nullptr) && cacheProvider.ReadCount(cacheRoot) == 1u,
+                    L"One live viewer seeds an admitted private cache from the provider exactly once",
+                    success))
+            return false;
+        Check(! cachePhaseReady(cached, 4096u, CacheWaitPhase::Restore), L"The actual completed cold build cannot satisfy the cache-restore phase", success);
+        const HWND seededWindow       = cacheWindow;
+        const bool reopenedSameWindow = openCacheViewer(cacheContext) && cacheWindow == seededWindow && IsWindow(seededWindow);
+        if (! Check(reopenedSameWindow, L"Reopening the same context keeps the existing live ViewerSpace window", success))
+            return false;
+        const bool restoreSettled     = settledCache(4096u, CacheWaitPhase::Restore, cached, seededWindow);
+        const bool restoredSameWindow = restoreSettled && cacheProvider.ReadCount(cacheRoot) == 1u;
+        if (restoreSettled && ! restoredSameWindow)
+        {
+            writeCacheWaitWitness(L"same-window-restore-read-count", cached, seededWindow);
+        }
+        if (! Check(restoredSameWindow, L"The same open window restores its own exact cached scan without provider reread", success))
+            return false;
+
+        ViewerSpaceProviderDirectory reboundListing;
+        reboundListing.entries.push_back({L"replacement-report.bin", 8192u, 0u, 1u});
+        reboundProvider.AddDirectory(cacheRoot, std::move(reboundListing));
+        WndMsg::ViewerSpacePerfDebugSnapshot rebound{};
+        const bool reboundScanned = openCacheViewer(reboundContext) && settledCache(8192u, CacheWaitPhase::Build, rebound, nullptr) &&
+                                    reboundProvider.ReadCount(cacheRoot) == 1u && cacheProvider.ReadCount(cacheRoot) == 1u;
+        if (! reboundScanned)
+        {
+            writeCacheWaitWitness(L"provider-rebind-cold-build", rebound, nullptr);
+        }
+        if (! Check(reboundScanned, L"Changing provider identity on the same path discards the old window cache and scans the new provider", success))
+            return false;
+
+        if (! Check(SUCCEEDED(viewer->Close()) && ! IsWindow(cacheWindow), L"Close destroys the cache-owning window", success))
+            return false;
+        cacheWindow = nullptr;
+        ViewerSpaceProviderDirectory changedListing;
+        changedListing.entries.push_back({L"new-report.bin", 8192u, 0u, 1u});
+        cacheProvider.AddDirectory(cacheRoot, std::move(changedListing));
+        cacheReadGate.Configure(0u, 0u, 2u);
+        if (! Check(openCacheViewer(cacheContext) && cacheWindow != nullptr && IsWindow(cacheWindow),
+                    L"The retained viewer instance opens a live fresh window after Close",
+                    success))
+            return false;
+        const bool freshReadBlocked = WaitForSingleObject(cacheReadGate.Entered(0u), 8000u) == WAIT_OBJECT_0;
+        if (! Check(freshReadBlocked && cacheReadGate.ActiveCalls() == 1, L"Fresh post-Close scan reaches the gated provider read", success))
+        {
+            cacheReadGate.ReleaseAll();
+            return false;
+        }
+        WndMsg::ViewerSpacePerfDebugSnapshot cold{};
+        const bool noPrivateCacheAtFreshStart =
+            SendMessageW(cacheWindow, WndMsg::kViewerSpaceDebugGetPerfSnapshot, 0u, reinterpret_cast<LPARAM>(&cold)) != FALSE &&
+            (cold.scanState == WndMsg::ViewerSpacePerfScanState::Queued || cold.scanState == WndMsg::ViewerSpacePerfScanState::Scanning) &&
+            cold.rootTotalBytes == 0u && cold.fileCandidateBytes == 0u && cold.scanCacheResidentBytes == 0u && cold.scanCacheRestoreBytes == 0u &&
+            cold.scanCacheRestoreUs == 0u && cacheProvider.ReadCount(cacheRoot) == 1u;
+        if (! Check(noPrivateCacheAtFreshStart, L"Close leaves no resident cache to restore before the new provider data is read", success))
+        {
+            writeCacheWaitWitness(L"post-close-before-provider-read", cold, nullptr);
+            cacheReadGate.ReleaseAll();
+            return false;
+        }
+        cacheReadGate.Release(0u);
+        if (! Check(WaitForSingleObject(cacheReadGate.Exited(0u), 8000u) == WAIT_OBJECT_0,
+                    L"Fresh post-Close provider read leaves its deterministic gate",
+                    success))
+            return false;
+        const bool reopenedCold = settledCache(8192u, CacheWaitPhase::Build, cold, nullptr) && cacheProvider.ReadCount(cacheRoot) == 2u &&
+                                  cold.scanCacheRestoreBytes == 0u && cold.scanCacheRestoreUs == 0u;
+        if (! reopenedCold)
+        {
+            writeCacheWaitWitness(L"after-close-cold-build", cold, nullptr);
+        }
+        return Check(reopenedCold, L"Reopening after Close reads changed provider data and builds a fresh cache instead of restoring discarded data", success);
+    };
+    Check(checkPrivateCacheLifetime(), L"ViewerSpace private cache belongs to one open window", success);
     Check(information && SUCCEEDED(information->SetConfiguration(R"json({"fileCountWeight":true,"colorMode":"newest","scanThreads":3})json")),
           L"Space accepts workspace preferences through the global plugin configuration",
           success);
@@ -11156,7 +11471,13 @@ private:
     {
         return false;
     }
-    const auto close = wil::scope_exit([&]() noexcept { static_cast<void>(viewer->Close()); });
+    const auto close = wil::scope_exit([&]() noexcept
+    {
+        if (viewer)
+        {
+            static_cast<void>(viewer->Close());
+        }
+    });
     HWND window      = nullptr;
     WndMsg::ViewerSpacePerfDebugSnapshot snapshot;
     const bool ready = PumpUntil(
@@ -11354,10 +11675,6 @@ private:
     RedSalamander::TestSupport::ScopedNonActivatingDesktopObserver exportDesktop;
     if (! Check(exportDesktop.Start(desktopSource), L"Export integration starts its no-activation witness", success))
         return false;
-    std::error_code exportError;
-    const auto exportDirectory = AcquireViewerPETestSandbox(L"viewer-space-export", exportError);
-    if (! Check(! exportError && ! exportDirectory.empty(), L"Export uses an acquired marked sandbox", success))
-        return false;
     const auto jsonPath = exportDirectory / L"current-view.json";
     const auto csvPath  = exportDirectory / L"current-view.csv";
     WndMsg::ViewerSpacePerfDebugSnapshot exportView{};
@@ -11508,15 +11825,28 @@ private:
     Check(gated, L"Export worker reaches its owned deterministic lifetime gate", success);
     if (gated)
     {
-        using CanUnloadFn     = BOOL(__stdcall*)();
-        CanUnloadFn canUnload = nullptr;
+        using ShutdownFn              = void(__stdcall*)();
+        using CanUnloadFn             = BOOL(__stdcall*)();
+        ShutdownFn shutdown           = nullptr;
+        CanUnloadFn canUnload         = nullptr;
+        const FARPROC shutdownAddress = GetProcAddress(module.get(), "RedSalamanderPluginShutdown");
+        static_assert(sizeof(shutdownAddress) == sizeof(shutdown));
+        std::memcpy(&shutdown, &shutdownAddress, sizeof(shutdown));
         const FARPROC address = GetProcAddress(module.get(), "RedSalamanderPluginCanUnloadNow");
         static_assert(sizeof(address) == sizeof(canUnload));
         std::memcpy(&canUnload, &address, sizeof(canUnload));
         const auto closeStarted   = std::chrono::steady_clock::now();
         const HRESULT closeResult = viewer->Close();
         const auto closeTime      = std::chrono::steady_clock::now() - closeStarted;
-        const bool unloadBlocked  = canUnload != nullptr && ! canUnload();
+        retainedCell.reset();
+        information.reset();
+        viewer.reset();
+        static_cast<void>(::UiaDisconnectAllProviders());
+        if (shutdown)
+        {
+            shutdown();
+        }
+        const bool unloadBlocked = canUnload != nullptr && ! canUnload();
         std::wcout << std::format(L"[INFO] ViewerSpace close during export: hr=0x{:08X} elapsedUs={} unloadExport={} unloadBlocked={}\n",
                                   static_cast<uint32_t>(closeResult),
                                   std::chrono::duration_cast<std::chrono::microseconds>(closeTime).count(),
@@ -11530,184 +11860,6 @@ private:
         Check(ReadBinaryFile(closePath).has_value(), L"Explicit frozen export finishes safely after its viewer closes", success);
     }
     Check(exportDesktop.Finish(), L"Export and close produce no owned foreground activation", success);
-    const auto checkPrivateCacheLifetime = [&]() noexcept
-    {
-        ViewerSpaceSyntheticProvider cacheProvider;
-        BuiltinFileSystemStub cacheFileSystem;
-        ViewerSpaceSyntheticProvider reboundProvider;
-        BuiltinFileSystemStub reboundFileSystem;
-        reboundFileSystem.SetDirectoryReadCallback(&ViewerSpaceSyntheticProvider::ReadCallback, &reboundProvider);
-        const std::wstring cacheRoot = (exportDirectory / L"SyntheticReports").native();
-        ViewerSpaceLifecycleReadGate cacheReadGate(cacheProvider, cacheRoot, cacheRoot + L"\\cache-gate-child");
-        if (! Check(cacheReadGate.IsValid(), L"Cache-lifetime provider gate owns its deterministic read-boundary events", success))
-            return false;
-        cacheFileSystem.SetDirectoryReadCallback(&ViewerSpaceLifecycleReadGate::ReadCallback, &cacheReadGate);
-        ViewerSpaceProviderDirectory firstListing;
-        firstListing.entries.push_back({L"report.bin", 4096u, 0u, 1u});
-        cacheProvider.AddDirectory(cacheRoot, std::move(firstListing));
-        const auto closeCacheViewer = wil::scope_exit([&]() noexcept
-        {
-            cacheReadGate.ReleaseAll();
-            static_cast<void>(viewer->Close());
-            Check(PumpUntil([&]() noexcept
-            { return cacheFileSystem.GetReferenceCount() == 1u && reboundFileSystem.GetReferenceCount() == 1u && cacheReadGate.ActiveCalls() == 0; },
-                            8000ms),
-                  L"Cache-lifetime fixture retires its provider before fixture destruction",
-                  success);
-        });
-        if (! Check(information && SUCCEEDED(information->SetConfiguration(
-                                       R"json({"cacheEnabled":true,"cacheTtlSeconds":0,"cacheMaxEntries":4,"scanThreads":1,"topFilesPerDirectory":64})json")),
-                    L"Cache-lifetime fixture enables only this viewer's private cache",
-                    success))
-            return false;
-        ViewerOpenContext cacheContext{.sizeBytes = sizeof(ViewerOpenContext)};
-        cacheContext.fileSystem          = &cacheFileSystem;
-        cacheContext.fileSystemName      = L"Synthetic Local Reports";
-        cacheContext.focusedPath         = cacheRoot.c_str();
-        ViewerOpenContext reboundContext = cacheContext;
-        reboundContext.fileSystem        = &reboundFileSystem;
-        reboundContext.fileSystemName    = L"Rebound Synthetic Local Reports";
-        HWND cacheWindow                 = nullptr;
-        const auto openCacheViewer       = [&](const ViewerOpenContext& openContext) noexcept
-        {
-            const auto previousWindows = CollectVisibleWindowsByClass(kViewerSpaceWindowClassName);
-            if (FAILED(viewer->Open(&openContext)))
-                return false;
-            if (! cacheWindow || ! IsWindow(cacheWindow))
-                cacheWindow = FindNewVisibleWindowByClass(kViewerSpaceWindowClassName, previousWindows);
-            return cacheWindow != nullptr;
-        };
-        enum class CacheWaitPhase : uint8_t
-        {
-            Build,
-            Restore,
-        };
-        const auto cachePhaseReady = [](const WndMsg::ViewerSpacePerfDebugSnapshot& value, uint64_t bytes, CacheWaitPhase phase) noexcept
-        {
-            if (value.scanState != WndMsg::ViewerSpacePerfScanState::Done || value.rootTotalBytes != bytes || value.animationTimerArmed ||
-                value.scanCacheResidentBytes == 0u)
-            {
-                return false;
-            }
-            if (phase == CacheWaitPhase::Restore)
-            {
-                return value.scanCacheRestoreBytes != 0u && value.scanCacheSnapshotBytes == 0u;
-            }
-            return value.scanCacheSnapshotBytes != 0u && value.scanCacheRestoreBytes == 0u && value.scanCacheRestoreUs == 0u;
-        };
-        const auto writeCacheWaitWitness = [&](std::wstring_view phase, const WndMsg::ViewerSpacePerfDebugSnapshot& value, HWND expectedWindow) noexcept
-        {
-            std::wcout << std::format(
-                L"[INFO] ViewerSpace cache wait failed: phase={} hwnd=0x{:X} expectedHwnd=0x{:X} sameHwnd={} hwndValid={} scanState={} displayGeneration={} "
-                L"rootBytes={} buildBytes={} restoreBytes={} residentBytes={} restoreUs={} restorePhase={} timerArmed={} cacheReads={} reboundReads={}\n",
-                phase,
-                reinterpret_cast<std::uintptr_t>(cacheWindow),
-                reinterpret_cast<std::uintptr_t>(expectedWindow),
-                expectedWindow != nullptr && cacheWindow == expectedWindow,
-                cacheWindow != nullptr && IsWindow(cacheWindow),
-                static_cast<uint32_t>(value.scanState),
-                value.displayGeneration,
-                value.rootTotalBytes,
-                value.scanCacheSnapshotBytes,
-                value.scanCacheRestoreBytes,
-                value.scanCacheResidentBytes,
-                value.scanCacheRestoreUs,
-                value.cacheRestorePhase,
-                value.animationTimerArmed,
-                cacheProvider.ReadCount(cacheRoot),
-                reboundProvider.ReadCount(cacheRoot));
-        };
-        const auto settledCache = [&](uint64_t bytes, CacheWaitPhase phase, WndMsg::ViewerSpacePerfDebugSnapshot& value, HWND expectedWindow) noexcept
-        {
-            const bool settled = PumpUntil(
-                [&]() noexcept
-            {
-                return cacheWindow != nullptr && IsWindow(cacheWindow) &&
-                       SendMessageW(cacheWindow, WndMsg::kViewerSpaceDebugGetPerfSnapshot, 0u, reinterpret_cast<LPARAM>(&value)) != FALSE &&
-                       cachePhaseReady(value, bytes, phase);
-            },
-                15000ms);
-            if (! settled)
-            {
-                writeCacheWaitWitness(phase == CacheWaitPhase::Restore ? L"restore" : L"build", value, expectedWindow);
-            }
-            return settled;
-        };
-        WndMsg::ViewerSpacePerfDebugSnapshot cached{};
-        if (! Check(openCacheViewer(cacheContext) && settledCache(4096u, CacheWaitPhase::Build, cached, nullptr) && cacheProvider.ReadCount(cacheRoot) == 1u,
-                    L"One live viewer seeds an admitted private cache from the provider exactly once",
-                    success))
-            return false;
-        Check(! cachePhaseReady(cached, 4096u, CacheWaitPhase::Restore), L"The actual completed cold build cannot satisfy the cache-restore phase", success);
-        const HWND seededWindow       = cacheWindow;
-        const bool reopenedSameWindow = openCacheViewer(cacheContext) && cacheWindow == seededWindow && IsWindow(seededWindow);
-        if (! Check(reopenedSameWindow, L"Reopening the same context keeps the existing live ViewerSpace window", success))
-            return false;
-        const bool restoreSettled     = settledCache(4096u, CacheWaitPhase::Restore, cached, seededWindow);
-        const bool restoredSameWindow = restoreSettled && cacheProvider.ReadCount(cacheRoot) == 1u;
-        if (restoreSettled && ! restoredSameWindow)
-        {
-            writeCacheWaitWitness(L"same-window-restore-read-count", cached, seededWindow);
-        }
-        if (! Check(restoredSameWindow, L"The same open window restores its own exact cached scan without provider reread", success))
-            return false;
-
-        ViewerSpaceProviderDirectory reboundListing;
-        reboundListing.entries.push_back({L"replacement-report.bin", 8192u, 0u, 1u});
-        reboundProvider.AddDirectory(cacheRoot, std::move(reboundListing));
-        WndMsg::ViewerSpacePerfDebugSnapshot rebound{};
-        const bool reboundScanned = openCacheViewer(reboundContext) && settledCache(8192u, CacheWaitPhase::Build, rebound, nullptr) &&
-                                    reboundProvider.ReadCount(cacheRoot) == 1u && cacheProvider.ReadCount(cacheRoot) == 1u;
-        if (! reboundScanned)
-        {
-            writeCacheWaitWitness(L"provider-rebind-cold-build", rebound, nullptr);
-        }
-        if (! Check(reboundScanned, L"Changing provider identity on the same path discards the old window cache and scans the new provider", success))
-            return false;
-
-        if (! Check(SUCCEEDED(viewer->Close()) && ! IsWindow(cacheWindow), L"Close destroys the cache-owning window", success))
-            return false;
-        cacheWindow = nullptr;
-        ViewerSpaceProviderDirectory changedListing;
-        changedListing.entries.push_back({L"new-report.bin", 8192u, 0u, 1u});
-        cacheProvider.AddDirectory(cacheRoot, std::move(changedListing));
-        cacheReadGate.Configure(0u, 0u, 2u);
-        if (! Check(openCacheViewer(cacheContext) && cacheWindow != nullptr && IsWindow(cacheWindow),
-                    L"The retained viewer instance opens a live fresh window after Close",
-                    success))
-            return false;
-        const bool freshReadBlocked = WaitForSingleObject(cacheReadGate.Entered(0u), 8000u) == WAIT_OBJECT_0;
-        if (! Check(freshReadBlocked && cacheReadGate.ActiveCalls() == 1, L"Fresh post-Close scan reaches the gated provider read", success))
-        {
-            cacheReadGate.ReleaseAll();
-            return false;
-        }
-        WndMsg::ViewerSpacePerfDebugSnapshot cold{};
-        const bool noPrivateCacheAtFreshStart =
-            SendMessageW(cacheWindow, WndMsg::kViewerSpaceDebugGetPerfSnapshot, 0u, reinterpret_cast<LPARAM>(&cold)) != FALSE &&
-            (cold.scanState == WndMsg::ViewerSpacePerfScanState::Queued || cold.scanState == WndMsg::ViewerSpacePerfScanState::Scanning) &&
-            cold.rootTotalBytes == 0u && cold.fileCandidateBytes == 0u && cold.scanCacheResidentBytes == 0u && cold.scanCacheRestoreBytes == 0u &&
-            cold.scanCacheRestoreUs == 0u && cacheProvider.ReadCount(cacheRoot) == 1u;
-        if (! Check(noPrivateCacheAtFreshStart, L"Close leaves no resident cache to restore before the new provider data is read", success))
-        {
-            writeCacheWaitWitness(L"post-close-before-provider-read", cold, nullptr);
-            cacheReadGate.ReleaseAll();
-            return false;
-        }
-        cacheReadGate.Release(0u);
-        if (! Check(WaitForSingleObject(cacheReadGate.Exited(0u), 8000u) == WAIT_OBJECT_0,
-                    L"Fresh post-Close provider read leaves its deterministic gate",
-                    success))
-            return false;
-        const bool reopenedCold = settledCache(8192u, CacheWaitPhase::Build, cold, nullptr) && cacheProvider.ReadCount(cacheRoot) == 2u &&
-                                  cold.scanCacheRestoreBytes == 0u && cold.scanCacheRestoreUs == 0u;
-        if (! reopenedCold)
-        {
-            writeCacheWaitWitness(L"after-close-cold-build", cold, nullptr);
-        }
-        return Check(reopenedCold, L"Reopening after Close reads changed provider data and builds a fresh cache instead of restoring discarded data", success);
-    };
-    Check(checkPrivateCacheLifetime(), L"ViewerSpace private cache belongs to one open window", success);
     return success;
 }
 
@@ -18617,7 +18769,8 @@ void CheckViewerSpaceTooltipOverlay(HWND viewerWindow, bool& success) noexcept
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(pluginPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), std::format(L"ViewerText.dll loads successfully for {}", promptName), success);
     if (! pluginModule.is_valid())
     {
