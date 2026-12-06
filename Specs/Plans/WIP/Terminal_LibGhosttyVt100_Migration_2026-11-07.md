@@ -1897,6 +1897,16 @@ to stop that trace. A comparison with the collector retired is pending.
 [GIGABYTE package listing](https://www.gigabyte.com/Support/Utility/Vga-Utility)
 and [reported GIGABYTE stutter](https://www.techradar.com/computing/gpu/annoyed-by-stuttering-in-your-pc-games-of-late-if-youve-got-an-nvidia-gpu-and-run-the-gigabyte-control-center-you-need-to-update-the-app).
 
+The original x64 gate was repeated while Control Center's UI was closed
+and its FPS capture was still active. The incumbent-first candidate
+rendered at 6,526 µs p95 and exceeded the ingest ceiling at 1,081 µs.
+The candidate-first run passed ingest at 974 µs and exceeded the render
+ceiling at 30,069 µs. Its adjacent incumbent rendered at 31,973 µs p95.
+The quiet repeat left the x64 gate open.
+
+- [Incumbent-first incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_222843_i59-incumbent-x64-gcc-ui-closed-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_222849_i59-vt102-x64-gcc-ui-closed-ab/results.json).
+- [Candidate-first 1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_222905_i59-vt102-x64-gcc-ui-closed-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_222914_i59-incumbent-x64-gcc-ui-closed-ba/results.json).
+
 #### ARM64 Full Release after the fixture fix
 
 The desktop and source-contract suites passed 390 local cases after the
