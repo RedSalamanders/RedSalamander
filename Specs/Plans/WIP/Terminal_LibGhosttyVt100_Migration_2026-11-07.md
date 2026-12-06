@@ -1907,6 +1907,18 @@ The quiet repeat left the x64 gate open.
 - [Incumbent-first incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_222843_i59-incumbent-x64-gcc-ui-closed-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_222849_i59-vt102-x64-gcc-ui-closed-ab/results.json).
 - [Candidate-first 1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_222905_i59-vt102-x64-gcc-ui-closed-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_222914_i59-incumbent-x64-gcc-ui-closed-ba/results.json).
 
+The orphaned FrameView helper subsequently exited after a targeted stop.
+Its separate FPS trace was still active. The standalone Direct2D probe
+reached 33.861 ms p95. The original validator rejected both Product
+orders on VT ingest and hosted render. Candidate render p95 was
+29.796 ms incumbent-first and 17.026 ms candidate-first. Adjacent
+incumbent values were 30.635 and 17.689 ms. Windows denied ordinary
+console access to the remaining capture process, so the trace-off
+comparison still awaits an authorized way to retire that capture.
+
+- [Incumbent-first incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_224443_i59-incumbent-x64-frameview-off-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_224456_i59-vt102-x64-frameview-off-ab/results.json).
+- [Candidate-first 1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_224515_i59-vt102-x64-frameview-off-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_224523_i59-incumbent-x64-frameview-off-ba/results.json).
+
 #### ARM64 Full Release after the fixture fix
 
 The desktop and source-contract suites passed 390 local cases after the
