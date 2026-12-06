@@ -8905,7 +8905,12 @@ void FileOperationsPopupInternal::FileOperationsPopupState::PublishHostedAccessi
     if (control.GetAccessibleName() == name && control.GetAccessibleHelpText() == helpText)
         return;
     const auto [published, first] = _hostedAccessibleTextTicks.try_emplace(&control, now);
-    if (liveText && ! first && ! _hostedAccessibleTextFlush && now - published->second < kFileOperationsPopupAccessibleTextIntervalMs)
+#ifdef ENABLE_TESTS
+    const bool debugLabelOverride = debugVisualScenario && ! debugGraphLabelText[0].empty() && ! debugGraphLabelText[1].empty();
+#else
+    constexpr bool debugLabelOverride = false;
+#endif
+    if (liveText && ! first && ! _hostedAccessibleTextFlush && ! debugLabelOverride && now - published->second < kFileOperationsPopupAccessibleTextIntervalMs)
     {
         // The popup timer keeps painting while text is pending (RefreshTelemetryTimer).
         _hostedAccessibleTextPending = true;
