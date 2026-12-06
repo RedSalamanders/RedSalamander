@@ -97,7 +97,7 @@ The audited `-552` snapshot predates the clean main at `02e1f8973`. I66's closeo
 
 ## Implementation and verification ledger (2026-12-04)
 
-- **Branch & scope**: `ej/i67-ecosystem-audit-remediation` atop `b2704790b`. All 15 remediation rows (`RS-01`..`RS-15`), their owning specifications, and [the changelog fragment](../../../Changes/2026-12-04-i67-ecosystem-audit-remediation.md) are implemented; the plan stays in `WIP` until external interactive-desktop, Developer-Mode/elevated symlink, and hosted x64 + native ARM64 Release qualification gates complete.
+- **Branch & scope**: `ej/i67-ecosystem-audit-remediation` atop `b2704790b`. All 15 remediation rows (`RS-01`..`RS-15`), their owning specifications, and [the original changelog fragment](https://github.com/RedSalamanders/RedSalamander/blob/d763399ef040f739778330ff29e18b441c0906c4/Changes/2026-12-04-i67-ecosystem-audit-remediation.md) are implemented; the plan stays in `WIP` until external interactive-desktop, Developer-Mode/elevated symlink, and hosted x64 + native ARM64 Release qualification gates complete.
 - **Attested build & change plan**:
   - `build.ps1 -Configuration Debug`: `0` warnings / `0` errors; attested build receipt `7ba914e6422b4878f9a1b2da6f9331fd861e3d0aa82dbd5bbc98a2ab4d30bd00`.
   - `pwsh -NoProfile -File .\test.ps1 -Explain`: shadow plan `238433eb828b6cc26e1d86ff5695cc6e2a8dab0c442204291ce694c9490c4b8a` (`87` changed paths, `14` affected entries, `PENDING_INTERACTIVE (4): Commands, FileOperations, ViewerPETests.Interactive, ViewerSqliteTests.Interactive`, exit `1`).

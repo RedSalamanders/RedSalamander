@@ -1,0 +1,1 @@
+- Pin the I67 plan link to the original changelog fragment so the reference remains valid after folding.
