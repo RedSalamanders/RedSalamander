@@ -1044,6 +1044,7 @@ private:
         _root        = _rootStorage.get();
 
         _messageField = _root->AddChild<TextField>(_message);
+        _messageField->SetAccessibleName(! _caption.empty() ? _caption : LoadStringResource(nullptr, IDS_FATAL_ERROR_CAPTION));
         _messageField->SetMultiline(true);
         _messageField->SetReadOnly(true);
 

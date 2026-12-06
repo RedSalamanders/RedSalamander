@@ -1247,7 +1247,7 @@ public:
     [[nodiscard]] bool DebugScrollByWheelDetents(int detents) noexcept
     {
         const HWND hwnd = _hWnd.get();
-        if (! hwnd || ::IsWindow(hwnd) == FALSE || ! _contentScroll)
+        if (detents == 0 || ! hwnd || ::IsWindow(hwnd) == FALSE || ! _contentScroll || ! _contentScroll->NeedsScrollbar())
         {
             return false;
         }
@@ -1257,16 +1257,27 @@ public:
             ::ShowWindow(hwnd, SW_RESTORE);
         }
 
-        const float wheelDelta = detents > 0 ? static_cast<float>(WHEEL_DELTA) : -static_cast<float>(WHEEL_DELTA);
-        const int stepCount    = detents > 0 ? detents : -detents;
+        const D2D1_RECT_F bounds   = _contentScroll->GetBounds();
+        const D2D1_POINT_2F center = D2D1::Point2F((bounds.left + bounds.right) * 0.5f, (bounds.top + bounds.bottom) * 0.5f);
+        const float wheelDelta     = detents > 0 ? static_cast<float>(WHEEL_DELTA) : -static_cast<float>(WHEEL_DELTA);
+        const int stepCount        = detents > 0 ? detents : -detents;
+        bool scrolledAny           = false;
         for (int remaining = stepCount; remaining > 0; --remaining)
         {
-            if (! _contentScroll->OnMouseWheel(_dxHost, D2D1::Point2F(0.0f, 0.0f), wheelDelta, 0u))
+            if (! _contentScroll->OnMouseWheel(_dxHost, center, wheelDelta, 0u))
             {
-                return false;
+                break;
             }
+            scrolledAny = true;
         }
-        return true;
+        if (scrolledAny)
+        {
+            return true;
+        }
+
+        const float offset    = _contentScroll->GetScrollOffset();
+        const float maxOffset = (std::max)(0.0f, _contentScroll->GetContentHeight() - (bounds.bottom - bounds.top));
+        return detents < 0 ? (offset + 0.5f >= maxOffset) : (offset <= 0.5f);
     }
 
     [[nodiscard]] HRESULT DebugRemoveStream(std::wstring_view streamName) noexcept

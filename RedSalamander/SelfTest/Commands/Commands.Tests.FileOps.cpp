@@ -9855,6 +9855,7 @@ struct ThroughputRestartSettingsSnapshot final
             for (size_t pass = 0u; pass < 8u; ++pass)
                 RedrawWindow(popup.get(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         }
+        PumpPendingMessages();
         const auto discoveryLayout = snapshot(task.taskId);
         state.Require(discoveryLayout.graphLabelsOutsidePlot && discoveryLayout.graphLabelsFit &&
                           discoveryLayout.graphRateLabelRect.left >= discoveryLayout.graphPlotRect.left &&
@@ -14715,11 +14716,12 @@ template <size_t TaskCount>
     const auto beforeKeyboard           = actionBounds();
     wil::com_ptr_nothrow<IRawElementProviderSimple> destinationInspection;
     wil::com_ptr_nothrow<IRawElementProviderFragment> destinationFragment;
-    state.Require(FindMatchingWindowHostRawProvider(
-                      fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_INSPECTION_DESTINATION), destinationInspection.put()) &&
-                      destinationInspection && SUCCEEDED(destinationInspection.query_to(destinationFragment.put())) && destinationFragment &&
-                      SUCCEEDED(destinationFragment->SetFocus()),
-                  L"The admitted destination inspection must accept keyboard/UIA focus inside a short comparison.");
+    state.Require(
+        FindMatchingWindowHostRawProvider(
+            fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, IDS_FILEOPS_INSPECTION_DESTINATION), destinationInspection.put(), {}, true) &&
+            destinationInspection && SUCCEEDED(destinationInspection.query_to(destinationFragment.put())) && destinationFragment &&
+            SUCCEEDED(destinationFragment->SetFocus()),
+        L"The admitted destination inspection must accept keyboard/UIA focus inside a short comparison.");
     redraw();
     UiaRect inspectionBounds{};
     state.Require(destinationFragment && SUCCEEDED(destinationFragment->get_BoundingRectangle(&inspectionBounds)) && inspectionBounds.width > 0.0 &&
@@ -15717,17 +15719,17 @@ template <size_t TaskCount>
         wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
         wil::com_ptr_nothrow<IUnknown> pattern;
         wil::com_ptr_nothrow<IInvokeProvider> action;
-        return FindMatchingWindowHostRawProvider(fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, labelId), provider.put()) && provider &&
-               SUCCEEDED(provider->GetPatternProvider(UIA_InvokePatternId, pattern.put())) && pattern && SUCCEEDED(pattern.query_to(action.put())) && action &&
-               SUCCEEDED(action->Invoke());
+        return FindMatchingWindowHostRawProvider(fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, labelId), provider.put(), {}, true) &&
+               provider && SUCCEEDED(provider->GetPatternProvider(UIA_InvokePatternId, pattern.put())) && pattern &&
+               SUCCEEDED(pattern.query_to(action.put())) && action && SUCCEEDED(action->Invoke());
     };
     const auto invokeKey = [&](UINT labelId, UINT key)
     {
         redraw();
         wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
         wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
-        if (! FindMatchingWindowHostRawProvider(fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, labelId), provider.put()) || ! provider ||
-            FAILED(provider.query_to(fragment.put())) || ! fragment || FAILED(fragment->SetFocus()))
+        if (! FindMatchingWindowHostRawProvider(fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, labelId), provider.put(), {}, true) ||
+            ! provider || FAILED(provider.query_to(fragment.put())) || ! fragment || FAILED(fragment->SetFocus()))
             return false;
         SendMessageW(fixture.popup, WM_KEYDOWN, key, 0);
         SendMessageW(fixture.popup, WM_KEYUP, key, 0);
@@ -15738,8 +15740,8 @@ template <size_t TaskCount>
         redraw();
         wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
         wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
-        if (! FindMatchingWindowHostRawProvider(fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, labelId), provider.put()) || ! provider ||
-            FAILED(provider.query_to(fragment.put())) || ! fragment || FAILED(fragment->SetFocus()))
+        if (! FindMatchingWindowHostRawProvider(fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, labelId), provider.put(), {}, true) ||
+            ! provider || FAILED(provider.query_to(fragment.put())) || ! fragment || FAILED(fragment->SetFocus()))
             return false;
         redraw();
         UiaRect bounds{};
@@ -17121,7 +17123,8 @@ template <size_t TaskCount>
                                                     UIA_ButtonControlTypeId,
                                                     LoadStringResource(nullptr, IDS_FILEOPS_INSPECTION_SOURCE),
                                                     witness->sourceProvider.put(),
-                                                    sourceId) ||
+                                                    sourceId,
+                                                    true) ||
                 ! witness->sourceProvider || FAILED(witness->sourceProvider.query_to(witness->source.put())) || ! witness->source)
                 return state.Require(false, L"Direct A-B-A witness requires both exact-generation Source providers in one settled tree.");
             const auto prefix   = std::format(L"FileOperations.Action.{}.{}.", static_cast<uint32_t>(Hit::TaskConflictAction), witness->taskId);
@@ -21241,8 +21244,8 @@ namespace
         {
             wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
             wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
-            return FindMatchingWindowHostRawProvider(prompt, controlType, name, provider.put()) && provider && SUCCEEDED(provider.query_to(fragment.put())) &&
-                   fragment && SUCCEEDED(fragment->SetFocus());
+            return FindMatchingWindowHostRawProvider(prompt, controlType, name, provider.put(), {}, true) && provider &&
+                   SUCCEEDED(provider.query_to(fragment.put())) && fragment && SUCCEEDED(fragment->SetFocus());
         };
         state.Require(focusRawControl(UIA_TextControlTypeId, shortState.validationText), L"Clipped validation help must accept UIA focus.");
         SendMessageW(prompt, WM_KEYDOWN, VK_END, 0);

@@ -7134,6 +7134,18 @@ void ExecuteBoundedUiaWorker(const std::shared_ptr<SharedState>& sharedState,
     return automation && SUCCEEDED(automation->ElementFromHandle(hwnd, root.addressof())) && root;
 }
 
+[[nodiscard]] bool IsVisibleDxUiWindowHost(HWND hwnd) noexcept
+{
+    if (! hwnd || IsWindow(hwnd) == FALSE || IsWindowVisible(hwnd) == FALSE)
+    {
+        return false;
+    }
+
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rawRoot;
+    rawRoot.attach(DxUi::CreateWindowHostAccessibilityProvider(hwnd));
+    return rawRoot != nullptr;
+}
+
 [[nodiscard]] wil::com_ptr<IUIAutomationCondition> CreateVisibleDescendantCondition(IUIAutomation& automation,
                                                                                     CONTROLTYPEID expectedControlType,
                                                                                     std::wstring_view expectedName) noexcept
@@ -7243,12 +7255,16 @@ void ExecuteBoundedUiaWorker(const std::shared_ptr<SharedState>& sharedState,
 [[nodiscard]] bool RawProviderMatchesVisibleDescendant(IRawElementProviderSimple& provider,
                                                        CONTROLTYPEID expectedControlType,
                                                        std::wstring_view expectedName,
-                                                       std::wstring_view expectedAutomationId) noexcept
+                                                       std::wstring_view expectedAutomationId,
+                                                       bool allowOffscreen = false) noexcept
 {
-    bool isOffscreen = true;
-    if (! TryReadRawProviderBoolProperty(provider, UIA_IsOffscreenPropertyId, isOffscreen) || isOffscreen)
+    if (! allowOffscreen)
     {
-        return false;
+        bool isOffscreen = true;
+        if (! TryReadRawProviderBoolProperty(provider, UIA_IsOffscreenPropertyId, isOffscreen) || isOffscreen)
+        {
+            return false;
+        }
     }
 
     if (expectedControlType != 0)
@@ -7358,7 +7374,8 @@ template <typename Visitor>
                                                      CONTROLTYPEID expectedControlType,
                                                      std::wstring_view expectedName,
                                                      IRawElementProviderSimple** outProvider,
-                                                     std::wstring_view expectedAutomationId = {}) noexcept
+                                                     std::wstring_view expectedAutomationId = {},
+                                                     bool allowOffscreen                    = false) noexcept
 {
     if (! outProvider)
     {
@@ -7378,7 +7395,7 @@ template <typename Visitor>
                                                            false,
                                                            [&](IRawElementProviderSimple& simple) noexcept
         {
-            if (RawProviderMatchesVisibleDescendant(simple, expectedControlType, expectedName, expectedAutomationId))
+            if (RawProviderMatchesVisibleDescendant(simple, expectedControlType, expectedName, expectedAutomationId, allowOffscreen))
             {
                 match = &simple;
                 return false;
@@ -7408,6 +7425,10 @@ template <typename Visitor>
                                        reinterpret_cast<LPARAM>(&childWindows)));
     for (const HWND child : childWindows)
     {
+        if (allowOffscreen && IsWindowVisible(child) == FALSE)
+        {
+            continue;
+        }
         if (tryProviderWindow(child))
         {
             return true;
@@ -7422,7 +7443,7 @@ template <typename Visitor>
                                                                                                       std::wstring_view expectedName) noexcept
 {
     wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
-    if (! FindMatchingWindowHostRawProvider(hwnd, expectedControlType, expectedName, provider.put()) || ! provider)
+    if (! FindMatchingWindowHostRawProvider(hwnd, expectedControlType, expectedName, provider.put(), {}, true) || ! provider)
     {
         return std::nullopt;
     }
@@ -7583,7 +7604,7 @@ template <typename Visitor>
                                                        std::wstring_view value) noexcept
 {
     wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
-    if (! FindMatchingWindowHostRawProvider(hwnd, expectedControlType, expectedName, provider.put()) || ! provider)
+    if (! FindMatchingWindowHostRawProvider(hwnd, expectedControlType, expectedName, provider.put(), {}, true) || ! provider)
     {
         return false;
     }
@@ -7624,7 +7645,7 @@ template <typename Visitor>
 [[nodiscard]] bool InvokeWindowHostRawProviderDescendantByName(HWND hwnd, CONTROLTYPEID expectedControlType, std::wstring_view expectedName) noexcept
 {
     wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
-    if (! FindMatchingWindowHostRawProvider(hwnd, expectedControlType, expectedName, provider.put()) || ! provider)
+    if (! FindMatchingWindowHostRawProvider(hwnd, expectedControlType, expectedName, provider.put(), {}, true) || ! provider)
     {
         return false;
     }
@@ -7654,7 +7675,7 @@ template <typename Visitor>
                                                                                                 std::wstring_view expectedName) noexcept
 {
     wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
-    if (! FindMatchingWindowHostRawProvider(hwnd, expectedControlType, expectedName, provider.put()) || ! provider)
+    if (! FindMatchingWindowHostRawProvider(hwnd, expectedControlType, expectedName, provider.put(), {}, true) || ! provider)
     {
         return std::nullopt;
     }
@@ -7776,7 +7797,18 @@ template <typename Visitor>
             return;
         }
 
-        wil::com_ptr<IUIAutomationCondition> condition = CreateVisibleDescendantCondition(*automation, 0, {});
+        wil::com_ptr<IUIAutomationCondition> condition;
+        if (IsVisibleDxUiWindowHost(rootHwnd))
+        {
+            if (FAILED(automation->CreateTrueCondition(condition.addressof())))
+            {
+                condition.reset();
+            }
+        }
+        else
+        {
+            condition = CreateVisibleDescendantCondition(*automation, 0, {});
+        }
         if (! condition)
         {
             return;
@@ -16072,7 +16104,15 @@ struct StoredZipDeclaredEntryForCommandSelfTest
         SendMessageW(hwnd, WM_LBUTTONUP, 0, point);
         PumpPendingMessages();
     };
-    const auto movePreviewTabsPoint = [](HWND hwnd, LPARAM point) noexcept { SendMessageW(hwnd, WM_MOUSEMOVE, 0, point); };
+    const auto movePreviewTabsPoint = [](HWND hwnd, LPARAM point) noexcept
+    {
+        SendMessageW(hwnd, WM_MOUSEMOVE, 0, point);
+        SendMessageW(hwnd, WM_MOUSEHOVER, 0, point);
+        MSG leaveMsg{};
+        while (PeekMessageW(&leaveMsg, hwnd, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE) != FALSE)
+        {
+        }
+    };
 
     const auto switchStarted = std::chrono::steady_clock::now();
     state.Require(rectIsUsable(alphaPreview.folderTabClientRect), L"Embedded preview should expose a usable Folder tab hit rectangle.");

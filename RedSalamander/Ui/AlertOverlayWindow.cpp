@@ -1390,7 +1390,17 @@ LRESULT AlertOverlayWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) n
             _hwnd.release();
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
-        default: break;
+        default:
+            if (msg >= 0xC000u && msg <= 0xFFFFu && _presentationHost.GetHwnd() == hwnd)
+            {
+                bool handled        = false;
+                const LRESULT value = _presentationHost.HandleMessage(hwnd, msg, wp, lp, handled);
+                if (handled)
+                {
+                    return value;
+                }
+            }
+            break;
     }
 
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1437,7 +1447,10 @@ void AlertOverlayWindow::OnPaint() noexcept
             if (SUCCEEDED(hr))
                 hr = frame->Close();
             if (SUCCEEDED(hr))
+            {
                 _preparedFrame = std::move(frame);
+                _presentationHost.Invalidate();
+            }
         }
     }
 #if defined(ENABLE_TESTS)
@@ -1449,18 +1462,26 @@ void AlertOverlayWindow::OnPaint() noexcept
     if (FAILED(hr))
         DiscardD2DResources();
     ApplyRegionFromOverlay();
+    SyncPresentationRootBounds();
     // Nonmodal alerts clip their HWND to the panel. That makes WM_PAINT's first
     // dirty region partial, before the composition swap chain has a full frame.
     // Publish the prepared content once after creation/resize/device reset;
     // normal animation and subsequent paints keep their bounded dirty region.
-    if (needsInitialFrame && _preparedFrame)
-        static_cast<void>(_presentationHost.RenderInitialFrameForShow());
-    bool handled = false;
-    static_cast<void>(_presentationHost.HandleMessage(_hwnd.get(), WM_PAINT, 0, 0, handled));
-    if (! handled)
+    bool painted = false;
+    if (needsInitialFrame && _preparedFrame && _presentationHost.RenderInitialFrameForShow())
     {
-        PAINTSTRUCT ps{};
-        const wil::unique_hdc_paint hdc = wil::BeginPaint(_hwnd.get(), &ps);
+        static_cast<void>(ValidateRect(_hwnd.get(), nullptr));
+        painted = true;
+    }
+    if (! painted)
+    {
+        bool handled = false;
+        static_cast<void>(_presentationHost.HandleMessage(_hwnd.get(), WM_PAINT, 0, 0, handled));
+        if (! handled)
+        {
+            PAINTSTRUCT ps{};
+            const wil::unique_hdc_paint hdc = wil::BeginPaint(_hwnd.get(), &ps);
+        }
     }
 }
 
@@ -1470,6 +1491,7 @@ void AlertOverlayWindow::OnSize(UINT width, UINT height) noexcept
     _clientSizePx.cy = static_cast<LONG>(height);
     bool handled     = false;
     static_cast<void>(_presentationHost.HandleMessage(_hwnd.get(), WM_SIZE, SIZE_RESTORED, MAKELPARAM(width, height), handled));
+    SyncPresentationRootBounds();
     _preparedFrame.reset();
     _panelRegionPx.reset();
     if (_visible && EnsureOverlayLayoutForInput())
@@ -2897,6 +2919,7 @@ void AlertOverlayWindow::EnsureD2DResources() noexcept
         if (! _presentationHost.Attach(_hwnd.get(), options))
             return;
         _presentationHost.SetRoot(std::make_unique<AlertPresentationRoot>(_target, _preparedFrame));
+        SyncPresentationRootBounds();
     }
     if (! _presentationHost.PrimeForShow())
     {
@@ -2926,6 +2949,19 @@ void AlertOverlayWindow::DiscardD2DResources() noexcept
     _target.reset();
     _overlay.ResetDeviceResources();
     _overlay.ResetTextResources();
+}
+
+void AlertOverlayWindow::SyncPresentationRootBounds() noexcept
+{
+    if (! _presentationHost.GetHwnd())
+    {
+        return;
+    }
+
+    if (DxUi::Control* const root = _presentationHost.GetRoot())
+    {
+        root->SetBounds(_presentationHost.GetClientBoundsDip());
+    }
 }
 
 void AlertOverlayWindow::CaptureBackdrop(bool preserveExistingOnFailure) noexcept
