@@ -480,6 +480,7 @@ private:
 
     void EnsureD2DResources() noexcept;
     void DiscardD2DResources() noexcept;
+    void SyncPresentationRootBounds() noexcept;
     void CaptureBackdrop(bool preserveExistingOnFailure = false) noexcept;
 
     void ApplyRegionFromOverlay() noexcept;

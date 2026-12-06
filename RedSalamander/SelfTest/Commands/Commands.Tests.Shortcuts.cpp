@@ -2774,7 +2774,18 @@ void RunIsolatedShortcutsCase(const SelfTest::SelfTestOptions& options, SelfTest
     const LONG secondX = dipToPx(std::clamp(cellRight - 12.0f, cellLeft + 2.0f, cellRight - 2.0f));
     const LONG y       = dipToPx((cellTop + cellBottom) * 0.5f);
 
-    SendMessageW(shortcuts, WM_MOUSEMOVE, 0, MAKELPARAM(firstX, y));
+    const auto sendSyntheticMouseMove = [](HWND hwnd, const LONG x, const LONG y) noexcept
+    {
+        const LPARAM point = MAKELPARAM(x, y);
+        SendMessageW(hwnd, WM_MOUSEMOVE, 0, point);
+        SendMessageW(hwnd, WM_MOUSEHOVER, 0, point);
+        MSG leaveMsg{};
+        while (PeekMessageW(&leaveMsg, hwnd, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE) != FALSE)
+        {
+        }
+    };
+
+    sendSyntheticMouseMove(shortcuts, firstX, y);
     state.Require(waitForSnapshot(
                       [&](const ShortcutsWindowDebugSnapshot& value) noexcept
     {
@@ -2793,7 +2804,7 @@ void RunIsolatedShortcutsCase(const SelfTest::SelfTestOptions& options, SelfTest
     const D2D1_RECT_F firstTooltipBounds = snapshot.tooltipBounds;
     const std::wstring firstTooltipText  = snapshot.tooltipText;
 
-    SendMessageW(shortcuts, WM_MOUSEMOVE, 0, MAKELPARAM(secondX, y));
+    sendSyntheticMouseMove(shortcuts, secondX, y);
     state.Require(waitForSnapshot(
                       [&](const ShortcutsWindowDebugSnapshot& value) noexcept
     {
@@ -2819,7 +2830,7 @@ void RunIsolatedShortcutsCase(const SelfTest::SelfTestOptions& options, SelfTest
 
     const LONG commandX = dipToPx((commandCell.left + commandCell.right) * 0.5f);
     const LONG commandY = dipToPx((commandCell.top + commandCell.bottom) * 0.5f);
-    SendMessageW(shortcuts, WM_MOUSEMOVE, 0, MAKELPARAM(commandX, commandY));
+    sendSyntheticMouseMove(shortcuts, commandX, commandY);
     state.Require(waitForSnapshot(
                       [&](const ShortcutsWindowDebugSnapshot& value) noexcept
     {

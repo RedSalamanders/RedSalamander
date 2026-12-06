@@ -6399,15 +6399,17 @@ bool PreferencesDialog::DebugScrollCategoryTreeByWheelDetents(const int detents)
 
     const int direction = detents < 0 ? -1 : 1;
     const int steps     = std::abs(detents);
+    bool scrolledAny    = false;
     for (int index = 0; index < steps; ++index)
     {
         if (! DebugScrollCategoryTreeByWheelDelta(direction * WHEEL_DELTA))
         {
-            return false;
+            break;
         }
+        scrolledAny = true;
     }
 
-    return true;
+    return scrolledAny;
 }
 
 bool PreferencesDialog::DebugScrollCategoryTreeByWheelDelta(const int wheelDelta) noexcept
