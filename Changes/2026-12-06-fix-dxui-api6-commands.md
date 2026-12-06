@@ -1,6 +1,0 @@
-- Fixed `Commands` self-test and UI host compatibility issues exposed by upgrading DxUi from API 4 to API 6:
-  - Set localized UIA accessible names on DxUi `TextField` and `ComboBox` controls in `RedSalamander/RedSalamander.cpp`, `RedSalamander/Preferences.Plugin.Configuration.cpp`, and `RedSalamander/FolderWindow.FileSystem.cpp`.
-  - Synced `AlertPresentationRoot` bounds, invalidated newly recorded command-list frames, avoided double-presenting `RenderInitialFrameForShow()` with `WM_PAINT`, and forwarded registered DxUi frame-pacer messages in `RedSalamander/Ui/AlertOverlayWindow.cpp`.
-  - Updated `PreferencesDialog::DebugScrollCategoryTreeByWheelDetents` and `ItemPropertiesWindow::DebugScrollByWheelDetents` for DxUi wheel boundary returns and viewport-centered coordinates.
-  - Updated `Commands` UIA discovery, synthetic hover flushing, and owner-thread WGC screenshot message pumping in `RedSalamander/SelfTest/Commands/` and `Tests/TestSupport/TestSupport.Tests.WindowScreenshot.cpp`.
-  - Validation: `format.ps1 -Check`, `Test-Changelog.ps1 -Base origin/main`, `validate.ps1`, local x64 Debug/Release builds and non-activating `Commands` smoke tests pass; full x64 + ARM64 qualification runs in hosted `Qualify main Release` after merge.

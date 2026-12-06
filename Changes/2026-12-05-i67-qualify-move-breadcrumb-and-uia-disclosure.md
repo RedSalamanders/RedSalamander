@@ -1,3 +1,0 @@
-- Fix the remaining two `Qualify main Release` x64 `Commands` failures (`47511005043`).
-  - Scope `cmd_fileops_move_breadcrumb_durable_lifecycle`'s `FailNextLocalFileTransactionWriteForTargetPath` target filter from `L"MoveBreadcrumbs"` to `L".move.json"` so the test's overridden `breadcrumbRoot` path actually matches and intercepts the Move breadcrumb write.
-  - Re-resolve the focused `TaskToggleCollapse` UIA `IRawElementProviderSimple` after `redraw()` in `ValidatePendingTaskDisclosureRoutes` (`cmd_pane_fileops_conflict_two_pending_task_identity`) for routes `0` and `1` and include `patternHr`/`queryHr`/`actionHr` diagnostics on `ExpandCollapse` failure.
