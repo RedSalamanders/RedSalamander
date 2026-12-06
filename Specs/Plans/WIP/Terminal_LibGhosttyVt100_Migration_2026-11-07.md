@@ -1919,6 +1919,67 @@ comparison still awaits an authorized way to retire that capture.
 - [Incumbent-first incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_224443_i59-incumbent-x64-frameview-off-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_224456_i59-vt102-x64-frameview-off-ab/results.json).
 - [Candidate-first 1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_224515_i59-vt102-x64-frameview-off-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_224523_i59-incumbent-x64-frameview-off-ba/results.json).
 
+#### Synchronized x64 flip-presentation and clipboard-denial probes
+
+The one-buffer legacy synchronized path reproduced the delay on the RTX
+5080 with driver 617.14 and both displays restored. With explicit nominal
+swap-chain refresh rates of 60 Hz and 120 Hz, the standalone frame p95
+ranged from 30.061 to 32.946 ms. A two-buffer hardware `FLIP_DISCARD` path
+reduced it to 8.445 and 8.461 ms under continuous submission and 4.844 ms
+in both paced trials. All measured presentations succeeded.
+
+The test-enabled Terminal build at
+`959b6082816fa87c079d826d5c150c83bdfabf83` uses that synchronized flip
+path. It runs the original hidden HWND workload and measures a completed
+draw and `Present(1, 0)` inside the original frame timing boundary. ETW
+matched all 200 timed frames to successful Present calls for each leg.
+Incumbent frame and Present p95 were 13.490 and 12.368 ms. Flip frame and
+Present p95 were 4.794 and 3.972 ms. The raw Present events and standalone
+probe logs are retained in `.build/I59/dwm-probe`.
+
+The flip-only build passed 177 Terminal self-tests and met the snapshot
+and hosted-render ceilings in both untraced orders. VT ingest still
+exceeded its ceiling in both orders. A companion 1.0.2 engine-only probe
+isolated part of that cost to decoding already-denied OSC 52 writes.
+Omitting the write callback under Deny reduced corpus VT ingest p95 from
+511.9 to 317.2 µs and from 485.0 to 294.0 µs across the two orders.
+The PTY output was identical. Raw samples and thread cycles are in
+`.build/I59/vt-ingest-probe`.
+
+The combined build at `8fabab1aa6172a257b7afb5c35d32837ed05a011`
+clears the engine's clipboard-write effect under Deny and uses the
+callback for Ask and Allow. The corpus applies Deny through the regular
+policy setter during untimed setup. The runtime DLL and workload are
+identical across the two diagnostic builds. The combined build passed
+180 Terminal self-tests including live Deny and callback restoration
+on Allow. Its test-enabled Release receipt is
+`876e46807223871ef92c95aa8d581c6c8a7ace7ae84357c106e6938ba76d146f`.
+
+Each leg retained 200 samples per metric and matched the original PTY
+and snapshot control digests. The table gives candidate p95 in µs.
+
+| Candidate | Order | VT ingest | Snapshot | Hosted render | Original validator |
+|---|---|---:|---:|---:|---|
+| Original ceiling | | 982 | 3,981 | 7,478 | |
+| Flip only | Incumbent first | 1,086 | 3,838 | 5,231 | VT ingest failed |
+| Flip only | Candidate first | 1,044 | 3,893 | 5,313 | VT ingest failed |
+| Flip and Deny | Incumbent first | 756 | 3,681 | 5,445 | Passed |
+| Flip and Deny | Candidate first | 659 | 3,702 | 5,399 | Passed |
+
+All ten run archives passed individual validation. The combined build
+passes the original numeric ceilings, corpus controls and receipt checks
+in both orders. Its renderer is confined to the diagnostic branch
+`ej/i59-synchronized-flip-probe`. Production admission still requires
+reviewing the change in renderer mode under section 8.4 and validating
+the exact production renderer, native Release profiles, packages and
+rollback on both architectures.
+
+- Flip only, incumbent first. [Incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_231837_i59-incumbent-x64-flip-probe-ab/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_231846_i59-vt102-x64-flip-probe-ab/results.json).
+- Flip only, candidate first. [Candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_231916_i59-vt102-x64-flip-probe-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_231921_i59-incumbent-x64-flip-probe-ba/results.json).
+- ETW pair. [Incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_232033_i59-incumbent-x64-flip-probe-etw/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_232040_i59-vt102-x64-flip-probe-etw/results.json).
+- Flip and Deny, incumbent first. [Incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_233610_i59-incumbent-x64-flip-deny-ab/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_233625_i59-vt102-x64-flip-deny-ab/results.json).
+- Flip and Deny, candidate first. [Candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_233652_i59-vt102-x64-flip-deny-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_233657_i59-incumbent-x64-flip-deny-ba/results.json).
+
 #### ARM64 Full Release after the fixture fix
 
 The desktop and source-contract suites passed 390 local cases after the
