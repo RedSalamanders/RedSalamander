@@ -250,7 +250,7 @@ Describe 'Embedded Terminal plugin source contracts' {
         $folderLayout | Should Match '_leftPreviewContentRect : _rightPreviewContentRect'
         $folderHeader | Should Match 'IsTerminalInputTarget\(HWND targetWindow\) const noexcept'
         $folderInteraction | Should Match 'targetWindow == terminalWindow \|\| IsChild\(terminalWindow, targetWindow\)'
-        $applicationSource | Should Match 'g_folderWindow\.IsTerminalInputTarget\(msg\.hwnd\)'
+        $applicationSource | Should Match 'GetFolderWindow\(\)\.IsTerminalInputTarget\(msg\.hwnd\)'
         $applicationSource | Should Match '! terminalInputTarget && TryReclaimMainFolderViewFocusOnEscape'
         $applicationSource | Should Match 'isMainWindowMessage && ! editFocused && ! terminalInputTarget'
         $applicationSource | Should Match 'terminalInputTarget \|\| ! isMainWindowMessage \|\| editFocused \|\| ! TranslateAccelerator'
