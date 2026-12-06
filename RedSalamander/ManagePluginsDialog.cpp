@@ -1350,6 +1350,8 @@ void AttachDxFieldHosts(
             field.SetMultiline(false);
         }))
         {
+            const std::wstring& editAccessibleName = ! controls.field.label.empty() ? controls.field.label : controls.field.key;
+            controls.dxEditControl->SetAccessibleName(editAccessibleName);
             controls.dxEditControl->SetText(GetWindowTextString(controls.hEdit));
             controls.dxEditControl->SetOnTextChanged(
                 [legacy = controls.hEdit, numericOnly, fieldControl = controls.dxEditControl](std::wstring_view text) noexcept
@@ -1384,6 +1386,8 @@ void AttachDxFieldHosts(
             combo.SetVariant(ComboBoxVariant::Modern);
         }))
         {
+            const std::wstring& comboAccessibleName = ! controls.field.label.empty() ? controls.field.label : controls.field.key;
+            controls.dxComboControl->SetAccessibleName(comboAccessibleName);
             std::vector<ComboBox::Item> items;
             items.reserve(controls.field.choices.size());
             for (const auto& choice : controls.field.choices)

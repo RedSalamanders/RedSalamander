@@ -11005,7 +11005,10 @@ struct ThroughputRestartSettingsSnapshot final
             SendMessageW(popup, WM_VSCROLL, SB_PAGEDOWN, 0);
         RedrawWindow(popup, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
         provider.reset();
-        if (FindMatchingWindowHostRawProvider(popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, captionId), provider.put(), expected) && provider)
+        const bool allowOffscreen = kind != FileOperationsPopupInternal::PopupHitTest::Kind::TaskToggleCollapse;
+        if (FindMatchingWindowHostRawProvider(
+                popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, captionId), provider.put(), expected, allowOffscreen) &&
+            provider)
         {
             std::wstring automationId;
             if (TryReadRawProviderStringProperty(*provider, UIA_AutomationIdPropertyId, automationId) && automationId == expected)
