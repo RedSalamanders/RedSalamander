@@ -1768,6 +1768,50 @@ snapshot and reached 31.507 and 31.119 ms render p95 against the original
 the native Full Release checks. Production DxUi questions follow that
 admission.
 
+### Workstation return and Full Release results on 2026-12-06
+
+#### x64 Full Release
+
+The native x64 Full Release job passed at `ed086422c4a74e60e497ae57588b29df48ea9ba4`.
+The report recorded 3,130 passes, zero failures, 73 skips and a clean
+sandbox audit. [x64 Full Release result](https://github.com/RedSalamanders/RedSalamander/actions/runs/47543226310/job/145746044761)
+
+#### ARM64 Full Release
+
+The native ARM64 Full Release job on the same source recorded 3,129
+passes, one failure, 73 skips and a clean sandbox audit. The sole failing
+case was `settings_save_queue_serializes_coalesces_and_flushes`. Its ordering
+child passed its assertions and logged message-loop exit `0` and the start
+of result archiving. The child process then exited with `0xC0000005`. The
+trace reaches finalization and the faulting frame remains unknown.
+[ARM64 Full Release result](https://github.com/RedSalamanders/RedSalamander/actions/runs/47543226310/job/145746045183)
+
+Six isolated non-activating x64 Release runs of the ordering child passed
+the case and exited zero. They used the retained test-enabled receipt
+`ef4e9ff142c33502fcb80add71dbd5d08470eb2281368b49cb4a31fefc8398ea`.
+The native ARM64 job was retried on the original source as attempt 2, using
+the successful x64 result from attempt 1.
+[ARM64 Full Release retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/47543226310/job/146074668528)
+
+#### Original x64 speed gate after shutdown
+
+The workstation showed a new Windows boot and the same unlocked 120 Hz
+console display. Both orders matched the retained binary receipts, PTY
+and snapshot controls, and gathered 200 samples per metric. The original
+validator rejected both candidate runs. Durations are p95 in microseconds.
+
+| Trial | Incumbent VT ingest | Incumbent render | Candidate VT ingest | Candidate snapshot | Candidate render |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original ceiling | | | 982 | 3,981 | 7,478 |
+| Incumbent then candidate | 1,037 | 29,814 | 1,034 | 3,707 | 30,617 |
+| Candidate then incumbent | 1,040 | 30,296 | 978 | 3,732 | 30,219 |
+
+- Incumbent first [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_115850_i59-incumbent-x64-after-shutdown-ab/results.json) and [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_115859_i59-vt102-x64-after-shutdown-ab/results.json).
+- Candidate first [1.0.2](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_115921_i59-vt102-x64-after-shutdown-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_115930_i59-incumbent-x64-after-shutdown-ba/results.json).
+
+The original x64 speed gate and ARM64 Full Release are open. Runtime
+admission precedes the production DxUi questions.
+
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.
