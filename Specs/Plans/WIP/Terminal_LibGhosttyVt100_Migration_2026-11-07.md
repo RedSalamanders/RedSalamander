@@ -1887,6 +1887,16 @@ in the slow trace had a maximum interval of 8.562 ms, while a single
 synchronized Present exceeded 44 ms. The workstation display path
 remains the focus of the diagnosis.
 
+The owner selected the installed NVIDIA 617.14 driver for further tests.
+The installed GIGABYTE graphics module reports `25.12.12.01`. During a
+standalone probe, its FrameView helper consumed approximately one CPU core
+and its `Gv_PresentMon` capture collected DXGI and compositor events.
+The user exited the Control Center UI. Its background helpers and trace
+survived, and Windows returned access denied when the diagnostic attempted
+to stop that trace. A comparison with the collector retired is pending.
+[GIGABYTE package listing](https://www.gigabyte.com/Support/Utility/Vga-Utility)
+and [reported GIGABYTE stutter](https://www.techradar.com/computing/gpu/annoyed-by-stuttering-in-your-pc-games-of-late-if-youve-got-an-nvidia-gpu-and-run-the-gigabyte-control-center-you-need-to-update-the-app).
+
 #### ARM64 Full Release after the fixture fix
 
 The desktop and source-contract suites passed 390 local cases after the
