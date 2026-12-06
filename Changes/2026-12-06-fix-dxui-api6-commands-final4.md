@@ -1,5 +1,0 @@
-- Fixed the remaining four `Commands` self-test and accessibility issues exposed by DxUi API 6:
-  - Set localized UIA accessible names on `TextField` and `ComboBox` controls in `RedSalamander/ManagePluginsDialog.cpp`.
-  - Bypassed the 1000 ms live-text deferral in `RedSalamander/FolderWindow.FileOperations.Popup.cpp` when synthetic `debugGraphLabelText` test overrides are active so legend text updates publish immediately on redraw.
-  - Permitted offscreen-in-`ScrollPanel` matching in `FindExactFileOperationsActionForSelfTest` (`RedSalamander/SelfTest/Commands/Commands.Tests.FileOps.cpp`) for non-disclosure conflict actions such as scrolled destination inspection buttons.
-  - Validation: `format.ps1 -Check`, `Tools/Test-Changelog.ps1 -Base origin/main`, `validate.ps1`, and x64 Release and Debug builds pass; full x64 and ARM64 verification runs in hosted `Qualify main Release`.

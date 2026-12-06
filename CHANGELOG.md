@@ -4,6 +4,12 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Archived I67 (`Specs/Plans/Done/EcosystemAuditRemediation_2026-12-01.md`) to Done with owner-authorized closeout ledger in `Measurements/I67_EcosystemAuditRemediation_2026-12-06/README.md`, updated `Specs/Plans/WIP/README.md` and `Specs/Plans/Done/README.md`, and admitted the Done path in `Tools/Modules/Tooling/SpecInformationArchitecture.psm1` and `Tools/Tests/SpecInformationArchitecture.Tests.ps1`.
+- Fixed the remaining four `Commands` self-test and accessibility issues exposed by DxUi API 6:
+  - Set localized UIA accessible names on `TextField` and `ComboBox` controls in `RedSalamander/ManagePluginsDialog.cpp`.
+  - Bypassed the 1000 ms live-text deferral in `RedSalamander/FolderWindow.FileOperations.Popup.cpp` when synthetic `debugGraphLabelText` test overrides are active so legend text updates publish immediately on redraw.
+  - Permitted offscreen-in-`ScrollPanel` matching in `FindExactFileOperationsActionForSelfTest` (`RedSalamander/SelfTest/Commands/Commands.Tests.FileOps.cpp`) for non-disclosure conflict actions such as scrolled destination inspection buttons.
+  - Validation: `format.ps1 -Check`, `Tools/Test-Changelog.ps1 -Base origin/main`, `validate.ps1`, and x64 Release and Debug builds pass; full x64 and ARM64 verification runs in hosted `Qualify main Release`.
 - Pin the I67 plan link to the original changelog fragment so the reference remains valid after folding.
 - Re-scope plan I18 (`Specs/Plans/WIP/UI_ConfirmationPreferencesAndOperationOutcomes_2026-09-08.md`) at `4d7ab8f52`
   after 1,418 commits of drift. Planning documents only; no application behavior changes:
