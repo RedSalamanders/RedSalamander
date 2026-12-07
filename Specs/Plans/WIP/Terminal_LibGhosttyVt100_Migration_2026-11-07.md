@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — the pre-flip checkpoint has native ABI, portable package, rollback, ARM64 Commands, and both Full Release passes. The original x64 renderer exceeded the speed ceiling. The owner approved synchronized flip presentation, and qualification of the production renderer against the original gates is active. DxUi follows runtime admission.**
+Status: **ACTIVE — x64 synchronized flip passed the original speed gate in both orders, and the x64 package and rollback passed. The pre-flip checkpoint passed native ARM64 Commands and Full Release. The exact synchronized flip candidate is in native Full Release and ARM64 Product qualification. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -2116,6 +2116,52 @@ Production build in both orders.
 
 - [First candidate pair](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_065554_i59-vt102-x64-warpdiag-ab/results.json) and [reverse candidate pair](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_065708_i59-vt102-x64-warpdiag-ba/results.json).
 - [Traced prototype](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_070029_i59-vt102-x64-warp-prototype/results.json) and [traced production candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_070126_i59-vt102-x64-warp-product/results.json).
+
+#### x64 qualification of synchronized flip
+
+Test-enabled Release at `af61a124112ad2dbcf2640e5eab64bf2df32b85f`
+passed all 181 Terminal self-tests, including the isolated WARP lifecycle.
+The pair at receipt `ee2d3734cc49e3ba9ff7baeda588a38f5c5d8ddb68a798845222b0c75fc1cf46`
+met the original limits in both orders. The native x64 console used driver
+617.14 and the 120/60 Hz display configuration throughout the repeat.
+Each corpus retained 200 samples per metric and matched the original
+PTY and snapshot controls. The candidate trace recorded synchronized flip.
+
+| Metric | Frozen p95 | Original ceiling | Incumbent first | Candidate first |
+|---|---:|---:|---:|---:|
+| VT ingest | 892 µs | 982 µs | 757 µs | 757 µs |
+| Snapshot | 3,619 µs | 3,981 µs | 3,836 µs | 3,822 µs |
+| Hosted render | 6,798 µs | 7,478 µs | 5,284 µs | 5,276 µs |
+
+The incumbent replays reached 13,703 µs and 22,865 µs hosted-render p95.
+The admitting comparisons used the original frozen samples. An earlier
+pair on the same candidate passed render in both orders and failed the
+candidate-first snapshot limit at 4,435 µs. Its archives are retained.
+
+- Incumbent first [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_072241_i59-incumbent-x64-flip-qual2-ab/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_072247_i59-vt102-x64-flip-qual2-ab/results.json).
+- Candidate first [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_072318_i59-vt102-x64-flip-qual2-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_072324_i59-incumbent-x64-flip-qual2-ba/results.json).
+- Earlier [incumbent-first candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_072021_i59-vt102-x64-flip-qual1-ab/results.json) and [candidate-first candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_072051_i59-vt102-x64-flip-qual1-ba/results.json).
+
+The exact-source x64 rollback rejected the mixed DLL pair, restored the
+231-file incumbent Release closure byte-for-byte, and reproduced the
+original PTY and snapshot digests. The preserved staged report is
+`.build/I59/x64-product-rollback-ee2d3734cc49/rollback.json`.
+
+Warm cache reuse and a forced offline rebuild reproduced the original
+VT 1.0.2 DLL bytes. The test-disabled Release ZIP booted from a clean
+extraction and passed the built-in plugin contracts. ZIP inspection matched
+`Terminal.dll`, `ghostty-vt.dll`, the runtime identity and seven notices
+to receipt `d71ae773c42660005293794c001808915c6f9a5a7459d8b4e5cba9fd6e5d7150`.
+`RedSalamander-7.0.7-x64-Portable.zip` has SHA-256
+`dd721a7fb0795f848fd230ac3cd11d397a5aa1b62f806f6fc2874f18e8167ba6`.
+Proof and receipt copies are in `.build/I59/x64-flip-portable-af61a1241/`.
+
+A native MSVC C witness used the same DLL and headers. A skin-tone sequence
+on a text-default base occupied two cells in mode 2027. OSC 72 emitted no
+reply and left the cursor intact, and the following cursor-status query
+received its expected PTY reply. The witness lives under `.build/I59/dwm-probe/`.
+
+Native qualification of this source continues. [ARM64 Product](https://github.com/RedSalamanders/RedSalamander/actions/runs/47771186132) · [Native Full Release x64 and ARM64](https://github.com/RedSalamanders/RedSalamander/actions/runs/47771186396)
 
 ### Implementation acceptance
 
