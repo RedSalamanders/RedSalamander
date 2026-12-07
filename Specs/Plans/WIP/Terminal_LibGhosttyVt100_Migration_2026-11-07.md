@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. x64 Full Release, the native ARM64 speed gate, and the ARM64 Commands retry passed. ARM64 Full Release has one Archive Commands failure and an exact-source retry. The original x64 renderer still exceeds the speed gate on repeat trials. A synchronized flip prototype met all original timing ceilings in both orders. DxUi follows runtime admission.**
+Status: **ACTIVE — the pre-flip checkpoint has native ABI, portable package, rollback, ARM64 Commands, and both Full Release passes. The original x64 renderer exceeded the speed ceiling. The owner approved synchronized flip presentation, and qualification of the production renderer against the original gates is active. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -2076,9 +2076,13 @@ passed in the prior native ARM64 Full Release attempt.
 
 The native artifact matched GitHub's SHA-256. The original log, Commands
 trace, perf metrics, and exact archives are retained under
-`.build/I59/hosted/47706261232/`. Attempt 2 repeats the same source and
-Full Release profile to check reproducibility. The case assertions and
-timeouts are the ones from attempt 1.
+`.build/I59/hosted/47706261232/`. Attempt 2 repeated the same source and
+Full Release profile with the original assertions and timeouts. It passed
+with 3,131 passes, zero failures, and 73 skips. The archived Commands trace
+records a pass for the Archive case. The separate attempt 2 ZIP matched
+GitHub SHA-256 `52a9328cd1e158391051629da9856b32f0c1672abe763795ae300592afcd1ded`.
+This closes the retry of the pre-flip checkpoint. The production renderer
+has its own native Full Release results.
 [Native ARM64 Full Release attempt 2](https://github.com/RedSalamanders/RedSalamander/actions/runs/47706261232/job/146364435378)
 
 ### Implementation acceptance

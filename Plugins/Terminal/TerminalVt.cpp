@@ -1228,10 +1228,6 @@ void Terminal::handleResize(HWND hwnd) noexcept
     GetClientRect(hwnd, &client);
     if ((client.right - client.left) <= 0 || (client.bottom - client.top) <= 0)
     {
-        if (_renderTarget)
-        {
-            discardDeviceResources();
-        }
         return;
     }
     if (resizeRenderTargetToClient() == D2DERR_RECREATE_TARGET)

@@ -236,7 +236,7 @@ Every private host-side Floating Terminal `WM_APP` identifier is declared in
    activate a WIC factory per image. Setup failure emits one warning and leaves
    text rendering available while PNG decode fails closed. The formatted text API
    remains a bounded diagnostic fallback only. Terminal draws the complete
-   HWND into a two-buffer Direct2D swap chain and presents with
+   HWND with Direct2D into a two-buffer DXGI swap chain and presents with
    `Present(1, 0)`. It selects the adapter for the window's monitor,
    uses the HWND render target when hardware flip cannot initialize, and
    suspends painting for hidden and zero-size hosts. Resize rebinds the
@@ -1713,12 +1713,15 @@ gate is not green.
   after the current frame, one repaint is requested, and the retained CPU BGRA
   generation is reuploaded against the next target. Repeated placements cannot
   multiply upload attempts inside that frame.
-- Ordinary `WM_SIZE` calls `ID2D1HwndRenderTarget::Resize`, recomputes Terminal
-  geometry/scrollbar state, and repaints without discarding brushes, text
-  formats, or Kitty bitmaps. Full discard remains reserved for DPI/theme policy
-  changes and an actual recreate-target result. The deterministic resize storm
-  uses a real HWND render target and a real Ghostty-produced cached image; 32
-  distinct resizes must preserve the same bitmap identity with no reupload.
+- Ordinary nonempty `WM_SIZE` resizes the swap-chain buffers or the HWND
+  compatibility target, recomputes Terminal geometry and scrollbar state, and
+  repaints with the same brushes, text formats, and Kitty bitmaps. Zero-size
+  layout keeps the presentation chain for the next usable size. Visibility,
+  display and DPI/theme policy changes, and device loss can drop the chain.
+  The deterministic resize storm uses a real HWND render target and a real
+  Ghostty-produced cached image. All 32 resizes preserve the same bitmap
+  identity with zero reuploads. The hidden WARP witness also presents before
+  and after a zero-size layout and restoration using the same chain.
 - Active-close coverage pauses a real 4096x4096 RGBA conversion only after the
   worker has entered `Convert`, then calls `Stop`. The current conversion loop is
   intentionally non-cooperative: shutdown requests stop, completes that one

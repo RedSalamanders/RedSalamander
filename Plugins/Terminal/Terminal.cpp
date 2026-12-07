@@ -1300,17 +1300,24 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
             }
             if (warpPresentPassed)
             {
+                constexpr UINT resizeFlags  = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER;
+                const auto initialTarget    = _renderTarget;
+                const auto initialSwapChain = _renderSwapChain;
                 _renderTarget->BeginDraw();
                 _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
-                warpPresentPassed = endRenderFrame() == S_OK &&
-                                    SetWindowPos(warpWindow, nullptr, 0, 0, 421, 301, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER) != FALSE &&
-                                    resizeRenderTargetToClient() == S_OK;
+                warpPresentPassed = endRenderFrame() == S_OK && SetWindowPos(warpWindow, nullptr, 0, 0, 0, 0, resizeFlags) != FALSE &&
+                                    GetClientRect(warpWindow, &warpClient) != FALSE && IsRectEmpty(&warpClient) != FALSE;
+                if (warpPresentPassed)
+                {
+                    handleResize(warpWindow);
+                    warpPresentPassed = _renderTarget.get() == initialTarget.get() && _renderSwapChain.get() == initialSwapChain.get() &&
+                                        SetWindowPos(warpWindow, nullptr, 0, 0, 421, 301, resizeFlags) != FALSE && resizeRenderTargetToClient() == S_OK;
+                }
                 if (warpPresentPassed)
                 {
                     _renderTarget->BeginDraw();
                     _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
-                    warpPresentPassed = endRenderFrame() == S_OK && _renderTarget->GetPixelSize().width == 421u &&
-                                        _renderTarget->GetPixelSize().height == 301u;
+                    warpPresentPassed = endRenderFrame() == S_OK && _renderTarget->GetPixelSize().width == 421u && _renderTarget->GetPixelSize().height == 301u;
                 }
             }
             check(warpPresentPassed);
