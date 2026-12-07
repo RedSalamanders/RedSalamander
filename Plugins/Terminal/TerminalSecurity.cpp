@@ -52,6 +52,23 @@ using namespace TerminalPluginDetail;
 
 #include "TerminalSecurity.h"
 
+HRESULT Terminal::setOsc52Policy(Osc52Policy policy, uint32_t maxBytes) noexcept
+{
+    std::scoped_lock lock(_terminalMutex);
+    if (_ghosttyTerminal != nullptr)
+    {
+        // An absent write effect lets the terminal skip decoding clipboard data denied by policy.
+        const void* callback = policy == Osc52Policy::Deny ? nullptr : reinterpret_cast<const void*>(&Terminal::GhosttyClipboardWrite);
+        if (_runtime.terminalSet(_ghosttyTerminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, callback) != GHOSTTY_SUCCESS)
+        {
+            return E_FAIL;
+        }
+    }
+    _osc52MaxBytes.store(maxBytes, std::memory_order_release);
+    _osc52Policy.store(policy, std::memory_order_release);
+    return S_OK;
+}
+
 GhosttyClipboardWriteResult Terminal::handleGhosttyClipboardWrite(const ::GhosttyClipboardWrite* write) noexcept
 {
     if (_closing.load(std::memory_order_acquire))

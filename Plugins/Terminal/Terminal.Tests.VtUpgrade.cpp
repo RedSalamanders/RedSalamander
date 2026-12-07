@@ -220,7 +220,7 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
     {
         return initializeHr;
     }
-    _osc52Policy.store(Osc52Policy::Deny, std::memory_order_release);
+    RETURN_IF_FAILED(setOsc52Policy(Osc52Policy::Deny, _osc52MaxBytes.load(std::memory_order_acquire)));
 
     wil::unique_hwnd renderWindow(CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 960, 640, nullptr, nullptr, g_hInstance, nullptr));
     if (! renderWindow)
@@ -542,7 +542,10 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
         ++evidence->kittyCompletedProbeCount;
 
         InvalidateRect(renderWindow.get(), nullptr, FALSE);
-        render();
+        if (render() != S_OK)
+        {
+            return E_FAIL;
+        }
         const uint64_t requestId = _kittyRequestId;
         const auto kittyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         bool kittyReady          = false;
@@ -568,7 +571,10 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
             return E_FAIL;
         }
         InvalidateRect(renderWindow.get(), nullptr, FALSE);
-        render();
+        if (render() != S_OK)
+        {
+            return E_FAIL;
+        }
 
         std::string snapshotCanonical;
         const auto snapshotStartedAt = std::chrono::steady_clock::now();
@@ -591,11 +597,11 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
 
         InvalidateRect(renderWindow.get(), nullptr, FALSE);
         const auto hostedRenderStartedAt = std::chrono::steady_clock::now();
-        render();
+        const HRESULT renderHr = render();
         const uint64_t hostedRenderUs = ElapsedUs(hostedRenderStartedAt);
-        if (! _renderTarget)
+        if (renderHr != S_OK)
         {
-            return E_FAIL;
+            return FAILED(renderHr) ? renderHr : E_FAIL;
         }
 
         if (! expectedDigestsSet)
@@ -642,7 +648,10 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
         return E_FAIL;
     }
     InvalidateRect(renderWindow.get(), nullptr, FALSE);
-    render();
+    if (render() != S_OK)
+    {
+        return E_FAIL;
+    }
     const uint64_t controlRequestId = _kittyRequestId;
     const auto controlKittyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     bool controlKittyReady          = false;

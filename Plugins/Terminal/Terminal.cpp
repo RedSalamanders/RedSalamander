@@ -418,12 +418,18 @@ HRESULT Terminal::DebugRunRuntimeLifecycleSelfTests(unsigned int* passedTests, u
                             : MessageRouteResult{};
             check(kittyPosted && kittyRoute.handled, L"Kitty-ready payload crosses the registry on the current session generation");
 
-            terminal._osc52Policy.store(Osc52Policy::Allow, std::memory_order_release);
             terminal._debugClipboardCallbackCount.store(0u, std::memory_order_release);
             terminal._debugClipboardReplyCount.store(0u, std::memory_order_release);
             terminal._debugClipboardReplyResult.store(GHOSTTY_CLIPBOARD_WRITE_RESULT_MAX_VALUE, std::memory_order_release);
             terminal._debugOsc52PayloadPostCount.store(0u, std::memory_order_release);
             constexpr std::string_view clipboardWrite = "\x1b]52;c;Y2xpcGJvYXJkLXRlc3Q=\x1b\\";
+            check(SUCCEEDED(terminal.SetConfiguration(R"({"osc52Policy":"deny"})")), L"live OSC 52 deny configuration applies");
+            terminal._runtime.terminalVtWrite(terminal._ghosttyTerminal, reinterpret_cast<const uint8_t*>(clipboardWrite.data()), clipboardWrite.size());
+            check(terminal._debugClipboardCallbackCount.load(std::memory_order_acquire) == 0u &&
+                      terminal._debugOsc52PayloadPostCount.load(std::memory_order_acquire) == 0u &&
+                      ! terminal._osc52PostPending.load(std::memory_order_acquire),
+                  L"denied OSC 52 data reaches neither the host callback nor the UI queue");
+            check(SUCCEEDED(terminal.SetConfiguration(R"({"osc52Policy":"allow"})")), L"live OSC 52 allow configuration restores the callback");
             terminal._runtime.terminalVtWrite(terminal._ghosttyTerminal, reinterpret_cast<const uint8_t*>(clipboardWrite.data()), clipboardWrite.size());
             check(terminal._debugClipboardCallbackCount.load(std::memory_order_acquire) == 1u &&
                       terminal._debugClipboardReplyCount.load(std::memory_order_acquire) == 1u &&
@@ -1247,7 +1253,8 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
             const bool recoveredAfterFrame               = recoverKittyDeviceAfterFrame(kittyRenderWindow.get());
             check(recreateUpload.disposition == KittyBitmapUploadDisposition::RecreateTarget &&
                   uploadImage.uploadState == KittyBitmapUploadState::RecreatePending && uploadImage.uploadHr == D2DERR_RECREATE_TARGET &&
-                  uploadImage.uploadAttemptCount == 1u && recoveredAfterFrame && ! _renderTarget && _kittyDeviceRecoveryCount == 1u &&
+                  uploadImage.uploadAttemptCount == 1u && recoveredAfterFrame && ! _renderTarget && ! _renderSwapChain && ! _presentDeviceContext &&
+                  _kittyDeviceRecoveryCount == 1u &&
                   _kittyRepaintRequestCount == 2u);
 
             const HRESULT recreatedResourcesHr = ensureDeviceResources();
@@ -1277,6 +1284,37 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
             Debug::Perf::EmitValue(L"terminal.kitty.resize_recreate_count", _kittyResizeRecreateCount);
             Debug::Perf::EmitValue(L"terminal.kitty.resize_retained_bitmap_count", _kittyResizeRetainedBitmapCount);
             Debug::Perf::EmitValue(L"terminal.kitty.resize_retained_bitmap_bytes", _kittyResizeRetainedBitmapBytes);
+
+            // Exercise the same swap chain on native Windows hosts without a hardware adapter.
+            discardDeviceResources();
+            const HWND warpWindow = kittyRenderWindow.get();
+            RECT warpClient{};
+            bool warpPresentPassed = GetClientRect(warpWindow, &warpClient) != FALSE && warpClient.right > 0 && warpClient.bottom > 0;
+            if (warpPresentPassed)
+            {
+                const D2D1_SIZE_U warpSize = D2D1::SizeU(static_cast<UINT>(warpClient.right), static_cast<UINT>(warpClient.bottom));
+                const HRESULT warpHr = createFlipRenderTarget(warpWindow, warpSize, nullptr, D3D_DRIVER_TYPE_WARP);
+                DXGI_SWAP_CHAIN_DESC1 descriptor{};
+                warpPresentPassed = warpHr == S_OK && _renderSwapChain && SUCCEEDED(_renderSwapChain->GetDesc1(&descriptor)) &&
+                                    descriptor.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD && descriptor.BufferCount == 2u;
+            }
+            if (warpPresentPassed)
+            {
+                _renderTarget->BeginDraw();
+                _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+                warpPresentPassed = endRenderFrame() == S_OK &&
+                                    SetWindowPos(warpWindow, nullptr, 0, 0, 421, 301, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER) != FALSE &&
+                                    resizeRenderTargetToClient() == S_OK;
+                if (warpPresentPassed)
+                {
+                    _renderTarget->BeginDraw();
+                    _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+                    warpPresentPassed = endRenderFrame() == S_OK && _renderTarget->GetPixelSize().width == 421u &&
+                                        _renderTarget->GetPixelSize().height == 301u;
+                }
+            }
+            check(warpPresentPassed);
+            discardDeviceResources();
         }
     }
     return *failedTests == 0u ? S_OK : E_FAIL;
@@ -2468,6 +2506,10 @@ HRESULT STDMETHODCALLTYPE Terminal::SetConfiguration(const char* configurationJs
     }
     const auto freeWritten = wil::scope_exit([&] noexcept { free(written); });
 
+    const Osc52Policy clipboardPolicy =
+        next.osc52Policy == L"deny" ? Osc52Policy::Deny : next.osc52Policy == L"allow" ? Osc52Policy::Allow : Osc52Policy::Ask;
+    RETURN_IF_FAILED(setOsc52Policy(clipboardPolicy, next.osc52MaxBytes));
+
     // A font selection change is the one moment worth paying for a font-collection rescan: the user
     // may have just installed the family, and a cached "not available" answer would outlive it.
     // Picking a different family also re-arms the notice the user dismissed for the previous one.
@@ -2484,11 +2526,6 @@ HRESULT STDMETHODCALLTYPE Terminal::SetConfiguration(const char* configurationJs
         _liveFontSizeDip = _config.fontSizeDip;
     }
     _followPathWhenIdle.store(_config.followPathWhenIdle, std::memory_order_release);
-    _osc52Policy.store(_config.osc52Policy == L"deny"    ? Osc52Policy::Deny
-                       : _config.osc52Policy == L"allow" ? Osc52Policy::Allow
-                                                         : Osc52Policy::Ask,
-                       std::memory_order_release);
-    _osc52MaxBytes.store(_config.osc52MaxBytes, std::memory_order_release);
     {
         std::scoped_lock stateLock(_stateMutex);
         if (! _followPathWhenIdle.load(std::memory_order_acquire))
@@ -2848,8 +2885,7 @@ HRESULT Terminal::initializeEngine() noexcept
     {
         return fail(13u, E_FAIL);
     }
-    if (_runtime.terminalSet(_ghosttyTerminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, reinterpret_cast<const void*>(&Terminal::GhosttyClipboardWrite)) !=
-            GHOSTTY_SUCCESS ||
+    if (FAILED(setOsc52Policy(_osc52Policy.load(std::memory_order_acquire), _osc52MaxBytes.load(std::memory_order_acquire))) ||
         injectFailure(14u))
     {
         return fail(14u, E_FAIL);
@@ -4704,21 +4740,37 @@ Terminal::MessageRouteResult Terminal::routeClipboardMessage(HWND hwnd, UINT mes
     }
 }
 
-Terminal::MessageRouteResult Terminal::routeRenderMessage(HWND hwnd, UINT message, WPARAM, LPARAM) noexcept
+Terminal::MessageRouteResult Terminal::routeRenderMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM) noexcept
 {
     switch (message)
     {
         case WM_ERASEBKGND: return {true, 1};
         case WM_PAINT:
+            if (IsWindowVisible(hwnd) == FALSE || IsIconic(GetAncestor(hwnd, GA_ROOT)) != FALSE)
+            {
+                PAINTSTRUCT paint{};
+                const auto paintDc = wil::BeginPaint(hwnd, &paint);
+                return {true, 0};
+            }
             consumeOutputReady();
             updateScrollbar();
             if (UiaClientsAreListening() != FALSE)
             {
                 publishAccessibilitySnapshot();
             }
-            render();
+            static_cast<void>(render());
             return {true, 0};
+        case WM_SHOWWINDOW:
+            if (wParam == FALSE && _renderTarget)
+            {
+                discardDeviceResources();
+            }
+            return {};
         case WM_SIZE: handleResize(hwnd); return {true, 0};
+        case WM_DISPLAYCHANGE:
+            discardDeviceResources();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return {};
         case WM_DPICHANGED_AFTERPARENT:
             _dpi = GetDpiForWindow(hwnd);
             discardDeviceResources();

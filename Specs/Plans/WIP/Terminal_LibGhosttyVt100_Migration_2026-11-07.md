@@ -1181,7 +1181,15 @@ Measure each workload independently before attributing an end-to-end change. [Up
 - **Preserve claim-bearing conditions.** Run each architecture natively on
   its own same Windows machine, with the same test-enabled Release profile,
   CPU/power mode, compiler configuration, fixture bytes and timing points,
-  host, DPI, theme/font, renderer mode, and display conditions. Freeze warmup
+  host, DPI, theme/font, and display conditions. Preserve synchronized
+  presentation and verify that each timed frame finishes drawing and
+  presenting. The owner approved the change from the original HWND
+  render target to synchronized flip presentation on 2026-12-07.
+  Record the effective backend on each native host and keep the original
+  baseline, corpus, frame boundary and ceilings when comparing backends.
+  Verify the compatibility renderer where hardware flip is unavailable,
+  and exercise flip creation, drawing and resize on both architectures.
+  Freeze warmup
   and trial order and alternate the pair when collecting repeat evidence.
   Record cold initialization separately. Keep every raw sample and
   original failure. Repeat noisy pairs with their controls when the
@@ -2009,10 +2017,9 @@ and snapshot control digests. The table gives candidate p95 in µs.
 All ten run archives passed individual validation. The combined build
 passes the original numeric ceilings, corpus controls and receipt checks
 in both orders. Its renderer is confined to the diagnostic branch
-`ej/i59-synchronized-flip-probe`. Production admission still requires
-reviewing the change in renderer mode under section 8.4 and validating
-the exact production renderer, native Release profiles, packages and
-rollback on both architectures.
+`ej/i59-synchronized-flip-probe`. Section 8.4 applies to the production
+implementation of the approved renderer. Qualify the exact Release
+profiles, packages and rollback on both architectures.
 
 - Flip only, incumbent first. [Incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_231837_i59-incumbent-x64-flip-probe-ab/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_231846_i59-vt102-x64-flip-probe-ab/results.json).
 - Flip only, candidate first. [Candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_231916_i59-vt102-x64-flip-probe-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_231921_i59-incumbent-x64-flip-probe-ba/results.json).

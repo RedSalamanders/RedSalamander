@@ -29,6 +29,8 @@
 #include <windowsx.h>
 
 #pragma comment(lib, "crypt32")
+#pragma comment(lib, "d3d11")
+#pragma comment(lib, "dxgi")
 #pragma comment(lib, "imm32")
 #pragma comment(lib, "advapi32")
 #pragma comment(lib, "shell32")
@@ -45,6 +47,7 @@
 #include "WindowMessages.h"
 #include "resource.h"
 #include <DxUi/DxUi.h>
+#include <DxUi/FrameRuntime.h>
 #include <DxUi/Typography.h>
 
 extern HINSTANCE g_hInstance;
@@ -965,45 +968,179 @@ HRESULT Terminal::ensureTextResources() noexcept
     return S_OK;
 }
 
-HRESULT Terminal::ensureDeviceResources() noexcept
+namespace
 {
-    RETURN_IF_FAILED(ensureTextResources());
-    if (! _d2dFactory)
+[[nodiscard]] bool HasMonitorOutput(IDXGIAdapter& adapter, HMONITOR monitor) noexcept
+{
+    if (monitor == nullptr)
     {
-        const HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, _d2dFactory.put());
-        if (FAILED(hr))
+        return false;
+    }
+
+    wil::com_ptr_nothrow<IDXGIOutput> output;
+    for (UINT index = 0u; SUCCEEDED(adapter.EnumOutputs(index, output.put())); ++index)
+    {
+        DXGI_OUTPUT_DESC descriptor{};
+        if (SUCCEEDED(output->GetDesc(&descriptor)) && descriptor.AttachedToDesktop != FALSE && descriptor.Monitor == monitor)
         {
-            return hr;
+            return true;
         }
     }
+    return false;
+}
+
+[[nodiscard]] wil::com_ptr_nothrow<IDXGIAdapter1> FindTerminalPresentAdapter(HMONITOR monitor) noexcept
+{
+    wil::com_ptr_nothrow<IDXGIFactory1> factory;
+    if (monitor == nullptr || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))))
+    {
+        return {};
+    }
+
+    wil::com_ptr_nothrow<IDXGIAdapter1> adapter;
+    for (UINT index = 0u; SUCCEEDED(factory->EnumAdapters1(index, adapter.put())); ++index)
+    {
+        if (HasMonitorOutput(*adapter.get(), monitor))
+        {
+            return adapter;
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] HRESULT BindTerminalSwapChainBuffer(IDXGISwapChain1& swapChain, ID2D1DeviceContext& target, UINT dpi) noexcept
+{
+    wil::com_ptr_nothrow<IDXGISurface> surface;
+    RETURN_IF_FAILED(swapChain.GetBuffer(0u, IID_PPV_ARGS(surface.put())));
+    const auto properties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                               D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+                               static_cast<float>(dpi),
+                               static_cast<float>(dpi));
+    wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+    RETURN_IF_FAILED(target.CreateBitmapFromDxgiSurface(surface.get(), &properties, bitmap.put()));
+    target.SetTarget(bitmap.get());
+    return S_OK;
+}
+}
+
+HRESULT Terminal::createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType) noexcept
+{
+    wil::com_ptr_nothrow<ID3D11Device> graphicsDevice;
+    wil::com_ptr_nothrow<ID3D11DeviceContext> immediateContext;
+    RETURN_IF_FAILED(D3D11CreateDevice(adapter,
+                                      driverType,
+                                      nullptr,
+                                      D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                      nullptr,
+                                      0u,
+                                      D3D11_SDK_VERSION,
+                                      graphicsDevice.put(),
+                                      nullptr,
+                                      immediateContext.put()));
+    wil::com_ptr_nothrow<IDXGIDevice> dxgiDevice;
+    RETURN_IF_FAILED(graphicsDevice.query_to(dxgiDevice.put()));
+    wil::com_ptr_nothrow<IDXGIAdapter> actualAdapter;
+    RETURN_IF_FAILED(dxgiDevice->GetAdapter(actualAdapter.put()));
+    wil::com_ptr_nothrow<IDXGIFactory2> dxgiFactory;
+    RETURN_IF_FAILED(actualAdapter->GetParent(IID_PPV_ARGS(dxgiFactory.put())));
+
+    wil::com_ptr_nothrow<IDXGISwapChain1> swapChain;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> drawingContext;
+    auto discardOnFailure = wil::scope_exit([&]() noexcept
+    {
+        drawingContext.reset();
+        swapChain.reset();
+        immediateContext->ClearState();
+        immediateContext->Flush();
+    });
+
+    DXGI_SWAP_CHAIN_DESC1 descriptor{};
+    descriptor.Width            = size.width;
+    descriptor.Height           = size.height;
+    descriptor.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+    descriptor.SampleDesc.Count = 1u;
+    descriptor.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    descriptor.BufferCount      = 2u;
+    descriptor.Scaling          = DXGI_SCALING_STRETCH;
+    // Terminal clears and redraws the whole target in each WM_PAINT.
+    descriptor.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    descriptor.AlphaMode  = DXGI_ALPHA_MODE_IGNORE;
+    RETURN_IF_FAILED(dxgiFactory->CreateSwapChainForHwnd(graphicsDevice.get(), hwnd, &descriptor, nullptr, nullptr, swapChain.put()));
+    RETURN_IF_FAILED(dxgiFactory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
+
+    wil::com_ptr_nothrow<ID2D1Device> drawingDevice;
+    RETURN_IF_FAILED(_d2dFactory->CreateDevice(dxgiDevice.get(), drawingDevice.put()));
+    RETURN_IF_FAILED(drawingDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, drawingContext.put()));
+    drawingContext->SetDpi(static_cast<float>(_dpi), static_cast<float>(_dpi));
+    RETURN_IF_FAILED(BindTerminalSwapChainBuffer(*swapChain.get(), *drawingContext.get(), _dpi));
+
+    _renderTarget.attach(drawingContext.detach());
+    _presentAdapter       = std::move(actualAdapter);
+    _presentDeviceContext = std::move(immediateContext);
+    _renderSwapChain       = std::move(swapChain);
+    discardOnFailure.release();
+    return S_OK;
+}
+
+HRESULT Terminal::ensureDeviceResources() noexcept
+{
+    const HWND hwnd = _windowHandle.load(std::memory_order_acquire);
+    if (hwnd == nullptr)
+    {
+        return E_HANDLE;
+    }
+    const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (_renderTarget && monitor != _renderMonitor)
+    {
+        if (! _presentAdapter || ! HasMonitorOutput(*_presentAdapter.get(), monitor))
+        {
+            discardDeviceResources();
+        }
+        _renderMonitor = monitor;
+    }
+
+    RETURN_IF_FAILED(ensureTextResources());
     if (! _renderTarget)
     {
-        const HWND hwnd = _windowHandle.load(std::memory_order_acquire);
-        if (hwnd == nullptr)
-        {
-            return E_HANDLE;
-        }
         RECT client{};
-        GetClientRect(hwnd, &client);
+        RETURN_IF_WIN32_BOOL_FALSE(GetClientRect(hwnd, &client));
         const D2D1_SIZE_U size =
             D2D1::SizeU(static_cast<UINT32>(std::max(0L, client.right - client.left)), static_cast<UINT32>(std::max(0L, client.bottom - client.top)));
-        HRESULT hr = _d2dFactory->CreateHwndRenderTarget(D2D1::RenderTargetProperties(), D2D1::HwndRenderTargetProperties(hwnd, size), _renderTarget.put());
-        if (FAILED(hr))
+        if (size.width == 0u || size.height == 0u)
         {
-            return hr;
+            return S_FALSE;
         }
+        if (! _d2dFactory)
+        {
+            RETURN_IF_FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, _d2dFactory.put()));
+        }
+
+        const auto adapter = FindTerminalPresentAdapter(monitor);
+        const HRESULT flipHr =
+            createFlipRenderTarget(hwnd, size, adapter.get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE);
+        if (FAILED(flipHr))
+        {
+            // The HWND render target also supports software and remote graphics configurations.
+            wil::com_ptr_nothrow<ID2D1HwndRenderTarget> fallbackTarget;
+            RETURN_IF_FAILED(
+                _d2dFactory->CreateHwndRenderTarget(D2D1::RenderTargetProperties(), D2D1::HwndRenderTargetProperties(hwnd, size), fallbackTarget.put()));
+            fallbackTarget->SetDpi(static_cast<float>(_dpi), static_cast<float>(_dpi));
+            _renderTarget.attach(fallbackTarget.detach());
+        }
+        _renderMonitor = monitor;
         ++_kittyDeviceGeneration;
         if (_kittyDeviceGeneration == 0u)
         {
             ++_kittyDeviceGeneration;
         }
-        _renderTarget->SetDpi(static_cast<float>(_dpi), static_cast<float>(_dpi));
-        hr = _renderTarget->CreateSolidColorBrush(DxUi::ColorFromArgb(_foregroundArgb), _foregroundBrush.put());
+        const HRESULT hr = _renderTarget->CreateSolidColorBrush(DxUi::ColorFromArgb(_foregroundArgb), _foregroundBrush.put());
         if (FAILED(hr))
         {
             discardDeviceResources();
             return hr;
         }
+        Debug::Perf::EmitValue(L"terminal.render.flip_presentation", _renderSwapChain ? 1u : 0u);
     }
     return S_OK;
 }
@@ -1037,7 +1174,27 @@ HRESULT Terminal::resizeRenderTargetToClient() noexcept
     }
 
     const auto startedAt = std::chrono::steady_clock::now();
-    const HRESULT hr     = _renderTarget->Resize(size);
+    HRESULT hr           = S_OK;
+    if (_renderSwapChain)
+    {
+        auto& target = *static_cast<ID2D1DeviceContext*>(_renderTarget.get());
+        target.SetTarget(nullptr);
+        _presentDeviceContext->ClearState();
+        hr = _renderSwapChain->ResizeBuffers(0u, size.width, size.height, DXGI_FORMAT_UNKNOWN, 0u);
+        if (SUCCEEDED(hr))
+        {
+            hr = BindTerminalSwapChainBuffer(*_renderSwapChain.get(), target, _dpi);
+        }
+        if (FAILED(hr))
+        {
+            // The old target is detached. Recover the whole presentation chain before drawing again.
+            hr = D2DERR_RECREATE_TARGET;
+        }
+    }
+    else
+    {
+        hr = static_cast<ID2D1HwndRenderTarget*>(_renderTarget.get())->Resize(size);
+    }
     if (SUCCEEDED(hr))
     {
         ++_kittyResizeCount;
@@ -1071,6 +1228,10 @@ void Terminal::handleResize(HWND hwnd) noexcept
     GetClientRect(hwnd, &client);
     if ((client.right - client.left) <= 0 || (client.bottom - client.top) <= 0)
     {
+        if (_renderTarget)
+        {
+            discardDeviceResources();
+        }
         return;
     }
     if (resizeRenderTargetToClient() == D2DERR_RECREATE_TARGET)
@@ -1097,6 +1258,15 @@ void Terminal::discardDeviceResources() noexcept
     }
     _foregroundBrush.reset();
     _renderTarget.reset();
+    _renderSwapChain.reset();
+    if (_presentDeviceContext)
+    {
+        _presentDeviceContext->ClearState();
+        _presentDeviceContext->Flush();
+        _presentDeviceContext.reset();
+    }
+    _presentAdapter.reset();
+    _renderMonitor = nullptr;
     _overlayBoldTextFormat.reset();
     _overlayTextFormat.reset();
     _boldItalicTextFormat.reset();
@@ -2227,7 +2397,17 @@ void Terminal::publishAccessibilitySnapshot() noexcept
     _accessibility->Publish(std::move(text), hwnd != nullptr && GetFocus() == hwnd);
 }
 
-void Terminal::render() noexcept
+HRESULT Terminal::endRenderFrame() noexcept
+{
+    HRESULT hr = _renderTarget->EndDraw();
+    if (hr == S_OK && _renderSwapChain)
+    {
+        hr = _renderSwapChain->Present(1u, 0u);
+    }
+    return DxUi::IsDeviceLossHResult(hr) ? D2DERR_RECREATE_TARGET : hr;
+}
+
+HRESULT Terminal::render() noexcept
 {
     Debug::Perf::Scope renderPerf(L"terminal.render.frame_us");
     renderPerf.SetValue0(_columns);
@@ -2241,16 +2421,16 @@ void Terminal::render() noexcept
     const HWND hwnd = _windowHandle.load(std::memory_order_acquire);
     if (hwnd == nullptr)
     {
-        return;
+        return E_HANDLE;
     }
     const bool paneFocused = GetFocus() == hwnd;
     renderPerf.SetDetail(paneFocused ? L"focused" : L"unfocused");
     const wil::unique_hdc_paint paintDc = wil::BeginPaint(hwnd, &paint);
     const HRESULT resourcesHr           = ensureDeviceResources();
-    if (FAILED(resourcesHr))
+    if (resourcesHr != S_OK)
     {
         renderPerf.SetHr(resourcesHr);
-        return;
+        return resourcesHr;
     }
 
     const HRESULT resizeHr = resizeRenderTargetToClient();
@@ -2259,17 +2439,21 @@ void Terminal::render() noexcept
         _kittyRecreateTargetAfterFrame = true;
         static_cast<void>(recoverKittyDeviceAfterFrame(hwnd));
         renderPerf.SetHr(resizeHr);
-        return;
+        return resizeHr;
     }
     if (FAILED(resizeHr))
     {
         renderPerf.SetHr(resizeHr);
-        return;
+        return resizeHr;
     }
     RECT client{};
     GetClientRect(hwnd, &client);
     const D2D1_SIZE_U size =
         D2D1::SizeU(static_cast<UINT32>(std::max(0L, client.right - client.left)), static_cast<UINT32>(std::max(0L, client.bottom - client.top)));
+    if (size.width == 0u || size.height == 0u)
+    {
+        return S_FALSE;
+    }
 
     _renderTarget->BeginDraw();
     _renderTarget->Clear(DxUi::ColorFromArgb(_backgroundArgb));
@@ -2291,22 +2475,23 @@ void Terminal::render() noexcept
     drawCommandSurface(widthDip, heightDip);
     drawConfirmation(widthDip, heightDip);
     drawInactivePaneOverlay(widthDip, heightDip, paneFocused);
-    const HRESULT drawHr = _renderTarget->EndDraw();
-    renderPerf.SetHr(drawHr);
+    const HRESULT drawHr = endRenderFrame();
     if (drawHr == D2DERR_RECREATE_TARGET)
     {
         _kittyRecreateTargetAfterFrame = true;
     }
     const bool recoveredDevice = recoverKittyDeviceAfterFrame(hwnd);
-    if (! recoveredDevice && SUCCEEDED(drawHr) && structured)
+    const HRESULT frameHr     = recoveredDevice ? D2DERR_RECREATE_TARGET : drawHr;
+    renderPerf.SetHr(frameHr);
+    if (frameHr == S_OK && structured)
     {
         clearRenderDirtyState();
     }
-    Debug::Perf::EmitDurationUs(L"terminal.frame_total_us", Debug::Perf::ElapsedUs(frameStartedAt), _kittyFrameUploadBytes, _kittyFrameUploadCount, drawHr);
+    Debug::Perf::EmitDurationUs(L"terminal.frame_total_us", Debug::Perf::ElapsedUs(frameStartedAt), _kittyFrameUploadBytes, _kittyFrameUploadCount, frameHr);
     Debug::Perf::EmitValue(L"terminal.kitty.image_lookup_count", _kittyFrameImageLookupCount);
     Debug::Perf::EmitValue(L"terminal.kitty.frame_upload_bytes", _kittyFrameUploadBytes);
     Debug::Perf::EmitValue(L"terminal.kitty.frame_upload_count", _kittyFrameUploadCount);
-    if (SUCCEEDED(drawHr))
+    if (frameHr == S_OK)
     {
         const int64_t nowNs    = SteadyTimestampNs();
         const int64_t inputNs  = _lastInputTimestampNs.exchange(0, std::memory_order_acq_rel);
@@ -2320,10 +2505,11 @@ void Terminal::render() noexcept
             Debug::Perf::EmitDurationUs(L"terminal.output_to_frame_us", static_cast<uint64_t>(nowNs - outputNs) / 1000u);
         }
     }
-    if (! recoveredDevice && _kittyUploadDeferred)
+    if (frameHr == S_OK && _kittyUploadDeferred)
     {
         requestKittyRepaint(hwnd);
     }
+    return frameHr;
 }
 
 void Terminal::drawInactivePaneOverlay(float widthDip, float heightDip, bool paneFocused) noexcept

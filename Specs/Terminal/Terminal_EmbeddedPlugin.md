@@ -235,8 +235,16 @@ Every private host-side Floating Terminal `WM_APP` identifier is declared in
    Ghostty PNG callbacks reuse that thread context and never initialize COM or
    activate a WIC factory per image. Setup failure emits one warning and leaves
    text rendering available while PNG decode fails closed. The formatted text API
-   remains a bounded diagnostic fallback only. Render-state dirty flags are
-   cleared only after `EndDraw` succeeds. The terminal measures the configured
+   remains a bounded diagnostic fallback only. Terminal draws the complete
+   HWND into a two-buffer Direct2D swap chain and presents with
+   `Present(1, 0)`. It selects the adapter for the window's monitor,
+   uses the HWND render target when hardware flip cannot initialize, and
+   suspends painting for hidden and zero-size hosts. Resize rebinds the
+   swap-chain buffer while retaining device-owned image bitmaps. Device
+   loss drops the presentation chain, preserves CPU image data and
+   schedules a fresh paint. A flip frame clears render-state dirty flags
+   after both `EndDraw` and Present succeed. The HWND compatibility renderer
+   clears them after a successful `EndDraw`. The terminal measures the configured
    monospace font through DirectWrite, quantizes cell width and height to whole
    physical pixels at the current DPI, and fills cell backgrounds with aliased
    Direct2D geometry so adjacent colored cells have no grid seams or artificial

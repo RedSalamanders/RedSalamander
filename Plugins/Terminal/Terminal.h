@@ -20,8 +20,10 @@
 #include <utility>
 #include <vector>
 
-#include <d2d1.h>
+#include <d2d1_1.h>
+#include <d3d11.h>
 #include <dwrite.h>
+#include <dxgi1_2.h>
 
 #pragma comment(lib, "d2d1")
 #pragma comment(lib, "dwrite")
@@ -302,6 +304,7 @@ private:
     static void GhosttyWritePty(GhosttyTerminal terminal, void* userData, const uint8_t* data, size_t length) noexcept;
     static void GhosttyClipboardWrite(GhosttyTerminal terminal, void* userData, const ::GhosttyClipboardWrite* write) noexcept;
     [[nodiscard]] GhosttyClipboardWriteResult handleGhosttyClipboardWrite(const ::GhosttyClipboardWrite* write) noexcept;
+    [[nodiscard]] HRESULT setOsc52Policy(Osc52Policy policy, uint32_t maxBytes) noexcept;
     static void CALLBACK CloseThreadpoolCallback(PTP_CALLBACK_INSTANCE instance, void* context, PTP_WORK work) noexcept;
     static void CALLBACK InputDrainCallback(PTP_CALLBACK_INSTANCE instance, void* context) noexcept;
     static void CALLBACK CommandSurfaceJoinCallback(PTP_CALLBACK_INSTANCE instance, void* context) noexcept;
@@ -379,7 +382,7 @@ private:
     void clearQueuedInput() noexcept;
     [[nodiscard]] bool encodeSpecialKey(WPARAM virtualKey, LPARAM keyData, bool released) noexcept;
     void resizeTerminal() noexcept;
-    void render() noexcept;
+    [[nodiscard]] HRESULT render() noexcept;
     [[nodiscard]] HRESULT resizeRenderTargetToClient() noexcept;
     void handleResize(HWND hwnd) noexcept;
     [[nodiscard]] bool handleTimer(HWND hwnd, UINT_PTR timerId) noexcept;
@@ -404,6 +407,8 @@ private:
     void discardDeviceResources() noexcept;
     [[nodiscard]] HRESULT ensureTextResources() noexcept;
     [[nodiscard]] HRESULT ensureDeviceResources() noexcept;
+    [[nodiscard]] HRESULT createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType) noexcept;
+    [[nodiscard]] HRESULT endRenderFrame() noexcept;
     void updateCellMetrics() noexcept;
     [[nodiscard]] std::wstring formatScreen() noexcept;
     void setDiagnostic(std::wstring text) noexcept;
@@ -514,9 +519,13 @@ private:
     uint64_t _debugScrollViewportMutationCount = 0u;
 #endif
 
-    wil::com_ptr<ID2D1Factory> _d2dFactory;
+    wil::com_ptr_nothrow<ID2D1Factory1> _d2dFactory;
     wil::com_ptr<IDWriteFactory> _dwriteFactory;
-    wil::com_ptr<ID2D1HwndRenderTarget> _renderTarget;
+    wil::com_ptr_nothrow<ID2D1RenderTarget> _renderTarget;
+    wil::com_ptr_nothrow<IDXGIAdapter> _presentAdapter;
+    wil::com_ptr_nothrow<ID3D11DeviceContext> _presentDeviceContext;
+    wil::com_ptr_nothrow<IDXGISwapChain1> _renderSwapChain;
+    HMONITOR _renderMonitor = nullptr;
     wil::com_ptr<ID2D1SolidColorBrush> _foregroundBrush;
     wil::com_ptr<IDWriteTextFormat> _textFormat;
     wil::com_ptr<IDWriteTextFormat> _boldTextFormat;
