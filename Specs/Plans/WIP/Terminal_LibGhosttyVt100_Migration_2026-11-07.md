@@ -2664,14 +2664,24 @@ collision subchecks before its 18-minute timeout. Its partial trace and
 archive retain the failures. The test-only source `6b5b78035` uses the
 runner's saved-value helper to set and restore the runtime transfer limit.
 It also verifies that the task used one worker and checks the original
-rule counts, bytes, prompts and cleanup.
+rule counts, bytes, prompts and cleanup. The corrected x64 Release build
+had zero warnings and zero errors, with build receipt ID
+`8615c921d7a6a5b4783934c51d9289c78822222ea54b1d9fe6b23f87152e26ed`.
+Six separate no-activation runs passed the complete case. Each recorded
+four successful collision scenarios at concurrency one. An earlier run
+stopped at the popup telemetry negative control before reaching the
+collision fixture. The earlier failure and the six passing reports are
+retained under `.build/I59/fileops-matching-corrected/` in the fixture
+worktree.
 
 The corrected-FolderView native ARM64 Full retry is running on its own
-source. Both integrated portable diagnostics passed native smoke and
-byte-identity checks. The manual native ASan Debug workflow uses
-`f29710520` on both architectures and checks the seeded detector before
-the ordinary contracts.
+source. A native ARM64 Full run was also dispatched with both fixture
+corrections at `6b5b78035`. Its three changed files are in the test suite.
+Both integrated portable diagnostics passed native smoke and byte-identity
+checks. The manual native ASan Debug workflow uses `f29710520` on both
+architectures and checks the seeded detector before the ordinary contracts.
 [Integrated ARM64 pair](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835167482)
+[Native ARM64 Full Release with both fixture fixes](https://github.com/RedSalamanders/RedSalamander/actions/runs/47888413565)
 [Native ASan Debug](https://github.com/RedSalamanders/RedSalamander/actions/runs/47854499351)
 
 The local x64 Release PrePush run executed 14 selected noninteractive
