@@ -39,6 +39,11 @@ name: Ghostty Runtime Product Qualification
         required: false
         default: false
         type: boolean
+      i59_pair_source:
+        description: Exact prior Product commit for a pair-only replay with validation-only changes
+        required: false
+        default: ""
+        type: string
       i59_portable_only:
         description: Verify the native archive and allocator accounting, and build the ARM64 portable product
         required: false
@@ -99,10 +104,16 @@ jobs:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
           RS_I59_PORTABLE_ONLY: ${{ inputs.i59_portable_only }}
           RS_I59_MEASURE_RUNTIME: ${{ inputs.i59_pair || inputs.i59_pair_only }}
+          RS_I59_PAIR_ONLY: ${{ inputs.i59_pair_only }}
+          RS_I59_PAIR_SOURCE: ${{ inputs.i59_pair_source }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RS_I59_PORTABLE_ONLY -ceq 'true' -and $env:RS_I59_MEASURE_RUNTIME -ceq 'true') {
             throw 'The portable-only lane requires the speed comparison to run independently.'
+          }
+          if ($env:RS_I59_PAIR_SOURCE -and ($env:RS_I59_PAIR_ONLY -cne 'true' -or
+              $env:RS_I59_PAIR_SOURCE -cnotmatch '^[a-f0-9]{40}$')) {
+            throw 'An exact Product source override requires a pair-only native comparison.'
           }
           $osArchitecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
           $processArchitecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
@@ -280,19 +291,37 @@ jobs:
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
+          RS_I59_PAIR_SOURCE: ${{ inputs.i59_pair_source }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:GITHUB_WORKSPACE
           $incumbent = 'c3d4f3b880a75c06eb977789e363c20d1188c553'
-          $candidateCommit = $env:GITHUB_SHA
+          $workflowCommit = $env:GITHUB_SHA
           $head = (git rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $head -cne $candidateCommit) {
-            throw 'The paired lane must start on its exact candidate commit.'
+          if ($LASTEXITCODE -ne 0 -or $head -cne $workflowCommit) {
+            throw 'The paired lane must start on its exact workflow commit.'
           }
           $trackedChanges = @(git status --porcelain --untracked-files=no)
           if ($LASTEXITCODE -ne 0 -or $trackedChanges.Count -ne 0) {
             throw 'The paired lane requires a clean tracked checkout.'
           }
+
+          $candidateCommit = $workflowCommit
+          if ($env:RS_I59_PAIR_SOURCE) {
+            $candidateCommit = $env:RS_I59_PAIR_SOURCE
+            git merge-base --is-ancestor $candidateCommit $workflowCommit
+            if ($LASTEXITCODE -ne 0) { throw 'The replay source must be an ancestor of the active workflow.' }
+            $allowedChanges = @(
+                '.github/workflows/ghostty-runtime-product-qualification.yml',
+                'Tools/TerminalEngine/GhosttyVtProductQualification.psm1',
+                'Tools/Tests/ReleaseWorkflowPolicy.Tests.ps1'
+            )
+            $validationChanges = @(git diff --name-only --no-renames $candidateCommit $workflowCommit)
+            if ($LASTEXITCODE -ne 0 -or @($validationChanges | Where-Object { $_ -cnotin $allowedChanges }).Count -ne 0) {
+              throw 'The exact Product replay allows changes only to the native comparison and its tests.'
+            }
+          }
+          "Product source $candidateCommit. Validation workflow $workflowCommit."
 
           $dependencyPins = @('.ci/project.json', 'Dependencies/DxUi.lock.json', 'Dependencies/RedMonitor.lock.json',
               'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-triplets')
@@ -309,7 +338,8 @@ jobs:
 
           Import-Module ./Tools/Modules/Build/ArtifactOperationLock.psm1
           Import-Module ./Tools/TerminalEngine/GhosttyVtProductQualification.psm1
-          $evidenceRoot = Join-Path $root '.build/I59'
+          $evidenceRoot = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path '.build/I59'
+          [void][IO.Directory]::CreateDirectory($evidenceRoot)
           $activeOutput = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path '.build/ARM64/Release'
           $incumbentOutput = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path '.build/I59/arm64-incumbent-release'
           if ((Test-Path -LiteralPath $activeOutput) -or (Test-Path -LiteralPath $incumbentOutput)) {
@@ -350,11 +380,11 @@ jobs:
             $observerPatched = $true
             .\build.ps1 @buildArguments
             if ($LASTEXITCODE -ne 0) { throw 'Frozen incumbent Release build failed.' }
-            $original = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $root -Lane 'i59-incumbent-arm64'
+            $originalBuild = Get-RSTerminalVtProductBuild -RepoRoot $root -Platform ARM64
             $activeOutput = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path $activeOutput
             $incumbentOutput = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path $incumbentOutput
             Move-Item -LiteralPath $activeOutput -Destination $incumbentOutput
-            $original.BuildOutput = $incumbentOutput
+            $originalBuild.BuildOutput = $incumbentOutput
           }
           finally {
             if ($observerPatched) {
@@ -369,6 +399,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'VT candidate test-enabled Release build failed.' }
           & .\.build\ARM64\Release\PluginContractTests.exe --terminal-selftests
           if ($LASTEXITCODE -ne 0) { throw 'Native ARM64 Release Terminal contracts failed.' }
+          # Finish both builds before either timing run so the two legs share the same load window.
+          Start-Sleep -Seconds 15
+          $original = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $root -Lane 'i59-incumbent-arm64' -RetainedBuild $originalBuild
           $candidate = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $root -Lane 'i59-vt102-arm64'
 
           $retainedCandidate = Join-Path $evidenceRoot 'arm64-candidate-evidence'

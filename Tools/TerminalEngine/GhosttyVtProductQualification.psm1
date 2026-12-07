@@ -15,25 +15,16 @@ function Invoke-RSTerminalVtCorpusProcess {
     [pscustomobject]@{ RunId = $runId; ExitCode = $exitCode; Evidence = $evidence; Stdout = $stdout; Stderr = $stderr }
 }
 
-function Invoke-RSTerminalVtProductCorpus {
+function Get-RSTerminalVtProductBuild {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$RepoRoot,
-        [Parameter(Mandatory)][string]$ArchiveRepoRoot,
-        [Parameter(Mandatory)][ValidateSet('x64', 'ARM64')][string]$Platform,
-        [Parameter(Mandatory)][ValidatePattern('^[a-z0-9][a-z0-9-]{0,40}$')][string]$Lane,
-        [Parameter(Mandatory)][string]$TestRoot
+        [Parameter(Mandatory)][ValidateSet('x64', 'ARM64')][string]$Platform
     )
 
-    Import-Module (Join-Path $PSScriptRoot '../Modules/Build/ArtifactOperationLock.psm1') -Scope Local
     Import-Module (Join-Path $PSScriptRoot '../Modules/Build/BuildEvidence.psm1') -Scope Local
-    Import-Module (Join-Path $PSScriptRoot '../Modules/Build/ProcessStreaming.psm1') -Scope Local
-    Import-Module (Join-Path $PSScriptRoot '../Modules/Testing/TestSandbox.psm1') -Scope Local
-    Import-Module (Join-Path $PSScriptRoot '../TerminalEvidence.psm1') -Scope Local
-
     $root = [IO.Path]::GetFullPath($RepoRoot)
     $out = Join-Path $root ".build/$Platform/Release"
-    $identityPath = Join-Path $out 'Plugins/TerminalRuntime/terminal-runtime-identity.json'
     $receipt = Read-RSBuildReceipt -BuildOutputDir $out -SchemaPath (Join-Path $root 'Specs/Build/BuildReceipt.schema.json')
     $snapshot = Get-RSBuildSourceSnapshot -RepoRoot $root
     $projects = @('Plugins/Terminal/Terminal.vcxproj', 'Tests/PluginContractTests/PluginContractTests.vcxproj')
@@ -42,14 +33,68 @@ function Invoke-RSTerminalVtProductCorpus {
     if ($null -eq $receipt -or -not $receipt.tests_enabled -or
         -not (Test-RSBuildReceiptForArtifactUse -Receipt $receipt -SourceSnapshot $snapshot -RepoRoot $root `
             -Platform $Platform -Configuration Release -RequiredRelativePath $required -RequiredProjectSelection $projects)) {
-        throw "$Lane requires the exact source-bound test-enabled Release Terminal and PluginContractTests build."
+        throw 'The VT corpus requires the exact source-bound test-enabled Release Terminal and PluginContractTests build.'
     }
 
+    $branch = (git -C $root rev-parse --abbrev-ref HEAD).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to identify the corpus checkout branch.' }
+    [pscustomobject]@{ BuildOutput = $out; Receipt = $receipt; Branch = $branch }
+}
+
+function Invoke-RSTerminalVtProductCorpus {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$RepoRoot,
+        [Parameter(Mandatory)][string]$ArchiveRepoRoot,
+        [Parameter(Mandatory)][ValidateSet('x64', 'ARM64')][string]$Platform,
+        [Parameter(Mandatory)][ValidatePattern('^[a-z0-9][a-z0-9-]{0,40}$')][string]$Lane,
+        [Parameter(Mandatory)][string]$TestRoot,
+        [pscustomobject]$RetainedBuild
+    )
+
+    Import-Module (Join-Path $PSScriptRoot '../Modules/Build/ArtifactOperationLock.psm1') -Scope Local
+    Import-Module (Join-Path $PSScriptRoot '../Modules/Build/ProcessStreaming.psm1') -Scope Local
+    Import-Module (Join-Path $PSScriptRoot '../Modules/Testing/TestSandbox.psm1') -Scope Local
+    Import-Module (Join-Path $PSScriptRoot '../TerminalEvidence.psm1') -Scope Local
+
+    $root = [IO.Path]::GetFullPath($RepoRoot)
+    if ($RetainedBuild) {
+        Import-Module (Join-Path $PSScriptRoot '../Modules/Build/BuildEvidence.psm1') -Scope Local
+        $out = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path $RetainedBuild.BuildOutput
+        $receipt = Read-RSBuildReceipt -BuildOutputDir $out -SchemaPath (Join-Path $root 'Specs/Build/BuildReceipt.schema.json')
+        if ($null -eq $receipt -or $receipt.receipt_id -cne $RetainedBuild.Receipt.receipt_id -or
+            $receipt.platform -cne $Platform -or $receipt.configuration -cne 'Release' -or
+            -not $receipt.tests_enabled -or $receipt.exit_code -ne 0) {
+            throw "$Lane requires the previously verified Release receipt."
+        }
+        $prefix = ".build/$Platform/Release/"
+        $retainedPrefix = $out.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        foreach ($artifact in $receipt.outputs) {
+            $relative = [string]$artifact.relative_path
+            if (-not $relative.StartsWith($prefix, [StringComparison]::Ordinal)) {
+                throw "$Lane has a receipt output outside the verified Release profile: $relative"
+            }
+            $path = Resolve-RSGuardedRepositoryPath -RepoRoot $root -GuardedRelativeRoot '.build' -Path (Join-Path $out $relative.Substring($prefix.Length))
+            if (-not $path.StartsWith($retainedPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+                -not (Test-Path -LiteralPath $path -PathType Leaf) -or
+                (Get-Item -LiteralPath $path).Length -ne $artifact.size_bytes -or
+                (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $artifact.sha256) {
+                throw "$Lane cannot run because a retained Release artifact changed: $relative"
+            }
+        }
+        $branch = $RetainedBuild.Branch
+    }
+    else {
+        $build = Get-RSTerminalVtProductBuild -RepoRoot $root -Platform $Platform
+        $out = $build.BuildOutput
+        $receipt = $build.Receipt
+        $branch = $build.Branch
+    }
+
+    $identityPath = Join-Path $out 'Plugins/TerminalRuntime/terminal-runtime-identity.json'
     $runtime = Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json
     $toolchain = Get-Content -LiteralPath (Join-Path $out 'toolchain-identity.json') -Raw | ConvertFrom-Json
     $os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-    $branch = (git -C $root rev-parse --abbrev-ref HEAD).Trim()
-    if ($LASTEXITCODE -ne 0) { throw 'Unable to identify the corpus checkout branch.' }
     $vcpkg = (git -C (Join-Path $root '.build/vcpkg-registry') rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Unable to identify the corpus vcpkg registry pin.' }
     $context = New-RSTestRunContext -RepoRoot $root -TestRootOverride $TestRoot
@@ -149,4 +194,4 @@ function Invoke-RSTerminalVtProductRollback {
     } | ConvertTo-Json | Tee-Object -FilePath (Join-Path $root 'rollback.json')
 }
 
-Export-ModuleMember -Function Invoke-RSTerminalVtProductCorpus, Invoke-RSTerminalVtProductRollback
+Export-ModuleMember -Function Get-RSTerminalVtProductBuild, Invoke-RSTerminalVtProductCorpus, Invoke-RSTerminalVtProductRollback
