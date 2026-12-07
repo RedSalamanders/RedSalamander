@@ -467,11 +467,10 @@ evidence as admission for new inputs. Section 6 assigns the full consumer work.
 
 ## 5. What we patch today, why, and the 1.0.2 disposition
 
-The single tracked [Windows/private-runtime patch](../../../Tools/TerminalEngine/Patches/Ghostty-WindowsPrivateRuntime.patch)
-has **five concerns across seven upstream files**, recorded as 372 insertions
-and 27 deletions in the current contract. It is a private derivative, not an
-unmodified upstream 1.0 DLL. Patches belong in this one reviewed overlay; do not
-grow an independent runtime fork or duplicate changes in download/build scripts.
+The [incumbent Windows/private-runtime patch](../../../Tools/TerminalEngine/Patches/Ghostty-WindowsPrivateRuntime.patch)
+has five concerns across seven upstream files. The [1.0.2 overlay](../../../Tools/TerminalEngine/Patches/Ghostty-Vt102-WindowsPrivateRuntime.patch)
+rebases those five concerns across eight files. The eighth file registers the
+private placement-limits type in the upstream C ABI schema.
 
 ### 5.1 Build/link policy — `build.windows.reproducible-link`
 
@@ -484,12 +483,14 @@ the intended linker/debug-information behavior and keeps the production layout
 consistent with our verification and size envelopes. It does **not** guarantee
 identical DLL bytes across clean builds; raw hash pairing records each real build.
 
-**1.0.2 disposition:** investigate removing the hunk using supported build flags
-only if clean x64 and ARM64 builds prove equivalent behavior. 1.0's Windows
-branch still does not contain our three forced settings; LLVM/LLD selection in
-its ELF branch does not satisfy Windows. Compare actual strip/PDB/output/import
-behavior. If flags do not reach the library root, retain the minimal hunk.
-Do not switch Windows target ABI or start shipping PDBs as an incidental fix.
+**1.0.2 disposition** retains the six-line Windows hunk. The supported strip
+option controls `vt_c.strip`. The admitted Windows builder also selects
+LLVM and LLD at the C library root. The pristine builder's explicit
+LLVM/LLD selection is scoped to its ELF branch. The admitted MSVC outputs
+have 209 public exports, the existing import-module set, and exact size
+envelopes of 2,014,208 bytes on x64 and 1,771,520 bytes on ARM64. Warm
+reuse and forced offline rebuilds matched the native raw DLL hashes for
+these locked inputs.
 
 **Proof required:** clean and warm cache builds, offline forced rebuilds,
 header/runtime identity, actual exports/imports/machine/size, plugin load/unload,
@@ -736,34 +737,34 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
       CPU, SIMD-disabled policy, explicit feature configuration, clean cache
       isolation, bounded contained subprocesses, repository runtime lease, and
       current non-destructive output ownership rules.
-- [ ] Reconcile the release's dependency manifest with the **actual** selected
+- [x] Reconcile the release's dependency manifest with the **actual** selected
       build graph. It lists Aro, Highway, simdutf, translate_c 2.0.0, uucode 0.2.0,
       and Wuffs; build-only and feature-disabled inputs do not all become shipped
       code. Do not copy the incumbent Aro/Pixels/uucode/translate_c closure or
       its eight notices unchanged.
-- [ ] Use the signed `-deps.tar.gz` as the release transport. Preserve
+- [x] Use the signed `-deps.tar.gz` as the release transport. Preserve
       per-package identity, member content hashes, and license paths and
       hashes when staging its Zig package directories for offline
       `--system`. Carry the bundle and constituent identities through the
       candidate lock, cache keys, notices, and build receipts. Verify that
       the selected build graph and notice extraction consume only reviewed
       members, with explicit dispositions for unused packages.
-- [ ] Test malformed layouts, unexpected and missing members, case/path
+- [x] Test malformed layouts, unexpected and missing members, case/path
       aliases, mismatched source and dependency releases, modified files,
       missing licenses, interrupted extraction/overlay, stale cache
       contents, and an isolated forced offline rebuild. Retain the
       legacy path's existing clean-source and offline controls.
-- [ ] For every reached package and vendored source, record transport/content
+- [x] For every reached package and vendored source, record transport/content
       hashes, license identity, purpose, feature condition, and shipped notices.
       Inspect embedded simdutf even if SIMD stays disabled; prove why an unused
       component is excluded. Remove a legacy notice only after proving no
       shipped code still requires it. Keep a complete, ordered lock closure.
 - [x] Verify no new C++ runtime or external DLL import is introduced. Keep import
       policy strict; classify a new import rather than widening its allowlist.
-- [ ] Update archive layout/root detection, offline materialization, stale cache
+- [x] Update archive layout/root detection, offline materialization, stale cache
       invalidation, runtime outputs/header locations, PE size envelopes, notices,
       and generated identity as required. Keep candidate mode out of Product.
-- [ ] Finish the build-hunk retain/remove proof from section 5.1. After P3,
+- [x] Finish the build-hunk retain/remove proof from section 5.1. After P3,
       bind the final Windows exports, imports and size envelopes to the exact
       patched candidate. Keep any pristine build observations as diagnostics.
 
@@ -772,7 +773,7 @@ closure; no canonical admission.
 
 ### P3 — Rederive and verify the five-concern overlay
 
-- [ ] Port each concern using section 5's invariants and the 1.0.2 source.
+- [x] Port each concern using section 5's invariants and the 1.0.2 source.
       Preserve upstream parent/relative-placement and decoder fixes.
 - [x] Select the private assignments using the C/Zig probe in section 5.5.
       Record the chosen range and per-enum values, including the verified
@@ -781,11 +782,12 @@ closure; no canonical admission.
 - [x] Exercise engine-level clipboard and placement behavioral controls before
       relying on production host tests. Check exact map bytes against allocation
       observations, not a duplicate of the accounting formula.
-- [ ] Produce pristine/applied worktrees, a single normalized full-index patch,
-      concern dispositions, schema-valid overlay review, and immutable P4
-      descriptor. Repeated review uses a fresh immutable snapshot when its
-      non-overlay inputs changed; never overwrite or alias mutable descriptors.
-- [ ] Respect the five-concern/file/line caps and fail closed on drift.
+- [x] Verify pristine and applied source inventories, the normalized full-index
+      patch, the concern ledger, and the schema-valid private ABI assignments.
+      For the signed archive route, the reviewed release descriptor binds the
+      pristine and patched inventories and the canonical lock binds its digest.
+      The legacy Git candidate tooling keeps its separate immutable P4 descriptor.
+- [x] Respect the five-concern/file/line caps and fail closed on drift.
 
 Exit: independently reproducible overlay diff and approved concern ledger.
 
@@ -802,7 +804,7 @@ Exit: independently reproducible overlay diff and approved concern ledger.
       document, not the last selection. Preserve privacy and clearing behavior.
 - [x] Convert style field reads/semantic serialization, cursor/layer/scroll/mode
       names, byte buffers, result handling, and Kitty pixel getter output types.
-- [ ] Query Kitty metadata and expected length before optional pixels, consume
+- [x] Query Kitty metadata and expected length before optional pixels, consume
       only the initialized output prefix, and qualify first upload and
       chunked replacement with the real capture/pipeline. Cover pending
       pixels, old visible generation, promotion, cancellation and retention.
@@ -2165,15 +2167,63 @@ A native MSVC C witness used the same DLL and headers. A skin-tone sequence
 on a text-default base occupied two cells in mode 2027. OSC 72 emitted no
 reply and left the cursor intact, and the following cursor-status query
 received its expected PTY reply. The witness lives under `.build/I59/dwm-probe/`.
+The separate x64 MSVC typed-batch witness returned `GHOSTTY_INVALID_VALUE`
+on the middle selector, reported one initialized output, and left the final
+output untouched. It also read the exact three expected RGB bytes. Its result
+is `.build/I59/dwm-probe/vt-typed-batch-af61a1241.txt`. The Terminal self-tests
+exercise the real capture and conversion pipeline, including the first
+chunk's visible fallback, exact replacement pixels, promotion, and the old
+generation's retirement.
 
 Native qualification of this source continues. [ARM64 Product](https://github.com/RedSalamanders/RedSalamander/actions/runs/47771186132) · [Native Full Release x64 and ARM64](https://github.com/RedSalamanders/RedSalamander/actions/runs/47771186396)
+
+#### Signed dependency graph and overlay review
+
+The pinned Zig 0.17.0 `lib-vt-packages` step ran offline against the verified
+patched source and signed `--system` package directory. The x64 host used
+the locked ReleaseFast and feature flags for both Windows MSVC target
+triples. The two reachability reports have SHA-256
+`fff2017f272d3a6dc9d80b917a123ec1ea20960116c127b708086b178e539433`.
+The reports identify reachable files and build inputs. Native PE admission
+checks the actual DLL exports, machine, size and imports separately.
+
+| Input | Selected path and notice disposition |
+|---|---|
+| Ghostty and Unicode | The library root and Unicode build configuration are reachable. The package ships Ghostty and Unicode notices. |
+| Wuffs 0.4.0-alpha.10 | The Zig wrapper and Wuffs C source are reachable. The package ships the signed bundle's Wuffs notice. |
+| uucode 0.2.0 | The root, types, configuration, and Unicode table storage are reachable. The package ships uucode and Björn Hoehrmann notices. |
+| translate_c 2.0.0 and Aro | Translation uses Aro as a build input. Zig reports `c_builtins.zig` and `helpers.zig` as reachable, and the translate_c license matches the shipped Zig notice byte for byte. The package also retains the Aro notice. |
+| Highway 1.2.0 and simdutf 9.0.0 | Both have empty reachability sets with `-Dsimd=false`. Highway's licenses remain in the signed bundle. The archive scan verified simdutf's MIT and Apache licenses and vendor inventory `5f6dadce965c67f2635e30297032b7bd0189771c7a72a68cd5e990537467a819`. |
+| Pixels | The signed bundle omits Pixels. The Wuffs wrapper reaches its Pixels import only for Wuffs' own standalone tests. The portable closure removes the incumbent Pixels notice. |
+
+The release descriptor records transport hashes, package content inventories,
+and package license paths and hashes. The lock binds the ordered seven
+notices, Windows outputs, and selected build flags. All eight archive layout
+contracts passed on the exact source, including traversal and Windows
+aliases, required paths, archive mutation, and links. The 106-case archive,
+lifecycle and review suite also exercised interrupted staging and stale
+input rejection. Raw graph, layout and identity reports are under
+`.build/I59/dependency-graph-af61a1241/`.
+[Signed release descriptor](../../../External/TerminalEngine/GhosttyVtReleaseCandidate.v1.json)
+[Runtime lock](../../../External/TerminalEngine/GhosttyRuntimeLock.v1.json)
+
+The pristine and applied archive review found a public Terminal maximum of
+48 and a public Kitty data maximum of 2. The corresponding C and Zig
+private selectors agree on 49 and 50 and on 3 through 6. The overlay has
+372 insertions and 26 deletions across eight files, within the five-concern,
+16-file and 2,500-line caps. The selector review binds descriptor SHA-256
+`585fd1c471da4d1cbf654c33c1ae89804967bb5688fbe62979757d645918dc69` and
+patched inventory SHA-256
+`37c3bc164b1fd7f5022e34f842f1d68a92cdcb034c6e1319c5c640ca2b264fd1`.
+The exact C/Zig selector witness is
+`.build/I59/dependency-graph-af61a1241/overlay-abi-review.json`.
 
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.
 - [x] P1 authenticated library-aware release/descriptor/status model.
-- [ ] P2 correct build/dependency/notice closure.
-- [ ] P3 reviewed five-concern overlay with collision-free private ABI.
+- [x] P2 correct build/dependency/notice closure.
+- [x] P3 reviewed five-concern overlay with collision-free private ABI.
 - [x] P4 adapted plugin and native x64/ARM64 ABI proof.
 - [ ] P5 source-bound runtime correctness, Full and original Product performance pair.
 - [ ] P6 admitted 1.0.2 Product/package and verified runtime rollback.
