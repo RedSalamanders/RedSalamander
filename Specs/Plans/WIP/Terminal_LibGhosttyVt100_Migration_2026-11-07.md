@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. ARM64 passed the original speed protocol. One x64 speed comparison passed and repeat trials failed. The ARM64 Commands retry passed. Full Release and the original x64 speed gate remain open. DxUi follows runtime admission.**
+Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. x64 Full Release, the native ARM64 speed gate, and the ARM64 Commands retry passed. ARM64 Full Release is running. The original x64 renderer still exceeds the speed gate on repeat trials. A synchronized flip prototype met all original timing ceilings in both orders. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -1349,6 +1349,12 @@ active and the DxUi checkpoint follows P6.
   `.build/I59/vt-1.0.2/confirmed-20261205_173958/verification.json`.
   Both cited upstream ancestry checks agree with the lock-bound advisory
   disposition for the exact source commit.
+  An offline recheck verified the original signatures, archive and Git
+  inventories, and patched source. The seven rejected inputs covered a
+  modified signature, application tag, prerelease version, wrong
+  dependency digest, oversized and truncated checksum manifests, and wrong
+  review commit. The report is
+  `.build/I59/archive-negatives-2fa45e2258df48a8827a6592ac33837f/verification.json`.
 - **P3/P4, runtime diagnostics.** The overlay uses terminal options 49 and
   50 and Kitty data keys 3 through 6. The 1.0.2 type registry also needs
   `GhosttyKittyPlacementLimits` to describe the private option. Fresh Zig
@@ -1362,6 +1368,14 @@ active and the DxUi checkpoint follows P6.
   checks. The x64 private option probe validated the default caps, a lower
   cap and reset, and the clipboard-write option setter. Later Product ABI
   and native acceptance evidence is recorded below.
+  A native x64 test on a fresh instance of the verified applied archive
+  measured placement-map bytes through an independent Zig allocator.
+  Accounting matched through six capacity growths, count-limit rejection,
+  empty retained capacity of 22,808 bytes, and complete teardown. The
+  filtered VT build passed 113 steps and 72 tests, including the public
+  resize-window callback witness. The probe source and log are under
+  `.build/I59/placement-observation-ff2a089998624f3397428cd53f1c5742/`.
+  The independent allocator observation on native ARM64 remains pending.
 - **P5, upstream x64 suite.** The patched archive passed all 113 build
   steps for `test-lib-vt` with Windows MSVC x64, Zig 0.17.0, SIMD disabled and
   the reviewed `--system` package closure. Debug reported 7,249 passes and
@@ -1979,6 +1993,32 @@ rollback on both architectures.
 - ETW pair. [Incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_232033_i59-incumbent-x64-flip-probe-etw/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_232040_i59-vt102-x64-flip-probe-etw/results.json).
 - Flip and Deny, incumbent first. [Incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_233610_i59-incumbent-x64-flip-deny-ab/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_233625_i59-vt102-x64-flip-deny-ab/results.json).
 - Flip and Deny, candidate first. [Candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_233652_i59-vt102-x64-flip-deny-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_233657_i59-incumbent-x64-flip-deny-ba/results.json).
+
+#### Clipboard denial with the original x64 renderer
+
+A separate Release diagnostic applied only the clipboard-denial change at
+`ae356384f4856bbc7f0f67385a7d812de4c6a0a1`. Its Terminal renderer source
+matches the 1.0.2 Product candidate. The runs used the same runtime DLL,
+original corpus, and original reference ceilings. All 180
+Terminal self-tests and four archive checks passed. The test-enabled
+Release receipt is
+`274c8d183df200cdf6d73e65e514f16d46adba185b59ea1a2cda4ed54c5ce548`.
+Durations are p95 in µs.
+
+| Order | Incumbent render | Candidate VT ingest | Candidate snapshot | Candidate render |
+|---|---:|---:|---:|---:|
+| Original ceiling | | 982 | 3,981 | 7,478 |
+| Incumbent first | 30,572 | 633 | 3,784 | 30,753 |
+| Candidate first | 29,825 | 694 | 3,798 | 9,161 |
+
+Both orders matched the original control digests and met the VT and
+snapshot ceilings. The original validator rejected both on hosted
+render. The measurements isolate the remaining x64 blocker to the
+legacy synchronized presentation path. The same-renderer speed gate in
+section 8.4 remains open.
+
+- Incumbent first. [Incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_235323_i59-incumbent-x64-legacy-deny-ab/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_235336_i59-vt102-x64-legacy-deny-ab/results.json).
+- Candidate first. [Candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_235436_i59-vt102-x64-legacy-deny-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261206_235442_i59-incumbent-x64-legacy-deny-ba/results.json).
 
 #### ARM64 Full Release after the fixture fix
 
