@@ -1042,6 +1042,18 @@ HRESULT Terminal::createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapt
     RETURN_IF_FAILED(graphicsDevice.query_to(dxgiDevice.put()));
     wil::com_ptr_nothrow<IDXGIAdapter> actualAdapter;
     RETURN_IF_FAILED(dxgiDevice->GetAdapter(actualAdapter.put()));
+    if (driverType != D3D_DRIVER_TYPE_WARP)
+    {
+        DXGI_ADAPTER_DESC adapterDescription{};
+        RETURN_IF_FAILED(actualAdapter->GetDesc(&adapterDescription));
+        constexpr UINT microsoftVendorId = 0x1414u;
+        constexpr UINT basicRenderDeviceId = 0x008cu;
+        if (adapterDescription.VendorId == microsoftVendorId && adapterDescription.DeviceId == basicRenderDeviceId)
+        {
+            // Use the HWND compatibility target on the Microsoft Basic Render driver.
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+    }
     wil::com_ptr_nothrow<IDXGIFactory2> dxgiFactory;
     RETURN_IF_FAILED(actualAdapter->GetParent(IID_PPV_ARGS(dxgiFactory.put())));
 
