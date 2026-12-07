@@ -2085,6 +2085,38 @@ This closes the retry of the pre-flip checkpoint. The production renderer
 has its own native Full Release results.
 [Native ARM64 Full Release attempt 2](https://github.com/RedSalamanders/RedSalamander/actions/runs/47706261232/job/146364435378)
 
+#### First production flip measurements on x64
+
+Test-enabled Release at `927dd6371970d2f7f98d99170b08d464fbad5dce`
+used synchronized hardware flip with driver 617.14 and the 120/60 Hz
+display configuration. All four corpora matched the frozen behavior
+controls and recorded 200 samples per metric. The WARP lifecycle witness
+in the Terminal self-tests failed and the subsequent pairs are diagnostic.
+
+| Trial order | VT ingest p95 | Snapshot p95 | Hosted render p95 |
+|---|---:|---:|---:|
+| Original ceilings | 982 µs | 3,981 µs | 7,478 µs |
+| Incumbent first | 920 µs | 13,983 µs | 11,021 µs |
+| Candidate first | 801 µs | 3,916 µs | 9,326 µs |
+
+During a second quiet window the retained flip prototype reached
+9,209 µs p95. Its timed `Present(1, 0)` calls reached 8,082 µs p95.
+The production candidate reached 5,443 µs p95 in the same window and
+passed all three original limits. Its Present calls reached 4,629 µs p95.
+All 200 timed Present calls succeeded in each build. Incumbent frame
+p95 was 28,677 µs and 17,245 µs in the two pairs. The prototype also
+reproduced the variable synchronized Present delay. The DXGI trace is
+`.build/I59/dwm-probe/prototype-production-20261207_070026.etl`.
+
+A standalone WARP probe on the same host presented successfully through
+hardware and WARP, with zero-size suspension and a 421 × 301 restore.
+The Product witness now uses its own hidden HWND and records the failing
+stage and HRESULT. The speed gate still requires the fully passing
+Production build in both orders.
+
+- [First candidate pair](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_065554_i59-vt102-x64-warpdiag-ab/results.json) and [reverse candidate pair](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_065708_i59-vt102-x64-warpdiag-ba/results.json).
+- [Traced prototype](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_070029_i59-vt102-x64-warp-prototype/results.json) and [traced production candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_070126_i59-vt102-x64-warp-product/results.json).
+
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.

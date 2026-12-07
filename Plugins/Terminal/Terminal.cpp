@@ -1284,46 +1284,67 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
             Debug::Perf::EmitValue(L"terminal.kitty.resize_recreate_count", _kittyResizeRecreateCount);
             Debug::Perf::EmitValue(L"terminal.kitty.resize_retained_bitmap_count", _kittyResizeRetainedBitmapCount);
             Debug::Perf::EmitValue(L"terminal.kitty.resize_retained_bitmap_bytes", _kittyResizeRetainedBitmapBytes);
-
-            // Exercise the same swap chain on native Windows hosts without a hardware adapter.
-            discardDeviceResources();
-            const HWND warpWindow = kittyRenderWindow.get();
-            RECT warpClient{};
-            bool warpPresentPassed = GetClientRect(warpWindow, &warpClient) != FALSE && warpClient.right > 0 && warpClient.bottom > 0;
-            if (warpPresentPassed)
-            {
-                const D2D1_SIZE_U warpSize = D2D1::SizeU(static_cast<UINT>(warpClient.right), static_cast<UINT>(warpClient.bottom));
-                const HRESULT warpHr = createFlipRenderTarget(warpWindow, warpSize, nullptr, D3D_DRIVER_TYPE_WARP);
-                DXGI_SWAP_CHAIN_DESC1 descriptor{};
-                warpPresentPassed = warpHr == S_OK && _renderSwapChain && SUCCEEDED(_renderSwapChain->GetDesc1(&descriptor)) &&
-                                    descriptor.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD && descriptor.BufferCount == 2u;
-            }
-            if (warpPresentPassed)
-            {
-                constexpr UINT resizeFlags  = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER;
-                const auto initialTarget    = _renderTarget;
-                const auto initialSwapChain = _renderSwapChain;
-                _renderTarget->BeginDraw();
-                _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
-                warpPresentPassed = endRenderFrame() == S_OK && SetWindowPos(warpWindow, nullptr, 0, 0, 0, 0, resizeFlags) != FALSE &&
-                                    GetClientRect(warpWindow, &warpClient) != FALSE && IsRectEmpty(&warpClient) != FALSE;
-                if (warpPresentPassed)
-                {
-                    handleResize(warpWindow);
-                    warpPresentPassed = _renderTarget.get() == initialTarget.get() && _renderSwapChain.get() == initialSwapChain.get() &&
-                                        SetWindowPos(warpWindow, nullptr, 0, 0, 421, 301, resizeFlags) != FALSE && resizeRenderTargetToClient() == S_OK;
-                }
-                if (warpPresentPassed)
-                {
-                    _renderTarget->BeginDraw();
-                    _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
-                    warpPresentPassed = endRenderFrame() == S_OK && _renderTarget->GetPixelSize().width == 421u && _renderTarget->GetPixelSize().height == 301u;
-                }
-            }
-            check(warpPresentPassed);
-            discardDeviceResources();
         }
     }
+
+    std::wstring_view warpStage;
+    const auto validateWarpPresentation = [this, &warpStage]() noexcept -> HRESULT
+    {
+        warpStage = L"create the isolated HWND";
+        const wil::unique_hwnd window(CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 320, 240, nullptr, nullptr, g_hInstance, nullptr));
+        RETURN_LAST_ERROR_IF_NULL(window.get());
+        _windowHandle.store(window.get(), std::memory_order_release);
+        const auto restoreWindow = wil::scope_exit([this]() noexcept
+        {
+            discardDeviceResources();
+            _windowHandle.store(nullptr, std::memory_order_release);
+        });
+
+        warpStage = L"create the WARP device and flip chain";
+        RETURN_IF_FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, _d2dFactory.put()));
+        RETURN_IF_FAILED(createFlipRenderTarget(window.get(), D2D1::SizeU(320u, 240u), nullptr, D3D_DRIVER_TYPE_WARP));
+        DXGI_SWAP_CHAIN_DESC1 descriptor{};
+        RETURN_IF_FAILED(_renderSwapChain->GetDesc1(&descriptor));
+        RETURN_HR_IF(E_UNEXPECTED, descriptor.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD || descriptor.BufferCount != 2u);
+
+        warpStage                   = L"present the first frame";
+        const auto initialTarget    = _renderTarget;
+        const auto initialSwapChain = _renderSwapChain;
+        _renderTarget->BeginDraw();
+        _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+        if (const HRESULT hr = endRenderFrame(); hr != S_OK)
+        {
+            return hr;
+        }
+
+        warpStage                  = L"suspend at zero size";
+        constexpr UINT resizeFlags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER;
+        RETURN_IF_WIN32_BOOL_FALSE(SetWindowPos(window.get(), nullptr, 0, 0, 0, 0, resizeFlags));
+        RECT bounds{};
+        RETURN_IF_WIN32_BOOL_FALSE(GetClientRect(window.get(), &bounds));
+        RETURN_HR_IF(E_UNEXPECTED, IsRectEmpty(&bounds) == FALSE);
+        handleResize(window.get());
+        RETURN_HR_IF(E_UNEXPECTED, _renderTarget.get() != initialTarget.get() || _renderSwapChain.get() != initialSwapChain.get());
+
+        warpStage = L"restore and present the resized frame";
+        RETURN_IF_WIN32_BOOL_FALSE(SetWindowPos(window.get(), nullptr, 0, 0, 421, 301, resizeFlags));
+        const HRESULT resizeHr = resizeRenderTargetToClient();
+        if (resizeHr != S_OK)
+        {
+            return resizeHr;
+        }
+        const auto size = _renderTarget->GetPixelSize();
+        RETURN_HR_IF(E_UNEXPECTED, size.width != 421u || size.height != 301u);
+        _renderTarget->BeginDraw();
+        _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+        return endRenderFrame();
+    };
+    const HRESULT warpHr = validateWarpPresentation();
+    if (warpHr != S_OK)
+    {
+        std::fprintf(stderr, "WARP flip could not %ls (HRESULT 0x%08lX).\n", warpStage.data(), static_cast<unsigned long>(warpHr));
+    }
+    check(warpHr == S_OK);
     return *failedTests == 0u ? S_OK : E_FAIL;
 }
 
