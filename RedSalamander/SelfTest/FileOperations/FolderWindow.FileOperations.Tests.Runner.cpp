@@ -19177,7 +19177,7 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                 ! RunFileOperationIdentityLessFolderMergeSelfTest(*state.fileOps, state.fsLocal, state.tempRoot) ||
                 ! RunFileOperationIdentityLessSourceMoveSelfTest(*state.fileOps, state.fsLocal, state.tempRoot) ||
                 ! RunFileOperationDiscardSourceSelfTest(*state.fileOps, state.fsLocal, state.tempRoot) ||
-                ! RunFileOperationBulkCollisionPoliciesSelfTest(*state.fileOps, state.fsLocal, state.tempRoot) ||
+                ! RunFileOperationBulkCollisionPoliciesSelfTest(state) ||
                 ! RunFileOperationDiscardSourceWithoutRecycleBinSelfTest(*state.fileOps, state.fsLocal, state.tempRoot) ||
                 ! RunFileOperationPresetCollisionPolicySelfTest(*state.fileOps, state.fsLocal, state.tempRoot) ||
                 ! RunFileOperationConflictObservedFactsSelfTest() || ! RunFileOperationStreamSlotSelfTest(*state.fileOps) ||
