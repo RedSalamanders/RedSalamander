@@ -658,11 +658,11 @@ recorded. No canonical pin change.
 - [x] Repeat independent source downloads; compare hashes. Preserve both the
       pristine authenticated Git source needed by candidate review and the
       official pruned release tarball; explain their intentional packaging differences.
-- [ ] Add explicit independent-library release/version identity to the lock and
+- [x] Bind explicit independent-library release/version identity through the lock and
       each bound descriptor/status/runtime identity schema and validator. Retain
       the repository commit/tree and source version separately. Decide schema
       revisions and historical readers explicitly; reject mixed old/new evidence.
-- [ ] Extend source review scope to packaging/version/ABI inputs newly relevant to
+- [x] Extend source review scope to packaging/version/ABI inputs newly relevant to
       1.0: `LIB_VERSION`, `PACKAGING-LIBGHOSTTY.md`, `deps/libghostty-vt*`,
       `src/build/Config.zig`, `src/terminal/build_options.zig`,
       `src/terminal/c/abi/**`, version/header generation, and their imported build
@@ -2431,6 +2431,28 @@ original ARM64 comparison, representative Commands, and both Full
 Release reports.
 [Renderer experiment](https://github.com/RedSalamanders/RedSalamander/actions/runs/47826826690)
 [Native Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47800180748)
+
+#### Release-note behavior on the packaged x64 DLL
+
+A native MSVC caller loaded the packaged `ghostty-vt.dll` with SHA-256
+`2a7761a099925438d6349870f63de0c9127ad9f596e66918b6395953944d6a27`.
+Six untimed C ABI cases passed. Mode 2027 placed the text-default emoji
+base and skin-tone modifier in one two-column grapheme. The next glyph
+started in column three. Row shifts preserved the soft-wrap markers.
+Inserting a row inside left and right margins preserved its prompt mark
+and the Kitty placeholder outside the margins. An OSC 72 query received
+no reply, and subsequent text and ordinary PTY replies reached their
+expected destinations.
+
+The independent C API keeps a shell prompt on resize by default. A shell
+that sends `OSC 133;A;redraw=1` opts in to prompt clearing during resize.
+The first probe inherited the application-level redraw default and failed.
+The corrected witness verifies both C API cases, including preserved output
+and cursor row during the opt-in redraw. Its source and logs are retained
+in `.build/I59/release-note-semantics-x64-2a7761a0/`. The source SHA-256
+is `f2aefc7b59ff031e654d399cc9d1d32b97cdc1c85fe4611db4bf73fbb799020c`.
+These results characterize the runtime grid and PTY effects. The Product
+gates separately validate hosting, copy, UI Automation and visual behavior.
 
 ### Implementation acceptance
 
