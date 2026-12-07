@@ -1305,7 +1305,8 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
         RETURN_IF_FAILED(createFlipRenderTarget(window.get(), D2D1::SizeU(320u, 240u), nullptr, D3D_DRIVER_TYPE_WARP));
         DXGI_SWAP_CHAIN_DESC1 descriptor{};
         RETURN_IF_FAILED(_renderSwapChain->GetDesc1(&descriptor));
-        RETURN_HR_IF(E_UNEXPECTED, descriptor.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD || descriptor.BufferCount != 2u);
+        RETURN_HR_IF(E_UNEXPECTED, descriptor.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD || descriptor.BufferCount != 2u ||
+                                      _presentSyncInterval != 0u);
 
         warpStage                   = L"present the first frame";
         const auto initialTarget    = _renderTarget;

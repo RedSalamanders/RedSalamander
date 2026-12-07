@@ -1042,6 +1042,13 @@ HRESULT Terminal::createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapt
     RETURN_IF_FAILED(graphicsDevice.query_to(dxgiDevice.put()));
     wil::com_ptr_nothrow<IDXGIAdapter> actualAdapter;
     RETURN_IF_FAILED(dxgiDevice->GetAdapter(actualAdapter.put()));
+    DXGI_ADAPTER_DESC adapterDescription{};
+    RETURN_IF_FAILED(actualAdapter->GetDesc(&adapterDescription));
+    constexpr UINT microsoftVendorId = 0x1414u;
+    constexpr UINT basicRenderDeviceId = 0x008Cu;
+    // The Basic Render adapter can drive a desktop output without setting the software flag.
+    // Its synchronized Present can block on virtual display refresh.
+    const bool usesBasicRenderDriver = adapterDescription.VendorId == microsoftVendorId && adapterDescription.DeviceId == basicRenderDeviceId;
     wil::com_ptr_nothrow<IDXGIFactory2> dxgiFactory;
     RETURN_IF_FAILED(actualAdapter->GetParent(IID_PPV_ARGS(dxgiFactory.put())));
 
@@ -1078,7 +1085,8 @@ HRESULT Terminal::createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapt
     _renderTarget.attach(drawingContext.detach());
     _presentAdapter       = std::move(actualAdapter);
     _presentDeviceContext = std::move(immediateContext);
-    _renderSwapChain       = std::move(swapChain);
+    _renderSwapChain      = std::move(swapChain);
+    _presentSyncInterval  = usesBasicRenderDriver ? 0u : 1u;
     discardOnFailure.release();
     return S_OK;
 }
@@ -1255,6 +1263,7 @@ void Terminal::discardDeviceResources() noexcept
     _foregroundBrush.reset();
     _renderTarget.reset();
     _renderSwapChain.reset();
+    _presentSyncInterval = 1u;
     if (_presentDeviceContext)
     {
         _presentDeviceContext->ClearState();
@@ -2398,7 +2407,7 @@ HRESULT Terminal::endRenderFrame() noexcept
     HRESULT hr = _renderTarget->EndDraw();
     if (hr == S_OK && _renderSwapChain)
     {
-        hr = _renderSwapChain->Present(1u, 0u);
+        hr = _renderSwapChain->Present(_presentSyncInterval, 0u);
     }
     return DxUi::IsDeviceLossHResult(hr) ? D2DERR_RECREATE_TARGET : hr;
 }

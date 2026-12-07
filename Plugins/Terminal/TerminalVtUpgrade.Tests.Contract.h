@@ -7,9 +7,16 @@
 namespace TerminalVtUpgradeTestContract
 {
 
-inline constexpr uint32_t kVersion       = 2u;
+inline constexpr uint32_t kVersion       = 3u;
 inline constexpr uint32_t kSampleCount   = 200u;
 inline constexpr size_t kSha256TextBytes = 65u;
+
+enum class HostedRenderBackend : uint8_t
+{
+    Hwnd,
+    FlipSynchronized,
+    FlipImmediate,
+};
 
 struct Evidence final
 {
@@ -42,7 +49,7 @@ struct Evidence final
     uint64_t kittyFrameUploadCount     = 0u;
     uint64_t peakPrivateBytes          = 0u;
     uint64_t peakWorkingSetBytes       = 0u;
-    bool usedFlipPresentation          = false;
+    HostedRenderBackend hostedRenderBackend = HostedRenderBackend::Hwnd;
 };
 
 static_assert(kSampleCount >= 200u);

@@ -525,6 +525,7 @@ private:
     wil::com_ptr_nothrow<IDXGIAdapter> _presentAdapter;
     wil::com_ptr_nothrow<ID3D11DeviceContext> _presentDeviceContext;
     wil::com_ptr_nothrow<IDXGISwapChain1> _renderSwapChain;
+    UINT _presentSyncInterval = 1u;
     HMONITOR _renderMonitor = nullptr;
     wil::com_ptr<ID2D1SolidColorBrush> _foregroundBrush;
     wil::com_ptr<IDWriteTextFormat> _textFormat;

@@ -2175,7 +2175,64 @@ exercise the real capture and conversion pipeline, including the first
 chunk's visible fallback, exact replacement pixels, promotion, and the old
 generation's retirement.
 
-Native qualification of this source continues. [ARM64 Product](https://github.com/RedSalamanders/RedSalamander/actions/runs/47771186132) · [Native Full Release x64 and ARM64](https://github.com/RedSalamanders/RedSalamander/actions/runs/47771186396)
+Native Full Release qualification for this source continues.
+[Native Full Release x64 and ARM64](https://github.com/RedSalamanders/RedSalamander/actions/runs/47771186396)
+
+#### Native ARM64 synchronized flip comparison
+
+The ARM64 Product job on `af61a124112ad2dbcf2640e5eab64bf2df32b85f`
+recorded synchronized flip on the Cobalt 200 runner. The fresh pair shared
+the corpus, 200 samples per metric, and the original PTY and snapshot
+digests. The synchronized flip candidate exceeded both hosted-render
+ceilings. The independently frozen ceiling remains 3,838 µs.
+
+| Metric | Fresh incumbent p95 | Original ceiling | Candidate p95 |
+|---|---:|---:|---:|
+| VT ingest | 541 µs | 829 µs | 309 µs |
+| Snapshot | 2,974 µs | 4,344 µs | 3,058 µs |
+| Hosted render | 3,122 µs | 3,838 µs | 28,362 µs |
+
+Both archive layouts passed local verification.
+[Fresh incumbent](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_081233_i59-incumbent-arm64/results.json)
+[Synchronized flip candidate](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_082355_i59-vt102-arm64/results.json)
+
+The required native Commands retry passed 15 cases with zero failures
+and skips. Runtime rollback rejected the mixed pair, restored 231 files,
+and matched the original PTY and snapshot digests. The test-disabled
+ARM64 portable 7.0.7 ZIP passed clean-extraction startup and built-in plugin
+checks. Independent inspection matched the Terminal DLL, runtime, exact
+release identity, and seven notices to Release receipt
+`ddf7be7c1c39137f18770af79160045f212c7dbf7df8b2c19608035923e2f468`.
+The portable ZIP SHA-256 is
+`caee5414e432b55370ea06fbad21d7e7573437fb49ed351e6fffb2f18e378342`.
+The native runtime hash matches the earlier forced offline witness.
+
+The native Zig run completed all 58 steps with 7,254 passing tests and
+72 upstream skips. The allocator observed six growths and 22,808 retained
+bytes. The ABI schema verifier failed before launch because Python
+resolution returned both the hosted native executable and the Windows
+application alias. The next Product job selects one executable from PATH
+and checks its native architecture before validating the schema. It also
+produces the forced offline archive receipt in the same admitting run.
+The SHA-verified Product and Commands artifacts are preserved under
+`.build/I59/hosted/47771186132/`.
+[Native ARM64 Product](https://github.com/RedSalamanders/RedSalamander/actions/runs/47771186132/job/146469878763)
+
+An isolated native ARM64 probe identified the Hyper-V display's Microsoft
+Basic Render Driver (`0x1414:0x008c`) as the adapter behind the attached
+output. Its DXGI software flag was clear. Two orders of five warmups and
+200 samples produced synchronized Present p95 of 16.09 and 16.07 ms. The
+same swap-chain setup with `Present(0, 0)` produced 0.13 and 0.12 ms Present
+p95. The legacy HWND frame p95 was 0.19 ms in that probe. This isolates the
+display wait independently of Terminal parsing and text rendering.
+[Native display diagnostic](https://github.com/RedSalamanders/RedSalamander/actions/runs/47786115270/job/146516640662)
+[Microsoft Basic Render adapter enumeration](https://learn.microsoft.com/windows/win32/direct3ddxgi/d3d10-graphics-programming-guide-dxgi#new-info-about-enumerating-adapters-for-windows-8)
+
+Terminal selects immediate flip for that vendor and device pair and
+synchronized flip on hardware adapters. The test trace records the effective
+mode. Paint still ends Direct2D drawing and submits the completed frame
+before the hosted sample stops. Native Product qualification repeats the
+original comparison with its existing corpus, controls, and ceilings.
 
 #### Signed dependency graph and overlay review
 

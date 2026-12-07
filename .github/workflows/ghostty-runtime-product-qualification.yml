@@ -115,7 +115,7 @@ jobs:
           Write-Host "Native ARM64 host: $osArchitecture/$processArchitecture"
 
       - name: Verify native VT archive reuse and forced offline rebuild
-        if: ${{ inputs.i59_portable_only }}
+        if: ${{ inputs.i59_portable_only || (inputs.i59_pair && !inputs.i59_pair_only) }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -386,7 +386,7 @@ jobs:
           $comparisonExit = $LASTEXITCODE
           $report = Join-Path $evidenceRoot 'arm64-speed-comparison.txt'
           $comparison | Tee-Object -FilePath $report
-          $backend = Select-String -LiteralPath (Join-Path $candidate.Archive 'trace.txt') -Pattern '^Hosted render backend: (synchronized flip|HWND compatibility target)$'
+          $backend = Select-String -LiteralPath (Join-Path $candidate.Archive 'trace.txt') -Pattern '^Hosted render backend: (synchronized flip|immediate flip|HWND compatibility target)$'
           if ($null -eq $backend) { throw 'The native corpus did not record its effective renderer.' }
           $backend.Line | Tee-Object -FilePath $report -Append
 
@@ -512,9 +512,12 @@ jobs:
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'placement-allocator.json') -Encoding utf8NoBOM
           if ($portableOnly) { return }
 
-          $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
-          $architecture = (& $python -c 'import platform; print(platform.machine())').Trim()
-          if ($LASTEXITCODE -ne 0 -or $architecture -cne 'ARM64') { throw 'The ABI schema check requires native ARM64 Python.' }
+          $python = Get-Command python -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1 -ExpandProperty Source
+          $architecture = (& $python -c 'import platform; print(platform.machine().upper())').Trim()
+          if ($LASTEXITCODE -ne 0 -or $architecture -cnotin @('ARM64', 'AARCH64')) {
+            throw 'The ABI schema check requires native ARM64 Python.'
+          }
           $packages = Join-Path $root 'python-packages'
           $pipScratch = Join-Path $root 'pip-scratch'
           [void][IO.Directory]::CreateDirectory($pipScratch)

@@ -4451,6 +4451,22 @@ void WriteSamples(std::ofstream& output, const std::array<uint64_t, TerminalVtUp
     {
         return false;
     }
+    using TerminalVtUpgradeTestContract::HostedRenderBackend;
+    std::string_view renderBackend;
+    switch (evidence.hostedRenderBackend)
+    {
+        case HostedRenderBackend::Hwnd:
+            renderBackend = "HWND compatibility target";
+            break;
+        case HostedRenderBackend::FlipSynchronized:
+            renderBackend = "synchronized flip";
+            break;
+        case HostedRenderBackend::FlipImmediate:
+            renderBackend = "immediate flip";
+            break;
+        default:
+            return false;
+    }
     trace << "Terminal VT upgrade corpus: PASS\n"
           << "Samples per p95: " << evidence.sampleCount << "\n"
           << "Corpus SHA-256: " << evidence.corpusSha256.data() << "\n"
@@ -4458,7 +4474,7 @@ void WriteSamples(std::ofstream& output, const std::array<uint64_t, TerminalVtUp
           << "Snapshot SHA-256: " << evidence.snapshotSha256.data() << "\n"
           << "VT write p50/p95 us: " << vtP50 << '/' << vtP95 << "\n"
           << "Snapshot p50/p95 us: " << snapshotP50 << '/' << snapshotP95 << "\n"
-          << "Hosted render backend: " << (evidence.usedFlipPresentation ? "synchronized flip" : "HWND compatibility target") << "\n"
+          << "Hosted render backend: " << renderBackend << "\n"
           << "Hosted render p50/p95 us: " << renderP50 << '/' << renderP95 << "\n";
     trace.close();
     return static_cast<bool>(trace) && std::filesystem::is_regular_file(perfPath, error) && ! error;
