@@ -839,7 +839,7 @@ and PTY behavior. P7 implements the new UI.
       targeted suite in sections 7.3 and 8.4 and preserve the original
       Product corpus, controls, machine identities and p95 ceiling for P8.
       Exercise and record the existing confirmation flow through the new ABI.
-- [ ] Collect exactly 200 raw samples each for VT ingest, snapshot, and hosted
+- [x] Collect exactly 200 raw samples each for VT ingest, snapshot, and hosted
       render on the same machine/profile, along with control digests and all
       existing Kitty/process memory counters. Run the authoritative paired
       validator and require candidate p95 at most `ceil(original Product p95 × 1.10)`.
@@ -2453,6 +2453,211 @@ in `.build/I59/release-note-semantics-x64-2a7761a0/`. The source SHA-256
 is `f2aefc7b59ff031e654d399cc9d1d32b97cdc1c85fe4611db4bf73fbb799020c`.
 These results characterize the runtime grid and PTY effects. The Product
 gates separately validate hosting, copy, UI Automation and visual behavior.
+
+#### Native ARM64 compatibility renderer on 2026-12-07
+
+The Microsoft Basic Render compatibility experiment at `7fca00b31` used
+the HWND target and passed the original ARM64 ceilings and the adjacent
+fresh pair. Each leg ran five warmups and 200 samples on native Windows
+ARM64. The same corpus produced the original PTY and snapshot digests.
+The test-enabled candidate receipt is
+`7264ce1a6097562bb92e44a1f3b6c2069c83cbc8b0b4b783113ae90a0546a2d4`.
+The mixed runtime was rejected and all 231 restored incumbent files matched.
+[Native renderer experiment](https://github.com/RedSalamanders/RedSalamander/actions/runs/47826826690/job/146655214029)
+
+| p95 | Original ARM64 ceiling | Fresh incumbent | Compatibility candidate |
+|---|---:|---:|---:|
+| VT ingest | 829 µs | 512 µs | 196 µs |
+| Snapshot | 4,344 µs | 2,970 µs | 2,948 µs |
+| Hosted render | 3,838 µs | 3,048 µs | 3,147 µs |
+
+[Experiment incumbent](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_134814_i59-incumbent-arm64/results.json)
+[Experiment candidate](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_134826_i59-vt102-arm64/results.json)
+
+`f29710520` integrates the tested selection rule and the native test
+workflow changes. Automatic presentation uses the HWND compatibility
+target when the actual adapter identifies Microsoft Basic Render
+(`0x1414:0x008c`). The RTX 5080 tests use immediate flip. Lifecycle
+coverage can still explicitly request WARP flip. Both runtime DLLs
+retain their reviewed raw SHA-256 identities.
+
+The integrated `f29710520` native ARM64 Release pair also passed the
+fresh validator and all three frozen ceilings. It used the HWND
+compatibility target and adjacent same-machine timing with matching
+behavior controls. The candidate receipt SHA-256 is
+`2414287130ec1eddcb6bd9e84f746b0ecb01a64b2f709c4bca77753b35b63e1a`.
+
+| p95 | Original ARM64 ceiling | Fresh incumbent | Integrated candidate |
+|---|---:|---:|---:|
+| VT ingest | 829 µs | 868 µs | 386 µs |
+| Snapshot | 4,344 µs | 4,070 µs | 4,018 µs |
+| Hosted render | 3,838 µs | 3,784 µs | 3,767 µs |
+
+The integrated ARM64 candidate's render p95 was 71 µs below the
+original ceiling. Peak private memory was 21.5 MiB, compared with
+21.2 MiB in the fresh incumbent. Rollback again rejected the mixed
+runtime and restored all 231 verified incumbent files with the original
+PTY and snapshot digests.
+[Integrated incumbent](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_145909_i59-incumbent-arm64/results.json)
+[Integrated candidate](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_145926_i59-vt102-arm64/results.json)
+[Integrated ARM64 speed and rollback](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835167482/job/146684050182)
+
+#### Integrated x64 original speed gate and rollback on 2026-12-07
+
+The exact `f29710520` test-enabled x64 Release build finished with zero
+warnings and zero errors. All 181 focused Terminal self-tests passed.
+The retained build receipt ID is
+`86cfc67eb4364f4f68e17201577bcf26361d31376a3b88c58c6b8db834c79b36`.
+Both orders passed the fresh pair validator and all three original ceilings
+using the same 200-sample corpus and complete `EndDraw` and Present frame
+boundary. The workstation reported Windows `10.0.26300.10075`, NVIDIA
+driver `32.0.16.2147`, and the same 120/60 Hz display configuration.
+
+| p95 | Original x64 ceiling | Incumbent-first incumbent | Incumbent-first candidate | Candidate-first incumbent | Candidate-first candidate |
+|---|---:|---:|---:|---:|---:|
+| VT ingest | 982 µs | 1,139 µs | 736 µs | 1,304 µs | 676 µs |
+| Snapshot | 3,981 µs | 3,816 µs | 3,300 µs | 4,101 µs | 3,606 µs |
+| Hosted render | 7,478 µs | 13,613 µs | 1,023 µs | 15,111 µs | 1,447 µs |
+
+- Incumbent first [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_141027_i59-incumbent-x64-flip-f297-ab/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_141244_i59-vt102-x64-flip-f297-ab/results.json).
+- Candidate first [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_140620_i59-vt102-x64-flip-f297-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_140759_i59-incumbent-x64-flip-f297-ba/results.json).
+
+The sampler recorded active DxUi graphics tests and zero compiler records
+during all four measured legs. The original measurements and candidate
+runs used the same sample count. Nearest-rank p99 and max describe tail
+behavior alongside the original p95 gate.
+
+| Source and order | VT ingest p50 / p95 / p99 / max, µs | Snapshot p50 / p95 / p99 / max, µs | Hosted render p50 / p95 / p99 / max, µs | Peak working set / private, MiB |
+|---|---:|---:|---:|---:|
+| x64 frozen Product | 656 / 892 / 1,004 / 1,075 | 2,970 / 3,619 / 3,862 / 3,979 | 5,119 / 6,798 / 7,185 / 7,608 | 49.95 / 67.80 |
+| x64 1.0.2, incumbent first | 525 / 736 / 896 / 1,035 | 2,949 / 3,300 / 3,388 / 3,457 | 712 / 1,023 / 1,208 / 1,401 | 56.06 / 68.90 |
+| x64 1.0.2, candidate first | 448 / 676 / 754 / 1,106 | 3,040 / 3,606 / 4,477 / 5,576 | 872 / 1,447 / 2,221 / 2,251 | 57.06 / 70.50 |
+| ARM64 frozen Product | 725 / 753 / 803 / 871 | 3,911 / 3,949 / 4,034 / 4,105 | 3,396 / 3,489 / 3,597 / 4,226 | 35.34 / 20.31 |
+| ARM64 1.0.2, integrated | 356 / 386 / 425 / 480 | 3,957 / 4,018 / 4,119 / 4,230 | 3,653 / 3,767 / 3,908 / 4,009 | 34.66 / 21.46 |
+
+The x64 candidate-first snapshot tail increased relative to the original
+Product. Both x64 orders pass the original snapshot p95 ceiling. The
+ARM64 candidate p95 render and snapshot remain within the original
+ceilings. Each archived leg retained one placement accounting for 736
+bytes, and the final Kitty conversion queue had zero bytes. The observer log
+`.build/I59/dwm-probe/flip-f297-load.jsonl` has SHA-256
+`8e94c1134cb873788fdae3f15ceb1bf08a0eb1f919ddea51b51651036f3d54b8`.
+
+The exact x64 rollback rejected the mixed runtime with exit 1, restored
+all 231 files with exit 0, and reproduced the original PTY and snapshot
+digests. Offline reuse left the runtime DLL timestamp intact and a forced
+offline rebuild reproduced the original raw DLL SHA-256. The rollback
+result is `.build/I59/x64-product-rollback-86cfc67eb436/rollback.json`.
+Both ceiling reports and the offline proof are in
+`.build/I59/fallback-x64-f29710520/`.
+
+#### Integrated x64 portable package on 2026-12-07
+
+The exact `f29710520` test-disabled x64 Release build finished with zero
+warnings and zero errors. The portable ZIP passed clean-extraction startup,
+native Ghostty load and export resolution, and all built-in plugin contracts.
+The build receipt ID is
+`156077c7f9c6ab9cb5e08c4843ddd1e71abb3f3bec1d3722baa9f9b93651096a`.
+The ZIP SHA-256 is
+`fbeaae4254af7470b71fdb3af9bb15dd497894091cc6e7a7e37ef5ebd25b36b8`.
+The verification matches the exact Terminal DLL, the raw 1.0.2 DLL, the
+runtime identity and all seven notice bytes against the build receipt and
+the offline archive proof. The verified ZIP, receipt and logs are retained
+in `.build/I59/fallback-x64-f29710520/portable-x64/`.
+
+#### Commands retry and Full Release on 2026-12-07
+
+The source-bound `79918b1ef` ARM64 Commands replay passed 181 native
+Terminal self-tests. It then verified Microsoft-signed WSL `3.0.5.0` and
+passed all ten `terminal_` Commands cases with a clean disk audit.
+A OneDrive window on the disposable runner blocked desktop admission
+before the second group launched. The third group remained pending.
+[Previous Commands attempt](https://github.com/RedSalamanders/RedSalamander/actions/runs/47825620482/job/146651817847)
+
+The exact `f29710520` Commands-only retry passed all 181 native ARM64
+Terminal contracts. WSL `3.0.5.0` passed the package readiness check.
+The three representative Commands groups passed 10, 4 and 1 cases
+with zero failures, skips or disk-audit issues. The test-enabled Debug
+build receipt ID is
+`d65a7df60bc4bdb28757abb19040f7a02d3b9219b4b6e28dfd9d2a7258f58251`.
+The artifact names, upstream digests and case-report hashes were verified
+and retained in `.build/I59/hosted/47836286464/`.
+[Passing Commands retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/47836286464/job/146730949311)
+
+The preceding `79918b1ef` x64 Full Release passed 3,132 cases with zero
+failures and 74 skips. Its receipt-bound report contains 18 fresh entries
+and all 15 representative Terminal Commands cases passed. The runner
+summary SHA-256 is
+`b110d74bf72020830ac7faf880501369812630a5ffdbd8fe370cff2ccb4d953b`.
+[Preceding x64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47800180748/job/146564006752)
+
+The preceding `79918b1ef` ARM64 Full Release reported 3,132 passes,
+one failure, and 73 skips. All 15 representative Terminal Commands
+cases passed. The single failing case was `folderView_drop_integrity_guards`
+at the same-folder Ctrl-drag content check. The runner summary SHA-256
+is `b12170317ce1a1e0be71c12acafa4a099893dc139fafab3d4ee07b6a24656321`.
+[Preceding ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47800180748/job/146564006204)
+
+In a local x64 Release control on `f29710520`, the exact approved
+no-activation FolderView case passed 18 of 20 repetitions. The two
+failures reproduced the same-folder content check and the no-modifier
+same-volume MOVE check. The test-only source `46a0c1f90` waits for the
+queued operation's completion and the destination pane's enumeration
+before checking the effects and issuing another valid drop. The corrected
+x64 Release case passed 50 of 50 repetitions without activation. The
+local test-enabled build receipt ID is
+`cb41115a315236e409b79b9a86d49974547a304c664a0c96564b48d0ca5b301f`.
+[Corrected-fixture native ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47853260156)
+
+The integrated native ARM64 pair passed. Both integrated Full Release
+jobs and the corrected-fixture ARM64 Full retry are in progress or
+queued. The native portable diagnostic uses the integrated Product and
+records clean extraction separately from Full Release. The manual
+native ASan Debug workflow is queued on both architectures at
+`f29710520` and will verify the detector with the repository's seeded
+witness before executing the ordinary contracts.
+[Integrated ARM64 pair](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835167482)
+[Integrated Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835168051)
+[Native ARM64 portable diagnostic](https://github.com/RedSalamanders/RedSalamander/actions/runs/47849832661)
+[Native ASan Debug](https://github.com/RedSalamanders/RedSalamander/actions/runs/47854499351)
+
+The local x64 Release PrePush run executed 14 selected noninteractive
+entries on `f29710520`, with 1,871 passed cases, zero failures and 31
+skips. The runner's controlled build refresh produced receipt ID
+`030c61965ef51586c147b6795d195a9d7022cb7a6e33d6ba252403da8d7435a8`.
+The scoped verdict was `PASSED` and the repository verdict was
+`NOT_EVALUATED` with exit 2. Four interactive entries remained pending.
+The historical disk audit found 15 items in the shared test root. Two
+were the direct I59 FolderView runs, which were subsequently archived
+with identical result hashes. The other 13 belonged to separate runs
+or root-level files. The original audit and both verdicts are retained
+in `.build/I59/fallback-x64-f29710520/prepush/`.
+
+#### Formatter and private selector checks on 2026-12-07
+
+The current Terminal source references 60 reviewed public data/option
+selectors and six private selectors in the generated headers. The
+private output types are `size_t` for all four Kitty placement counters
+and limits (`3`–`6`), matching `usize` in Zig. The private terminal
+options use `const GhosttyKittyPlacementLimits*` and `const bool*` for
+`49` and `50`. Zig and MSVC compile-time guards pin their assignments.
+[Typed overlay](../../../Tools/TerminalEngine/Patches/Ghostty-Vt102-WindowsPrivateRuntime.patch)
+[Caller declarations](../../../Plugins/Terminal/TerminalRuntimeLoader.cpp)
+
+An MSVC C witness used the exact packaged x64 DLL and its headers. The
+selection formatter reported five required bytes and the exact-size retry
+returned `alpha`. A separate formatter retained the two complete rows
+while the partial selection remained active. Clearing the selection
+option restored the same complete output on the first formatter. The
+three controls passed. The source and result are retained in
+`.build/I59/formatter-state-x64-2a7761a0/`.
+
+Product copy uses its own formatter and clears its selection option on
+scope exit. Find and UI Automation share `formatScreen()` and use the
+other formatter. The C witness covers the formatter behavior, with the
+product interaction exercised separately.
+[Product formatters](../../../Plugins/Terminal/TerminalVt.cpp)
+[Find snapshot caller](../../../Plugins/Terminal/Terminal.cpp)
 
 ### Implementation acceptance
 

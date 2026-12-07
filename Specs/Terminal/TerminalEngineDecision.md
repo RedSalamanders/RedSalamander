@@ -53,7 +53,7 @@ RedSalamander the long-term owner of conformance and security.
 
 ## Qualification result
 
-The exact engine pin is
+The first engine qualification used the pin
 `b2d44625908eb56aee299d8511d803bc11ab79fc`, built with official Zig 0.16.0,
 `ReleaseFast`, SIMD disabled, stripped output, LLVM/LLD, and only the shared
 `lib-vt` target.
@@ -105,7 +105,7 @@ actual PE imports for x64 and ARM64. Product Release evidence remains open to th
 separate Terminal release-proof package; historical evidence is not promoted to the
 current product bytes.
 
-The 2026-10-28 integration branch selects libghostty-vt from Ghostty `v1.4.0`
+The 2026-10-28 integration branch selected libghostty-vt from Ghostty `v1.4.0`
 (`83fb95624b0439ee660c2679b43b38c8b63769cd`) with Zig 0.17.0. The private
 dynamic boundary and exact plugin/runtime pairing remain the decision. The
 rebased five-concern overlay retains clipboard rejection and placement bounds;
@@ -114,7 +114,17 @@ native ARM64 upstream and admitted-product qualification, x64 production
 Release and portable smoke, and paired x64 VT evidence for these exact inputs.
 The failed initial local aggregates remain failed; their recorded scope and
 later individual suite results do not establish a complete repository Full
-or release approval. Earlier evidence does not qualify these new bytes.
+or release approval.
+
+I59 selects the independent libghostty-vt `1.0.2` release at
+`573c4a21e02311ae87844af26b6a7a179f82858e`. The canonical lock binds the
+signed source and dependency archives, the five-concern Windows overlay,
+the native Zig 0.17.0 build and the complete notice set. The consumer
+generates the exact Terminal/runtime pair through the existing private DLL
+boundary. I59 keeps the runtime qualification and rollback evidence separate
+from the DxUi question checkpoint.
+[Canonical lock](../../External/TerminalEngine/GhosttyRuntimeLock.v1.json)
+[I59](../Plans/WIP/Terminal_LibGhosttyVt100_Migration_2026-11-07.md)
 
 <!-- current-executive-summary:end -->
 

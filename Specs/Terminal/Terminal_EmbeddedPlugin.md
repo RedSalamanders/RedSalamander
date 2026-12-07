@@ -238,9 +238,11 @@ Every private host-side Floating Terminal `WM_APP` identifier is declared in
    remains a bounded diagnostic fallback only. Terminal draws the complete
    HWND with Direct2D into a two-buffer DXGI swap chain. `Present(0, 0)`
    submits the complete frame and lets DXGI coalesce older queued frames.
-   Terminal selects the adapter for the window's monitor,
-   uses the HWND render target when hardware flip cannot initialize, and
-   suspends painting for hidden and zero-size hosts. Resize rebinds the
+   Terminal selects the adapter for the window's monitor. Automatic
+   presentation uses the HWND render target when the selected device is the
+   Microsoft Basic Render Driver (`0x1414:0x008c`) or hardware flip cannot
+   initialize. The lifecycle harness can explicitly select WARP flip.
+   Hidden and zero-size hosts suspend painting. Resize rebinds the
    swap-chain buffer while retaining device-owned image bitmaps. Device
    loss drops the presentation chain, preserves CPU image data and
    schedules a fresh paint. A flip frame clears render-state dirty flags
