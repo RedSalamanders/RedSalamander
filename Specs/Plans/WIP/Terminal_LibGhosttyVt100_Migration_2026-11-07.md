@@ -2674,9 +2674,31 @@ collision fixture. The earlier failure and the six passing reports are
 retained under `.build/I59/fileops-matching-corrected/` in the fixture
 worktree.
 
-The corrected-FolderView native ARM64 Full retry is running on its own
-source. A native ARM64 Full run was also dispatched with both fixture
-corrections at `6b5b78035`. Its three changed files are in the test suite.
+The native ARM64 Full retry on `46a0c1f90` executed all 18 entries fresh
+and reported 3,127 passes, two failures, and 77 skips with a clean disk
+audit. All 15 representative Terminal Commands and the corrected
+FolderView drop case passed. The File Operations trace repeated the
+`matching-replacements` mismatch with one Replace older and three Replace
+smaller decisions. The byte, publication, skip, and cleanup checks passed.
+The other failure was `settings_save_queue_serializes_coalesces_and_flushes`.
+Its ordering child archived a passing case body and logged a message-loop
+exit of zero. The parent observed process exit `0xC0000005` and failed the
+case. The verified build receipt is
+`8552fe79596975b521393984922604b9e065a26ba535554e00b47deb856415f9` and the
+runner summary SHA-256 is
+`af512aa864bf34d0bd2789605fe4e5d487c5b81e56d1ff77af21e8065e28ab32`.
+The original report, child logs and failure trace are retained in
+`.build/I59/hosted/47853260156/`.
+[ARM64 Full retry with the FolderView fix](https://github.com/RedSalamanders/RedSalamander/actions/runs/47853260156/job/146747510920)
+
+The native ARM64 Full run with both fixture corrections at `6b5b78035`
+is queued. Its three changed files are in the test suite. An independent
+native ARM64 Release diagnostic on that exact source runs the settings
+case with its settings predecessors and then repeats the exact case
+on fresh processes. It records faulting-module metadata for the owned
+executable if Windows reports an application error.
+[ARM64 settings-save process exit replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/47918273491/job/146974042245)
+
 Both integrated portable diagnostics passed native smoke and byte-identity
 checks. The manual native ASan Debug workflow uses `f29710520` on both
 architectures and checks the seeded detector before the ordinary contracts.
