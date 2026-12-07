@@ -778,7 +778,7 @@ closure; no canonical admission.
       Record the chosen range and per-enum values, including the verified
       49/50 and 3–6 assignments if the higher block is declined. Update
       guards, source-contract fixtures and the option-48 negative control.
-- [ ] Exercise engine-level clipboard and placement behavioral controls before
+- [x] Exercise engine-level clipboard and placement behavioral controls before
       relying on production host tests. Check exact map bytes against allocation
       observations, not a duplicate of the accounting formula.
 - [ ] Produce pristine/applied worktrees, a single normalized full-index patch,
@@ -1375,7 +1375,12 @@ active and the DxUi checkpoint follows P6.
   filtered VT build passed 113 steps and 72 tests, including the public
   resize-window callback witness. The probe source and log are under
   `.build/I59/placement-observation-ff2a089998624f3397428cd53f1c5742/`.
-  The independent allocator observation on native ARM64 remains pending.
+  The checked-in witness then passed in a local x64 exercise of the test
+  step and on hosted native ARM64. Both measured six growths and 22,808
+  retained bytes. The ARM64 product artifact records hashes for the
+  witness, patched storage source, and paired runtime. The updated branch
+  passed 172 local runtime and archive contracts and all 43 Release
+  workflow contracts.
 - **P5, upstream x64 suite.** The patched archive passed all 113 build
   steps for `test-lib-vt` with Windows MSVC x64, Zig 0.17.0, SIMD disabled and
   the reviewed `--system` package closure. Debug reported 7,249 passes and
@@ -1692,6 +1697,22 @@ The local verification record is
 `.build/I59/hosted/47523355419/portable-verified.json`.
 The x64 and ARM64 qualification ZIPs used separately dispatched build numbers
 1 and 4.
+
+The repeat native ARM64 package run on
+`e21f71ea491ffb53ed2e38ca1fdcd1bdc929db18` passed initial build, warm
+reuse, byte-identical forced offline rebuild, Release build and
+clean-extraction startup and plugin smoke. The native Zig allocator
+witness passed with 58 build steps and 69 tests. Its artifact passed
+SHA-256 verification against GitHub and bound the witness to the same
+1.0.2 runtime DLL. The archive inspection matched the seven notices,
+paired Terminal DLL and runtime bytes to the Release build receipt.
+`RedSalamander-7.0.6-ARM64-Portable.zip` has SHA-256
+`902291227ec6775b3e6d5e070804f6dcff1abbfef92f47476c943348e3a3c79f`
+and receipt
+`7a8f2c98a5848660e3d61a289ad013055ebd9f6321112784775c5fb94460e5cd`.
+The verified package and report are in
+`.build/I59/hosted/47720532782/`.
+[Native ARM64 archive, allocator and ZIP checks](https://github.com/RedSalamanders/RedSalamander/actions/runs/47720532782/job/146306927882)
 
 #### Original native ARM64 end-to-end speed gate
 
