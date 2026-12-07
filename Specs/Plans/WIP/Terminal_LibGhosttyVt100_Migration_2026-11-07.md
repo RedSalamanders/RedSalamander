@@ -2641,13 +2641,37 @@ The verified runner summary SHA-256 is
 `53f56303b7976e558b63a2ecfb09ca12e9451e9cbba2796ce86cd9fbd0a623cc`.
 [Integrated x64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835168051/job/146684168287)
 
-The integrated and corrected-fixture native ARM64 Full Release checks
-are running or queued. Both integrated portable diagnostics passed their
-native smoke and byte-identity checks. The manual native ASan Debug
-workflow uses `f29710520` on both architectures. It checks the detector
-with the repository's seeded witness before the ordinary contracts.
-[Integrated ARM64 pair](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835167482)
+The exact `f29710520` native ARM64 Full Release reported 3,128 passes,
+one failure and 77 skips. The disk audit was clean. All 15 representative
+Terminal Commands and `folderView_drop_integrity_guards` passed. The
+failing `FileOps_ReviewRemediationContracts` scenario was
+`matching-replacements`. It published four files and skipped one with
+the expected bytes and no leftover artifacts. The Issues counters credited
+one application to Replace older and three to Replace smaller. The
+fixture's expected counts were two each. Its build receipt ID is
+`f00d10852a4855f650fd8602530aec7630019aa46ef4de715b3758138d12b022`, and
+the verified runner summary SHA-256 is
+`37f295964e1ff476751e69b6f7e5228cbb596458745dc9641201702208b45dca`.
+The archived trace and report are in `.build/I59/hosted/47835168051/`.
 [Integrated ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835168051/job/146684168828)
+
+The collision fixture sets a task field before executing the transfer.
+Execution recalculates its effective concurrency from the provider and
+shared limits. The fixture assumes that the two grants are active when the
+item matching both reaches the arbiter. A no-activation x64 replay on
+`46a0c1f90` reproduced the same mismatch in four of eight observed
+collision subchecks before its 18-minute timeout. Its partial trace and
+archive retain the failures. The test-only source `6b5b78035` uses the
+runner's saved-value helper to set and restore the runtime transfer limit.
+It also verifies that the task used one worker and checks the original
+rule counts, bytes, prompts and cleanup.
+
+The corrected-FolderView native ARM64 Full retry is running on its own
+source. Both integrated portable diagnostics passed native smoke and
+byte-identity checks. The manual native ASan Debug workflow uses
+`f29710520` on both architectures and checks the seeded detector before
+the ordinary contracts.
+[Integrated ARM64 pair](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835167482)
 [Native ASan Debug](https://github.com/RedSalamanders/RedSalamander/actions/runs/47854499351)
 
 The local x64 Release PrePush run executed 14 selected noninteractive
