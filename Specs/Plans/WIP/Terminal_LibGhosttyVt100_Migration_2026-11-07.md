@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. x64 Full Release, the native ARM64 speed gate, and the ARM64 Commands retry passed. ARM64 Full Release is running. The original x64 renderer still exceeds the speed gate on repeat trials. A synchronized flip prototype met all original timing ceilings in both orders. DxUi follows runtime admission.**
+Status: **ACTIVE — x64 and ARM64 passed ABI, portable package and rollback checks. x64 Full Release, the native ARM64 speed gate, and the ARM64 Commands retry passed. ARM64 Full Release has one Archive Commands failure and an exact-source retry. The original x64 renderer still exceeds the speed gate on repeat trials. A synchronized flip prototype met all original timing ceilings in both orders. DxUi follows runtime admission.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -2044,11 +2044,30 @@ section 8.4 remains open.
 #### ARM64 Full Release after the fixture fix
 
 The desktop and source-contract suites passed 390 local cases after the
-fixture correction. Native Full Release is running at
-`6f12db060acaae6348470569c33c6bafd70244f1`. The Terminal product source,
-dependency lock and x64 test binaries are the ones from the prior
-qualification.
-[Native ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47706261232/job/146261454014)
+fixture correction. Native Full Release at
+`6f12db060acaae6348470569c33c6bafd70244f1` reached the protected Commands
+desktop and completed with 3,130 passes, one failure and 73 skips. The
+previously failing Settings save ordering case passed. The reported
+validation-acceptance failure reflects the same single Archive
+Commands failure.
+[Native ARM64 Full Release attempt 1](https://github.com/RedSalamanders/RedSalamander/actions/runs/47706261232/job/146261454014)
+
+The `7z-exact` branch of
+`cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation` published
+the expected five entries and mounted the expected archive. The
+registered provider returned `0x80070002` for two root reads, and the
+pane timed out waiting for `tree` and `peer.txt`. The saved 7z listed all
+five entries and contained the approved nested payload. The receipt-verified
+x64 7z provider independently listed the two root items and read the
+approved payload before and after a ZIP mount. The same Archive case
+passed in the prior native ARM64 Full Release attempt.
+
+The native artifact matched GitHub's SHA-256. The original log, Commands
+trace, perf metrics, and exact archives are retained under
+`.build/I59/hosted/47706261232/`. Attempt 2 repeats the same source and
+Full Release profile to check reproducibility. The case assertions and
+timeouts are the ones from attempt 1.
+[Native ARM64 Full Release attempt 2](https://github.com/RedSalamanders/RedSalamander/actions/runs/47706261232/job/146364435378)
 
 ### Implementation acceptance
 
