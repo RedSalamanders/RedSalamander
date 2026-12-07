@@ -688,7 +688,7 @@ recorded. No canonical pin change.
       candidate's lib-only reachability, then bind the corrected disposition
       to the new lock digest and source commit. Cover the app-tag versus
       VT-tag collision in the advisory/status tests.
-- [ ] Cover wrong release product/tag, app/library version confusion, prerelease,
+- [x] Cover wrong release product/tag, app/library version confusion, prerelease,
       moved tag, commit mismatch, invalid signature, stale descriptor, source/deps
       mix, missing `LIB_VERSION`, no-network Locked, and oversized/truncated
       metadata. No automatic lock edit, branch, issue, or PR creation.
@@ -732,7 +732,7 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
       source uses `standardOptimizeOption`. Verify accepted spelling using the
       pinned 0.17.0 toolchain, record it once in the lock, and require the runtime
       to report ReleaseFast. Do not infer accepted flags from documentation alone.
-- [ ] Retain native aarch64 Zig on ARM64 hosts, x86-64 Zig on x64 hosts, baseline
+- [x] Retain native aarch64 Zig on ARM64 hosts, x86-64 Zig on x64 hosts, baseline
       CPU, SIMD-disabled policy, explicit feature configuration, clean cache
       isolation, bounded contained subprocesses, repository runtime lease, and
       current non-destructive output ownership rules.
@@ -774,7 +774,7 @@ closure; no canonical admission.
 
 - [ ] Port each concern using section 5's invariants and the 1.0.2 source.
       Preserve upstream parent/relative-placement and decoder fixes.
-- [ ] Select the private assignments using the C/Zig probe in section 5.5.
+- [x] Select the private assignments using the C/Zig probe in section 5.5.
       Record the chosen range and per-enum values, including the verified
       49/50 and 3–6 assignments if the higher block is declined. Update
       guards, source-contract fixtures and the option-48 negative control.
@@ -1368,6 +1368,11 @@ active and the DxUi checkpoint follows P6.
   application version in place of the stable VT release. Both native
   Product pairs passed the loader check for the runtime version string
   and numeric header version.
+  The combined archive, status, lifecycle, candidate review and overlay
+  suite passed all 106 cases on 2026-12-07. It covers the network-free
+  Locked route, moved tags, stale descriptors, package and notice identity,
+  and isolated staging. The result is retained in
+  `.build/I59/x64-flip-portable-af61a1241/archive-contract-results.json`.
 - **P3/P4, runtime diagnostics.** The overlay uses terminal options 49 and
   50 and Kitty data keys 3 through 6. The 1.0.2 type registry also needs
   `GhosttyKittyPlacementLimits` to describe the private option. Fresh Zig
@@ -2166,7 +2171,7 @@ Native qualification of this source continues. [ARM64 Product](https://github.co
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.
-- [ ] P1 authenticated library-aware release/descriptor/status model.
+- [x] P1 authenticated library-aware release/descriptor/status model.
 - [ ] P2 correct build/dependency/notice closure.
 - [ ] P3 reviewed five-concern overlay with collision-free private ABI.
 - [x] P4 adapted plugin and native x64/ARM64 ABI proof.
