@@ -1068,6 +1068,7 @@ Describe 'Release workflow source contracts' {
             ($paths -ccontains ('.build/ARM64/' + $configuration + '/toolchain-identity.json')) | Should Be $true
         }
         $upload | Should Not Match '\.build/BuildReceipts/'
+        ($paths -ccontains '.build/I59/arm64-upstream/placement-allocator.json') | Should Be $true
     }
 
     It 'keeps the source-and-lock-bound online Ghostty preflight in read-only publication preparation' {

@@ -1314,6 +1314,13 @@ has separate contextual/full metrics. The first focused green evidence, includin
 their non-release caveat, is archived at
 `Specs/TestRuns/7d3a1247382a/Commands/2026-08-02_005913/`.
 
+Native VT source qualification checks Kitty placement bytes against an
+independent allocator after growth, count-limit rejection, retained empty
+capacity and teardown. Apply the witness to a fresh copy of the complete
+verified archive and overlay. The ARM64 product qualification artifact
+records the tested source, witness hash, observed bytes and paired DLL
+identity in `placement-allocator.json`.
+
 ### VT runtime upgrade comparison corpus
 
 `Specs/Terminal/TerminalVtUpgradeCorpus.v1.json` is the authoritative,

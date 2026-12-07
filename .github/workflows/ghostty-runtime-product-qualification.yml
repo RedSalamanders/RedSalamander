@@ -18,7 +18,7 @@ name: Ghostty Runtime Product Qualification
         default: false
         type: boolean
       i59_portable_only:
-        description: Verify the native release archive and build the ARM64 portable product
+        description: Verify the native archive and allocator accounting, and build the ARM64 portable product
         required: false
         default: false
         type: boolean
@@ -40,7 +40,7 @@ name: Ghostty Runtime Product Qualification
         default: false
         type: boolean
       i59_portable_only:
-        description: Verify the native release archive and build the ARM64 portable product
+        description: Verify the native archive and allocator accounting, and build the ARM64 portable product
         required: false
         default: false
         type: boolean
@@ -416,10 +416,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Native ARM64 portable qualification failed with exit code $LASTEXITCODE." }
 
       - name: Exercise the signed upstream VT archive with native ARM64 Zig
-        if: ${{ inputs.i59_pair && !inputs.i59_pair_only && always() }}
+        if: ${{ always() && (inputs.i59_portable_only || (inputs.i59_pair && !inputs.i59_pair_only)) }}
         id: i59-upstream
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.i59_portable_only }}
         shell: pwsh
+        env:
+          RS_I59_PORTABLE_ONLY: ${{ inputs.i59_portable_only }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module ./Tools/TerminalEngine/GhosttyRuntimeLifecycle.psm1
@@ -427,7 +429,7 @@ jobs:
           Import-Module ./Tools/Modules/Build/ProcessStreaming.psm1
           $runtime = .\Tools\Build-GhosttyTerminalRuntime.ps1 -Platform ARM64 -Offline -PassThru
           if ($runtime.libraryVersion -cne '1.0.2' -or $runtime.machine -cne 'ARM64') {
-            throw 'The upstream check requires the paired native VT 1.0.2 Product.'
+            throw 'The upstream check requires the native VT 1.0.2 Product.'
           }
           $lock = Read-RSGhosttyRuntimeLock -LiteralPath ./External/TerminalEngine/GhosttyRuntimeLock.v1.json `
             -SchemaPath ./Specs/Terminal/GhosttyRuntimeLock.schema.json -RepoRoot $env:GITHUB_WORKSPACE
@@ -438,6 +440,12 @@ jobs:
             -DependencyArchivePath ".build/TerminalEngine/Downloads/libghostty-vt-$($release.version)-deps.tar.gz" `
             -DestinationRoot (Join-Path $root 'archives')
           Set-RSGhosttyReleaseArchiveOverlay -RepoRoot $env:GITHUB_WORKSPACE -Release $release -SourceRoot $stage.SourceRoot
+
+          # Extend only the fresh test extraction after checking its complete patched inventory.
+          $witness = Join-Path $env:GITHUB_WORKSPACE 'Tests/GhosttyVtPlacementAllocationWitness.zig'
+          $storage = Join-Path $stage.SourceRoot 'src/terminal/kitty/graphics_storage.zig'
+          $storageSha256 = (Get-FileHash -LiteralPath $storage).Hash.ToLowerInvariant()
+          [IO.File]::AppendAllText($storage, ([Environment]::NewLine + [IO.File]::ReadAllText($witness)))
 
           $zigLock = @($lock.toolchain.archives | Where-Object hostPlatform -CEQ 'ARM64')[0]
           $zig = Join-Path $env:GITHUB_WORKSPACE (Join-Path '.build/TerminalEngine/Toolchains' $zigLock.executableRelativePath)
@@ -451,10 +459,29 @@ jobs:
           }
           $arguments = @('build', '--color', 'off', '--seed=0', '-j1', 'test-lib-vt', 'test-lib-vt-build',
               '-Doptimize=Debug', '-Dsimd=false', '-Dtarget=aarch64-windows-msvc', '--system', $stage.PackageRoot, '--summary', 'all')
+          $portableOnly = $env:RS_I59_PORTABLE_ONLY -ceq 'true'
+          if ($portableOnly) {
+            $arguments += '-Dtest-filter=RedSalamander placement allocator observations'
+          }
+          $testLog = Join-Path $root 'zig.stderr.log'
           $exit = Invoke-RSStreamingProcess -FilePath $zig -Arguments $arguments -WorkingDirectory $stage.SourceRoot `
-            -AdditionalEnvironment $cache -LogPath (Join-Path $root 'zig.stdout.log') -ErrorLogPath (Join-Path $root 'zig.stderr.log') `
+            -AdditionalEnvironment $cache -LogPath (Join-Path $root 'zig.stdout.log') -ErrorLogPath $testLog `
             -TimeoutMilliseconds 1800000
           if ($exit -ne 0) { throw "Native upstream VT tests failed with exit code $exit." }
+
+          $observations = @(Select-String -LiteralPath $testLog -Pattern '^RedSalamander observed [1-9][0-9]* growths and [1-9][0-9]* retained placement bytes$')
+          if ($observations.Count -eq 0) { throw 'The native placement allocator witness did not run.' }
+          [ordered]@{
+            sourceCommit = $env:GITHUB_SHA
+            architecture = $runtime.machine
+            upstreamCommit = $release.upstreamCommit
+            runtimeDllSha256 = $runtime.dllSha256
+            patchedInventorySha256 = $release.overlay.inventorySha256
+            storageSha256 = $storageSha256
+            witnessSha256 = (Get-FileHash -LiteralPath $witness).Hash.ToLowerInvariant()
+            observations = @($observations.Line)
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'placement-allocator.json') -Encoding utf8NoBOM
+          if ($portableOnly) { return }
 
           $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
           $architecture = (& $python -c 'import platform; print(platform.machine())').Trim()
@@ -512,6 +539,7 @@ jobs:
             .build/I59/arm64-speed-comparison.txt
             .build/I59/arm64-rollback/rollback.json
             .build/I59/arm64-upstream/*.log
+            .build/I59/arm64-upstream/placement-allocator.json
             .build/I59/arm64-candidate-evidence/
             .build/I59/arm64-incumbent-release/build-receipt.json
             .build/I59/arm64-incumbent-release/receipts/
