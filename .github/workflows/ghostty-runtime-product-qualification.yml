@@ -39,8 +39,13 @@ name: Ghostty Runtime Product Qualification
         required: false
         default: false
         type: boolean
-      i59_pair_source:
-        description: Exact prior Product commit for a pair-only replay with validation-only changes
+      i59_commands_only:
+        description: Run the representative Terminal Commands on a fresh native ARM64 runner
+        required: false
+        default: false
+        type: boolean
+      i59_test_source:
+        description: Exact prior Product commit for a test-only replay with validation-only changes
         required: false
         default: ""
         type: string
@@ -77,6 +82,44 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Bind the native test replay to the exact Product source
+        if: ${{ inputs.i59_test_source != '' }}
+        shell: pwsh
+        env:
+          RS_I59_PAIR_ONLY: ${{ inputs.i59_pair_only }}
+          RS_I59_COMMANDS_ONLY: ${{ inputs.i59_commands_only }}
+          RS_I59_TEST_SOURCE: ${{ inputs.i59_test_source }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workflowCommit = $env:GITHUB_SHA
+          $productCommit = $env:RS_I59_TEST_SOURCE
+          $pairOnly = $env:RS_I59_PAIR_ONLY -ceq 'true'
+          $commandsOnly = $env:RS_I59_COMMANDS_ONLY -ceq 'true'
+          if ($pairOnly -eq $commandsOnly -or $productCommit -cnotmatch '^[a-f0-9]{40}$') {
+            throw 'An exact Product source override requires a single pair-only or Commands-only native replay.'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $workflowCommit) {
+            throw 'The test replay must start on its exact workflow commit.'
+          }
+          git merge-base --is-ancestor $productCommit $workflowCommit
+          if ($LASTEXITCODE -ne 0) { throw 'The replay source must be an ancestor of the active workflow.' }
+          $allowedChanges = @(
+              '.github/workflows/ghostty-runtime-product-qualification.yml',
+              'Tools/TerminalEngine/GhosttyVtProductQualification.psm1',
+              'Tools/Tests/ReleaseWorkflowPolicy.Tests.ps1'
+          )
+          $validationChanges = @(git diff --name-only --no-renames $productCommit $workflowCommit)
+          if ($LASTEXITCODE -ne 0 -or @($validationChanges | Where-Object { $_ -cnotin $allowedChanges }).Count -ne 0) {
+            throw 'The exact Product replay allows changes only to the native qualification and its tests.'
+          }
+          if ($commandsOnly) {
+            git switch --detach $productCommit
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to select the exact Product for native Commands.' }
+          }
+          "RS_I59_PRODUCT_SOURCE=$productCommit" >> $env:GITHUB_ENV
+          "Product source $productCommit. Validation workflow $workflowCommit."
+
       - name: Prepare required MSVC 14.52 tools
         uses: ./.github/actions/setup-msvc
         with:
@@ -104,16 +147,15 @@ jobs:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
           RS_I59_PORTABLE_ONLY: ${{ inputs.i59_portable_only }}
           RS_I59_MEASURE_RUNTIME: ${{ inputs.i59_pair || inputs.i59_pair_only }}
-          RS_I59_PAIR_ONLY: ${{ inputs.i59_pair_only }}
-          RS_I59_PAIR_SOURCE: ${{ inputs.i59_pair_source }}
+          RS_I59_COMMANDS_ONLY: ${{ inputs.i59_commands_only }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RS_I59_PORTABLE_ONLY -ceq 'true' -and $env:RS_I59_MEASURE_RUNTIME -ceq 'true') {
             throw 'The portable-only lane requires the speed comparison to run independently.'
           }
-          if ($env:RS_I59_PAIR_SOURCE -and ($env:RS_I59_PAIR_ONLY -cne 'true' -or
-              $env:RS_I59_PAIR_SOURCE -cnotmatch '^[a-f0-9]{40}$')) {
-            throw 'An exact Product source override requires a pair-only native comparison.'
+          if ($env:RS_I59_COMMANDS_ONLY -ceq 'true' -and
+              ($env:RS_I59_PORTABLE_ONLY -ceq 'true' -or $env:RS_I59_MEASURE_RUNTIME -ceq 'true')) {
+            throw 'The Commands-only native replay requires an independent job.'
           }
           $osArchitecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
           $processArchitecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
@@ -219,6 +261,34 @@ jobs:
           & .\.build\ARM64\Debug\PluginContractTests.exe --terminal-selftests
           if ($LASTEXITCODE -ne 0) { throw "Native ARM64 Terminal contracts failed with exit code $LASTEXITCODE." }
 
+      - name: Prepare the hosted WSL prerequisite for native Terminal Commands
+        if: ${{ !inputs.i59_pair_only && !inputs.i59_portable_only }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module ./Tools/Modules/Testing/HostedTestDesktop.psm1
+          Import-Module ./Tools/Modules/Testing/TestSandbox.psm1
+          $role = @{ Phase = 'Qualification'; Platform = 'ARM64'; QualificationScope = 'CommandsHandoff' }
+          if (Get-RSHostedStockPreparationRequest @role) {
+            $root = $env:GITHUB_WORKSPACE
+            $source = if ($env:RS_I59_PRODUCT_SOURCE) { $env:RS_I59_PRODUCT_SOURCE } else { $env:GITHUB_SHA }
+            $head = (git -C $root rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0 -or $head -cne $source) {
+              throw 'The Commands prerequisite requires the exact Product checkout.'
+            }
+            $engineRoot = Join-Path $root '.ci-engine'
+            $pin = (Get-Content -LiteralPath (Join-Path $root '.ci/project.json') -Raw | ConvertFrom-Json).engine
+            $engineHead = (git -C $engineRoot rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0 -or $pin.repository -cne 'RedSalamanders/.github' -or
+                $pin.ref -cnotmatch '^[a-f0-9]{40}$' -or $engineHead -cne $pin.ref) {
+              throw 'The Commands prerequisite requires the pinned CI engine.'
+            }
+            $scratch = New-RSTestSandboxScratchDirectory -RepoRoot $root -Harness terminal-vt -Case arm64-commands-wsl
+            $evidenceDirectory = Join-Path $env:REDSALAMANDER_TEST_ROOT 'evidence/native-product-commands'
+            Initialize-RSHostedArm64WslPackage @role -TestRoot $env:REDSALAMANDER_TEST_ROOT -EngineRoot $engineRoot `
+              -ScratchDirectory $scratch -EvidenceDirectory $evidenceDirectory -SourceCommit $source
+          }
+
       - name: Run representative embedded-terminal Commands natively
         if: ${{ !inputs.i59_pair_only && !inputs.i59_portable_only }}
         id: native-commands
@@ -237,9 +307,10 @@ jobs:
               $role = @{ Phase = 'Qualification'; Platform = 'ARM64'; QualificationScope = 'CommandsHandoff' }
               $stockRequest = Get-RSHostedStockPreparationRequest @role
               if ($stockRequest) {
+                $source = if ($env:RS_I59_PRODUCT_SOURCE) { $env:RS_I59_PRODUCT_SOURCE } else { $env:GITHUB_SHA }
                 $evidenceDirectory = Join-Path $env:REDSALAMANDER_TEST_ROOT 'evidence/native-product-commands'
                 Set-RSHostedConsoleHostDelegation @role -TestRoot $env:REDSALAMANDER_TEST_ROOT `
-                  -EvidenceDirectory $evidenceDirectory -SourceCommit $env:GITHUB_SHA
+                  -EvidenceDirectory $evidenceDirectory -SourceCommit $source
               }
               $desktopRequest = Get-RSHostedInputDesktopRequest
               [Environment]::SetEnvironmentVariable('REDSALAMANDER_HOSTED_TEST_DESKTOP', $desktopRequest, 'Process')
@@ -291,7 +362,6 @@ jobs:
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
-          RS_I59_PAIR_SOURCE: ${{ inputs.i59_pair_source }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:GITHUB_WORKSPACE
@@ -306,22 +376,7 @@ jobs:
             throw 'The paired lane requires a clean tracked checkout.'
           }
 
-          $candidateCommit = $workflowCommit
-          if ($env:RS_I59_PAIR_SOURCE) {
-            $candidateCommit = $env:RS_I59_PAIR_SOURCE
-            git merge-base --is-ancestor $candidateCommit $workflowCommit
-            if ($LASTEXITCODE -ne 0) { throw 'The replay source must be an ancestor of the active workflow.' }
-            $allowedChanges = @(
-                '.github/workflows/ghostty-runtime-product-qualification.yml',
-                'Tools/TerminalEngine/GhosttyVtProductQualification.psm1',
-                'Tools/Tests/ReleaseWorkflowPolicy.Tests.ps1'
-            )
-            $validationChanges = @(git diff --name-only --no-renames $candidateCommit $workflowCommit)
-            if ($LASTEXITCODE -ne 0 -or @($validationChanges | Where-Object { $_ -cnotin $allowedChanges }).Count -ne 0) {
-              throw 'The exact Product replay allows changes only to the native comparison and its tests.'
-            }
-          }
-          "Product source $candidateCommit. Validation workflow $workflowCommit."
+          $candidateCommit = if ($env:RS_I59_PRODUCT_SOURCE) { $env:RS_I59_PRODUCT_SOURCE } else { $workflowCommit }
 
           $dependencyPins = @('.ci/project.json', 'Dependencies/DxUi.lock.json', 'Dependencies/RedMonitor.lock.json',
               'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-triplets')
@@ -449,7 +504,7 @@ jobs:
           if ($comparisonExit -ne 0 -or -not $frozenPass) { throw 'The original ARM64 speed and behavior gate failed.' }
 
       - name: Build production Release ARM64 product
-        if: ${{ !inputs.i59_pair_only }}
+        if: ${{ !inputs.i59_pair_only && !inputs.i59_commands_only }}
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -465,7 +520,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Release ARM64 build failed with exit code $LASTEXITCODE." }
 
       - name: Build and execute native ARM64 portable smoke
-        if: ${{ !inputs.i59_pair_only }}
+        if: ${{ !inputs.i59_pair_only && !inputs.i59_commands_only }}
         shell: pwsh
         env:
           RS_BUILD_NUMBER: ${{ inputs.build_number }}
