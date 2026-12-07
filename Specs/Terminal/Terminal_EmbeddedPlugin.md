@@ -236,10 +236,9 @@ Every private host-side Floating Terminal `WM_APP` identifier is declared in
    activate a WIC factory per image. Setup failure emits one warning and leaves
    text rendering available while PNG decode fails closed. The formatted text API
    remains a bounded diagnostic fallback only. Terminal draws the complete
-   HWND with Direct2D into a two-buffer DXGI swap chain. Hardware adapters
-   use `Present(1, 0)`. The Microsoft Basic Render Driver uses `Present(0, 0)`
-   to avoid waiting on the virtual display's vertical blank. Both paths
-   submit the complete frame. Terminal selects the adapter for the window's monitor,
+   HWND with Direct2D into a two-buffer DXGI swap chain. `Present(0, 0)`
+   submits the complete frame and lets DXGI coalesce older queued frames.
+   Terminal selects the adapter for the window's monitor,
    uses the HWND render target when hardware flip cannot initialize, and
    suspends painting for hidden and zero-size hosts. Resize rebinds the
    swap-chain buffer while retaining device-owned image bitmaps. Device

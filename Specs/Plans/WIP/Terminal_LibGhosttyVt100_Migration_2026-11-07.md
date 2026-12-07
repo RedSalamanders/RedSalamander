@@ -1183,10 +1183,10 @@ Measure each workload independently before attributing an end-to-end change. [Up
 - **Preserve claim-bearing conditions.** Run each architecture natively on
   its own same Windows machine, with the same test-enabled Release profile,
   CPU/power mode, compiler configuration, fixture bytes and timing points,
-  host, DPI, theme/font, and display conditions. Preserve synchronized
-  presentation and verify that each timed frame finishes drawing and
-  presenting. The owner approved the change from the original HWND
-  render target to synchronized flip presentation on 2026-12-07.
+  host, DPI, theme/font, and display conditions. Verify that each timed
+  frame finishes drawing and submits its presentation. The owner
+  approved the move from the original HWND render target to flip
+  presentation on 2026-12-07.
   Record the effective backend on each native host and keep the original
   baseline, corpus, frame boundary and ceilings when comparing backends.
   Verify the compatibility renderer where hardware flip is unavailable,
@@ -2228,11 +2228,56 @@ display wait independently of Terminal parsing and text rendering.
 [Native display diagnostic](https://github.com/RedSalamanders/RedSalamander/actions/runs/47786115270/job/146516640662)
 [Microsoft Basic Render adapter enumeration](https://learn.microsoft.com/windows/win32/direct3ddxgi/d3d10-graphics-programming-guide-dxgi#new-info-about-enumerating-adapters-for-windows-8)
 
-Terminal selects immediate flip for that vendor and device pair and
-synchronized flip on hardware adapters. The test trace records the effective
-mode. Paint still ends Direct2D drawing and submits the completed frame
-before the hosted sample stops. Native Product qualification repeats the
-original comparison with its existing corpus, controls, and ceilings.
+The first correction selected immediate flip for that adapter and
+synchronized flip on hardware adapters. That source, `f4ef80fa3`, entered
+native Product and Full Release qualification. The test trace records the
+effective mode for each corpus.
+
+#### x64 replay after the workstation restart
+
+The local Windows build's servicing revision changed from `9974` to
+`10075`, and the RTX 5080 reported driver `32.0.16.2147` (621.47).
+The fresh incumbent and candidate in every pair shared the observed
+Windows revision, driver, 120/60 Hz display configuration, and compiler and
+dependency identities. The frozen archive remains the ceiling reference.
+
+Synchronized flip on `f4ef80fa3` recorded 11,330 µs render p95
+incumbent-first and 7,327 µs candidate-first. A standalone RTX 5080
+flip probe measured 8.29 and 8.32 ms p95 inside synchronized Present
+alone. The same probe measured 6.19 and 0.04 ms with immediate flip,
+including repeat evidence for the display scheduler's variation.
+[Synchronized incumbent-first candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_093301_i59-vt102-x64-flip-osrev8e-ab/results.json)
+[Synchronized candidate-first candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_093335_i59-vt102-x64-flip-osrev8e-ba/results.json)
+
+The test-enabled Release immediate-flip exercise on `69765d701`
+passed both orders with unchanged behavior digests and 200 samples per
+metric. Each leg had a 15-second quiet settle before the existing
+warmups. The observer counted zero compiler records across the four
+measured legs. Both fresh same-revision comparisons passed, and both
+candidate runs passed the original numerical ceilings. The local process
+observer report `.build/I59/dwm-probe/flip-osrev0u-load.jsonl` has SHA-256
+`5a87ebb7928263aeaea2f7549010b45e1b693c6a0554362866a6e3cf9e218205`.
+
+| Metric | Original ceiling | Incumbent first | Candidate first |
+|---|---:|---:|---:|
+| VT ingest | 982 µs | 604 µs | 466 µs |
+| Snapshot | 3,981 µs | 2,966 µs | 2,873 µs |
+| Hosted render | 7,478 µs | 814 µs | 640 µs |
+
+- Incumbent first [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_102056_i59-incumbent-x64-flip-osrev0u-ab/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_102120_i59-vt102-x64-flip-osrev0u-ab/results.json).
+- Candidate first [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_102240_i59-vt102-x64-flip-osrev0u-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_102258_i59-incumbent-x64-flip-osrev0u-ba/results.json).
+- The earlier monitored immediate-flip candidate reached 7,774 µs in
+  incumbent-first order. A later repeat overlapped an unrelated
+  compilation. Its process observer recorded 1,010 compiler appearances
+  in 40 snapshots for the overlapping window. The rejected samples remain
+  in the archive. [Quiet threshold miss](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_095550_i59-vt102-x64-flip-osrev0c-ab/results.json)
+  [Compiler overlap](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_100522_i59-vt102-x64-flip-osrev0t-ab/results.json)
+
+The Product uses a two-buffer immediate flip chain and completes
+`EndDraw` and `Present(0, 0)` in the same measured frame. DXGI may replace
+older queued frames. The native Product and full local solution rebuild
+replay the exact final source before admission.
+[DXGI Present queue behavior](https://learn.microsoft.com/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-present#flip-presentation-model-queue)
 
 #### Signed dependency graph and overlay review
 

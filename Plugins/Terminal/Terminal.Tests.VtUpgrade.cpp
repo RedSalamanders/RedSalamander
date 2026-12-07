@@ -238,16 +238,7 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
     {
         return E_FAIL;
     }
-    const auto renderBackend = [this]() noexcept
-    {
-        using TerminalVtUpgradeTestContract::HostedRenderBackend;
-        if (! _renderSwapChain)
-        {
-            return HostedRenderBackend::Hwnd;
-        }
-        return _presentSyncInterval == 0u ? HostedRenderBackend::FlipImmediate : HostedRenderBackend::FlipSynchronized;
-    };
-    evidence->hostedRenderBackend = renderBackend();
+    evidence->usedFlipPresentation = static_cast<bool>(_renderSwapChain);
 
     const auto placementCount = [this](size_t& count, size_t& allocatedBytes) noexcept
     {
@@ -613,7 +604,7 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
         {
             return FAILED(renderHr) ? renderHr : E_FAIL;
         }
-        if (renderBackend() != evidence->hostedRenderBackend)
+        if (static_cast<bool>(_renderSwapChain) != evidence->usedFlipPresentation)
         {
             return E_UNEXPECTED;
         }

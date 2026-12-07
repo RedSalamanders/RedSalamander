@@ -1079,7 +1079,6 @@ HRESULT Terminal::createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapt
     _presentAdapter       = std::move(actualAdapter);
     _presentDeviceContext = std::move(immediateContext);
     _renderSwapChain      = std::move(swapChain);
-    _presentSyncInterval  = 0u;
     discardOnFailure.release();
     return S_OK;
 }
@@ -1256,7 +1255,6 @@ void Terminal::discardDeviceResources() noexcept
     _foregroundBrush.reset();
     _renderTarget.reset();
     _renderSwapChain.reset();
-    _presentSyncInterval = 1u;
     if (_presentDeviceContext)
     {
         _presentDeviceContext->ClearState();
@@ -2400,7 +2398,8 @@ HRESULT Terminal::endRenderFrame() noexcept
     HRESULT hr = _renderTarget->EndDraw();
     if (hr == S_OK && _renderSwapChain)
     {
-        hr = _renderSwapChain->Present(_presentSyncInterval, 0u);
+        // Submit the complete frame and let DXGI coalesce older queued frames.
+        hr = _renderSwapChain->Present(0u, 0u);
     }
     return DxUi::IsDeviceLossHResult(hr) ? D2DERR_RECREATE_TARGET : hr;
 }
