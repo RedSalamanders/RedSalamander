@@ -869,7 +869,7 @@ evidence, with original failures preserved.
 
 ### P6 — Admit and package the 1.0.2 runtime
 
-- [ ] Promote only the exact reviewed source/tool/overlay/dependency tuple.
+- [x] Promote only the exact reviewed source/tool/overlay/dependency tuple.
       Rebuild Product via its canonical builder, generate the pairing header
       before compiling `Terminal.dll`, and verify non-force cache reuse plus
       forced offline rebuild behavior on both architectures.
@@ -2545,9 +2545,12 @@ bytes, and the final Kitty conversion queue had zero bytes. The observer log
 
 The exact x64 rollback rejected the mixed runtime with exit 1, restored
 all 231 files with exit 0, and reproduced the original PTY and snapshot
-digests. Offline reuse left the runtime DLL timestamp intact and a forced
+digests. The restored test-enabled build then passed all 162 incumbent
+Terminal self-tests, including the interaction and lifecycle contracts.
+Offline reuse left the runtime DLL timestamp intact and a forced
 offline rebuild reproduced the original raw DLL SHA-256. The rollback
-result is `.build/I59/x64-product-rollback-86cfc67eb436/rollback.json`.
+and restored Terminal results are in
+`.build/I59/x64-product-rollback-86cfc67eb436/`.
 Both ceiling reports and the offline proof are in
 `.build/I59/fallback-x64-f29710520/`.
 
@@ -2564,6 +2567,26 @@ The verification matches the exact Terminal DLL, the raw 1.0.2 DLL, the
 runtime identity and all seven notice bytes against the build receipt and
 the offline archive proof. The verified ZIP, receipt and logs are retained
 in `.build/I59/fallback-x64-f29710520/portable-x64/`.
+
+#### Integrated native ARM64 portable package on 2026-12-07
+
+The exact `f29710520` test-disabled ARM64 Release build finished with zero
+warnings and zero errors. The portable ZIP passed clean-extraction startup
+and all built-in plugin contracts on native ARM64. Offline warm reuse kept
+the original DLL timestamp. A forced offline rebuild reproduced the exact
+raw DLL SHA-256. Native Zig reran the placement allocator witness and
+reported six growths and 22,808 retained bytes.
+[Native ARM64 portable diagnostic](https://github.com/RedSalamanders/RedSalamander/actions/runs/47849832661/job/146771401958)
+
+The build receipt ID is
+`c4f66e2fd0c11a1b33c16d3e230415d889e2b4918209f7e6d2a520bc03fb3be0`.
+The ZIP SHA-256 is
+`791ab146d5db44a68d3ede01d1371c557e9d2afa6ab08199df8a448ac2ff7068`.
+Artifact `16081849290` was retained and verified against the GitHub
+SHA-256 `a50c2deabefbb16aa7f6899549b1d690ec154843e521dd72ee6b750d48c296c6`.
+The exact Terminal and runtime DLLs, runtime identity and seven notices
+match the Release build receipt and offline proof. The ZIP, receipt,
+archive and job log are retained in `.build/I59/hosted/47849832661/`.
 
 #### Commands retry and Full Release on 2026-12-07
 
@@ -2609,16 +2632,22 @@ local test-enabled build receipt ID is
 `cb41115a315236e409b79b9a86d49974547a304c664a0c96564b48d0ca5b301f`.
 [Corrected-fixture native ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47853260156)
 
-The integrated native ARM64 pair passed. Both integrated Full Release
-jobs and the corrected-fixture ARM64 Full retry are in progress or
-queued. The native portable diagnostic uses the integrated Product and
-records clean extraction separately from Full Release. The manual
-native ASan Debug workflow is queued on both architectures at
-`f29710520` and will verify the detector with the repository's seeded
-witness before executing the ordinary contracts.
+The exact `f29710520` x64 Full Release passed 3,133 cases with zero
+failures, 73 skips and a clean disk audit. It executed all 18 entries
+fresh and passed all 15 representative Terminal Commands and the
+FolderView drop case. Its build receipt ID is
+`a2d347e66b11e3fec98fd8cf9c7634bdc7e13c0480ce141076daa7e821ff23ce`.
+The verified runner summary SHA-256 is
+`53f56303b7976e558b63a2ecfb09ca12e9451e9cbba2796ce86cd9fbd0a623cc`.
+[Integrated x64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835168051/job/146684168287)
+
+The integrated and corrected-fixture native ARM64 Full Release checks
+are running or queued. Both integrated portable diagnostics passed their
+native smoke and byte-identity checks. The manual native ASan Debug
+workflow uses `f29710520` on both architectures. It checks the detector
+with the repository's seeded witness before the ordinary contracts.
 [Integrated ARM64 pair](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835167482)
-[Integrated Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835168051)
-[Native ARM64 portable diagnostic](https://github.com/RedSalamanders/RedSalamander/actions/runs/47849832661)
+[Integrated ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47835168051/job/146684168828)
 [Native ASan Debug](https://github.com/RedSalamanders/RedSalamander/actions/runs/47854499351)
 
 The local x64 Release PrePush run executed 14 selected noninteractive
