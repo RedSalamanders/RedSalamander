@@ -722,7 +722,7 @@ Exit: authenticated, exact, library-aware candidate review and descriptor.
       on unexpected differences, missing members, stale staged bytes, or
       patch drift. Restore a verified pristine extraction after interrupted
       application.
-- [ ] Consume the official archive's `LIB_VERSION=1.0.2` and verify the
+- [x] Consume the official archive's `LIB_VERSION=1.0.2` and verify the
       header macros, runtime string and numeric build info agree. Add negative
       controls for the Git fallback `1.0.2-dev` and app `build.zig.zon` version
       `1.4.1-dev`. Use the upstream Windows GNU ZIPs for reference only. Build
@@ -1355,6 +1355,11 @@ active and the DxUi checkpoint follows P6.
   dependency digest, oversized and truncated checksum manifests, and wrong
   review commit. The report is
   `.build/I59/archive-negatives-2fa45e2258df48a8827a6592ac33837f/verification.json`.
+  The archive suite passed ten tests, including independent rejection of
+  a missing `LIB_VERSION`, the Git development version, and the Ghostty
+  application version in place of the stable VT release. Both native
+  Product pairs passed the loader check for the runtime version string
+  and numeric header version.
 - **P3/P4, runtime diagnostics.** The overlay uses terminal options 49 and
   50 and Kitty data keys 3 through 6. The 1.0.2 type registry also needs
   `GhosttyKittyPlacementLimits` to describe the private option. Fresh Zig

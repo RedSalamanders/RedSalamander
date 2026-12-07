@@ -5,7 +5,7 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Import-Module (Join-Path $repoRoot 'Tools\TerminalEngine\GhosttyReleaseArchive.psm1') -Force
 
 function New-RSGhosttyReleaseArchiveFixture {
-    param([string]$Root, [string]$VersionFile = '1.0.2', [switch]$GitMetadata)
+    param([string]$Root, [string]$VersionFile = '1.0.2', [switch]$GitMetadata, [switch]$MissingVersionFile)
 
     $build = Join-Path $Root '.build'
     $sourceName = 'libghostty-vt-1.0.2'
@@ -14,7 +14,9 @@ function New-RSGhosttyReleaseArchiveFixture {
     $packageRoot = Join-Path (Join-Path $build $bundleName) 'aropkg'
     [void][IO.Directory]::CreateDirectory($sourceRoot)
     [void][IO.Directory]::CreateDirectory($packageRoot)
-    [IO.File]::WriteAllText((Join-Path $sourceRoot 'LIB_VERSION'), $VersionFile)
+    if (-not $MissingVersionFile) {
+        [IO.File]::WriteAllText((Join-Path $sourceRoot 'LIB_VERSION'), $VersionFile)
+    }
     [IO.File]::WriteAllText((Join-Path $sourceRoot 'build.zig'), 'fixture')
     [IO.File]::WriteAllText((Join-Path $packageRoot 'LICENSE'), 'fixture license')
     if ($GitMetadata) {
@@ -145,10 +147,20 @@ Describe 'Ghostty independent release archive staging' {
         (Test-Path -LiteralPath $fixture.DestinationRoot) | Should Be $false
     }
 
-    It 'requires the exact stable LIB_VERSION bytes even if an inventory matches' {
-        $fixture = New-RSGhosttyReleaseArchiveFixture -Root (Join-Path $TestDrive 'dev-version') -VersionFile '1.0.2-dev'
-        $fixture.Release.source.inventorySha256 = '7c3e150c3b77cb1cba2325292f093a9c1722d1eba1adc011bcc52ee96f0092e8'
+    It 'rejects <VersionFile> as LIB_VERSION even if the inventory matches' -TestCases @(
+        @{ VersionFile = '1.0.2-dev'; InventorySha256 = '7c3e150c3b77cb1cba2325292f093a9c1722d1eba1adc011bcc52ee96f0092e8' },
+        @{ VersionFile = '1.4.1-dev'; InventorySha256 = 'b67a7fddc2af74b131555f949ce11ad2c90468769c7dc50019ea258a0c8694f4' }
+    ) {
+        param($VersionFile, $InventorySha256)
+        $fixture = New-RSGhosttyReleaseArchiveFixture -Root (Join-Path $TestDrive "$VersionFile-version") -VersionFile $VersionFile
+        $fixture.Release.source.inventorySha256 = $InventorySha256
         { Expand-RSGhosttyReleaseArchiveInputs @fixture } | Should Throw 'Ghostty LIB_VERSION does not contain the exact locked release'
+    }
+
+    It 'requires the release LIB_VERSION before extracting the archive' {
+        $fixture = New-RSGhosttyReleaseArchiveFixture -Root (Join-Path $TestDrive 'missing-version') -MissingVersionFile
+        { Expand-RSGhosttyReleaseArchiveInputs @fixture } | Should Throw "must contain exactly one regular 'libghostty-vt-1.0.2/LIB_VERSION' entry"
+        (Test-Path -LiteralPath $fixture.DestinationRoot) | Should Be $false
     }
 
     It 'rejects nested Git metadata before extraction' {
