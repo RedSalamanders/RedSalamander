@@ -2320,6 +2320,118 @@ patched inventory SHA-256
 The exact C/Zig selector witness is
 `.build/I59/dependency-graph-af61a1241/overlay-abi-review.json`.
 
+#### Exact x64 original speed gate on 2026-12-07
+
+The test-enabled x64 Release Product at `79918b1ef` has receipt SHA-256
+`95fce7229214cbc59f8f6d09a8a07f2b790bcea8ed0adc32f98227f8f3a21475`.
+All 191 retained output files matched the receipt. Terminal self-tests passed
+181 cases, including the thread-local modifier fixture with its original
+keyboard state restored. The preceding fixture's negative run failed both
+modifier assertions as expected.
+
+Both orders passed the fresh paired validator and the original frozen
+ceilings after five warmups and exactly 200 samples per metric. Each fresh
+pair used Windows `10.0.26300.10075`, NVIDIA driver `32.0.16.2147`, and the
+same 120/60 Hz display configuration. The frozen run predates the Windows
+servicing and driver changes. The test kept the original PTY and snapshot
+digests, corpus, and frame timing through `EndDraw` and `Present(0, 0)`.
+
+| Metric, p95 | Original ceiling | Incumbent-first incumbent | Incumbent-first candidate | Candidate-first incumbent | Candidate-first candidate |
+|---|---:|---:|---:|---:|---:|
+| VT ingest | 982 µs | 1,217 µs | 646 µs | 1,061 µs | 501 µs |
+| Snapshot | 3,981 µs | 3,749 µs | 3,017 µs | 3,742 µs | 3,119 µs |
+| Hosted render | 7,478 µs | 14,714 µs | 860 µs | 17,221 µs | 884 µs |
+
+- Incumbent first [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_130257_i59-incumbent-x64-flip-final9mix-ab/results.json) and [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_130309_i59-vt102-x64-flip-final9mix-ab/results.json).
+- Candidate first [candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_130211_i59-vt102-x64-flip-final9mix-ba/results.json) and [incumbent](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_130219_i59-incumbent-x64-flip-final9mix-ba/results.json).
+
+The process sampler recorded zero compiler activity and concurrent DxUi
+graphics tests across the paired measurements. The run permitted that
+observed graphics activity and retained the original acquisition and
+acceptance logic. The observer log
+`.build/I59/dwm-probe/flip-final9mix-load.jsonl` has SHA-256
+`54183a55bd68a60be733824cf626f7a0b69ed0d87e2ca0068c0bd3250b14350d`.
+
+The first exact pair passed incumbent-first at 1,093 µs for hosted render.
+Candidate-first reached 11,290 µs and failed that original ceiling.
+Filtered ETW during a subsequent diagnostic captured 616 candidate
+Presents. `Present(0, 0)` took 71 µs p95 and up to 10,254 µs. The other
+frame stages in that trace took at most 1,313 µs individually. The incumbent
+`Present(1, 0)` took 14,609 µs p95 in the same diagnostic. The retained ETW
+file `.build/I59/dwm-probe/final9-immediate-presents-filtered.etl` has
+SHA-256 `5b612920e3f79b563d5a09215566e955e37a939c737cbe6e58fb0ead84192359`.
+[First incumbent-first candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_104243_i59-vt102-x64-flip-final9-ab/results.json)
+[First candidate-first candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_104347_i59-vt102-x64-flip-final9-ba/results.json)
+[Filtered ETW pair candidate](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261207_105150_i59-vt102-x64-trace9f-ba/results.json)
+
+#### Exact portable packages and runtime rollback on 2026-12-07
+
+The exact test-disabled x64 and native ARM64 Release Products built from
+`79918b1ef` completed clean portable extraction and startup smoke.
+Verification bound `Terminal.dll`, `ghostty-vt.dll`, the runtime identity
+and all seven notice bytes to their build receipts and offline archive
+proofs. Warm reuse and forced offline rebuild produced the same runtime
+DLL on each architecture. The ARM64 upstream probe validated 217 Zig ABI
+types. [Native product evidence](https://github.com/RedSalamanders/RedSalamander/actions/runs/47800179602/job/146563908225)
+
+| Portable ZIP | SHA-256 | Test-disabled Release receipt SHA-256 |
+|---|---|---|
+| `RedSalamander-7.0.9-x64-Portable.zip` | `bbbd368bd6a8c2c580c2f59ccdcc8cd9f5b7a25b7884a5bd84d5f199a9ca7e69` | `d89bac75a4c0c1dcc16f13bc705ec82031d2e0730b164ba1372adf327fc31713` |
+| `RedSalamander-7.0.9-ARM64-Portable.zip` | `4b6df650231a7c47a08d262ca53ab72b462d6fc175385795b2650085daa65f59` | `617dd748cbc512a3e10cfcd6ee7929b3728b754b8f51952bf060931e0b0a79a4` |
+
+Both native rollback drills rejected the mixed runtime with exit 1 and
+restored the 231-file incumbent tuple with exit 0. The incumbent PTY and
+snapshot digests matched after restoration. The x64 receipt and drill
+are retained under `.build/I59/x64-product-rollback-95fce7229214/`. The
+native drill and verified package inventory are retained under
+`.build/I59/hosted/47800179602/`.
+
+#### Native ARM64 original speed and Commands retry on 2026-12-07
+
+The immediate-flip ARM64 Product met the original hosted-render ceiling
+and missed both compute ceilings on `79918b1ef`. The adjacent replay built
+both products first, then ran the same corpus 17 seconds apart. It
+reproduced both compute misses with the same exact Product source and
+matching behavior digests.
+
+| Metric, p95 | Original ARM64 ceiling | Preceding source `f4ef80fa3` | Exact `79918b1ef` | Adjacent replay of `79918b1ef` |
+|---|---:|---:|---:|---:|---:|
+| VT ingest | 829 µs | 1,332 µs | 1,208 µs | 1,280 µs |
+| Snapshot | 4,344 µs | 5,029 µs | 5,299 µs | 5,364 µs |
+| Hosted render | 3,838 µs | 3,715 µs | 3,260 µs | 3,332 µs |
+
+- Preceding source [incumbent](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_102648_i59-incumbent-arm64/results.json) and [candidate](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_104559_i59-vt102-arm64/results.json).
+- Exact source [incumbent](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_114207_i59-incumbent-arm64/results.json) and [candidate](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_120018_i59-vt102-arm64/results.json).
+- Adjacent replay [incumbent](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_125922_i59-incumbent-arm64/results.json), [candidate](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261207_125939_i59-vt102-arm64/results.json), and [hosted job](https://github.com/RedSalamanders/RedSalamander/actions/runs/47814342301/job/146612558785).
+
+The adjacent incumbent and candidate ingest medians were 830 and 684 µs.
+The candidate's 10th to 90th percentile range grew from 799–865 µs to
+371–1,226 µs. Snapshot median grew from 3,946 to 4,722 µs and peak
+private memory from 20.5 to 32.8 MiB. The earlier, pre-flip 1.0.2
+Product used the same ARM64 runtime DLL and recorded 810, 4,079, and
+3,491 µs at p95 for ingest, snapshot, and hosted render. The fallback
+experiment isolates presentation between these exact-source measurements.
+[Pre-flip candidate](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261205_150302_i59-vt102-arm64/results.json)
+
+The first representative Commands group passed 10 cases. The embedded
+Terminal group encountered two distinct WSL updater processes during
+desktop preparation. The run used its single authorized close and
+stopped before launching that group; the third group remained pending.
+The dedicated retry stages the same pinned ARM64 WSL package used by
+Full Release before it admits the desktop. It runs the exact Product
+source and retains all case assertions and the one-close boundary.
+[Exact Commands retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/47825620482/job/146651817847)
+
+The native pair experiment selects the existing HWND target for automatic
+presentation through Microsoft Basic Render (`0x1414:0x008c`). It keeps
+immediate flip on hardware and explicit WARP flip for lifecycle probes.
+The experiment and both exact Full Release jobs were still running when
+this packet was archived. Runtime admission still requires a passing
+original ARM64 comparison, representative Commands, and both Full
+Release reports.
+[Renderer experiment](https://github.com/RedSalamanders/RedSalamander/actions/runs/47826826690)
+[Native Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47800180748)
+
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.
