@@ -234,10 +234,11 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
         discardDeviceResources();
         _windowHandle.store(nullptr, std::memory_order_release);
     });
-    if (FAILED(ensureDeviceResources()))
+    if (ensureDeviceResources() != S_OK)
     {
         return E_FAIL;
     }
+    evidence->usedFlipPresentation = static_cast<bool>(_renderSwapChain);
 
     const auto placementCount = [this](size_t& count, size_t& allocatedBytes) noexcept
     {
@@ -602,6 +603,10 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
         if (renderHr != S_OK)
         {
             return FAILED(renderHr) ? renderHr : E_FAIL;
+        }
+        if (static_cast<bool>(_renderSwapChain) != evidence->usedFlipPresentation)
+        {
+            return E_UNEXPECTED;
         }
 
         if (! expectedDigestsSet)

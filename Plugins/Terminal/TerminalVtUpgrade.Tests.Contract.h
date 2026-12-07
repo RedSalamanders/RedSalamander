@@ -7,7 +7,7 @@
 namespace TerminalVtUpgradeTestContract
 {
 
-inline constexpr uint32_t kVersion       = 1u;
+inline constexpr uint32_t kVersion       = 2u;
 inline constexpr uint32_t kSampleCount   = 200u;
 inline constexpr size_t kSha256TextBytes = 65u;
 
@@ -42,6 +42,7 @@ struct Evidence final
     uint64_t kittyFrameUploadCount     = 0u;
     uint64_t peakPrivateBytes          = 0u;
     uint64_t peakWorkingSetBytes       = 0u;
+    bool usedFlipPresentation          = false;
 };
 
 static_assert(kSampleCount >= 200u);

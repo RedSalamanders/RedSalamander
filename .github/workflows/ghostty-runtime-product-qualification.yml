@@ -367,6 +367,8 @@ jobs:
 
           .\build.ps1 @buildArguments
           if ($LASTEXITCODE -ne 0) { throw 'VT candidate test-enabled Release build failed.' }
+          & .\.build\ARM64\Release\PluginContractTests.exe --terminal-selftests
+          if ($LASTEXITCODE -ne 0) { throw 'Native ARM64 Release Terminal contracts failed.' }
           $candidate = Invoke-RSTerminalVtProductCorpus @common -RepoRoot $root -Lane 'i59-vt102-arm64'
 
           $retainedCandidate = Join-Path $evidenceRoot 'arm64-candidate-evidence'
@@ -382,9 +384,36 @@ jobs:
             -BaselineRunPath $original.Archive -CandidateRunPath $candidate.Archive `
             -BaselineBuildOutputPath $original.BuildOutput -CandidateBuildOutputPath $candidate.BuildOutput 2>&1
           $comparisonExit = $LASTEXITCODE
-          $comparison | Tee-Object -FilePath '.build/I59/arm64-speed-comparison.txt'
+          $report = Join-Path $evidenceRoot 'arm64-speed-comparison.txt'
+          $comparison | Tee-Object -FilePath $report
+          $backend = Select-String -LiteralPath (Join-Path $candidate.Archive 'trace.txt') -Pattern '^Hosted render backend: (synchronized flip|HWND compatibility target)$'
+          if ($null -eq $backend) { throw 'The native corpus did not record its effective renderer.' }
+          $backend.Line | Tee-Object -FilePath $report -Append
+
+          $frozenPath = 'Measurements/TestRuns/2b33e064be99/Terminal/20261205_144606_i59-incumbent-arm64'
+          $frozenCheck = pwsh -NoProfile -File ./Tools/Test-TestRunArchive.ps1 -RunPath $frozenPath 2>&1
+          $frozenCheckExit = $LASTEXITCODE
+          $frozenCheck | Tee-Object -FilePath $report -Append
+          if ($frozenCheckExit -ne 0) { throw 'The frozen ARM64 baseline archive failed validation.' }
+          $frozen = Get-Content -LiteralPath (Join-Path $frozenPath 'results.json') -Raw | ConvertFrom-Json
+          $observed = Get-Content -LiteralPath (Join-Path $candidate.Archive 'results.json') -Raw | ConvertFrom-Json
+          if ($frozen.repositoryCommit -cne $incumbent -or $frozen.environment.architecture -cne 'ARM64' -or
+              $frozen.corpus.sha256 -cne $observed.corpus.sha256 -or $frozen.corpus.inputByteCount -ne $observed.corpus.inputByteCount -or
+              $frozen.behavior.withoutExpectedDeltas.ptyOutputSha256 -cne $observed.behavior.withoutExpectedDeltas.ptyOutputSha256 -or
+              $frozen.behavior.withoutExpectedDeltas.snapshotSha256 -cne $observed.behavior.withoutExpectedDeltas.snapshotSha256) {
+            throw 'The frozen ARM64 source, corpus or behavior controls differ.'
+          }
+          $frozenPass = $true
+          foreach ($metric in 'vtWrite', 'snapshot', 'hostedRender') {
+            $baselineP95 = @($frozen.measurements.$metric.samples | Sort-Object)[189]
+            $ceiling = [long][Math]::Ceiling([decimal]$baselineP95 * [decimal]'1.10')
+            $actualP95 = @($observed.measurements.$metric.samples | Sort-Object)[189]
+            "Frozen ARM64 $metric p95 $baselineP95 us, ceiling $ceiling us, candidate $actualP95 us" |
+              Tee-Object -FilePath $report -Append
+            $frozenPass = $frozenPass -and ($actualP95 -le $ceiling)
+          }
           Invoke-RSTerminalVtProductRollback -RepoRoot $root -Original $original -Candidate $candidate -OutputRoot '.build/I59/arm64-rollback'
-          if ($comparisonExit -ne 0) { throw 'The original ARM64 speed and behavior gate failed.' }
+          if ($comparisonExit -ne 0 -or -not $frozenPass) { throw 'The original ARM64 speed and behavior gate failed.' }
 
       - name: Build production Release ARM64 product
         if: ${{ !inputs.i59_pair_only }}

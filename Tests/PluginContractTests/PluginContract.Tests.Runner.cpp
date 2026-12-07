@@ -4458,6 +4458,7 @@ void WriteSamples(std::ofstream& output, const std::array<uint64_t, TerminalVtUp
           << "Snapshot SHA-256: " << evidence.snapshotSha256.data() << "\n"
           << "VT write p50/p95 us: " << vtP50 << '/' << vtP95 << "\n"
           << "Snapshot p50/p95 us: " << snapshotP50 << '/' << snapshotP95 << "\n"
+          << "Hosted render backend: " << (evidence.usedFlipPresentation ? "synchronized flip" : "HWND compatibility target") << "\n"
           << "Hosted render p50/p95 us: " << renderP50 << '/' << renderP95 << "\n";
     trace.close();
     return static_cast<bool>(trace) && std::filesystem::is_regular_file(perfPath, error) && ! error;
