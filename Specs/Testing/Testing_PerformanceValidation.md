@@ -1864,21 +1864,32 @@ Kitty-producing lifecycle and a real D2D render target; they must not be inferre
 
 ### Terminal VT upgrade admission
 
-An admitted Ghostty lib-vt change requires a same-machine, same-commit,
-test-enabled x64 Release Product/candidate pair produced by
+An admitted Ghostty lib-vt change requires a same-machine, native x64 or
+ARM64 test-enabled Release Product/candidate pair produced by
 `PluginContractTests.exe --terminal-vt-upgrade-corpus <archive-directory>`.
 Each run retains exactly 200 ordered raw samples for `vt_write`, `snapshot`,
-and `hosted_render`. Percentiles use nearest rank; the validator recomputes p50
-and p95 from the raw rows and rejects a recorded summary that disagrees.
+and `hosted_render`. The validator recomputes nearest-rank p50 and p95 from
+the raw rows and rejects recorded summaries that disagree.
 
-The pair must have identical branch, configuration, environment, corpus, and
-machine identity, but distinct runtime identity and build receipt. All control
-PTY-output and semantic-snapshot digests must match exactly; candidate main
-digests may differ from its control only for the corpus-declared expected delta.
-For every metric, candidate p95 must be no greater than
-`ceil(Product p95 * 1.10)`. A run's self-recorded
-`candidateMaximumP95` is checked for internal consistency but is never the
-comparison authority.
+Each pair shares its configuration, environment, corpus, architecture, and
+machine identity. The same-source form also requires the same commit and
+branch. For a cross-source pair, supply `-BaselineBuildOutputPath` and
+`-CandidateBuildOutputPath` to bind each run to its retained immutable
+Release build receipt and exact test executable, Terminal DLL, runtime DLL,
+and runtime identity bytes. The two legs have distinct runtime identities
+and build receipts.
+
+All control PTY-output and semantic-snapshot digests must match exactly.
+The candidate's main digests may differ from its control digests only for
+the corpus-declared expected delta. Hosted render times a completed draw
+through presentation submission. Record the active renderer when the
+reviewed upgrade changes presentation.
+
+For every metric, candidate p95 must be at most `ceil(Product p95 * 1.10)`.
+An upgrade plan that freezes an original Product baseline also applies its
+original p95 ceilings when verifying a later checkpoint. The validator uses
+the reference samples and checks each run's `candidateMaximumP95` for internal
+consistency.
 
 When the reviewed upgrade requires a different Zig compiler, the comparison
 may declare `-ZigToolchainTransition <baseline-version>,<candidate-version>`.
