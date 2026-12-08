@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — The 1.0.2 runtime is admitted. DxUi questions passed the native host interaction checks and original speed gate. x64 portable and question-only rollback passed. Final native Full Release and the ARM64 portable and question rollback checks are in progress.**
+Status: **ACTIVE — The 1.0.2 runtime is admitted. DxUi questions passed the native host interaction checks and original speed gate. Both portable packages and x64 question-only rollback passed. Final native Full Release and ARM64 question-only rollback are in progress.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -920,7 +920,7 @@ acceptance in I59.
       floating hosts and the no-activation cases in section 3.1.
       Qualify real keyboard, pointer, clipboard and assistive-technology
       focus using the governed desktop admission.
-- [ ] Compare question latency and idle/resource behavior against the
+- [x] Compare question latency and idle/resource behavior against the
       admitted 1.0.2 Product with the same runtime and separate Terminal
       build receipts. Run the original end-to-end gate against the frozen
       pre-upgrade Product as specified in section 8.4. Keep both results
@@ -2872,12 +2872,13 @@ settled redraw took about 8.4 ms p95 with either presentation. The
 raw question measurements are separate from the steady hosted-render gate.
 [Native ARM64 question comparison](https://github.com/RedSalamanders/RedSalamander/actions/runs/48017196315/job/147309463471)
 
-The first x64 DxUi Full Release run returned 3,132 passes, one failed
-tooling test and 73 skips. The audit required an exact classification
-for the test-only hidden embedded pane parent. Both focused audit tests
-and all 210 x64 Terminal contracts passed after the audit fix. The final
-native Full Release retry uses `e75c52010`.
+The first x64 and ARM64 DxUi Full Release jobs each returned 3,132 passes,
+one failed tooling test and 73 skips. The audit required an exact
+classification for the test-only hidden embedded pane parent. Both
+focused audit tests and all 210 x64 Terminal contracts passed after the
+audit fix. The final native Full Release retry uses `e75c52010`.
 [First x64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48009872172/job/147285046236) ·
+[First ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48009872172/job/147285046290) ·
 [Final Full Release retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/48035269442)
 
 The x64 tests-disabled portable ZIP passed native clean-extraction
@@ -2887,9 +2888,19 @@ had the same DLL, runtime identity and seven runtime notices. The restored
 package passed native smoke again, and the retained exact P6 test-enabled
 build passed all 181 scoped Terminal contracts in the rollback rehearsal.
 The local package, speed and rollback receipts are indexed in
-`.build/I59/current-runtime-qualification.json`. Native ARM64 portable
-qualification uses the same audited Product revision.
+`.build/I59/current-runtime-qualification.json`. The native ARM64 portable
+ZIP also passed clean-extraction startup and plugin contracts. It binds
+the signed source and dependency archives, the 209 exports, all seven
+runtime notices, and the byte-identical forced offline rebuild of the
+admitted ARM64 DLL. The separate question-only rollback smoke is running.
 [ARM64 portable qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/48043617918/job/147399006967)
+
+The standalone ARM64 settings-save retry on the P6 runtime passed five
+fresh process runs. One launch was blocked by an unapproved foreground
+surface before executing its case. The five admitted runs completed
+with zero application crash events. The earlier grouped settings replay
+passed all 40 cases.
+[Standalone settings-save retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/48047917087/job/147413789103)
 
 ### Implementation acceptance
 
