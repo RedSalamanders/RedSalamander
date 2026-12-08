@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — x64 synchronized flip passed the original speed gate in both orders, and the x64 package and rollback passed. The pre-flip checkpoint passed native ARM64 Commands and Full Release. The exact synchronized flip candidate is in native Full Release and ARM64 Product qualification. DxUi follows runtime admission.**
+Status: **ACTIVE — The 1.0.2 runtime is admitted. DxUi questions passed the native host interaction checks and original speed gate. x64 portable and question-only rollback passed. Final native Full Release and the ARM64 portable and question rollback checks are in progress.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -915,7 +915,7 @@ acceptance in I59.
 
 ### P8 — Qualify and admit DxUi questions
 
-- [ ] Qualify the exact DxUi Terminal Product on native x64 and ARM64
+- [x] Qualify the exact DxUi Terminal Product on native x64 and ARM64
       with the admitted 1.0.2 runtime identity. Verify embedded and
       floating hosts and the no-activation cases in section 3.1.
       Qualify real keyboard, pointer, clipboard and assistive-technology
@@ -2820,6 +2820,76 @@ and stale responses, exercised repeated Enter and Escape, and verified
 pending-payload cleanup on close. The Terminal source and localization
 suite passed all 46 cases. P8 owns native Product admission, the
 real-input desktop witnesses, comparative measurements and rollback.
+
+#### DxUi qualification progress on 2026-12-08
+
+The Windows x64 and ARM64 desktop witnesses passed keyboard, pointer,
+clipboard and UI Automation on the actual embedded and floating hosts.
+The ARM64 retry exercised both hosts under one governed desktop lease.
+The runtime hashes matched the admitted P6 runtime on both architectures.
+[Native x64 witness](https://github.com/RedSalamanders/RedSalamander/actions/runs/48018843219/job/147314873939) ·
+[Native ARM64 witness](https://github.com/RedSalamanders/RedSalamander/actions/runs/48031972983/job/147359008296)
+
+The original 200-sample corpus passed its frozen and fresh paired
+ceilings in both execution orders. Times below are p95 in microseconds.
+
+| Architecture and order | VT write | Snapshot copy | Hosted render |
+|---|---:|---:|---:|
+| x64 frozen ceilings | 982 | 3,981 | 7,478 |
+| x64 incumbent first | 890 | 3,656 | 1,256 |
+| x64 candidate first | 553 | 2,997 | 705 |
+| ARM64 frozen ceilings | 829 | 4,344 | 3,838 |
+| ARM64 incumbent first | 272 | 2,884 | 3,137 |
+| ARM64 candidate first | 261 | 2,864 | 3,158 |
+
+The x64 candidate was the audited Product at `e75c52010` with immediate
+flip. Both x64 legs used the live Windows revision, held the original
+ceilings, and excluded compiler overlap. The load logs recorded concurrent
+DxUi graphics tests. Two attempts to obtain a fully quiet interval timed
+out before measurement. The native ARM64 question Product at `91f8dde73`
+used the HWND compatibility target. Its earlier fresh pair passed the
+paired ceilings and missed the frozen hosted-render ceiling by 39 µs.
+The accepted ARM64 repeat held the corpus, timing boundary and original
+ceiling fixed and passed in both orders. The 231-file P0 runtime rollback
+also passed again. The audit revision adds the exact rule for a hidden
+test fixture. That revision changes only the Win32 UI audit script.
+The x64 and ARM64 focused suites exercised explicit WARP flip creation,
+presentation, zero-size suspension and resized presentation.
+[ARM64 first measured replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/48022281050/job/147326087397) ·
+[ARM64 two-order replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/48034729857/job/147368482569)
+
+Same-runtime question measurements held the 1.0.2 DLL bytes fixed with
+one cold observation, five warmup cycles and 100 measured cycles per leg.
+On x64, steady first-frame p95 rose from 2.7 ms to 32.0–33.1 ms, and the
+DxUi cold first frame took 74.5–82.1 ms. Cancel took 12.0–15.0 ms p95,
+and settled redraw took 4.0–4.2 ms p95. The retained x64 process private
+memory after settling was about 87–89 MiB, up from about 61 MiB.
+Two later 1,006-cycle diagnostics completed with zero pending owned
+messages and steady USER/GDI object counts from cycle 200. Private bytes
+continued to grow slowly during those runs. On ARM64, first-frame p95 was
+6.34 ms with DxUi and 9.52–9.75 ms at P6. Cancel took 2.0 ms p95, and
+settled redraw took about 8.4 ms p95 with either presentation. The
+raw question measurements are separate from the steady hosted-render gate.
+[Native ARM64 question comparison](https://github.com/RedSalamanders/RedSalamander/actions/runs/48017196315/job/147309463471)
+
+The first x64 DxUi Full Release run returned 3,132 passes, one failed
+tooling test and 73 skips. The audit required an exact classification
+for the test-only hidden embedded pane parent. Both focused audit tests
+and all 210 x64 Terminal contracts passed after the audit fix. The final
+native Full Release retry uses `e75c52010`.
+[First x64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48009872172/job/147285046236) ·
+[Final Full Release retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/48035269442)
+
+The x64 tests-disabled portable ZIP passed native clean-extraction
+startup, CLI help and built-in plugin contracts. The question-only
+rollback restored all 179 files from the exact P6 ZIP. Both packages
+had the same DLL, runtime identity and seven runtime notices. The restored
+package passed native smoke again, and the retained exact P6 test-enabled
+build passed all 181 scoped Terminal contracts in the rollback rehearsal.
+The local package, speed and rollback receipts are indexed in
+`.build/I59/current-runtime-qualification.json`. Native ARM64 portable
+qualification uses the same audited Product revision.
+[ARM64 portable qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/48043617918/job/147399006967)
 
 ### Implementation acceptance
 
