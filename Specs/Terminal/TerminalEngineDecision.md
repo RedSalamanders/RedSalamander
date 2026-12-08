@@ -124,7 +124,7 @@ generates the exact Terminal/runtime pair through the existing private DLL
 boundary. I59 keeps the runtime qualification and rollback evidence separate
 from the DxUi question checkpoint.
 [Canonical lock](../../External/TerminalEngine/GhosttyRuntimeLock.v1.json)
-[I59](../Plans/WIP/Terminal_LibGhosttyVt100_Migration_2026-11-07.md)
+[I59](../Plans/Done/Terminal_LibGhosttyVt100_Migration_2026-11-07.md)
 
 <!-- current-executive-summary:end -->
 

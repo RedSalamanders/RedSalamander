@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — The 1.0.2 runtime is admitted. DxUi questions passed the native host interaction checks and original speed gate. Both portable packages and question-only rollbacks passed. Final x64 Full Release passed. Final native ARM64 Full Release is in progress.**
+Status: **DONE — Runtime and DxUi question qualification completed on 2026-12-08. Native Full Release, the original speed gate, both portable packages and both rollback rehearsals passed.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -194,10 +194,10 @@ The public `ITerminal` boundary is declared in
 Recompute lock and overlay hashes.
 If the pin or source changes, refresh the inventory before reusing conclusions.
 
-Coordinate with [I51](Terminal_Ghostty140_Integration_2026-10-28.md), which retains
-its 1.4 qualification residuals, and [I15](Terminal_GhosttyUpgradeReviewRemediation_2026-08-28.md),
+Coordinate with [I51](../WIP/Terminal_Ghostty140_Integration_2026-10-28.md), which retains
+its 1.4 qualification residuals, and [I15](../WIP/Terminal_GhosttyUpgradeReviewRemediation_2026-08-28.md),
 which retains older paired-evidence remediation. Do not close either using this
-proposal. [I56](CI_HostedAcceptance_2026-10-31.md) owns shared hosted acceptance;
+proposal. [I56](../WIP/CI_HostedAcceptance_2026-10-31.md) owns shared hosted acceptance;
 this plan owns the new library's source-bound native acceptance. Historical
 permissions for timed desktop work are not fresh permission for a future run.
 
@@ -926,11 +926,11 @@ acceptance in I59.
       pre-upgrade Product as specified in section 8.4. Keep both results
       and their original threshold, raw samples, behavior controls and
       exact executable identities.
-- [ ] Verify the final paired Product and portable ZIPs with the required
+- [x] Verify the final paired Product and portable ZIPs with the required
       native qualification. Exercise question-only rollback to the P6
       presentation and repeat the scoped behavior and package checks.
       Record stable 1.0.2 runtime identity and notices in both receipts.
-- [ ] Update the owning question interaction and user-guide contracts.
+- [x] Update the owning question interaction and user-guide contracts.
       Reconcile I51/I15/I56 boundaries, then move I59 to Done through its
       exact-path admission after both checkpoints pass. Update the index
       and preserve optional features as separately reviewed work.
@@ -1129,7 +1129,7 @@ ARM64 acceptance remains required under either description.
 
 #### Previously measured in RedSalamander
 
-[I51's 2026-10-28 x64 Release pair](Terminal_Ghostty140_Integration_2026-10-28.md)
+[I51's 2026-10-28 x64 Release pair](../WIP/Terminal_Ghostty140_Integration_2026-10-28.md)
 measured the previous Ghostty runtime migration, including Zig 0.16.0 to
 0.17.0. Each metric had 200 raw samples. The pair validator accepted these
 numbers under the ceiling for that comparison.
@@ -2893,7 +2893,7 @@ audit fix. The final native Full Release retry uses `e75c52010`.
 The final x64 Full Release passed with 3,132 passes, zero failures and
 74 skips. All 18 suites ran fresh, including 1,570 tooling tests. The
 additional File Operations skip was the hosted volume's unknown storage
-kind. The final native ARM64 job is the remaining admitting gate.
+kind. The final native ARM64 Full Release completes the two-architecture qualification.
 [Final x64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48035269442/job/147370435000) ·
 [Final ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48035269442/job/147370435864)
 
@@ -2922,6 +2922,20 @@ with zero application crash events. The earlier grouped settings replay
 passed all 40 cases.
 [Standalone settings-save retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/48047917087/job/147413789103)
 
+#### Final native qualification on 2026-12-08
+
+The audited Product completed native ARM64 Full Release with 3,133
+passes, zero failures and 73 skips. All 18 validation entries
+ran fresh. The archive and build receipt bind the same Product source
+as the final x64 Full Release and the tests-disabled portable ZIPs.
+[Native ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48035269442/job/147370435864)
+
+I15 and I51 own the earlier Terminal qualification records. I56 owns
+hosted publication acceptance.
+[I15](../WIP/Terminal_GhosttyUpgradeReviewRemediation_2026-08-28.md) ·
+[I51](../WIP/Terminal_Ghostty140_Integration_2026-10-28.md) ·
+[I56](../WIP/CI_HostedAcceptance_2026-10-31.md)
+
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.
@@ -2932,7 +2946,7 @@ passed all 40 cases.
 - [x] P5 source-bound runtime correctness, Full and original Product performance pair.
 - [x] P6 admitted 1.0.2 Product/package and verified runtime rollback.
 - [x] P7 proven API 4 hosting and graphical questions in both hosts.
-- [ ] P8 question-specific qualification, final original-baseline speed gate,
+- [x] P8 question-specific qualification, final original-baseline speed gate,
       verified question-only rollback, enduring specs, and reviewed Done admission.
 
 Document checks performed while authoring are recorded at the end of this
