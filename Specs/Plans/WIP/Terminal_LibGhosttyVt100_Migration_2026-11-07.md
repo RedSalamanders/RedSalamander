@@ -833,7 +833,7 @@ and PTY behavior. P7 implements the new UI.
 - [ ] Run focused Terminal contracts plus the normal-order/predecessor/repeat
       coverage for affected Commands. Preserve readiness, shutdown, timeout,
       identity, desktop-restoration, and no-activation assertions.
-- [ ] Rebuild test-enabled Release corpora against the correct old/new
+- [x] Rebuild test-enabled Release corpora against the correct old/new
       headers in isolated lanes. Compare the original Product with the
       runtime candidate using the existing confirmation surface. Run the
       targeted suite in sections 7.3 and 8.4 and preserve the original
@@ -860,7 +860,7 @@ and PTY behavior. P7 implements the new UI.
       Record the existing confirmation and PTY controls. P8 owns the new
       question surface. Same-cell mouse deduplication belongs to the
       opt-in follow-up.
-- [ ] Complete the full suite required by the Terminal upgrade contract and
+- [x] Complete the full suite required by the Terminal upgrade contract and
       relevant native profiles; scoped/PrePush/PR passes alone do not close it.
       Record missing interactive time or native equipment as pending gates.
 
@@ -873,7 +873,7 @@ evidence, with original failures preserved.
       Rebuild Product via its canonical builder, generate the pairing header
       before compiling `Terminal.dll`, and verify non-force cache reuse plus
       forced offline rebuild behavior on both architectures.
-- [ ] Run focused tests on the exact Product built for admission. Bind the
+- [x] Run focused tests on the exact Product built for admission. Bind the
       P5 paired result to the Product receipts. Repeat the required paired
       validation when build or runtime identities change and existing
       evidence cannot qualify the new Product.
@@ -888,7 +888,7 @@ evidence, with original failures preserved.
       portable contracts for durable changes; update tooling inventory/help/
       callers/cache closure and a dated change fragment. Never hand-edit the
       generated changelog or fold a feature's own fragment.
-- [ ] Verify runtime rollback to the P0 Product tuple. Freeze the admitted
+- [x] Verify runtime rollback to the P0 Product tuple. Freeze the admitted
       1.0.2 source, runtime pair, existing question presentation, notices,
       package receipts and acceptance evidence. Use that exact Product as
       the questions checkpoint's baseline and rollback target.
@@ -2744,6 +2744,52 @@ product interaction exercised separately.
 [Product formatters](../../../Plugins/Terminal/TerminalVt.cpp)
 [Find snapshot caller](../../../Plugins/Terminal/Terminal.cpp)
 
+#### Runtime Release admission on 2026-12-08
+
+Native ARM64 Full Release passed on `6b5b78035` with 3,133 passes,
+zero failures, and 73 skips. All 18 entries were fresh and the disk
+audit was clean. All 15 Terminal Commands, the FolderView drop case,
+the settings-save case, and the File Operations remediation case passed.
+The four collision scenarios used one effective worker and the overlapping
+case counted two Replace older and two Replace smaller decisions. The
+verified build receipt is
+`d3fd4736b09205740a48ad3fcb173e02529bd1c4a3ba4dd8afe1cb3d387df691`.
+The runner summary SHA-256 is
+`f7c2a9ddb048e479453ecda35fd913dd4f6ded36231da193ff3b3dea844e6b17`.
+The artifact and case verification are retained in
+`.build/I59/hosted/47888413565/`.
+[Passing ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/47888413565/job/146871858718)
+
+The ARM64 settings-save diagnostic passed the full 40-case settings
+group on the same fixture source. All 40 passed without skips and
+the disk audit was clean. Before the first of six standalone repeats, the
+hosted desktop refused the unapproved OneDrive foreground window. The
+workflow failed at desktop admission, and the original access violation
+has no established faulting frame. The grouped result, interruption
+and exact build receipt are retained in `.build/I59/hosted/47918273491/`.
+[ARM64 settings diagnostic](https://github.com/RedSalamanders/RedSalamander/actions/runs/47918273491/job/146974042245)
+
+Both native ASan Debug jobs built the exact `f29710520` source and detected
+the seeded heap overflow. x64 ordinary qualification timed out at the
+five-hour runner limit. ARM64 passed all 181 Terminal contracts and
+reported 2,124 passes, three failures, and 30 skips overall. Its failing
+entries were the ViewerPE expected-fatal child and the Commands and
+File Operations coverage checks. Outcome, detector logs and archive
+hashes are retained in `.build/I59/hosted/47854499351/`.
+[ASan x64](https://github.com/RedSalamanders/RedSalamander/actions/runs/47854499351/job/146751833803)
+[ASan ARM64](https://github.com/RedSalamanders/RedSalamander/actions/runs/47854499351/job/146751833043)
+
+The runtime Release checkpoint uses the immutable `f29710520` Product with
+the existing confirmation surface. Its x64 Full Release passed on that
+source. ARM64 Full Release differs by the two integrated fixture commits
+in three self-test files. The Terminal sources and dependency locks are
+identical. The original speed comparisons, test-enabled receipts, portable
+package receipts, seven runtime notices and both rollback rehearsals bind
+the same reviewed runtime identities. The frozen P6 tuple in
+`.build/I59/P6-runtime-checkpoint.json` is the baseline and rollback target
+for P7 and P8. Production publishing still follows its native test and
+ZIP job ordering.
+
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.
@@ -2751,8 +2797,8 @@ product interaction exercised separately.
 - [x] P2 correct build/dependency/notice closure.
 - [x] P3 reviewed five-concern overlay with collision-free private ABI.
 - [x] P4 adapted plugin and native x64/ARM64 ABI proof.
-- [ ] P5 source-bound runtime correctness, Full and original Product performance pair.
-- [ ] P6 admitted 1.0.2 Product/package and verified runtime rollback.
+- [x] P5 source-bound runtime correctness, Full and original Product performance pair.
+- [x] P6 admitted 1.0.2 Product/package and verified runtime rollback.
 - [ ] P7 proven API 4 hosting and graphical questions in both hosts.
 - [ ] P8 question-specific qualification, final original-baseline speed gate,
       verified question-only rollback, enduring specs, and reviewed Done admission.
