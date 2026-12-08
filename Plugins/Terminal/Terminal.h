@@ -43,6 +43,9 @@
 #include "TerminalVtUpgrade.Tests.Contract.h"
 #endif
 
+class TerminalQuestionView;
+enum class TerminalQuestionKind : uint8_t;
+
 [[nodiscard]] const char* GetTerminalStaticConfigurationSchema() noexcept;
 [[nodiscard]] bool CanUnloadTerminalModuleNow() noexcept;
 
@@ -156,6 +159,7 @@ private:
 
     struct Osc52ClipboardPayload final
     {
+        uint64_t sessionGeneration = 0u;
         ~Osc52ClipboardPayload() noexcept
         {
             SecureZeroMemory(utf8.data(), utf8.size());
@@ -334,10 +338,12 @@ private:
     [[nodiscard]] bool pasteClipboard() noexcept;
     [[nodiscard]] bool encodePasteSource(std::string source) noexcept;
     [[nodiscard]] bool confirmationVisible() const noexcept;
-    [[nodiscard]] std::wstring confirmationAccessibilityText() const;
-    void resolveConfirmation(bool accept) noexcept;
-    void drawConfirmation(float widthDip, float heightDip) noexcept;
-    [[nodiscard]] bool handleConfirmationClick(POINT clientPoint) noexcept;
+    [[nodiscard]] bool presentQuestion(TerminalQuestionKind kind) noexcept;
+    void resolveQuestion(WPARAM token) noexcept;
+    void retireQuestion(bool restoreFocus) noexcept;
+#if defined(ENABLE_TESTS)
+    void debugCheckGraphicalQuestions(unsigned int& passed, unsigned int& failed) noexcept;
+#endif
     [[nodiscard]] std::wstring resolveFontFamily() noexcept;
     void noteIconGlyphRequested() noexcept;
     [[nodiscard]] bool fontNoticeVisible() const noexcept;
@@ -613,9 +619,7 @@ private:
     std::string _pendingUnsafePaste;
     std::wstring _pendingHyperlink;
     std::wstring _pendingOsc52Text;
-    bool _unsafePasteConfirmationVisible = false;
-    bool _hyperlinkConfirmationVisible   = false;
-    bool _osc52ConfirmationVisible       = false;
+    std::unique_ptr<TerminalQuestionView> _question;
 
     CommandSurfaceKind _commandSurfaceKind = CommandSurfaceKind::None;
     uint64_t _commandSurfaceGeneration     = 0u;
@@ -653,18 +657,6 @@ private:
 #if defined(ENABLE_TESTS)
     std::string _debugCapturedInput;
 #endif
-    std::wstring _unsafePasteTitle;
-    std::wstring _unsafePasteMessage;
-    std::wstring _unsafePasteAccept;
-    std::wstring _unsafePasteCancel;
-    std::wstring _hyperlinkTitle;
-    std::wstring _hyperlinkMessage;
-    std::wstring _hyperlinkAccept;
-    std::wstring _hyperlinkCancel;
-    std::wstring _osc52Title;
-    std::wstring _osc52Message;
-    std::wstring _osc52Accept;
-    std::wstring _osc52Cancel;
 
     TerminalInstanceId _instanceId{};
     std::atomic<TerminalLifecycleState> _lifecycle{TerminalLifecycleState::Created};

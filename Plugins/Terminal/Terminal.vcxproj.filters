@@ -14,6 +14,7 @@
     <ClCompile Include="TerminalKittyImagePipeline.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="TerminalCommandSurfaceModel.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="TerminalRuntimeLoader.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="TerminalQuestionView.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="TerminalSecurity.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="TerminalSession.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="TerminalVt.cpp"><Filter>Source Files</Filter></ClCompile>
@@ -26,6 +27,7 @@
     <ClInclude Include="TerminalKittyImagePipeline.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="TerminalCommandSurfaceModel.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="TerminalRuntimeLoader.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="TerminalQuestionView.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="TerminalSecurity.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="TerminalSession.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="TerminalVt.h"><Filter>Header Files</Filter></ClInclude>

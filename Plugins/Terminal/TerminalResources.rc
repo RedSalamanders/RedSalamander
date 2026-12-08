@@ -27,7 +27,6 @@ BEGIN
     IDS_TERMINAL_OSC52_MESSAGE "A program in this terminal requested permission to replace the Windows clipboard."
     IDS_TERMINAL_OSC52_ACCEPT "Allow"
     IDS_TERMINAL_OSC52_CANCEL "Deny"
-    IDS_TERMINAL_CONFIRMATION_ACCESSIBILITY "{0}\r\n{1}\r\n{2} (Enter)\r\n{3} (Escape)"
     IDS_TERMINAL_ACCESSIBILITY_NAME "Terminal"
     IDS_TERMINAL_SCHEMA_TITLE "Embedded Terminal"
     IDS_TERMINAL_SCHEMA_DEFAULT_SHELL_LABEL "Default Windows shell"

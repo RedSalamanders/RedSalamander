@@ -2386,14 +2386,6 @@ void Terminal::publishAccessibilitySnapshot() noexcept
         }
         text.append(fontNoticeText());
     }
-    if (std::wstring confirmation = confirmationAccessibilityText(); ! confirmation.empty())
-    {
-        if (! text.empty())
-        {
-            text.append(L"\r\n");
-        }
-        text.append(confirmation);
-    }
     if (std::wstring surface = commandSurfaceAccessibilityText(); ! surface.empty())
     {
         if (! text.empty())
@@ -2482,7 +2474,6 @@ HRESULT Terminal::render() noexcept
     }
     drawFontNotice(widthDip, heightDip);
     drawCommandSurface(widthDip, heightDip);
-    drawConfirmation(widthDip, heightDip);
     drawInactivePaneOverlay(widthDip, heightDip, paneFocused);
     const HRESULT drawHr = endRenderFrame();
     if (drawHr == D2DERR_RECREATE_TARGET)

@@ -30,6 +30,7 @@ Describe 'Embedded Terminal plugin source contracts' {
     BeforeAll {
         $source = Get-RSTerminalPluginImplementationSource
         $header = Get-RSTerminalText -Path 'Plugins\Terminal\Terminal.h'
+        $question = Get-RSTerminalText -Path 'Plugins\Terminal\TerminalQuestionView.cpp'
         $commandSurfaceModel = Get-RSTerminalText -Path 'Plugins\Terminal\TerminalCommandSurfaceModel.cpp'
         $accessibility = Get-RSTerminalText -Path 'Plugins\Terminal\TerminalAccessibility.cpp'
         $loader = Get-RSTerminalText -Path 'Plugins\Terminal\TerminalRuntimeLoader.cpp'
@@ -132,12 +133,15 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match 'routeInputMessage\(nullptr, WM_CHAR, static_cast<WPARAM>\(L''\\r''\)'
         $source | Should Match 'routeInputMessage\(nullptr, WM_KEYDOWN, VK_UP'
         $source | Should Match 'routeInputMessage\(nullptr, WM_CHAR, static_cast<WPARAM>\(L''a''\)'
-        $source | Should Match 'confirmationEscapeKeydown\s*=\s*routeInputMessage\(nullptr, WM_KEYDOWN, VK_ESCAPE'
-        $source | Should Match 'confirmationEscapeChar\s*=\s*routeInputMessage\(nullptr, WM_CHAR, static_cast<WPARAM>\(L''\\x1B''\)'
+        $source | Should Match 'questionTerminal\.routeInputMessage\(owner, WM_KEYDOWN, VK_ESCAPE'
+        $source | Should Match 'questionTerminal\.routeInputMessage\(owner, WM_CHAR, static_cast<WPARAM>\(L''\\x1B''\)'
+        $source | Should Match 'SendMessageW\(child, WM_KEYUP, VK_ESCAPE'
         $source | Should Match 'surfaceEscapeKeydown\s*=\s*routeInputMessage\(nullptr, WM_KEYDOWN, VK_ESCAPE'
         $source | Should Match 'surfaceEscapeChar\s*=\s*routeInputMessage\(nullptr, WM_CHAR, static_cast<WPARAM>\(L''\\x1B''\)'
         $source | Should Match 'case\s+VK_ESCAPE:\s*MarkTranslatedCharacterConsumed\(_translatedCharacterSuppressionPending\);\s*closeCommandSurface\(\)'
-        $source | Should Match 'else if\s*\(wParam == VK_ESCAPE\)\s*\{\s*MarkTranslatedCharacterConsumed\(_translatedCharacterSuppressionPending\);\s*resolveConfirmation\(false\)'
+        $question | Should Match '_host\.SetCancelButton\(_cancel\)'
+        $question | Should Match '_decisionKey != 0u && wParam == _decisionKey'
+        $question | Should Match 'PostMessageW\(_owner, WndMsg::kTerminalQuestionCompleted, _token, 0\)'
     }
 
     It 'keeps the UI-facing Close method free of joins and wait APIs' {
@@ -282,9 +286,12 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match 'pasteClipboard\(\)'
         $source | Should Match 'SecureZeroMemory\(encoded\.data\(\), encoded\.size\(\)\)'
         $source | Should Match '_pendingUnsafePaste\s*=\s*std::move\(source\)'
-        $source | Should Match '_unsafePasteConfirmationVisible\s*=\s*true'
-        $source | Should Match 'void\s+Terminal::resolveConfirmation\(bool accept\)'
-        $source | Should Match 'drawConfirmation\(widthDip, heightDip\)'
+        $source | Should Match 'presentQuestion\(TerminalQuestionKind::UnsafePaste\)'
+        $source | Should Match 'Terminal::resolveQuestion\(WPARAM token\)'
+        $source | Should Not Match 'drawConfirmation|confirmationAccessibilityText'
+        $question | Should Match '_host\.Attach\(_window\.get\(\)\)'
+        $question | Should Match 'AddChild<DxUi::Button>'
+        $question | Should Match '_host\.HandleMessage\(hwnd, message, wParam, lParam, handled\)'
         $source | Should Match 'confirmationVisible\(\)'
         $source | Should Match 'SecureZeroMemory\(_pendingUnsafePaste\.data\(\), _pendingUnsafePaste\.size\(\)\)'
         $resources | Should Match 'IDS_TERMINAL_UNSAFE_PASTE_MESSAGE'
@@ -322,7 +329,8 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match 'DrainPostedPayloadsForWindow\(hwnd\)'
         $source | Should Match 'TryUtf16FromUtf8Strict\(payload->utf8\)'
         $source | Should Match 'TrySetUnicodeText\('
-        $source | Should Match '_osc52ConfirmationVisible\s*=\s*true'
+        $source | Should Match 'presentQuestion\(TerminalQuestionKind::ClipboardWrite\)'
+        $source | Should Match 'payload->sessionGeneration != _sessionGeneration\.load'
         $resources | Should Match 'IDS_TERMINAL_OSC52_MESSAGE'
 
         $callback = [regex]::Match(
@@ -353,7 +361,7 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match 'StartsWithNoCase\(uri, L"mailto:"\)'
         $source | Should Match 'ShellExecuteW\(hwnd, L"open"'
         $source | Should Match 'GetKeyState\(VK_CONTROL\)[\s\S]*?activateHyperlinkAt\(point\)'
-        $source | Should Match '_hyperlinkConfirmationVisible\s*=\s*true'
+        $source | Should Match 'presentQuestion\(TerminalQuestionKind::Hyperlink\)'
         $resources | Should Match 'IDS_TERMINAL_HYPERLINK_MESSAGE'
     }
 
@@ -407,7 +415,7 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match '#include "PaneVisualState\.h"'
         $header | Should Match 'void\s+drawInactivePaneOverlay\(float widthDip, float heightDip, bool paneFocused\) noexcept'
         $source | Should Match 'renderPerf\.SetDetail\(paneFocused \? L"focused" : L"unfocused"\)'
-        $source | Should Match 'drawConfirmation\(widthDip, heightDip\);\s*drawInactivePaneOverlay\(widthDip, heightDip, paneFocused\);'
+        $source | Should Match 'drawCommandSurface\(widthDip, heightDip\);\s*drawInactivePaneOverlay\(widthDip, heightDip, paneFocused\);'
         $source | Should Match 'Common::PaneVisualState::ResolveInactiveContentOverlayAlpha\(paneFocused, _themeHighContrast\)'
         $source | Should Match 'FillRectangle\(D2D1::RectF\(0\.0f, 0\.0f, widthDip, heightDip\), _foregroundBrush\.get\(\)\)'
         $source | Should Match 'Terminal::routeAccessibilityMessage[\s\S]*?case WM_SETFOCUS:[\s\S]*?InvalidateRect\(hwnd, nullptr, FALSE\)[\s\S]*?case WM_KILLFOCUS:[\s\S]*?InvalidateRect\(hwnd, nullptr, FALSE\)'

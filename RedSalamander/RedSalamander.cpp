@@ -8188,6 +8188,15 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
         }
         TraceFindFilesApplicationLoopMessage(msg, root, L"dequeue");
 
+        if (terminalInputTarget && WndMsg::IsTerminalQuestionKeyMessage(msg))
+        {
+            // The live DxUi child owns its keys ahead of alert dismissal and app shortcuts.
+            g_consumedTerminalKey.reset();
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+            continue;
+        }
+
         if ((msg.message == WM_SYSKEYDOWN || msg.message == WM_KEYDOWN) && msg.wParam == static_cast<WPARAM>(VK_ESCAPE))
         {
             // Host alerts are closable by design when request.closable==TRUE (see Common/PlugInterfaces/Host.h).

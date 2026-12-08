@@ -70,10 +70,16 @@ an active selection; without a selection the key reaches the terminal program.
 Use the context menu for the available copy, paste, selection and session actions.
 The [shortcut reference](KeyboardShortcuts.md) lists scroll and selection bindings.
 
-An unsafe paste can open a confirmation overlay before any text is sent. Keep
-**Warn on unsafe paste** enabled when pasted text may contain commands or control
-characters. A shell program can also request clipboard writes through OSC 52;
-the separate clipboard policy controls those requests.
+RedSalamander uses graphical questions inside the current Terminal for
+unsafe paste, clipboard writes that require approval, and links set to
+**Ask**. Select an action with the pointer or move between buttons with
+**Tab** or the arrow keys. **Enter** or **Space** activates the focused
+button. **Escape** cancels the question.
+
+Keep **Warn on unsafe paste** enabled when pasted text may contain commands
+or control characters. The clipboard and hyperlink policies control which
+requests ask for approval. Child shells and TUIs use the Terminal input and
+output stream for their own prompts.
 
 ## Find and history suggestions
 

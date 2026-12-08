@@ -899,16 +899,16 @@ acceptance in I59.
 
 ### P7 — Design and implement DxUi questions
 
-- [ ] Confirm the hosting design with the API 4 prototype in section 3.1.
+- [x] Confirm the hosting design with the API 4 prototype in section 3.1.
       Verify modeless child hosting, DPI and theme, UIA provider navigation,
       registered messages, focus transitions, shortcut ownership and
       teardown in both Terminal hosts. Record whether the existing theme
       data suffices before considering any record extension.
-- [ ] Implement graphical unsafe-paste, clipboard-write, and hyperlink
+- [x] Implement graphical unsafe-paste, clipboard-write, and hyperlink
       questions on the admitted 1.0.2 runtime. Bind input and completion to
       the current question and session. Verify that only authorized
       actions affect the clipboard, shell input and link launch.
-- [ ] Add targeted single-completion, inactive session, focus handoff,
+- [x] Add targeted single-completion, inactive session, focus handoff,
       repeated Enter/Escape, prompt overlap, pending-payload, closing and
       reopening witnesses. Keep the old confirmation behavior available
       through the P6 rollback tuple.
@@ -2790,6 +2790,37 @@ the same reviewed runtime identities. The frozen P6 tuple in
 for P7 and P8. Production publishing still follows its native test and
 ZIP job ordering.
 
+#### DxUi question implementation on 2026-12-08
+
+The pinned API 4 library hosts a lazily created modeless child for each
+unsafe paste, clipboard write or hyperlink question. Each question
+exposes native DxUi buttons and its own UI Automation surface. The two
+Terminal hosts recognize the actual child before routing application
+shortcuts. The current theme record supplies text, surfaces, selection,
+accent and high contrast colors. DxUi supplies reduced motion. The
+`ITerminal` record layouts and interface IDs are unchanged.
+
+The question defers the response to the Terminal UI thread with its
+request token. The live session, target window and visibility are
+rechecked before application of the response. Enter, Space and Escape
+complete on key release. Child output still reaches the Terminal
+formatter, and pending clipboard and paste bytes are retired when
+the question resolves or its owner closes.
+
+The x64 test-enabled Release build and the focused run passed with
+zero compiler warnings or errors and all 210 Terminal contracts
+passing. The paired runtime DLL SHA-256 remained
+`2a7761a099925438d6349870f63de0c9127ad9f596e66918b6395953944d6a27`.
+The build receipt is
+`3b2ffd15db224d1165be2d5b946ce72ac2f9ba923f229e319bd21b09675d0201`
+and the raw reports are retained under `.build/I59/dxui-x64/`.
+The hidden fixtures drove the real DxUi question HWNDs in both host
+layouts, retained child output and input separation, rejected overlap
+and stale responses, exercised repeated Enter and Escape, and verified
+pending-payload cleanup on close. The Terminal source and localization
+suite passed all 46 cases. P8 owns native Product admission, the
+real-input desktop witnesses, comparative measurements and rollback.
+
 ### Implementation acceptance
 
 - [x] P0 baseline and rollback packet.
@@ -2799,7 +2830,7 @@ ZIP job ordering.
 - [x] P4 adapted plugin and native x64/ARM64 ABI proof.
 - [x] P5 source-bound runtime correctness, Full and original Product performance pair.
 - [x] P6 admitted 1.0.2 Product/package and verified runtime rollback.
-- [ ] P7 proven API 4 hosting and graphical questions in both hosts.
+- [x] P7 proven API 4 hosting and graphical questions in both hosts.
 - [ ] P8 question-specific qualification, final original-baseline speed gate,
       verified question-only rollback, enduring specs, and reviewed Done admission.
 

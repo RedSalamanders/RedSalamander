@@ -61,7 +61,7 @@ so session lifetime, Ghostty/VT, and security gates are not one 9k-line file:
 | Facade | `Terminal.cpp` / `Terminal.h` | COM vtable, Open/Close orchestration, child HWND, WindowProc routing, actions, command-surface UI |
 | Session | `TerminalSession.cpp` / `TerminalSession.h` | ConPTY, process job, integration named pipe, input queue, Close worker joins |
 | VT | `TerminalVt.cpp` / `TerminalVt.h` | Ghostty encode/decode, selection, viewport/scroll, render snapshot |
-| Security | `TerminalSecurity.cpp` / `TerminalSecurity.h` | unsafe paste overlay, OSC 52, hyperlink confirmation, InsertPath sanitization |
+| Security | `TerminalSecurity.cpp`, `TerminalSecurity.h`, `TerminalQuestionView.cpp` | unsafe paste, OSC clipboard consent, hyperlink questions, InsertPath sanitization |
 | Shared helpers | `TerminalInternal.h` / `TerminalInternal.cpp` | plugin-local helpers and process-wide instance/window counts |
 | Existing | Kitty pipeline, command-surface model, accessibility, runtime loader | unchanged |
 
@@ -332,9 +332,10 @@ Every private host-side Floating Terminal `WM_APP` identifier is declared in
    immutable bounded screen publications. Character, word, line, paragraph,
    page, and document movement/expansion use the shared DxUi text-unit boundary
    implementation and never split UTF-16 surrogate pairs or combining-mark
-   sequences. A visible security confirmation is appended as localized action
-   text to the passive document snapshot without exposing pending OSC 52
-   content. Retired providers and ranges retain passive snapshot state only,
+   sequences. The question child exposes its localized content and action
+   buttons through its DxUi provider. The Terminal document describes the VT
+   screen and its passive command surfaces. Retired providers and ranges
+   retain passive snapshot state only,
    return `UIA_E_ELEMENTNOTAVAILABLE` after retirement, and disconnect before
    the child is destroyed.
 8. The plugin manager may unload `Terminal.dll` only after its terminal and
@@ -449,7 +450,7 @@ different default foreground/background colors.
 When the terminal child does not own keyboard focus, its complete rendered
 scene is composited toward the terminal background with the shared inactive-pane
 text opacity used by FolderView. This includes explicit ANSI colors, cell
-backgrounds, selection, cursor, Kitty graphics, and confirmation content; the
+backgrounds, selection, cursor, and Kitty graphics; the
 native themed scrollbar is not covered by the content overlay. Focus transitions
 invalidate the child immediately. High Contrast suppresses this dimming overlay.
 
@@ -460,10 +461,23 @@ terminal caret. `Ctrl+Shift+V`, Shift+Insert, and `WM_PASTE` perform one bounded
 Unicode clipboard read, normalize line endings, convert strictly to UTF-8, ask
 Ghostty whether the payload is safe, and encode the complete request for the
 live bracketed-paste mode before admission. With `warnOnUnsafePaste` enabled,
-the plugin retains one bounded pending request and shows a localized
-nonblocking confirmation overlay. Enter accepts, Escape or Cancel rejects,
-input and pointer reporting are suppressed behind the overlay, and pending
-bytes are scrubbed on every resolution and close path.
+the plugin retains one bounded pending request and opens a localized
+nonblocking DxUi question in the current Terminal. The approve button
+initially has logical focus. Tab and arrow keys move between the action
+buttons. Enter and Space activate the focused button, and Escape cancels.
+Keyboard answers complete on release and the question consumes their
+translated characters. Pending paste bytes are scrubbed on every
+resolution and close path.
+
+Both embedded and floating Terminal hosts give the live question HWND
+priority over application shortcuts. The question takes native focus
+from the foreground Terminal that owns it and returns focus to that
+Terminal when still held at completion. Pending output continues through
+ConPTY, the VT screen and the Terminal Document/Text provider. Consent
+binds to the HWND's current request and Terminal session generation.
+Inactive or retired requests are discarded on delivery. Each child
+retires its DxUi controls and accessibility host before the Terminal
+window and plugin reach their unload quiet point.
 
 Terminal-application clipboard writes use Ghostty's normalized clipboard
 callback; the plugin never parses OSC 52 or base64 itself. The synchronous
@@ -483,8 +497,8 @@ truthfully report consent or clipboard I/O that has not happened. OSC 52 and
 OSC 1337 discard that reply, while Kitty OSC 5522 is disabled before callback.
 It never calls a clipboard API while the Ghostty/session lock is held. An opaque
 owned payload crosses to the terminal UI thread. `osc52Policy=deny` rejects the callback, `ask`
-uses the same localized nonblocking confirmation surface without publishing
-the content, and `allow` writes immediately on the UI thread. Pending
+opens the localized DxUi question and publishes the clipboard value only
+on the admitted approval. The question describes the request. `allow` writes immediately on the UI thread. Pending
 UTF-8/UTF-16 content is scrubbed after commit, rejection, stale-message drain,
 or close. The clipboard-read callback remains explicitly null: OSC 52 reads are
 ignored and Kitty reads fail closed with `EPERM`.
@@ -523,9 +537,9 @@ active so system accessibility colors win.
 before application-mouse reporting or local selection begins. URI retrieval is
 bounded to 8 KiB and converted from UTF-8 strictly. Only `http`, `https`, and
 `mailto` schemes without control characters are eligible. `hyperlinkPolicy`
-controls whether activation is disabled, requires the localized nonblocking
-confirmation overlay, or opens immediately through the default Windows
-application. The default is `ask`; ordinary clicks never activate a link.
+controls whether activation is disabled, requires the localized DxUi
+question with the validated destination, or opens immediately through
+the default Windows application. The default is `ask`; ordinary clicks never activate a link.
 
 The contextual same-folder decision consumes only the authenticated root
 PowerShell report. A user-issued `cd` is observed at the next idle event. Until
@@ -555,7 +569,7 @@ oversized, embedded-control, and undersized records fail before state mutation.
 
 While an embedded or floating Terminal child owns input, routing order is:
 
-1. plugin-owned confirmations, Find, Suggestions, selection, and composition;
+1. a live DxUi question child, then plugin-owned Find, Suggestions, selection, and composition;
 2. an exact Terminal-scope binding, including explicit pass-through;
 3. the small allowlisted host/Application command set;
 4. the original key message to Ghostty and ConPTY.
@@ -592,9 +606,9 @@ Tab/Backspace/Space when those keys are Ghostty-encoded), the plugin arms
 one-shot translated-character suppression so the host
 does not write the character twice. Arrow, Home/End, and function-key encodes
 MUST NOT arm suppression, or the next typed character is swallowed. Enter
-remains a single CR. Escape consumed to cancel a visible confirmation or close
-Find/Suggestions MUST also arm the one-shot before clearing that UI state;
-otherwise the subsequent translated `WM_CHAR 0x1B` would escape into ConPTY.
+remains a single CR. Escape that closes Find or Suggestions MUST also arm
+the one-shot before clearing that UI state so the subsequent translated `WM_CHAR 0x1B` is consumed. The question child processes its own key and
+character messages before the Terminal input route.
 The host owns global Preferences,
 settings-file launch, Command Palette, pane focus/splitter, embedded content
 navigation, floating-window tabs, and close policy.
@@ -688,7 +702,7 @@ the normal schema/configuration persistence pipeline. Supported fields are:
 | `fontSizeDip` | `14` | 8 through 32, JSON integer or real | text metrics and grid size |
 | `maxFormattedMiB` | `8` | 1 through 32 | temporary formatted-screen bound |
 | `pasteMaxBytes` | `4194304` | 4,096 through 8,388,608 | hard UTF-8 bound for one atomic paste |
-| `warnOnUnsafePaste` | on | boolean option | require the plugin-owned nonblocking confirmation overlay for unsafe paste |
+| `warnOnUnsafePaste` | on | boolean option | require the plugin-owned nonblocking DxUi question for unsafe paste |
 | `followPathWhenIdle` | off | boolean option | requests follow; does not authorize it without trusted idle/cwd proof |
 | `hyperlinkPolicy` | `ask` | `disabled`, `ask`, `open` | policy for Ctrl+click activation of bounded OSC 8 HTTP/HTTPS/mail links |
 | `osc52Policy` | `ask` | `deny`, `ask`, `allow` | policy for decoded terminal-application writes to the standard Windows clipboard |

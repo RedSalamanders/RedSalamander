@@ -52,6 +52,7 @@
 extern HINSTANCE g_hInstance;
 
 #include "TerminalInternal.h"
+#include "TerminalQuestionView.h"
 
 using namespace TerminalPluginDetail;
 
@@ -84,7 +85,7 @@ bool CanUnloadTerminalModuleNow() noexcept
         }
         g_terminalWindowClassRegistered = false;
     }
-    return true;
+    return TerminalQuestionView::UnregisterWindowClass();
 }
 
 #ifdef ENABLE_TESTS
@@ -238,18 +239,7 @@ HRESULT Terminal::DebugRunInputRoutingContractSelfTests(unsigned int* passedTest
                       upThenA.size(),
                       upThenA.find('a') != std::string::npos));
 
-    DebugClearCapturedInput();
-    static_cast<void>(ConsumeTranslatedCharacterSuppression(_translatedCharacterSuppressionPending));
-    _unsafePasteConfirmationVisible           = true;
-    const auto confirmationEscapeKeydown      = routeInputMessage(nullptr, WM_KEYDOWN, VK_ESCAPE, 1);
-    const auto confirmationEscapeChar         = routeInputMessage(nullptr, WM_CHAR, static_cast<WPARAM>(L'\x1B'), 1);
-    const std::string confirmationEscapeBytes = DebugTakeCapturedInput();
-    check(confirmationEscapeKeydown.handled && confirmationEscapeChar.handled && ! confirmationVisible() && confirmationEscapeBytes.empty(),
-          std::format(L"confirmation Escape suppression (keydownHandled={}, charHandled={}, visible={}, bytes={})",
-                      confirmationEscapeKeydown.handled,
-                      confirmationEscapeChar.handled,
-                      confirmationVisible(),
-                      confirmationEscapeBytes.size()));
+    debugCheckGraphicalQuestions(*passedTests, *failedTests);
 
     DebugClearCapturedInput();
     static_cast<void>(ConsumeTranslatedCharacterSuppression(_translatedCharacterSuppressionPending));
@@ -2253,18 +2243,6 @@ Terminal::Terminal()
     _metaShortId          = L"terminal";
     _metaName             = LoadStringResource(g_hInstance, IDS_TERMINAL_NAME);
     _metaDescription      = LoadStringResource(g_hInstance, IDS_TERMINAL_DESCRIPTION);
-    _unsafePasteTitle     = LoadStringResource(g_hInstance, IDS_TERMINAL_UNSAFE_PASTE_TITLE);
-    _unsafePasteMessage   = LoadStringResource(g_hInstance, IDS_TERMINAL_UNSAFE_PASTE_MESSAGE);
-    _unsafePasteAccept    = LoadStringResource(g_hInstance, IDS_TERMINAL_UNSAFE_PASTE_ACCEPT);
-    _unsafePasteCancel    = LoadStringResource(g_hInstance, IDS_TERMINAL_UNSAFE_PASTE_CANCEL);
-    _hyperlinkTitle       = LoadStringResource(g_hInstance, IDS_TERMINAL_HYPERLINK_TITLE);
-    _hyperlinkMessage     = LoadStringResource(g_hInstance, IDS_TERMINAL_HYPERLINK_MESSAGE);
-    _hyperlinkAccept      = LoadStringResource(g_hInstance, IDS_TERMINAL_HYPERLINK_ACCEPT);
-    _hyperlinkCancel      = LoadStringResource(g_hInstance, IDS_TERMINAL_HYPERLINK_CANCEL);
-    _osc52Title           = LoadStringResource(g_hInstance, IDS_TERMINAL_OSC52_TITLE);
-    _osc52Message         = LoadStringResource(g_hInstance, IDS_TERMINAL_OSC52_MESSAGE);
-    _osc52Accept          = LoadStringResource(g_hInstance, IDS_TERMINAL_OSC52_ACCEPT);
-    _osc52Cancel          = LoadStringResource(g_hInstance, IDS_TERMINAL_OSC52_CANCEL);
     _metaData.id          = _metaId.c_str();
     _metaData.shortId     = _metaShortId.c_str();
     _metaData.name        = _metaName.c_str();
@@ -3716,6 +3694,11 @@ HRESULT STDMETHODCALLTYPE Terminal::SetTheme(const TerminalTheme* theme) noexcep
     _selectionBackgroundArgb = theme->selectionBackgroundArgb;
     _selectionForegroundArgb = theme->selectionForegroundArgb;
     _hyperlinkArgb           = theme->hyperlinkArgb;
+    if (_question)
+    {
+        _question->SetTheme(*theme);
+        _question->Resize();
+    }
     discardDeviceResources();
     resizeTerminal();
     if (const HWND hwnd = _windowHandle.load(std::memory_order_acquire); hwnd != nullptr)
@@ -4233,16 +4216,6 @@ Terminal::MessageRouteResult Terminal::routeInputMessage(HWND, UINT message, WPA
         case WM_SYSKEYDOWN:
             if (confirmationVisible())
             {
-                if (wParam == VK_RETURN)
-                {
-                    MarkTranslatedCharacterConsumed(_translatedCharacterSuppressionPending);
-                    resolveConfirmation(true);
-                }
-                else if (wParam == VK_ESCAPE)
-                {
-                    MarkTranslatedCharacterConsumed(_translatedCharacterSuppressionPending);
-                    resolveConfirmation(false);
-                }
                 return {true, 0};
             }
             if (_commandSurfaceKind != CommandSurfaceKind::None)
@@ -4354,7 +4327,7 @@ Terminal::MessageRouteResult Terminal::routeMouseMessage(HWND hwnd, UINT message
         {
             SetFocus(hwnd);
             const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            if (handleConfirmationClick(point))
+            if (confirmationVisible())
             {
                 return {true, 0};
             }
@@ -4401,7 +4374,7 @@ Terminal::MessageRouteResult Terminal::routeMouseMessage(HWND hwnd, UINT message
         }
         case WM_LBUTTONDBLCLK:
             SetFocus(hwnd);
-            if (handleConfirmationClick(POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}))
+            if (confirmationVisible())
             {
                 return {true, 0};
             }
@@ -4594,6 +4567,10 @@ Terminal::MessageRouteResult Terminal::routeImeMessage(HWND hwnd, UINT message, 
             updateImeCandidatePosition();
             return {true, 0};
         case WM_IME_COMPOSITION:
+            if (confirmationVisible())
+            {
+                return {true, 0};
+            }
             if ((lParam & GCS_RESULTSTR) != 0)
             {
                 const std::optional<std::wstring> result = ReadImeString(hwnd, GCS_RESULTSTR);
@@ -4637,6 +4614,11 @@ Terminal::MessageRouteResult Terminal::routeAccessibilityMessage(HWND hwnd, UINT
             publishAccessibilitySnapshot();
             return {true, _accessibility ? _accessibility->HandleGetObject(wParam, lParam) : 0};
         case WM_SETFOCUS:
+            if (_question)
+            {
+                _question->FocusFromOwner();
+                return {true, 0};
+            }
             publishAccessibilitySnapshot();
             InvalidateRect(hwnd, nullptr, FALSE);
             return {true, 0};
@@ -4672,6 +4654,7 @@ Terminal::MessageRouteResult Terminal::routeSessionMessage(HWND hwnd, UINT messa
             InvalidateRect(hwnd, nullptr, FALSE);
             return {true, 0};
         }
+        case WndMsg::kTerminalQuestionCompleted: resolveQuestion(wParam); return {true, 0};
         case WndMsg::kTerminalKittyReady:
         {
             std::unique_ptr<ReadyWakePayload> payload = TakeMessagePayload<ReadyWakePayload>(hwnd, message, lParam);
@@ -4769,8 +4752,14 @@ Terminal::MessageRouteResult Terminal::routeClipboardMessage(HWND hwnd, UINT mes
     switch (message)
     {
         case WndMsg::kTerminalClipboardWrite: handleOsc52Clipboard(TakeMessagePayload<Osc52ClipboardPayload>(hwnd, message, lParam)); return {true, 0};
-        case WM_PASTE: static_cast<void>(pasteClipboard()); return {true, 0};
-        case WM_COPY: static_cast<void>(copySelection()); return {true, 0};
+        case WM_PASTE:
+            if (! confirmationVisible())
+                static_cast<void>(pasteClipboard());
+            return {true, 0};
+        case WM_COPY:
+            if (! confirmationVisible())
+                static_cast<void>(copySelection());
+            return {true, 0};
         default: return {};
     }
 }
@@ -4801,7 +4790,11 @@ Terminal::MessageRouteResult Terminal::routeRenderMessage(HWND hwnd, UINT messag
                 discardDeviceResources();
             }
             return {};
-        case WM_SIZE: handleResize(hwnd); return {true, 0};
+        case WM_SIZE:
+            handleResize(hwnd);
+            if (_question)
+                _question->Resize();
+            return {true, 0};
         case WM_DISPLAYCHANGE:
             discardDeviceResources();
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -4811,6 +4804,8 @@ Terminal::MessageRouteResult Terminal::routeRenderMessage(HWND hwnd, UINT messag
             discardDeviceResources();
             resizeTerminal();
             updateScrollbar();
+            if (_question)
+                _question->Resize();
             InvalidateRect(hwnd, nullptr, FALSE);
             return {true, 0};
         default: return {};
@@ -4826,6 +4821,7 @@ Terminal::MessageRouteResult Terminal::routeTeardownMessage(HWND hwnd, UINT mess
 
     // Stop payload adoption first, then retire providers before publishing the destroyed window state.
     static_cast<void>(DrainPostedPayloadsForWindow(hwnd));
+    retireQuestion(false);
     _osc52PostPending.store(false, std::memory_order_release);
     _outputNotificationPending.store(false, std::memory_order_release);
     if (_accessibility)

@@ -29,7 +29,6 @@ BEGIN
     IDS_TERMINAL_OSC52_MESSAGE "このターミナル内のプログラムが Windows クリップボードの置換を要求しています。"
     IDS_TERMINAL_OSC52_ACCEPT "許可"
     IDS_TERMINAL_OSC52_CANCEL "拒否"
-    IDS_TERMINAL_CONFIRMATION_ACCESSIBILITY "{0}\r\n{1}\r\n{2} (Enter)\r\n{3} (Escape)"
     IDS_TERMINAL_ACCESSIBILITY_NAME "ターミナル"
     IDS_TERMINAL_FONT_UNAVAILABLE "フォント「{0}」がインストールされていません。代わりに「{1}」を使用します。"
     IDS_TERMINAL_FONT_MISSING_GLYPHS "フォント「{0}」にはアイコン（Nerd Font）のグリフがないため、一部の文字が四角形で表示されます。"
