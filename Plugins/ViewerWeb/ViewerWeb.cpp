@@ -1821,6 +1821,7 @@ void ViewerWeb::OnCreate(HWND hwnd)
     }
     else
     {
+        const DxUi::Failure::Scope failureScope;
         auto combo = std::make_unique<ComboBox>();
         combo->SetNoMatchesText(LoadStringResource(g_hInstance, IDS_DXUI_NO_MATCHES));
         _fileComboControl = combo.get();
@@ -3010,6 +3011,16 @@ LRESULT ViewerWeb::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept
             return 0;
         case WM_ERASEBKGND: return OnEraseBkgnd(hwnd, reinterpret_cast<HDC>(wp));
         case WM_DPICHANGED: OnDpiChanged(hwnd, HIWORD(wp), reinterpret_cast<const RECT*>(lp)); return 0;
+        case WM_SETTINGCHANGE:
+            if (const HWND menuBar = _menuBarHost.GetHwnd(); menuBar && IsWindow(menuBar) != FALSE)
+            {
+                SendMessageW(menuBar, msg, wp, lp);
+            }
+            if (_hFileComboHost && IsWindow(_hFileComboHost.get()) != FALSE)
+            {
+                SendMessageW(_hFileComboHost.get(), msg, wp, lp);
+            }
+            return 0;
         case kAsyncLoadCompleteMessage:
         {
             auto result = TakeMessagePayload<AsyncLoadResult>(hwnd, msg, lp);
@@ -5904,13 +5915,38 @@ void ResetSharedEnvironment() noexcept
     g_shutdownCleanupComplete.store(ResetViewerWebClassBackgroundBrushAtQuietPoint(), std::memory_order_release);
 }
 
-[[nodiscard]] bool CanUnloadViewerWebModuleNow() noexcept
+namespace
+{
+[[nodiscard]] bool IsViewerWebModuleCoreQuiescent() noexcept
 {
     RetryStagedFileCleanup();
     const DWORD callbackOwnerThread = g_comCallbackOwnerThreadId.load(std::memory_order_acquire);
-    if (! g_shutdownCleanupComplete.load(std::memory_order_acquire) || g_activeAsyncWorkerCount.load(std::memory_order_acquire) != 0u ||
-        g_liveComCallbackCount.load(std::memory_order_acquire) != 0u || g_stagedCleanupTracker.PendingCount() != 0u ||
-        g_comCallbackThreadViolation.load(std::memory_order_acquire) || (callbackOwnerThread != 0u && callbackOwnerThread != GetCurrentThreadId()))
+    if (callbackOwnerThread != 0u && callbackOwnerThread != GetCurrentThreadId())
+    {
+        return false;
+    }
+
+    return g_shutdownCleanupComplete.load(std::memory_order_acquire) && g_activeAsyncWorkerCount.load(std::memory_order_acquire) == 0u &&
+           g_liveComCallbackCount.load(std::memory_order_acquire) == 0u && g_stagedCleanupTracker.PendingCount() == 0u &&
+           ! g_comCallbackThreadViolation.load(std::memory_order_acquire);
+}
+} // namespace
+
+[[nodiscard]] bool IsViewerWebModuleQuiescentForShutdown() noexcept
+{
+    if (! IsViewerWebModuleCoreQuiescent())
+    {
+        return false;
+    }
+
+    const uint64_t releaseEpoch  = g_comCallbackReleaseEpoch.load(std::memory_order_acquire);
+    const uint64_t observedEpoch = g_observedComCallbackReleaseEpoch.load(std::memory_order_acquire);
+    return releaseEpoch == observedEpoch;
+}
+
+[[nodiscard]] bool CanUnloadViewerWebModuleNow() noexcept
+{
+    if (! IsViewerWebModuleCoreQuiescent())
     {
         return false;
     }

@@ -203,6 +203,9 @@
     <ClInclude Include="..\Blake3Digest.h" />
     <ClInclude Include="..\ContentDigest.h" />
     <ClInclude Include="..\DeleteOnCloseTemporaryFile.h" />
+    <ClInclude Include="..\DxUiFailureHost.h" />
+    <ClInclude Include="..\DxUiFailureHostBridge.h" />
+    <ClInclude Include="..\DxUiPluginFailureRegistration.h" />
     <ClInclude Include="..\EmbeddedViewerBase.h" />
     <ClInclude Include="..\LocalizationManager.h" />
     <ClInclude Include="..\LocalFileTransaction.h" />
@@ -225,6 +228,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Common.cpp" />
+    <ClCompile Include="DxUiFailureHostBridge.cpp" />
     <ClCompile Include="..\Blake3Digest.cpp" />
     <ClCompile Include="LocalizationManager.cpp" />
     <ClCompile Include="..\MinimumOsVersion.cpp" />

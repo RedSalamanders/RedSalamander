@@ -176,6 +176,7 @@ std::optional<DebugPluginConfigurationBrowseResult> g_debugNextPluginConfigurati
 
 void SyncDxStaticText(PrefsPluginConfigFieldControls& controls) noexcept
 {
+    const std::wstring& accessibleName = ! controls.field.label.empty() ? controls.field.label : controls.field.key;
     if (controls.dxLabelControl)
     {
         controls.dxLabelControl->SetText(controls.field.label);
@@ -183,6 +184,14 @@ void SyncDxStaticText(PrefsPluginConfigFieldControls& controls) noexcept
     if (controls.dxDescriptionControl)
     {
         controls.dxDescriptionControl->SetText(controls.field.description);
+    }
+    if (controls.dxEditControl)
+    {
+        controls.dxEditControl->SetAccessibleName(accessibleName);
+    }
+    if (controls.dxComboControl)
+    {
+        controls.dxComboControl->SetAccessibleName(accessibleName);
     }
 }
 
@@ -512,6 +521,7 @@ void Clear(PreferencesDialogState& state) noexcept
                 controls.dxEditControl = dxPanel->AddChild<TextField>();
                 if (controls.dxEditControl)
                 {
+                    controls.dxEditControl->SetAccessibleName(! controls.field.label.empty() ? controls.field.label : controls.field.key);
                     auto* fieldControl          = controls.dxEditControl;
                     const std::wstring fieldKey = controls.field.key;
                     fieldControl->SetOnTextChanged([parent = panel, fieldKey, fieldControl, numericOnly](std::wstring_view text) noexcept
@@ -665,6 +675,7 @@ void Clear(PreferencesDialogState& state) noexcept
                 controls.dxComboControl = dxPanel->AddChild<ComboBox>();
                 if (controls.dxComboControl)
                 {
+                    controls.dxComboControl->SetAccessibleName(! controls.field.label.empty() ? controls.field.label : controls.field.key);
                     controls.dxComboControl->SetNoMatchesText(LoadStringResource(nullptr, IDS_DXUI_NO_MATCHES));
                 }
                 if (controls.dxComboControl)

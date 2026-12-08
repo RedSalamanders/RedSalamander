@@ -202,7 +202,7 @@ ordinary build, packaging and local launches retain their original desktop behav
 
 ## Pinned DxUi consumption
 
-`Dependencies/DxUi.lock.json` records the API revision the product has adopted (4) and selects the single `DxUi.lib`
+`Dependencies/DxUi.lock.json` records the API revision the product has adopted (6) and selects the single `DxUi.lib`
 target. The pinned source states its own revision in `capabilities.json`, and the identity probe records it. Restore
 requires the two to match, before the library's own dependency restore: a pin that crosses a revision is adopted
 deliberately, by adapting the product to the revision's change notes (`CHANGELOG.md` and any pending `Changes/` notes in the library) and then updating the
@@ -1170,7 +1170,7 @@ Workflow-selected MSBuild paths may use a custom or hosted temporary installatio
 
 The [native policy, console and dependency-path contract](Build_ConsoleAndPaths.md) owns /Wall without /WX, zero-warning acceptance, Debug/ASan symbols, Release-only ICF, common terminal results and verified short dependency folders.
 
-The native build-policy candidate uses DxUi API4 at the exact commit recorded in `Dependencies/DxUi.lock.json`. It preserves this consumer's existing API adoption while repairing native warning diagnostics and stable payload type identity under Release COMDAT folding. Restore and compile matching headers/archive from this exact lock. The indexed NativeBuildPolicyCoherence plan records outstanding product and desktop-focus qualification; this pin selection alone is not a green product receipt.
+The native build-policy configuration tracks the DxUi API revision recorded in `Dependencies/DxUi.lock.json` (`apiRevision: 6` under H5), aligning `Directory.Build.props` (`NativeBuildVcpkgTriplet`) and `Build/NativeBuildPolicy.targets` (`TargetName`-scoped private SDK include paths) while preserving `RSVcpkgTriplet`, `RSBuildCompilerDebugInformation`, zero-warning builds, and Release COMDAT folding safety across the six-profile matrix.
 
 ## Qualified pinned DxUi SDK inputs
 
@@ -1214,28 +1214,29 @@ console inheritance. The shared projection cannot establish that an executable
 is read-only; its callers own that bounded policy. A repaired launch path is not
 proof of the creator or cause of a historical foreground surface.
 
-### Qualified API4 process-capture Source consumption
+### Qualified API4 process-capture Source consumption (historical predecessor)
 
-`Dependencies/DxUi.lock.json` selects API revision 4 at qualified DxUi
+Prior to H5, `Dependencies/DxUi.lock.json` selected API revision 4 at qualified DxUi
 [`7fb2ab71852087d93b3a3e5b3ba504c37f56267c`](https://github.com/RedSalamanders/DxUi/tree/7fb2ab71852087d93b3a3e5b3ba504c37f56267c).
 Exact-source [producer validation](https://github.com/RedSalamanders/DxUi/actions/runs/43769081609)
 and [formatting](https://github.com/RedSalamanders/DxUi/actions/runs/43769081636)
 passed. Its complete normal paired P/T8 study retained all 144 reports and passed
 the trusted-policy gate with all 24 exact-budget slots held. These producer results
-establish the source-adoption prerequisite; they do not qualify this consumer's ABI,
+established the source-adoption prerequisite; they did not qualify this consumer's ABI,
 headers/archive combination, build outputs, platform behavior or desktop/Full suites.
 
-The pinned CI engine has no distributed qualified SDK for this immutable source
-(SDK NotDistributed). Use canonical Source restore/build, without `-SdkRoot`, and
-resolve its checkout through the existing source helper and 16-character directory
-key. Do not reuse another source's SDK, add a descriptor/allowlist exception, or
-change the native toolchain or CI engine to obtain it. Restore matching public
-headers and build the archive using this consumer's actual compiler, CRT and
-configuration. API revision equality is not ABI or consumer qualification.
-Fresh full-solution receipts and exact header/archive/output-byte verification,
-native ARM64 evidence and separate desktop/Full acceptance remain required.
-The API4 policy seed grants no cooking API5/version6 qualification; no cooking
-port is part of this adoption.
+### Qualified API6 Source consumption
+
+Under plan H5, `Dependencies/DxUi.lock.json` selects API revision 6 at qualified DxUi
+[`912cb21f4ba8a0ad9cae3a5cf8f66d3c210ac58e`](https://github.com/RedSalamanders/DxUi/tree/912cb21f4ba8a0ad9cae3a5cf8f66d3c210ac58e)
+(`targets: ["DxUi"]`), backed by DxUi [producer validation](https://github.com/RedSalamanders/DxUi/actions/runs/47264214273).
+`.ci/project.json` pins `.ci-engine` to `d8ace2938e23e4a325b235bb0e567d34b255af68`, and
+`Directory.Build.props` / `Build/NativeBuildPolicy.targets` align `NativeBuildVcpkgTriplet` and
+`TargetName`-scoped private SDK include paths with DxUi `912cb21f4` while retaining
+`RSVcpkgTriplet` and `RSBuildCompilerDebugInformation`. Consumer adoption restores matching
+headers and builds the archive with this repository's compiler, CRT, and six-profile flags;
+producer qualification does not replace consumer CI, native ARM64 runtime execution, or
+authorized `RequiresInteractiveDesktop` acceptance, archived in `Specs/Plans/Done/DxUiApi6Adoption_2026-11-25.md` after PR `#512` (`bc0fe4b0a`).
 
 ### Background Git metadata and provisioning launch closure
 

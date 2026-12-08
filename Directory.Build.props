@@ -49,6 +49,7 @@
     <RSVcpkgTriplet Condition="'$(RSIsFirstPartyProject)'=='true' and '$(RSVcpkgTriplet)'==''">x64-windows</RSVcpkgTriplet>
 
     <RSVcpkgTriplet Condition="'$(RSIsFirstPartyProject)'=='true' and '$(Configuration)'=='ASan Debug'">$(RSVcpkgPlatformScope)-windows-asan</RSVcpkgTriplet>
+    <NativeBuildVcpkgTriplet Condition="'$(RSIsFirstPartyProject)'=='true'">$(RSVcpkgTriplet)</NativeBuildVcpkgTriplet>
   </PropertyGroup>
 
   <PropertyGroup>

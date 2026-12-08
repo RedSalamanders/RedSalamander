@@ -8,6 +8,8 @@ Each completed plan file is frozen after the change that adds it and admits its 
 `Test-RSProtectedDoneHistory`. See the [plan lifecycle](../../README.md#plan-lifecycle).
 
 - [I59 libghostty-vt 1.0.2 and Terminal DxUi questions](Terminal_LibGhosttyVt100_Migration_2026-11-07.md) — Closed 2026-12-08 after native x64 and ARM64 qualification, both original speed comparisons, both portable checks and separate runtime and question rollbacks.
+- [I67 RedSalamander ecosystem audit remediation](EcosystemAuditRemediation_2026-12-01.md) — Merged PRs #509–#515, #517, and #522 resolving RS-01–RS-15 and DxUi API 6 qualification regressions through `f9d163879` (18/19 suites passed on both x64 and ARM64 in run `47677264322`; final 4 `Commands` fixes merged in #522 with run `47694529032` in progress at owner-authorized closeout).
+- [H5 DxUi API 6 consumer adoption](DxUiApi6Adoption_2026-11-25.md) — Merged PR #512 at `bc0fe4b0a` adopting DxUi API 6 (`912cb21f4`), shared failure-host/plugin lifecycle across all 8 plugins, build-policy alignment, six-profile zero-warning builds, portable package smoke, and owner-accepted closeout.
 - [I68 File Operations collision policies and practical permanent delete](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md) — Merged the six slices and recorded scoped File Operations qualification, including the SMB and native-volume witnesses.
 - [I66 File Operations workflow and plugin contract](FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md) — Closed 2026-12-01 after hosted x64 Release and live Rename qualification on the available FTP, SFTP and SCP fixtures. Deferred cloud cases are tracked by I0 and H3.
 

@@ -22,7 +22,6 @@
     "native x64 and ARM64 portable-launcher acceptance",
     "independent RedMonitor settings and legacy profile acceptance",
     "guarded settings save convergence",
-    "shared local crash retention and restart acceptance",
-    "DxUi API 6 consumer migration"
+    "shared local crash retention and restart acceptance"
   ]
 }

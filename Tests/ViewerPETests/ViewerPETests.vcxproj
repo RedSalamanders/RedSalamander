@@ -140,7 +140,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\Common\Common\Common.vcxproj">
       <Project>{87FB9A11-83CC-44D8-9FEC-9AA9D72667EF}</Project>
-      <LinkLibraryDependencies>false</LinkLibraryDependencies>
     </ProjectReference>
     <ProjectReference Include="..\..\RedSalamander\RedSalamander.vcxproj">
       <Project>{D2B87EB8-E4D3-43B4-9610-407E297F8916}</Project>
@@ -171,7 +170,9 @@
       <LinkLibraryDependencies>false</LinkLibraryDependencies>
     </ProjectReference>
   </ItemGroup>
+  <Import Project="..\..\Build\RedSalamander.DxUi.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="..\..\Build\RedSalamander.DxUi.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>

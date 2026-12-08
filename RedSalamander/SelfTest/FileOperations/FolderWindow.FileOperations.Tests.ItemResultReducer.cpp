@@ -2627,7 +2627,10 @@ struct KeepAwakeSelfTestApi final
     const auto root = state.tempRoot / L"bulk-collision-policies";
     if (! localFileSystem || ! localFileSystem.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
         return false;
-    const auto cleanup = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const auto cleanup                 = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const uint32_t originalSharedLimit = FileOperations::GetSharedParallelTransferLimit();
+    SetSelfTestSharedTransferLimit(1u);
+    const auto restoreSharedTransferLimit = wil::scope_exit([originalSharedLimit]() noexcept { SetSelfTestSharedTransferLimit(originalSharedLimit); });
 
     // Both grants must be active before the item that matches both reaches the arbiter.
     // Execution computes its worker budget from the runtime transfer limit.

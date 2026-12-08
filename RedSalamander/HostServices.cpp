@@ -461,6 +461,26 @@ public:
     {
         clearAllSessionSecrets();
     }
+
+    void ShutdownUiOverlays() noexcept
+    {
+        auto applicationOverlay = std::move(_applicationOverlay);
+        auto windowOverlays     = std::move(_windowOverlays);
+        _windowOverlays.clear();
+
+        if (applicationOverlay)
+        {
+            applicationOverlay->Hide();
+        }
+        for (auto& [hwnd, overlay] : windowOverlays)
+        {
+            static_cast<void>(hwnd);
+            if (overlay)
+            {
+                overlay->Hide();
+            }
+        }
+    }
 #ifdef ENABLE_TESTS
     [[nodiscard]] size_t DebugWindowAlertOverlayCount() const noexcept
     {
@@ -2858,6 +2878,11 @@ void HostBeginPromptShutdown() noexcept
 void HostResetPromptShutdown() noexcept
 {
     g_hostPromptShutdown.store(false, std::memory_order_release);
+}
+
+void ShutdownHostServicesUi() noexcept
+{
+    GetHostServicesImpl().ShutdownUiOverlays();
 }
 
 bool HostIsPromptShutdown() noexcept

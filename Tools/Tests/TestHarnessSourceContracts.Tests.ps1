@@ -1541,8 +1541,8 @@ Describe 'Test harness source contracts' {
         $dispatcherEnd | Should BeGreaterThan $dispatcherStart
         $dispatcherBlock = $dispatcherSource.Substring($dispatcherStart, $dispatcherEnd - $dispatcherStart)
         $dispatcherBlock | Should Match 'commandId == L"cmd/pane/selectCalculateDirectorySizeNext"'
-        $dispatcherBlock | Should Match '!\s*g_folderWindow\.GetFocusedFolderViewHwnd\(\)'
-        $dispatcherBlock | Should Match 'SendKeyToFolderView\(g_folderWindow\.GetActivePane\(\),\s*VK_SPACE\)'
+        $dispatcherBlock | Should Match '!\s*GetFolderWindow\(\)\.GetFocusedFolderViewHwnd\(\)'
+        $dispatcherBlock | Should Match 'SendKeyToFolderView\(GetFolderWindow\(\)\.GetActivePane\(\),\s*VK_SPACE\)'
         $activationHelperStart = $testBlock.IndexOf('const auto activateQuickSearchThroughCommand')
         $matchOrderStart = $testBlock.IndexOf('const auto quickSearchMatchDisplayOrder', $activationHelperStart)
         $activationHelperStart | Should BeGreaterThan -1

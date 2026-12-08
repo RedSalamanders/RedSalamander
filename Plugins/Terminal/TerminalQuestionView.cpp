@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 
+#include <DxUi/Failure.h>
 #include <DxUi/ThemeColors.h>
 
 #include "Helpers.h"
@@ -112,6 +113,7 @@ bool TerminalQuestionView::Show(const TerminalTheme& theme, std::wstring_view de
         return false;
     }
 
+    const DxUi::Failure::Scope failureScope;
     const QuestionStrings ids = GetQuestionStrings(_kind);
     auto panel                = std::make_unique<DxUi::CardPanel>();
     std::wstring title        = LoadStringResource(g_hInstance, ids.title);
@@ -170,6 +172,7 @@ void TerminalQuestionView::Resize() noexcept
 
 void TerminalQuestionView::SetTheme(const TerminalTheme& theme) noexcept
 {
+    const DxUi::Failure::Scope failureScope;
     const DxUi::ThemeColors colors{
         .sizeBytes               = sizeof(DxUi::ThemeColors),
         .dpi                     = theme.dpi,
@@ -286,6 +289,7 @@ LRESULT TerminalQuestionView::HandleMessage(HWND hwnd, UINT message, WPARAM wPar
 {
     if (_host.GetHwnd() == hwnd)
     {
+        const DxUi::Failure::Scope failureScope;
         if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
         {
             if (_decision)

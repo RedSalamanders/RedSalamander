@@ -14,6 +14,7 @@
 #include "PlugInterfaces/Terminal.h"
 
 #define REDSAL_DEFINE_TRACE_PROVIDER
+#include "DxUiPluginFailureRegistration.h"
 #include "Helpers.h"
 #include "PlugInterfaces/FactoryImpl.h"
 #include "Terminal.h"
@@ -68,6 +69,12 @@ thread_local bool g_documentationSessionArmed = false;
 
 HRESULT CreateInstance(const FactoryOptions* /*factoryOptions*/, IHost* /*host*/, void** result) noexcept
 {
+    const HRESULT registrationHr = Common::DxUiPluginFailure::EnsureRegistered();
+    if (FAILED(registrationHr))
+    {
+        return registrationHr;
+    }
+
     auto* instance = new (std::nothrow) Terminal();
     if (instance == nullptr)
     {
@@ -123,11 +130,14 @@ extern "C" HRESULT __stdcall RedSalamanderGetConfigurationSchema(REFIID riid, co
 
 extern "C" __declspec(dllexport) void __stdcall RedSalamanderPluginShutdown() noexcept
 {
-    std::scoped_lock lock(g_metaDataMutex);
-    g_metaData.reset();
+    {
+        std::scoped_lock lock(g_metaDataMutex);
+        g_metaData.reset();
+    }
+    static_cast<void>(Common::DxUiPluginFailure::TryDetach(&CanUnloadTerminalModuleNow));
 }
 
 extern "C" __declspec(dllexport) BOOL __stdcall RedSalamanderPluginCanUnloadNow() noexcept
 {
-    return CanUnloadTerminalModuleNow() ? TRUE : FALSE;
+    return Common::DxUiPluginFailure::CanUnloadNow(CanUnloadTerminalModuleNow()) ? TRUE : FALSE;
 }

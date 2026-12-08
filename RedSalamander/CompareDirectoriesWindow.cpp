@@ -414,6 +414,34 @@ LRESULT CompareDirectoriesWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 ApplyTitleBarTheme(_hWnd.get(), _theme, windowActive);
             }
             return 0;
+        case WM_SETTINGCHANGE:
+        {
+            if (_chrome.usesMenuBar)
+            {
+                _chrome.menuBarHost.RefreshUserSettings();
+            }
+            if (_chrome.usesBannerButtons)
+            {
+                _chrome.bannerOptionsHost.RefreshUserSettings();
+                _chrome.bannerRescanHost.RefreshUserSettings();
+            }
+            if (_chrome.usesBannerText)
+            {
+                _chrome.bannerTitleHost.RefreshUserSettings();
+                _progress.scanProgressTextHost.RefreshUserSettings();
+            }
+            if (_optionsPanel.dxUi)
+            {
+                _optionsPanel.dxUi->body.host.RefreshUserSettings();
+                _optionsPanel.dxUi->okButton.host.RefreshUserSettings();
+                _optionsPanel.dxUi->cancelButton.host.RefreshUserSettings();
+            }
+            if (const HWND folderHwnd = _folderWindow.GetHwnd(); folderHwnd && IsWindow(folderHwnd) != FALSE)
+            {
+                SendMessageW(folderHwnd, WM_SETTINGCHANGE, wp, lp);
+            }
+            return 0;
+        }
         case WM_CTLCOLORSTATIC:
         {
             const LRESULT result = OnCtlColorStatic(reinterpret_cast<HDC>(wp), reinterpret_cast<HWND>(lp));

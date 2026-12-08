@@ -1471,6 +1471,7 @@ void ApplyDxShellTheme(PreferencesDialogHost& hostState, const AppTheme& theme) 
         return false;
     }
 
+    const DxUi::Failure::Scope failureScope;
     auto root = std::make_unique<DxUi::Panel>();
     root->AddChild<PreferencesShellSurfaceControl>();
 
@@ -1602,6 +1603,7 @@ void DetachPreferencesPageHostDxSurface(PreferencesDialogHost& hostState) noexce
 
 void AttachPreferencesPageHostDxSurface(PreferencesDialogHost& hostState) noexcept
 {
+    const DxUi::Failure::Scope failureScope;
     hostState.pageHostUsesDxUi                  = false;
     hostState._pageHostRootControl              = nullptr;
     hostState.pageHostDxScrollPanelControl      = nullptr;
@@ -3793,6 +3795,7 @@ void UpdatePageText(HWND dlg, PreferencesDialogState& state, PrefCategory catego
     }
     state.updatingPageText = true;
     const auto clearGuard  = wil::scope_exit([&]() noexcept { state.updatingPageText = false; });
+    const DxUi::Failure::Scope failureScope;
 
     const bool restoreCategoryTreeFocus = state.categoryTreeWindow && IsWindow(state.categoryTreeWindow) != FALSE && GetFocus() == state.categoryTreeWindow;
 
@@ -4000,6 +4003,7 @@ void PopulateCategoryTree(HWND dlg, PreferencesDialogState& state) noexcept
             return;
         }
 
+        const DxUi::Failure::Scope failureScope;
         auto tree = std::make_unique<Tree>();
         tree->SetEmptyStateText(LoadStringResource(nullptr, IDS_DXUI_NO_DATA));
         hostState._categoryTreeControl = tree.get();
@@ -4073,6 +4077,7 @@ void PopulateCategoryTree(HWND dlg, PreferencesDialogState& state) noexcept
 
 void SelectCategory(HWND dlg, PreferencesDialogState& state, PrefCategory category) noexcept
 {
+    const DxUi::Failure::Scope failureScope;
     state.initialCategory = category;
     state.pluginsSelectedPlugin.reset();
     state.pluginsSelectedPluginId.clear();
@@ -5222,6 +5227,12 @@ INT_PTR CALLBACK PreferencesDialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             }
             return TRUE;
         case WM_SETTINGCHANGE:
+            if (state)
+            {
+                PrefsDxHost::RefreshUserSettingsForChildHosts(dlg);
+                RefreshPreferencesDialogThemeImpl(dlg, *state);
+            }
+            return TRUE;
         case WM_THEMECHANGED:
         case WM_DWMCOLORIZATIONCOLORCHANGED:
         case WM_SYSCOLORCHANGE:
@@ -6388,15 +6399,17 @@ bool PreferencesDialog::DebugScrollCategoryTreeByWheelDetents(const int detents)
 
     const int direction = detents < 0 ? -1 : 1;
     const int steps     = std::abs(detents);
+    bool scrolledAny    = false;
     for (int index = 0; index < steps; ++index)
     {
         if (! DebugScrollCategoryTreeByWheelDelta(direction * WHEEL_DELTA))
         {
-            return false;
+            break;
         }
+        scrolledAny = true;
     }
 
-    return true;
+    return scrolledAny;
 }
 
 bool PreferencesDialog::DebugScrollCategoryTreeByWheelDelta(const int wheelDelta) noexcept

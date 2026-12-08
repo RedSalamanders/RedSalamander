@@ -14,6 +14,7 @@
 
 // Define the ETW provider for ViewerPE.dll
 #define REDSAL_DEFINE_TRACE_PROVIDER
+#include "DxUiPluginFailureRegistration.h"
 #include "Helpers.h"
 
 #include "PlugInterfaces/Viewer.h"
@@ -48,6 +49,12 @@ namespace
 
 HRESULT CreateInstance(const FactoryOptions* /*factoryOptions*/, IHost* host, void** result) noexcept
 {
+    const HRESULT registrationHr = Common::DxUiPluginFailure::EnsureRegistered();
+    if (FAILED(registrationHr))
+    {
+        return registrationHr;
+    }
+
     auto* instance = new (std::nothrow) ViewerPE();
     if (instance == nullptr)
     {
@@ -79,4 +86,14 @@ extern "C" HRESULT __stdcall RedSalamanderCreate(REFIID riid, const FactoryOptio
 extern "C" HRESULT __stdcall RedSalamanderGetConfigurationSchema(REFIID riid, const wchar_t* pluginId, const char** schemaJsonUtf8)
 {
     return FactoryGetConfigurationSchema<IViewer>(kEntries, riid, pluginId, schemaJsonUtf8);
+}
+
+extern "C" PLUGFACTORY_API void __stdcall RedSalamanderPluginShutdown() noexcept
+{
+    static_cast<void>(Common::DxUiPluginFailure::TryDetach());
+}
+
+extern "C" PLUGFACTORY_API BOOL __stdcall RedSalamanderPluginCanUnloadNow() noexcept
+{
+    return Common::DxUiPluginFailure::CanUnloadNow() ? TRUE : FALSE;
 }

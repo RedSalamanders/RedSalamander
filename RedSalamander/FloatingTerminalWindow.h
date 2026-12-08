@@ -28,6 +28,7 @@ struct FloatingTerminalOpenRequest final
                                                  const AppTheme& theme) noexcept;
 [[nodiscard]] HRESULT RestoreFloatingTerminalWindowAfterStartup(HWND activationSource, Common::Settings::Settings& settings, const AppTheme& theme) noexcept;
 void PrepareFloatingTerminalWindowForAppShutdown() noexcept;
+void ShutdownFloatingTerminalWindow() noexcept;
 void UpdateFloatingTerminalWindowTheme(const AppTheme& theme) noexcept;
 [[nodiscard]] HWND GetFloatingTerminalWindowHandle() noexcept;
 [[nodiscard]] bool IsFloatingTerminalInputTarget(HWND targetWindow) noexcept;

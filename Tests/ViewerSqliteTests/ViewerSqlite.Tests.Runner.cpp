@@ -20,13 +20,15 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <objbase.h>
+
+#include <UIAutomation.h>
+
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027 4820 28182)
 #include <wil/com.h>
 #include <wil/resource.h>
 #pragma warning(pop)
-
-#include <UIAutomation.h>
 
 #pragma warning(push)
 #pragma warning(disable : 6297 28182)
@@ -37,6 +39,7 @@
 #include "Helpers.h"
 
 #include "Common.Tests.WindowActivationGuard.h"
+#include "DxUiFailureHost.h"
 #include "FileSystemRouteProviderBase.h"
 #include "PlugInterfaces/Factory.h"
 #include "PlugInterfaces/FileSystem.h"
@@ -44,9 +47,11 @@
 #include "PlugInterfaces/Viewer.h"
 #include "TestSupport/TestSupport.Tests.DirectedSelfTestInputWarning.h"
 #include "TestSupport/TestSupport.Tests.FailureReports.h"
+#include "TestSupport/TestSupport.Tests.PluginModule.h"
 #include "TestSupport/TestSupport.Tests.Runner.h"
 #include "ViewerSqlite.Engine.h"
 #include "WindowMessages.h"
+#include <DxUi/DxUi.h>
 
 namespace
 {
@@ -431,6 +436,125 @@ template <typename Predicate>
     return ready;
 }
 #endif
+
+[[nodiscard]] bool ContainsAsciiCaseInsensitive(std::wstring_view haystack, std::wstring_view needle) noexcept
+{
+    if (needle.empty() || haystack.size() < needle.size())
+    {
+        return false;
+    }
+
+    const auto toLowerAscii = [](wchar_t ch) noexcept -> wchar_t { return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch + (L'a' - L'A')) : ch; };
+
+    for (size_t i = 0u; i + needle.size() <= haystack.size(); ++i)
+    {
+        bool matched = true;
+        for (size_t j = 0u; j < needle.size(); ++j)
+        {
+            if (toLowerAscii(haystack[i + j]) != toLowerAscii(needle[j]))
+            {
+                matched = false;
+                break;
+            }
+        }
+        if (matched)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool HasNativeUiaServerProviderDescription(std::wstring_view desc) noexcept
+{
+    if (desc.empty())
+    {
+        return false;
+    }
+
+    constexpr std::wstring_view kMainMarker = L"Main(parent link):";
+    if (const size_t mainPos = desc.find(kMainMarker); mainPos != std::wstring_view::npos)
+    {
+        desc = desc.substr(mainPos + kMainMarker.size());
+        if (const size_t endPos = desc.find_first_of(L";]"); endPos != std::wstring_view::npos)
+        {
+            desc = desc.substr(0u, endPos);
+        }
+    }
+
+    if (ContainsAsciiCaseInsensitive(desc, L"Unidentified Provider"))
+    {
+        return true;
+    }
+
+    if (desc.find(L"Microsoft: MSAA Proxy") != std::wstring_view::npos || desc.find(L"Microsoft: HWND Proxy") != std::wstring_view::npos)
+    {
+        return false;
+    }
+
+    constexpr std::wstring_view kUnmanagedPrefix = L"(unmanaged:";
+    if (const size_t modulePos = desc.find(kUnmanagedPrefix); modulePos != std::wstring_view::npos)
+    {
+        std::wstring_view module = desc.substr(modulePos + kUnmanagedPrefix.size());
+        if (const size_t closePos = module.find(L')'); closePos != std::wstring_view::npos)
+        {
+            module = module.substr(0u, closePos);
+        }
+        if (ContainsAsciiCaseInsensitive(module, L"uiautomationcore.dll") || ContainsAsciiCaseInsensitive(module, L"oleacc.dll"))
+        {
+            return false;
+        }
+        return ! module.empty();
+    }
+
+    return ! desc.starts_with(L"Microsoft: ");
+}
+
+[[nodiscard]] bool WindowExposesNativeUiaProvider(HWND hwnd) noexcept
+{
+    if (! hwnd || IsWindow(hwnd) == FALSE)
+    {
+        return false;
+    }
+
+    const HRESULT coinitHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(coinitHr) && coinitHr != RPC_E_CHANGED_MODE)
+    {
+        return false;
+    }
+
+    const bool shouldUninitialize = SUCCEEDED(coinitHr);
+    const auto coUninitialize     = wil::scope_exit([shouldUninitialize]() noexcept
+    {
+        if (shouldUninitialize)
+        {
+            CoUninitialize();
+        }
+    });
+
+    wil::com_ptr<IUIAutomation> automation;
+    HRESULT hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(automation.addressof()));
+    if (FAILED(hr) || ! automation)
+    {
+        return false;
+    }
+
+    wil::com_ptr<IUIAutomationElement> root;
+    hr = automation->ElementFromHandle(hwnd, root.addressof());
+    if (FAILED(hr) || ! root)
+    {
+        return false;
+    }
+
+    wil::unique_bstr providerDesc;
+    hr = root->get_CurrentProviderDescription(&providerDesc);
+    if (FAILED(hr) || ! providerDesc)
+    {
+        return false;
+    }
+
+    return HasNativeUiaServerProviderDescription(providerDesc.get());
+}
 
 #ifdef _DEBUG
 struct UiaSelectionState
@@ -1611,7 +1735,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully", success);
     if (! pluginModule.is_valid())
     {
@@ -1682,14 +1807,7 @@ bool Check(bool condition, std::wstring_view message, bool& success)
     Check(CountVisibleChildWindows(viewerWindow) == 0u, L"viewer window does not expose visible child controls", success);
     static_cast<void>(PumpUntil([]() noexcept { return false; }, 250ms));
 
-    LRESULT wmGetObject       = 0;
-    const bool gotWmGetObject = PumpUntil(
-        [&]() noexcept
-    {
-        wmGetObject = SendMessageW(viewerWindow, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
-        return wmGetObject != 0;
-    },
-        5000ms);
+    const bool gotWmGetObject = PumpUntil([&]() noexcept { return WindowExposesNativeUiaProvider(viewerWindow); }, 5000ms);
     Check(gotWmGetObject, L"viewer window answers WM_GETOBJECT", success);
 
 #if defined(_DEBUG) && ! defined(__SANITIZE_ADDRESS__)
@@ -1813,7 +1931,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for long-run scrolling validation", success);
     if (! pluginModule.is_valid())
     {
@@ -1873,14 +1992,7 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         return false;
     }
 
-    LRESULT wmGetObject       = 0;
-    const bool gotWmGetObject = PumpUntil(
-        [&]() noexcept
-    {
-        wmGetObject = SendMessageW(viewerWindow, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
-        return wmGetObject != 0;
-    },
-        5000ms);
+    const bool gotWmGetObject = PumpUntil([&]() noexcept { return WindowExposesNativeUiaProvider(viewerWindow); }, 5000ms);
     Check(gotWmGetObject, L"viewer window answers WM_GETOBJECT for long-run scrolling validation", success);
 
     UiaViewerSubtreeStats uiaStats{};
@@ -2020,7 +2132,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for open-close churn validation", success);
     if (! pluginModule.is_valid())
     {
@@ -2103,14 +2216,7 @@ bool Check(bool condition, std::wstring_view message, bool& success)
               success);
         static_cast<void>(PumpUntil([]() noexcept { return false; }, 250ms));
 
-        LRESULT wmGetObject       = 0;
-        const bool gotWmGetObject = PumpUntil(
-            [&]() noexcept
-        {
-            wmGetObject = SendMessageW(viewerWindow, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
-            return wmGetObject != 0;
-        },
-            5000ms);
+        const bool gotWmGetObject = PumpUntil([&]() noexcept { return WindowExposesNativeUiaProvider(viewerWindow); }, 5000ms);
         Check(gotWmGetObject, std::format(L"viewer window cycle {} answers WM_GETOBJECT", cycleIndex + 1u), success);
 
         UiaViewerSubtreeStats uiaStats{};
@@ -2189,7 +2295,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for paging and sort validation", success);
     if (! pluginModule.is_valid())
     {
@@ -2390,7 +2497,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for viewer UIA selection churn validation", success);
     if (! pluginModule.is_valid())
     {
@@ -2669,7 +2777,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for tab traversal validation", success);
     if (! pluginModule.is_valid())
     {
@@ -2943,7 +3052,8 @@ bool Check(bool condition, std::wstring_view message, bool& success)
         }
     });
 
-    wil::unique_hmodule pluginModule(LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
+    RedSalamander::TestSupport::ScopedPluginModule pluginModule(
+        LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR));
     Check(pluginModule.is_valid(), L"ViewerSqlite.dll loads successfully for theme-cycle validation", success);
     if (! pluginModule.is_valid())
     {
@@ -3241,6 +3351,32 @@ int wmain(int argc, wchar_t** argv)
         std::wcerr << L"An exact ViewerSqliteTests filter cannot be combined with --group.\n";
         return 2;
     }
+
+    const HRESULT comHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE)
+    {
+        std::wcerr << L"ViewerSqliteTests COM initialization failed.\n";
+        return 1;
+    }
+    const auto uninitializeCom = wil::scope_exit([comHr]() noexcept
+    {
+        if (SUCCEEDED(comHr))
+        {
+            ::CoUninitialize();
+        }
+    });
+
+    Common::DxUiFailureHost dxUiFailureHost;
+    if (FAILED(dxUiFailureHost.Start()))
+    {
+        std::wcerr << L"ViewerSqliteTests DxUiFailureHost::Start failed.\n";
+        return 1;
+    }
+    const auto shutdownDxUiHosts = wil::scope_exit([]() noexcept
+    {
+        DxUi::ShutdownAllWindowHostsForProcessExit();
+        DxUi::ShutdownNativeTextInputForCurrentThread();
+    });
 
     std::wstring errorText;
     TempDatabase tempDb = CreateDatabase(errorText);

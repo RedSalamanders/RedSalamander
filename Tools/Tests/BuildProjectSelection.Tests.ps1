@@ -81,7 +81,7 @@ Describe 'Build project selection helper' {
     It 'declares runtime-loaded viewer and contract inputs in the actual native build graph' {
         $projects = @(Get-RSSolutionProjects -SolutionPath $solutionPath)
         $owners = @{
-            ViewerPETests = @('Common', 'RedSalamander', 'ViewerPE', 'ViewerWeb', 'ViewerImgRaw', 'ViewerText', 'ViewerSpace', 'ViewerVLC')
+            ViewerPETests = @('RedSalamander', 'ViewerPE', 'ViewerWeb', 'ViewerImgRaw', 'ViewerText', 'ViewerSpace', 'ViewerVLC')
             PluginContractTests = @('FileSystem', 'FileSystem7z', 'FileSystemCurl', 'FileSystemS3', 'FileSystemGoogleDrive', 'FileSystemMicrosoftDrive', 'FileSystemMtp', 'FileSystemDummy', 'Terminal', 'Terminal-ja-JP', 'ViewerPE', 'ViewerWeb', 'ViewerImgRaw', 'ViewerText', 'ViewerSpace', 'ViewerVLC', 'ViewerSqlite')
         }
         foreach ($owner in $owners.Keys) {

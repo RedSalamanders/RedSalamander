@@ -1012,6 +1012,12 @@ public:
         ShowWindow(_hWnd.get(), SW_SHOWNORMAL);
         UpdateWindow(_hWnd.get());
         Common::RequestForegroundWindow(_hWnd.get());
+#ifdef ENABLE_TESTS
+        if (! _done && _hWnd)
+        {
+            g_changeAttributesOptionsPromptWindow.store(_hWnd.get(), std::memory_order_release);
+        }
+#endif
 
         MSG msg{};
         while (! _done)
@@ -1170,9 +1176,6 @@ private:
             return false;
         }
 
-#ifdef ENABLE_TESTS
-        g_changeAttributesOptionsPromptWindow.store(hwnd);
-#endif
         BuildUi();
         ApplyTheme();
         Layout();
@@ -1193,6 +1196,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -3369,6 +3373,12 @@ public:
         ShowWindow(_hWnd.get(), SW_SHOWNORMAL);
         UpdateWindow(_hWnd.get());
         Common::RequestForegroundWindow(_hWnd.get());
+#ifdef ENABLE_TESTS
+        if (! _done && _hWnd)
+        {
+            g_makeFileListOptionsPromptWindow.store(_hWnd.get(), std::memory_order_release);
+        }
+#endif
 
         MSG msg{};
         while (! _done)
@@ -3519,9 +3529,6 @@ private:
             return false;
         }
 
-#ifdef ENABLE_TESTS
-        g_makeFileListOptionsPromptWindow.store(hwnd);
-#endif
         BuildUi();
         ApplyTheme();
         UpdateOutputEnabledState();
@@ -3543,6 +3550,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -4864,6 +4872,12 @@ public:
         ShowWindow(_hWnd.get(), SW_SHOWNORMAL);
         UpdateWindow(_hWnd.get());
         Common::RequestForegroundWindow(_hWnd.get());
+#ifdef ENABLE_TESTS
+        if (! _done && _hWnd)
+        {
+            g_archivePackPromptWindow.store(_hWnd.get(), std::memory_order_release);
+        }
+#endif
 
         const DxUi::ModalLoopResult loopResult = DxUi::RunModalLoop(_hWnd.get(),
                                                                     DxUi::ModalLoopOptions{
@@ -5008,9 +5022,6 @@ private:
             return false;
         }
 
-#ifdef ENABLE_TESTS
-        g_archivePackPromptWindow.store(hwnd);
-#endif
         BuildUi();
         ApplyTheme();
         ResetArchivePathForSelectedPacker();
@@ -5032,6 +5043,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -5533,6 +5545,12 @@ public:
         ShowWindow(_hWnd.get(), SW_SHOWNORMAL);
         UpdateWindow(_hWnd.get());
         Common::RequestForegroundWindow(_hWnd.get());
+#ifdef ENABLE_TESTS
+        if (! _done && _hWnd)
+        {
+            g_archiveUnpackPromptWindow.store(_hWnd.get(), std::memory_order_release);
+        }
+#endif
 
         const DxUi::ModalLoopResult loopResult = DxUi::RunModalLoop(_hWnd.get(),
                                                                     DxUi::ModalLoopOptions{
@@ -5677,9 +5695,6 @@ private:
             return false;
         }
 
-#ifdef ENABLE_TESTS
-        g_archiveUnpackPromptWindow.store(hwnd);
-#endif
         BuildUi();
         ApplyTheme();
         SetDestinationPathText(_suggestedDestinationPath);
@@ -5701,6 +5716,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -10121,6 +10137,7 @@ struct FolderWindow::OpenedFilesDialogState final : DxUi::IGridModel, DxUi::IGri
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         columns = {
             {L"file", LoadStringResource(nullptr, IDS_OPENED_FILES_COLUMN_FILE), 260.0f, 140.0f, GridColumnKind::Text, false, false},
@@ -10546,6 +10563,7 @@ void FolderWindow::SharedDirectoriesDialogState::BuildUi()
     }
 
     using namespace DxUi;
+    const DxUi::Failure::Scope failureScope;
 
     columns = {
         {L"share", LoadStringResource(nullptr, IDS_SHARED_DIRECTORIES_COLUMN_NAME), 120.0f, 96.0f, GridColumnKind::Text, false, false},

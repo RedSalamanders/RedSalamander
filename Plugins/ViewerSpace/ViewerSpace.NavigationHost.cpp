@@ -53,6 +53,7 @@ HRESULT NavigationHost::Attach(HWND parent, const Captions& captions, Callbacks 
 
     try
     {
+        const DxUi::Failure::Scope failureScope;
         _captions  = captions;
         _callbacks = std::move(callbacks);
         _root      = std::make_unique<DxUi::Panel>();

@@ -1125,6 +1125,7 @@ void ShortcutsWindow::BuildUi()
         return;
     }
 
+    const DxUi::Failure::Scope failureScope;
     _rootStorage = std::make_unique<Panel>();
     _root        = _rootStorage.get();
 

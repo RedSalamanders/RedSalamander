@@ -223,7 +223,48 @@ HRESULT RedSalamander::TestSupport::SaveWindowScreenshot(HWND window, const std:
                     repaintFlags |= RDW_UPDATENOW;
                 RedrawWindow(window, nullptr, nullptr, repaintFlags);
             }
-            if (WaitForSingleObject(frameArrived.get(), 5000u) != WAIT_OBJECT_0)
+            const auto waitForCaptureFrame = [&]() noexcept -> bool
+            {
+                const HANDLE eventHandle = frameArrived.get();
+                if (windowThread != GetCurrentThreadId())
+                {
+                    return WaitForSingleObject(eventHandle, 5000u) == WAIT_OBJECT_0;
+                }
+
+                const ULONGLONG deadlineMs = GetTickCount64() + 5000ull;
+                for (;;)
+                {
+                    MSG msg{};
+                    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) != FALSE)
+                    {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+
+                    if (WaitForSingleObject(eventHandle, 0u) == WAIT_OBJECT_0)
+                    {
+                        return true;
+                    }
+
+                    const ULONGLONG nowMs = GetTickCount64();
+                    if (nowMs >= deadlineMs)
+                    {
+                        return WaitForSingleObject(eventHandle, 0u) == WAIT_OBJECT_0;
+                    }
+
+                    const DWORD remainingMs = static_cast<DWORD>((std::min)(deadlineMs - nowMs, 5000ull));
+                    const DWORD waitResult  = MsgWaitForMultipleObjectsEx(1u, &eventHandle, remainingMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    if (waitResult == WAIT_OBJECT_0)
+                    {
+                        return true;
+                    }
+                    if (waitResult != WAIT_OBJECT_0 + 1u)
+                    {
+                        return false;
+                    }
+                }
+            };
+            if (! waitForCaptureFrame())
             {
                 stage = L"frame readiness";
                 return fail(HRESULT_FROM_WIN32(rejectedFrame ? ERROR_INVALID_DATA : ERROR_TIMEOUT));

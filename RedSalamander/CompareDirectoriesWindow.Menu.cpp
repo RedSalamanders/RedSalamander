@@ -157,6 +157,7 @@ bool CompareDirectoriesWindow::EnsureDxChromeHosts() noexcept
         return false;
     }
 
+    const DxUi::Failure::Scope failureScope;
     HINSTANCE instance = GetModuleHandleW(nullptr);
     if (! EnsureDxChromeWindowClass(instance, kCompareDxMenuBarWindowClassName) || ! EnsureDxChromeWindowClass(instance, kCompareDxChromeHostWindowClassName))
     {

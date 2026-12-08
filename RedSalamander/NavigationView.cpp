@@ -578,6 +578,17 @@ LRESULT NavigationView::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_SETTINGCHANGE:
         case WM_THEMECHANGED:
             ApplyDxEditHostThemes();
+            if (msg == WM_SETTINGCHANGE)
+            {
+                if (_pathEdit)
+                {
+                    _pathEdit->host.RefreshUserSettings();
+                }
+                if (_fullPathPopupEdit)
+                {
+                    _fullPathPopupEdit->host.RefreshUserSettings();
+                }
+            }
             UpdatePathEditHostLayout();
             UpdateFullPathPopupEditHostLayout();
             RefreshActiveEditHostAfterParentPaint();

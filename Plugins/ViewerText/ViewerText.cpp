@@ -516,6 +516,7 @@ private:
             return;
         }
 
+        const DxUi::Failure::Scope failureScope;
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
 
@@ -4748,6 +4749,16 @@ LRESULT ViewerText::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept
         case WM_CREATE: OnCreate(hwnd); return 0;
         case WM_SIZE: OnSize(LOWORD(lp), HIWORD(lp)); return 0;
         case WM_DPICHANGED: OnDpiChanged(hwnd, static_cast<UINT>(LOWORD(wp)), reinterpret_cast<const RECT*>(lp)); return 0;
+        case WM_SETTINGCHANGE:
+            if (const HWND menuBar = _menuBarHost.GetHwnd(); menuBar && IsWindow(menuBar) != FALSE)
+            {
+                SendMessageW(menuBar, msg, wp, lp);
+            }
+            if (_hFileComboHost && IsWindow(_hFileComboHost.get()) != FALSE)
+            {
+                SendMessageW(_hFileComboHost.get(), msg, wp, lp);
+            }
+            return 0;
         case WM_GETMINMAXINFO:
             if (auto* info = reinterpret_cast<MINMAXINFO*>(lp))
             {
@@ -4945,6 +4956,7 @@ void ViewerText::OnCreate(HWND hwnd)
     }
     else
     {
+        const DxUi::Failure::Scope failureScope;
         auto combo = std::make_unique<ComboBox>();
         combo->SetNoMatchesText(LoadStringResource(g_hInstance, IDS_DXUI_NO_MATCHES));
         _fileComboControl = combo.get();

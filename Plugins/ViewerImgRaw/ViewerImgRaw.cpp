@@ -993,6 +993,16 @@ LRESULT ViewerImgRaw::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcep
                                 static_cast<int>(static_cast<short>(LOWORD(lp))),
                                 static_cast<int>(static_cast<short>(HIWORD(lp))));
         case WM_DPICHANGED: OnDpiChanged(hwnd, HIWORD(wp), reinterpret_cast<const RECT*>(lp)); return 0;
+        case WM_SETTINGCHANGE:
+            if (const HWND menuBar = _menuBarHost.GetHwnd(); menuBar && IsWindow(menuBar) != FALSE)
+            {
+                SendMessageW(menuBar, msg, wp, lp);
+            }
+            if (_hFileComboHost && IsWindow(_hFileComboHost.get()) != FALSE)
+            {
+                SendMessageW(_hFileComboHost.get(), msg, wp, lp);
+            }
+            return 0;
         case WM_INPUTLANGCHANGE: return OnInputLangChange(hwnd, wp, lp);
         case WM_PAINT: OnPaint(); return 0;
         case WM_ERASEBKGND: return OnEraseBkgnd(hwnd, reinterpret_cast<HDC>(wp));
@@ -1481,6 +1491,7 @@ void ViewerImgRaw::OnCreate(HWND hwnd)
 
     if (_hFileComboHost)
     {
+        const DxUi::Failure::Scope failureScope;
         auto combo = std::make_unique<ComboBox>();
         combo->SetNoMatchesText(LoadStringResource(g_hInstance, IDS_DXUI_NO_MATCHES));
         _fileComboControl = combo.get();

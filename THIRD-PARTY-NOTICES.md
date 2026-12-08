@@ -319,8 +319,9 @@ https://github.com/markdown-it/markdown-it
 - License: MIT
 - Copyright (c) 2026 RedSalamander
 
-DxUi compiles the Unicode 17.0.0 tables under the Unicode License V3 and WHATWG named characters under the
-BSD 3-Clause and CC BY 4.0 terms. [Pinned DxUi notices](https://github.com/RedSalamanders/DxUi/blob/7fb2ab71852087d93b3a3e5b3ba504c37f56267c/THIRD-PARTY-NOTICES.md)
+DxUi compiles the Unicode 17.0.0 tables under the Unicode License V3, WHATWG named characters under the
+BSD 3-Clause and CC BY 4.0 terms, KaTeX 0.16.11 symbol tables (MIT), toml++ 3.4.0 (MIT), and libfyaml 0.9.4
+(MIT with bundled xxHash BSD-2-Clause). [Pinned DxUi notices](https://github.com/RedSalamanders/DxUi/blob/912cb21f4ba8a0ad9cae3a5cf8f66d3c210ac58e/THIRD-PARTY-NOTICES.md)
 
 -------------------------------------------------------------------------------
 

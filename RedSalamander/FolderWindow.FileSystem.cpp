@@ -1084,6 +1084,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -1672,6 +1673,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -2359,6 +2361,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -2374,6 +2377,7 @@ private:
         _nameCaptionLabel->SetAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 
         _nameField = _root->AddChild<TextField>(_initialName);
+        _nameField->SetAccessibleName(std::wstring(_nameCaptionLabel ? _nameCaptionLabel->GetText() : LoadStringResource(nullptr, IDS_LABEL_CREATE_DIR_NAME)));
         _nameField->SetMultiline(false);
         _nameField->SetOnTextChanged([this](std::wstring_view text)
         {
@@ -2906,6 +2910,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();
@@ -3601,6 +3606,7 @@ private:
         }
 
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
 
         _rootStorage = std::make_unique<Panel>();
         _root        = _rootStorage.get();

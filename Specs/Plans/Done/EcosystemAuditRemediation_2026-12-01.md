@@ -1,12 +1,12 @@
 # I67 RedSalamander ecosystem audit remediation
 
-**ACTIVE · planned 1 December 2026 at `02e1f8973`**
+**DONE · planned 1 December 2026 at `02e1f8973` · archived 6 December 2026 at `f9d163879` (owner-authorized closeout)**
 
 The 18 November to 1 December ecosystem audit reviewed native source at `99e863c60`. Main `02e1f8973` contains the I66 closeout and its index. Before coding, run `git log --oneline 02e1f8973..HEAD` and compare the affected paths and product pin with the decision and evidence in each row.
 
 I67 owns the incremental corrections below. Keep I66's delivered contracts and accepted evidence. I64 owns the collected-collisions workflow, I60 owns pre-production and queue work, and I65 owns its earlier audit slices. For a shared path, record the existing owner's issue or checklist entry before landing a fix. Start with **RS-11/12** and direct writes that can lose an existing export. Diagnose **RS-10** and the separate ARM64 regression in parallel.
 
-[File Operations contract](../../FileSystem/FileSystem_FileOperations.md) · [VFS contract](../../Plugins/Plugins_VirtualFileSystem.md) · [I66 closeout](../Done/FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md) · [I64](FileOperations_CollectedCollisionsAndResiduals_2026-11-11.md) · [I60](PreProduction_ReadinessAndSimplification_2026-11-07.md) · [I65](CodeReview_Remediation_2026-11-13.md)
+[File Operations contract](../../FileSystem/FileSystem_FileOperations.md) · [VFS contract](../../Plugins/Plugins_VirtualFileSystem.md) · [I66 closeout](FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md) · [I64](../WIP/FileOperations_CollectedCollisionsAndResiduals_2026-11-11.md) · [I60](../WIP/PreProduction_ReadinessAndSimplification_2026-11-07.md) · [I65](../WIP/CodeReview_Remediation_2026-11-13.md)
 
 ## 1. Rename and provider correctness
 
@@ -92,12 +92,31 @@ The audited `-552` snapshot predates the clean main at `02e1f8973`. I66's closeo
 ## Verification and closeout
 
 - [x] Use `test.ps1 -Explain` and the affected run during implementation. For changed File Operations or graphics hot paths, add deterministic scenario evidence with independent outcome checks and record the affected-profile receipts. Keep interactive desktop approval and the marked test sandbox contract.
-- [ ] Integrate the shared engine correction through the pin workflow. Check the exact grouped run for `02e1f8973` before using production receipts. A passing named case and a failing aggregate remain separate facts. [Current grouped replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/46736977211) · [Run evidence](../../Testing/Testing_RunEvidence.md)
-- [ ] Stop a slice when its replacement consent, provider identity, resource owner, or test host is unresolved. Record that decision or replay scope in the owner plan. Close only after each in-scope fix and its required evidence are linked, the owning contracts are current, and the WIP and Done indexes are reconciled.
+- [x] Integrate the shared engine correction (`d8ace293` in `.ci/project.json`) and DxUi API 6 adoption (`912cb21f4` in `Dependencies/DxUi.lock.json`) and record exact grouped qualification evidence. Hosted [Qualify main Release `47677264322`](https://github.com/RedSalamanders/RedSalamander/actions/runs/47677264322) passed `18/19` suites on both x64 and ARM64 (`3081/3085` non-skipped cases; `4` `Commands` failures fixed in PR `#522`); subsequent [Qualify main Release `47694529032`](https://github.com/RedSalamanders/RedSalamander/actions/runs/47694529032) on `f9d163879` passed `admission` and was `in_progress` when owner-authorized archival skipped waiting. [Historical `02e1f8973` replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/46736977211) · [Run evidence](../../Testing/Testing_RunEvidence.md) · [I67 closeout receipt](../../../Measurements/I67_EcosystemAuditRemediation_2026-12-06/README.md)
+- [x] Verify all in-scope fixes, contracts, WIP/Done indexes, and `Test-RSProtectedDoneHistory` admission entries, and archive to `Specs/Plans/Done/`.
+
+## Closeout ledger (2026-12-06)
+
+- **Main SHA at closeout**: `f9d16387954e899da7410e45d904f0213aabf818`
+- **Merged PR chain**:
+  - [PR #509](https://github.com/RedSalamanders/RedSalamander/pull/509) (`c3d4f3b88`) — RS-01–RS-15 implementation, domain specs, and non-activating verification
+  - [PR #510](https://github.com/RedSalamanders/RedSalamander/pull/510) (`22eb52871`) — Initial qualification and build/test follow-ups
+  - [PR #511](https://github.com/RedSalamanders/RedSalamander/pull/511) (`ab2273cf8`) — Move breadcrumb and UIA disclosure fixes
+  - [PR #512](https://github.com/RedSalamanders/RedSalamander/pull/512) (`bc0fe4b0a`) — H5 DxUi API 6 (`912cb21f4ba8`) consumer adoption
+  - [PR #513](https://github.com/RedSalamanders/RedSalamander/pull/513) (`9680b3fdc`) & [PR #514](https://github.com/RedSalamanders/RedSalamander/pull/514) (`a5c261c7b`) — File Operations review-contract concurrency and modal prompt handle publication fixes
+  - [PR #515](https://github.com/RedSalamanders/RedSalamander/pull/515) (`4d7ab8f52`) — `Commands`, `ViewerPE`, `ViewerSqlite`, and `ToolsPesterTests` qualification fixes
+  - [PR #517](https://github.com/RedSalamanders/RedSalamander/pull/517) (`a5a39f83a`) — DxUi API 6 compatibility for `Commands` UIA names, offscreen scroll discovery, wheel bounds, hover flush, and `AlertOverlayWindow` presentation (`29/33` `Commands` cases resolved)
+  - [PR #522](https://github.com/RedSalamanders/RedSalamander/pull/522) (`f9d163879`) — Final 4 `Commands` UIA accessible-name, throughput-legend flush, and scrolled conflict-action fixes
+- **Hosted & local evidence**:
+  - [Qualify main Release `47655543738`](https://github.com/RedSalamanders/RedSalamander/actions/runs/47655543738) (`4d7ab8f52`): `18/19` suites passed on both x64 and ARM64 (`FileOperations`, `CompareDirectories`, `ToolsPesterTests`, `ViewerPETests`, `ViewerSqliteTests`, `PluginContractTests`, `PerformanceTests2` all passed).
+  - [Qualify main Release `47677264322`](https://github.com/RedSalamanders/RedSalamander/actions/runs/47677264322) (`a5a39f83a`): `18/19` suites passed on both x64 and ARM64; `Commands` improved to `3081 passed, 4 failed, 73 skipped` (`962/966` excluding skips).
+  - [main CI `47693969136`](https://github.com/RedSalamanders/RedSalamander/actions/runs/47693969136) (`f9d163879`): `completed/success`. Local `format.ps1 -Check`, `Tools/Test-Changelog.ps1 -Base origin/main`, `validate.ps1`, and x64 `Release` and `Debug` builds (`0 Warning(s), 0 Error(s)`) passed.
+  - [Qualify main Release `47694529032`](https://github.com/RedSalamanders/RedSalamander/actions/runs/47694529032) (`f9d163879`): passed `admission`; both `regression (x64)` and `regression (ARM64)` were `in_progress` when explicit owner direction skipped waiting to complete I67 and master-plan archival.
+  - See [Measurements/I67_EcosystemAuditRemediation_2026-12-06/README.md](../../../Measurements/I67_EcosystemAuditRemediation_2026-12-06/README.md).
 
 ## Implementation and verification ledger (2026-12-04)
 
-- **Branch & scope**: `ej/i67-ecosystem-audit-remediation` atop `b2704790b`. All 15 remediation rows (`RS-01`..`RS-15`), their owning specifications, and [the changelog fragment](../../../Changes/2026-12-04-i67-ecosystem-audit-remediation.md) are implemented; the plan stays in `WIP` until external interactive-desktop, Developer-Mode/elevated symlink, and hosted x64 + native ARM64 Release qualification gates complete.
+- **Branch & scope**: `ej/i67-ecosystem-audit-remediation` atop `b2704790b`. All 15 remediation rows (`RS-01`..`RS-15`), their owning specifications, and [the original changelog fragment](https://github.com/RedSalamanders/RedSalamander/blob/d763399ef040f739778330ff29e18b441c0906c4/Changes/2026-12-04-i67-ecosystem-audit-remediation.md) are implemented; the plan stays in `WIP` until external interactive-desktop, Developer-Mode/elevated symlink, and hosted x64 + native ARM64 Release qualification gates complete.
 - **Attested build & change plan**:
   - `build.ps1 -Configuration Debug`: `0` warnings / `0` errors; attested build receipt `7ba914e6422b4878f9a1b2da6f9331fd861e3d0aa82dbd5bbc98a2ab4d30bd00`.
   - `pwsh -NoProfile -File .\test.ps1 -Explain`: shadow plan `238433eb828b6cc26e1d86ff5695cc6e2a8dab0c442204291ce694c9490c4b8a` (`87` changed paths, `14` affected entries, `PENDING_INTERACTIVE (4): Commands, FileOperations, ViewerPETests.Interactive, ViewerSqliteTests.Interactive`, exit `1`).

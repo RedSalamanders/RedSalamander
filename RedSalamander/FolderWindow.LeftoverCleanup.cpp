@@ -518,6 +518,7 @@ struct FolderWindow::LeftoverCleanupDialogState final : DxUi::IGridModel, DxUi::
             return;
         }
         using namespace DxUi;
+        const DxUi::Failure::Scope failureScope;
         kindLeftoverText = LoadStringResource(nullptr, IDS_LEFTOVER_CLEANUP_KIND_LEFTOVER);
         kindOriginalText = LoadStringResource(nullptr, IDS_LEFTOVER_CLEANUP_KIND_ORIGINAL);
         columns          = {

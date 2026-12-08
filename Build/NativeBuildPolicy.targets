@@ -6,15 +6,15 @@
        and 5045 is the reviewed optional Spectre mitigation notice. These five
        non-actionable diagnostics do not justify suppressing other warnings. -->
   <!-- ExternalIncludePath is an evaluated and attested MSBuild input, unlike
-       opaque path-bearing AdditionalOptions. Keep dependency paths enumerable. -->
+       opaque path-bearing AdditionalOptions. Keep dependency paths enumerable.
+       A repository whose scripted vcpkg restore installs into VcpkgInstalledDir names
+       its triplet in NativeBuildVcpkgTriplet; this file names no repository. -->
   <PropertyGroup>
     <ExternalIncludePath Condition="'$(DxUiOutputRoot)'!='' and '$(DxUiTriplet)'!=''">$(ExternalIncludePath);$(DxUiOutputRoot)vcpkg_installed\$(Platform)\$(DxUiTriplet)\include</ExternalIncludePath>
     <ExternalIncludePath Condition="'$(DxUiConsumerOutputRoot)'!='' and '$(DxUiConsumerTriplet)'!=''">$(ExternalIncludePath);$(DxUiConsumerOutputRoot)vcpkg_installed\$(Platform)\$(DxUiConsumerTriplet)\include</ExternalIncludePath>
     <ExternalIncludePath Condition="'$(DxUiResolvedRoot)'!='' and '$(DxUiRepositoryRoot)'==''">$(ExternalIncludePath);$(DxUiResolvedRoot)include</ExternalIncludePath>
     <ExternalIncludePath Condition="'$(VcpkgInstalledDir)'!='' and '$(VcpkgTriplet)'!=''">$(ExternalIncludePath);$(VcpkgInstalledDir)$(VcpkgTriplet)\include</ExternalIncludePath>
-    <ExternalIncludePath Condition="'$(VcpkgInstalledDir)'!='' and '$(RedXeVcpkgTriplet)'!=''">$(ExternalIncludePath);$(VcpkgInstalledDir)$(RedXeVcpkgTriplet)\include</ExternalIncludePath>
-    <ExternalIncludePath Condition="'$(VcpkgInstalledDir)'!='' and '$(RedPrismVcpkgTriplet)'!=''">$(ExternalIncludePath);$(VcpkgInstalledDir)$(RedPrismVcpkgTriplet)\include</ExternalIncludePath>
-    <ExternalIncludePath Condition="'$(VcpkgInstalledDir)'!='' and '$(RSVcpkgTriplet)'!=''">$(ExternalIncludePath);$(VcpkgInstalledDir)$(RSVcpkgTriplet)\include</ExternalIncludePath>
+    <ExternalIncludePath Condition="'$(VcpkgInstalledDir)'!='' and '$(NativeBuildVcpkgTriplet)'!=''">$(ExternalIncludePath);$(VcpkgInstalledDir)$(NativeBuildVcpkgTriplet)\include</ExternalIncludePath>
     <ExternalIncludePath Condition="Exists('$(MSBuildThisFileDirectory)..\ThirdParty\RedMonitor\include')">$(ExternalIncludePath);$(MSBuildThisFileDirectory)..\ThirdParty\RedMonitor\include</ExternalIncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(MSBuildProjectExtension)'=='.vcxproj'">
@@ -49,9 +49,9 @@
       <DebugInformationFormat Condition="'$(Configuration)'=='ASan Debug' and '$(RSBuildCompilerDebugInformation)'!='Embedded'">ProgramDatabase</DebugInformationFormat>
       <!-- Classify only dependency headers. Canonical SDK translation units still
            compile their own public/implementation code under /Wall. -->
-      <!-- Only the six owned SDK targets get its private root. Public consumer
-           examples and application adapters keep the public include boundary. -->
-      <AdditionalIncludeDirectories Condition="'$(MSBuildProjectName)'=='DxUi' or '$(MSBuildProjectName)'=='DxUi.ControlTests' or '$(MSBuildProjectName)'=='DxUi.EmbeddedTests' or '$(MSBuildProjectName)'=='DxUi.FoundationTests' or '$(MSBuildProjectName)'=='DxUi.InteractiveLease' or '$(MSBuildProjectName)'=='DxUi.EmbeddedControls'">$(DxUiRepositoryRoot)src;$(DxUiRepositoryRoot)Tests\Support;$(DxUiRepositoryRoot)Tests\Embedded;$(DxUiRepositoryRoot)Samples\EmbeddedControls;$(DxUiRepositoryRoot)Samples\ComplexUi;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <!-- Use the SDK target names so suite projects retain their private include paths
+           when their project filenames change. Consumer examples keep the public boundary. -->
+      <AdditionalIncludeDirectories Condition="'$(TargetName)'=='DxUi' or '$(TargetName)'=='DxUi.ControlTests' or '$(TargetName)'=='DxUi.EmbeddedTests' or '$(TargetName)'=='DxUi.FoundationTests' or '$(TargetName)'=='DxUi.InteractiveLease' or '$(TargetName)'=='DxUi.EmbeddedControls'">$(DxUiRepositoryRoot)src;$(DxUiRepositoryRoot)Tests\Support;$(DxUiRepositoryRoot)Tests\Embedded;$(DxUiRepositoryRoot)Samples\EmbeddedControls;$(DxUiRepositoryRoot)Samples\ComplexUi;$(DxUiRepositoryRoot)Samples\Shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemGroup>
 </Project>
