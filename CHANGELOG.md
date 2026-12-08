@@ -4,6 +4,22 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Corrected the embedded and floating Terminal shortcuts in the guides and
+  added Release test steps for the three Terminal questions.
+- Added graphical DxUi confirmation buttons for unsafe paste, clipboard
+  writes and hyperlink activation in embedded and floating Terminals.
+- Reduced Terminal frame stalls with flip presentation on supported graphics
+  devices. The Microsoft Basic Render Driver uses the HWND compatibility
+  renderer. Terminal skips decoding clipboard writes when its clipboard
+  policy is Deny.
+- Updated the Terminal engine to libghostty-vt 1.0.2. The private runtime
+  uses the signed source and dependency bundle and keeps the Terminal's
+  clipboard permissions and bounded image and placement storage.
+- Let hosted ARM64 test setup take one fresh foreground capture after an approved stock prompt retires. The bounded retry uses the normal desktop and identity checks. The focused desktop and source-contract tests passed. Native Full Release is the remaining witness.
+- Began I59 with signed libghostty-vt 1.0.2 archive and overlay checks, a
+  frozen x64 speed baseline, and a staged runtime rollback rehearsal. The
+  runtime and DxUi questions have separate qualification and rollback. The
+  original end-to-end speed gate applies to both checkpoints.
 - Archived I67 (`Specs/Plans/Done/EcosystemAuditRemediation_2026-12-01.md`) to Done with owner-authorized closeout ledger in `Measurements/I67_EcosystemAuditRemediation_2026-12-06/README.md`, updated `Specs/Plans/WIP/README.md` and `Specs/Plans/Done/README.md`, and admitted the Done path in `Tools/Modules/Tooling/SpecInformationArchitecture.psm1` and `Tools/Tests/SpecInformationArchitecture.Tests.ps1`.
 - Fixed the remaining four `Commands` self-test and accessibility issues exposed by DxUi API 6:
   - Set localized UIA accessible names on `TextField` and `ComboBox` controls in `RedSalamander/ManagePluginsDialog.cpp`.
