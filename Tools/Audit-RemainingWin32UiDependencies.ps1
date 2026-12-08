@@ -341,6 +341,15 @@ $allowedResidualDependencies = @(
     },
     @{
         Category      = 'Native visible control creation'
+        Path          = 'Plugins\Terminal\TerminalSecurity.cpp'
+        LinePattern   = '^\s*pane\.reset\(CreateWindowExW\(0, L"STATIC", L"", WS_CHILD \| WS_CLIPCHILDREN, 0, 0, 640, 400, frame\.get\(\), nullptr, g_hInstance, nullptr\)\);$'
+        Visibility    = 'test-only hidden embedded pane parent'
+        Owner         = 'Terminal graphical question contract tests'
+        Reason        = 'The hidden child provides the same HWND ancestry as an embedded pane while the contract test checks the DxUi question surface, owner and focus without activating a window.'
+        ExitCondition = 'Remove when the Terminal graphical question contract can reuse a hidden embedded host fixture.'
+    },
+    @{
+        Category      = 'Native visible control creation'
         Path          = 'Tests\PluginContractTests\PluginContract.Tests.Runner.cpp'
         LinePattern   = 'wil::unique_hwnd parent\(CreateWindowExW\(0u, L"STATIC", L"", WS_OVERLAPPED'
         Visibility    = 'test-only hidden Terminal parent window'
