@@ -203,7 +203,8 @@ context:
 | `Ctrl+Enter` | Insert focused item in Terminal |
 | `Ctrl+Space` / `Ctrl+Shift+Space` | Insert current directory in Terminal |
 | `Ctrl+Shift+Enter` | Insert focused item's full path in Terminal |
-| `Ctrl+Alt+T` | Open or reuse the embedded Terminal |
+| `Alt+7` | Open or reuse the embedded Terminal in the opposite pane |
+| `Ctrl+Alt+T` | Open the floating Command Shell Window |
 | `F9` | User Menu |
 | `Ctrl+Shift+F9` | Shared directories |
 | `Alt+F11` | List of opened files |

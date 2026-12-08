@@ -477,7 +477,9 @@ ConPTY, the VT screen and the Terminal Document/Text provider. Consent
 binds to the HWND's current request and Terminal session generation.
 Inactive or retired requests are discarded on delivery. Each child
 retires its DxUi controls and accessibility host before the Terminal
-window and plugin reach their unload quiet point.
+window and plugin reach their unload quiet point. The
+[manual Release test](../../docs/Terminal.md#test-the-terminal-questions-in-release)
+exercises consent and dismissal for all three question types in both hosts.
 
 Terminal-application clipboard writes use Ghostty's normalized clipboard
 callback; the plugin never parses OSC 52 or base64 itself. The synchronous
