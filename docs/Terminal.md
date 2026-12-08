@@ -4,8 +4,8 @@ RedSalamander's Terminal plugin provides shells inside the file-manager panes
 and in a separate window. Open **Commands -> Command Shell**, **Ctrl+Alt+T** or
 **Alt+7** to open or reuse the Terminal opposite the active folder.
 
-The terminal engine uses libghostty-vt from Ghostty 1.4.0. RedSalamander keeps
-its existing clipboard policy and bounded image/placement storage.
+The terminal engine uses the libghostty-vt 1.0.2 library release. Terminal
+applies the clipboard policy and limits image and placement storage.
 
 ## Start a shell at a folder
 
@@ -70,10 +70,16 @@ an active selection; without a selection the key reaches the terminal program.
 Use the context menu for the available copy, paste, selection and session actions.
 The [shortcut reference](KeyboardShortcuts.md) lists scroll and selection bindings.
 
-An unsafe paste can open a confirmation overlay before any text is sent. Keep
-**Warn on unsafe paste** enabled when pasted text may contain commands or control
-characters. A shell program can also request clipboard writes through OSC 52;
-the separate clipboard policy controls those requests.
+RedSalamander uses graphical questions inside the current Terminal for
+unsafe paste, clipboard writes that require approval, and links set to
+**Ask**. Select an action with the pointer or move between buttons with
+**Tab** or the arrow keys. **Enter** or **Space** activates the focused
+button. **Escape** cancels the question.
+
+Keep **Warn on unsafe paste** enabled when pasted text may contain commands
+or control characters. The clipboard and hyperlink policies control which
+requests ask for approval. Child shells and TUIs use the Terminal input and
+output stream for their own prompts.
 
 ## Find and history suggestions
 

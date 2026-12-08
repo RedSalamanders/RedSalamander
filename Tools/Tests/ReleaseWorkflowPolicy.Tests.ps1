@@ -688,7 +688,7 @@ Describe 'Release workflow source contracts' {
             foreach ($relative in @('.github/workflows/nightly-flake.yml', '.github/workflows/build-reusable.yml', '.github/workflows/ghostty-runtime-product-qualification.yml')) {
                 $text = Get-Content -LiteralPath (Join-Path $repoRoot $relative) -Raw
                 $start = $text.IndexOf('Invoke-RSWithHostedTestDesktop -Action {', [StringComparison]::Ordinal)
-                $endMarker = if ($relative -like '*nightly*') { '          exit 0' } elseif ($relative -like '*ghostty*') { '      - name: Build production Release ARM64 product' } else { '          } else {' }
+                $endMarker = if ($relative -like '*nightly*') { '          exit 0' } elseif ($relative -like '*ghostty*') { '      - name:' } else { '          } else {' }
                 $end = $text.IndexOf($endMarker, $start, [StringComparison]::Ordinal)
                 ($start -ge 0 -and $end -gt $start) | Should Be $true
                 $actionText = $text.Substring($start, $end - $start)
@@ -1024,8 +1024,22 @@ Describe 'Release workflow source contracts' {
         $ghosttyProductWorkflow | Should Match '(?s)build\.ps1.*?-Configuration Debug.*?-Platform ARM64.*?-Rebuild'
         $ghosttyProductWorkflow | Should Match 'Build-GhosttyTerminalRuntime\.ps1 -Platform ARM64 -Offline -PassThru'
         $ghosttyProductWorkflow | Should Match 'PluginContractTests\.exe --terminal-selftests'
+        $ghosttyProductWorkflow | Should Match '(?s)Verify native VT archive reuse and forced offline rebuild.*?inputs\.i59_portable_only \|\| \(inputs\.i59_pair && !inputs\.i59_pair_only\).*?-Platform ARM64 -Offline -PassThru.*?-Platform ARM64 -Force -Offline -PassThru.*?arm64-offline-archive\.json'
+        $ghosttyProductWorkflow | Should Match '(?s)Get-Command python -CommandType Application -ErrorAction Stop \|\s*Select-Object -First 1 -ExpandProperty Source\s*\$architecture = \(& \$python'
+        $ghosttyProductWorkflow | Should Match '(?s)Run representative embedded-terminal Commands natively.*?id: native-commands.*?continue-on-error: true.*?Build and execute native ARM64 portable smoke.*?Require representative native ARM64 Commands.*?steps\.native-commands\.outcome'
+        $ghosttyProductWorkflow | Should Match '(?s)RS_I59_TEST_SOURCE.*?\$pairOnly -eq \$commandsOnly.*?An exact Product source override requires a single pair-only or Commands-only native replay'
+        $ghosttyProductWorkflow | Should Match '(?s)git merge-base --is-ancestor \$productCommit \$workflowCommit.*?git diff --name-only --no-renames \$productCommit \$workflowCommit.*?\$_ -cnotin \$allowedChanges'
+        $ghosttyProductWorkflow | Should Match '(?s)Prepare the hosted WSL prerequisite for native Terminal Commands.*?QualificationScope = ''CommandsHandoff''.*?Get-RSHostedStockPreparationRequest @role.*?\$engineHead -cne \$pin.ref.*?Initialize-RSHostedArm64WslPackage @role -TestRoot \$env:REDSALAMANDER_TEST_ROOT -EngineRoot \$engineRoot.*?-SourceCommit \$source.*?Run representative embedded-terminal Commands natively'
+        $ghosttyProductWorkflow | Should Match '(?s)Build production Release ARM64 product\s+if: \$\{\{ !inputs\.i59_pair_only && !inputs\.i59_commands_only \}\}.*?Build and execute native ARM64 portable smoke\s+if: \$\{\{ !inputs\.i59_pair_only && !inputs\.i59_commands_only \}\}'
+        $ghosttyProductWorkflow | Should Match '(?s)git switch --detach \$incumbent.*?Get-RSTerminalVtProductBuild -RepoRoot \$root -Platform ARM64.*?Move-Item -LiteralPath \$activeOutput -Destination \$incumbentOutput.*?git switch --detach \$candidateCommit.*?VT candidate test-enabled Release build failed.*?Start-Sleep -Seconds 15.*?Invoke-RSTerminalVtProductCorpus @common -RepoRoot \$root -Lane ''i59-incumbent-arm64'' -RetainedBuild \$originalBuild\s+\$candidate = Invoke-RSTerminalVtProductCorpus @common -RepoRoot \$root -Lane ''i59-vt102-arm64''.*?-BaselineBuildOutputPath \$original\.BuildOutput -CandidateBuildOutputPath \$candidate\.BuildOutput.*?Invoke-RSTerminalVtProductRollback'
+        $ghosttyProductWorkflow | Should Not Match 'git worktree add'
+        $ghosttyProductWorkflow | Should Match '\.build/I59/arm64-candidate-evidence/'
+        $ghosttyProductWorkflow | Should Match '\.build/I59/arm64-incumbent-release/Plugins/TerminalRuntime/'
+        $ghosttyProductWorkflow | Should Match '\.build/I59/arm64-incumbent-release/receipts/'
+        $ghosttyProductWorkflow | Should Match 'receipts/\$\(\$candidate\.Receipt\.receipt_id\)\.json'
         $ghosttyProductWorkflow | Should Match "'terminal_'"
         $ghosttyProductWorkflow | Should Match "'cmd_pane_embedded_terminal_'"
+        $ghosttyProductWorkflow | Should Match '(?s)Run representative embedded-terminal Commands natively.*?QualificationScope = ''CommandsHandoff''.*?Get-RSHostedStockPreparationRequest @role.*?Set-RSHostedConsoleHostDelegation @role.*?RS_HOSTED_ARM64_STOCK_PREPARATION'', \$stockRequest, ''Process''.*?RS_HOSTED_ARM64_STOCK_PREPARATION'', \$priorStockRequest, ''Process'''
         $ghosttyProductWorkflow | Should Match "'cmd_pane_open_command_shell_prefers_windows_terminal'"
         $ghosttyProductWorkflow | Should Match 'Select test-data root'
         $ghosttyProductWorkflow | Should Match 'Join-Path \(\[IO\.Path\]::GetPathRoot\(\$env:GITHUB_WORKSPACE\)\) ''RedSalamander\.Perf'''
@@ -1059,6 +1073,7 @@ Describe 'Release workflow source contracts' {
             ($paths -ccontains ('.build/ARM64/' + $configuration + '/toolchain-identity.json')) | Should Be $true
         }
         $upload | Should Not Match '\.build/BuildReceipts/'
+        ($paths -ccontains '.build/I59/arm64-upstream/placement-allocator.json') | Should Be $true
     }
 
     It 'keeps the source-and-lock-bound online Ghostty preflight in read-only publication preparation' {

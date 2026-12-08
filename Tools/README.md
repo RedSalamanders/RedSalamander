@@ -595,6 +595,7 @@ cost without invoking the C++ compiler.
 | Build the selected terminal runtime | `./Tools/Build-GhosttyTerminalRuntime.ps1` |
 | Check the selected Ghostty runtime | `./Tools/Get-GhosttyTerminalRuntimeStatus.ps1 -Mode Locked` |
 | Freeze and review an exact Ghostty candidate | `./Tools/New-GhosttyTerminalRuntimeCandidateReview.ps1` |
+| Verify and stage I59 signed release inputs | `./Tools/Test-GhosttyVtReleaseArchives.ps1` |
 | Validate a rederived Ghostty candidate overlay | `./Tools/New-GhosttyTerminalRuntimeCandidateOverlayReview.ps1` |
 | Inspect test coverage | `./Tools/Get-TestInventory.ps1` |
 | Validate repository guidance and inventories | `./validate.ps1` |
@@ -663,6 +664,7 @@ contract and is authoritative when the table is intentionally brief.
 | `Test-TerminalEngineRound4Closeout.ps1` | Historical closeout command | Reauthenticates the frozen Round-4 selection evidence. |
 | `Test-Changelog.ps1` | Public read-only validator | Engine shim of the pinned `.ci-engine` command. Validates pending fragments and checks the changelog. With `-Base`, it accepts the exact fold or generated release transition. `-RequireFolded` verifies a finished fold. |
 | `Test-ChangelogWorkflow.ps1` | Internal tooling fixture entrypoint | Engine shim of the pinned `.ci-engine` command. Runs shared behavior fixtures (local Git repositories and a bare remote) in the existing marked sandbox through the Changelog Pester adapter. |
+| `Test-GhosttyVtReleaseArchives.ps1` | Public runtime verifier | Checks signed VT source and dependency archives against the reviewed record, then stages verified source, offline Zig packages, and the reviewed overlay. |
 | `Test-TestRunArchive.ps1` | Public evidence command | Validates changed, staged, complete, or paired Terminal VT `Specs/TestRuns` archives, including area schemas and identity/performance bindings; the public ancestral snapshot supplies missing implicit relocation-baseline identities. |
 | `TestRunPlan.ps1` | Internal compatibility loader | Preserves sealed historical test paths; current callers import `Modules/Testing/TestRunPlan.psm1`. |
 | `tool-inventory.json` | Tooling-governance data | Machine-readable contract consumed by the validator and tests. |

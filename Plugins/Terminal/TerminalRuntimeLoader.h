@@ -56,6 +56,7 @@ public:
     [[nodiscard]] const std::wstring& ErrorText() const noexcept;
     [[nodiscard]] GhosttyResult GetTerminalMode(GhosttyTerminal terminal, GhosttyMode mode, bool& value) const noexcept;
 
+    decltype(&ghostty_version) version                                                   = nullptr;
     decltype(&ghostty_build_info) buildInfo                                              = nullptr;
     decltype(&ghostty_terminal_new) terminalNew                                          = nullptr;
     decltype(&ghostty_terminal_free) terminalFree                                        = nullptr;
@@ -70,7 +71,6 @@ public:
     decltype(&ghostty_terminal_vt_write) terminalVtWrite                                 = nullptr;
     decltype(&ghostty_terminal_select_word) terminalSelectWord                           = nullptr;
     decltype(&ghostty_terminal_select_all) terminalSelectAll                             = nullptr;
-    decltype(&ghostty_terminal_selection_format_buf) terminalSelectionFormatBuffer       = nullptr;
     decltype(&ghostty_terminal_scroll_viewport) terminalScrollViewport                   = nullptr;
     decltype(&ghostty_paste_is_safe) pasteIsSafe                                         = nullptr;
     decltype(&ghostty_paste_encode) pasteEncode                                          = nullptr;
@@ -92,7 +92,7 @@ public:
     decltype(&ghostty_cell_get) cellGet                                                  = nullptr;
     decltype(&ghostty_key_encoder_new) keyEncoderNew                                     = nullptr;
     decltype(&ghostty_key_encoder_free) keyEncoderFree                                   = nullptr;
-    decltype(&ghostty_key_encoder_setopt_from_terminal) keyEncoderSetFromTerminal        = nullptr;
+    decltype(&ghostty_key_encoder_set_from_terminal) keyEncoderSetFromTerminal           = nullptr;
     decltype(&ghostty_key_encoder_encode) keyEncoderEncode                               = nullptr;
     decltype(&ghostty_key_event_new) keyEventNew                                         = nullptr;
     decltype(&ghostty_key_event_free) keyEventFree                                       = nullptr;
@@ -103,8 +103,8 @@ public:
     decltype(&ghostty_key_event_set_unshifted_codepoint) keyEventSetUnshiftedCodepoint   = nullptr;
     decltype(&ghostty_mouse_encoder_new) mouseEncoderNew                                 = nullptr;
     decltype(&ghostty_mouse_encoder_free) mouseEncoderFree                               = nullptr;
-    decltype(&ghostty_mouse_encoder_setopt) mouseEncoderSetOption                        = nullptr;
-    decltype(&ghostty_mouse_encoder_setopt_from_terminal) mouseEncoderSetFromTerminal    = nullptr;
+    decltype(&ghostty_mouse_encoder_set) mouseEncoderSetOption                           = nullptr;
+    decltype(&ghostty_mouse_encoder_set_from_terminal) mouseEncoderSetFromTerminal       = nullptr;
     decltype(&ghostty_mouse_encoder_encode) mouseEncoderEncode                           = nullptr;
     decltype(&ghostty_mouse_event_new) mouseEventNew                                     = nullptr;
     decltype(&ghostty_mouse_event_free) mouseEventFree                                   = nullptr;
@@ -118,6 +118,7 @@ public:
     decltype(&ghostty_sys_set) sysSet                                                    = nullptr;
     decltype(&ghostty_kitty_graphics_get) kittyGraphicsGet                               = nullptr;
     decltype(&ghostty_kitty_graphics_image) kittyGraphicsImage                           = nullptr;
+    decltype(&ghostty_kitty_graphics_image_get) kittyGraphicsImageGet                    = nullptr;
     decltype(&ghostty_kitty_graphics_image_get_multi) kittyGraphicsImageGetMulti         = nullptr;
     decltype(&ghostty_kitty_graphics_placement_iterator_new) kittyPlacementIteratorNew   = nullptr;
     decltype(&ghostty_kitty_graphics_placement_iterator_free) kittyPlacementIteratorFree = nullptr;
@@ -125,6 +126,7 @@ public:
     decltype(&ghostty_kitty_graphics_placement_get) kittyPlacementGet                    = nullptr;
     decltype(&ghostty_kitty_graphics_placement_render_info) kittyPlacementRenderInfo     = nullptr;
     decltype(&ghostty_formatter_terminal_new) formatterTerminalNew                       = nullptr;
+    decltype(&ghostty_formatter_set) formatterSet                                        = nullptr;
     decltype(&ghostty_formatter_format_buf) formatterFormatBuffer                        = nullptr;
     decltype(&ghostty_formatter_free) formatterFree                                      = nullptr;
 

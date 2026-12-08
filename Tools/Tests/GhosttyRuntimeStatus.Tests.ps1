@@ -10,6 +10,8 @@ $productLock = Get-Content -LiteralPath (Join-Path $repoRoot 'External\TerminalE
     ConvertFrom-Json -Depth 100 -NoEnumerate -DateKind String
 $lockedCommit = [string]$productLock.upstream.commit
 $lockedTree = [string]$productLock.upstream.tree
+$releaseRecordPath = Join-Path $repoRoot $productLock.upstream.releaseRecord.path
+$lockedVt = Get-Content -LiteralPath $releaseRecordPath -Raw | ConvertFrom-Json -DateKind String
 $candidateCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 $candidateTree = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
 $fixedUtc = [DateTime]::Parse('2026-08-25T12:34:56Z').ToUniversalTime()
@@ -36,13 +38,23 @@ function New-RSGhosttyStatusObservation {
     }
 }
 
+function New-RSGhosttyVtReference {
+    param([string]$Tag, [string]$TagObject, [string]$Type = 'tag')
+
+    [ordered]@{
+        ref = "refs/tags/$Tag"
+        object = [ordered]@{ type = $Type; sha = $TagObject }
+    }
+}
+
 function New-RSGhosttyStatusFixture {
     param(
         [ValidateSet('success', 'malformed', 'rate-limit', 'timeout', 'refused')]
         [string]$Outcome = 'success',
         [AllowNull()][object]$Observation = (New-RSGhosttyStatusObservation),
         [AllowNull()][object]$Candidate = (New-RSGhosttyStatusObservation),
-        [object[]]$Advisories = @()
+        [object[]]$Advisories = @(),
+        [AllowEmptyCollection()][object]$VtRefs = @((New-RSGhosttyVtReference -Tag $lockedVt.tag -TagObject $lockedVt.upstreamTagObject))
     )
 
     $path = Join-Path $TestDrive ("status-fixture-$([Guid]::NewGuid().ToString('N')).json")
@@ -52,6 +64,7 @@ function New-RSGhosttyStatusFixture {
         observation = $Observation
         candidate = $Candidate
         advisories = $Advisories
+        vtRefs = $VtRefs
     } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $path -Encoding utf8NoBOM
     return $path
 }
@@ -82,6 +95,10 @@ Describe 'Ghostty runtime read-only observation status' {
         $report.nextAction | Should Be 'none'
         @($report.networkAttempts).Count | Should Be 0
         $report.canonicalLock.commit | Should Be $lockedCommit
+        $report.canonicalLock.version | Should Be $lockedVt.upstreamAppVersion
+        $report.canonicalLock.libraryRelease.version | Should Be $lockedVt.version
+        $report.canonicalLock.libraryRelease.tagObject | Should Be $lockedVt.upstreamTagObject
+        $report.latestStableVtRelease | Should Be $null
         $report.observation.commit | Should Be $lockedCommit
         $report.sourceBinding.repositoryCommit | Should Match '^[0-9a-f]{40}$'
         $json = ConvertTo-Json $report -Depth 30
@@ -125,7 +142,65 @@ Describe 'Ghostty runtime read-only observation status' {
         $report.result | Should Be 'update-observed'
         $report.nextAction | Should Be 'review-update'
         $report.observation.commit | Should Be $candidateCommit
+        $report.latestStableVtRelease.version | Should Be $lockedVt.version
         (@($report.reasonCodes) -contains 'descendant-update-observed') | Should Be $true
+    }
+
+    It 'observes a stable VT release by numeric version independently of the Ghostty source version' {
+        $sameHead = New-RSGhosttyStatusObservation -Commit $lockedCommit -Tree $lockedTree `
+            -Version $lockedVt.upstreamAppVersion -AheadCount 0 -BehindCount 0 -ComparisonStatus identical
+        $refs = @(
+            (New-RSGhosttyVtReference -Tag $lockedVt.tag -TagObject $lockedVt.upstreamTagObject)
+            (New-RSGhosttyVtReference -Tag 'vt-900.2.0' -TagObject ('a' * 40))
+            (New-RSGhosttyVtReference -Tag 'vt-900.10.0' -TagObject ('b' * 40))
+            (New-RSGhosttyVtReference -Tag 'vt-901.0.0-rc.2' -TagObject ('c' * 40))
+            (New-RSGhosttyVtReference -Tag 'v902.0.0' -TagObject ('d' * 40))
+        )
+        $fixture = New-RSGhosttyStatusFixture -Observation $sameHead -VtRefs $refs
+        $report = New-RSGhosttyRuntimeStatusReport -RepoRoot $repoRoot -Mode Online -NetworkFixturePath $fixture
+        $report.result | Should Be 'update-observed'
+        (@($report.reasonCodes) -contains 'stable-vt-update-observed') | Should Be $true
+        $report.observation.version | Should Be $lockedVt.upstreamAppVersion
+        $report.latestStableVtRelease.version | Should Be '900.10.0'
+        $report.latestStableVtRelease.tagObject | Should Be ('b' * 40)
+        Test-Json -Json (ConvertTo-Json $report -Depth 30) -SchemaFile $statusSchemaPath | Should Be $true
+    }
+
+    It 'requires manual review when the pinned VT tag moved or is missing' {
+        $moved = New-RSGhosttyVtReference -Tag $lockedVt.tag -TagObject ('f' * 40)
+        $fixture = New-RSGhosttyStatusFixture -VtRefs @($moved)
+        $report = New-RSGhosttyRuntimeStatusReport -RepoRoot $repoRoot -Mode Online -NetworkFixturePath $fixture
+        $report.result | Should Be 'required-manual'
+        (@($report.reasonCodes) -contains 'locked-vt-tag-moved') | Should Be $true
+
+        $fixture = New-RSGhosttyStatusFixture -VtRefs @()
+        $report = New-RSGhosttyRuntimeStatusReport -RepoRoot $repoRoot -Mode Online -NetworkFixturePath $fixture
+        $report.result | Should Be 'required-manual'
+        (@($report.reasonCodes) -contains 'locked-vt-tag-missing') | Should Be $true
+    }
+
+    It 'requires manual review for malformed or duplicate stable VT reference metadata' {
+        $pinned = New-RSGhosttyVtReference -Tag $lockedVt.tag -TagObject $lockedVt.upstreamTagObject
+        $lightweight = New-RSGhosttyVtReference -Tag 'vt-900.0.0' -TagObject ('a' * 40) -Type 'commit'
+        $invalidFixtures = @(
+            (New-RSGhosttyStatusFixture -VtRefs $pinned)
+            (New-RSGhosttyStatusFixture -VtRefs @($pinned, $lightweight))
+            (New-RSGhosttyStatusFixture -VtRefs @($pinned, $pinned))
+            (New-RSGhosttyStatusFixture -VtRefs (@($pinned) * 257))
+        )
+        foreach ($fixture in $invalidFixtures) {
+            $report = New-RSGhosttyRuntimeStatusReport -RepoRoot $repoRoot -Mode Online -NetworkFixturePath $fixture
+            $report.result | Should Be 'required-manual'
+            (@($report.reasonCodes) -contains 'vt-tag-observation-malformed') | Should Be $true
+            $report.latestStableVtRelease | Should Be $null
+        }
+    }
+
+    It 'continues to accept version 1 reports produced before the VT fields existed' {
+        $report = New-RSGhosttyRuntimeStatusReport -RepoRoot $repoRoot -Mode Locked
+        $report.Remove('latestStableVtRelease')
+        $report.canonicalLock.Remove('libraryRelease')
+        Test-Json -Json (ConvertTo-Json $report -Depth 30) -SchemaFile $statusSchemaPath | Should Be $true
     }
 
     It 'requires manual review for unrelated history' {
@@ -143,6 +218,7 @@ Describe 'Ghostty runtime read-only observation status' {
         $exact.observation.tree | Should Be $candidateTree
         $exact.observation.candidateRequestedCommit | Should Be $candidateCommit
         $exact.nextAction | Should Be 'freeze-candidate'
+        $exact.latestStableVtRelease | Should Be $null
 
         $substitutionFixture = New-RSGhosttyStatusFixture -Candidate (New-RSGhosttyStatusObservation -Commit ('c' * 40) -Tree ('d' * 40))
         $refused = New-RSGhosttyRuntimeStatusReport -RepoRoot $repoRoot -Mode Candidate -CandidateCommit $candidateCommit -NetworkFixturePath $substitutionFixture -GeneratedUtc $fixedUtc
@@ -186,6 +262,7 @@ Describe 'Ghostty runtime read-only observation status' {
         $report = New-RSGhosttyRuntimeStatusReport -RepoRoot $repoRoot -Mode Online -AdvisoryOnly -NetworkFixturePath $fixture -GeneratedUtc $fixedUtc
         $report.result | Should Be 'security-review'
         $report.observation.source | Should Be 'canonical-lock'
+        $report.latestStableVtRelease | Should Be $null
         $report.observation.commit | Should Be $lockedCommit
         $report.observation.aheadCount | Should Be 0
         @($report.networkAttempts).Count | Should Be 1

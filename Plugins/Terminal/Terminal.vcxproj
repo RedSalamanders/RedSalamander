@@ -48,6 +48,7 @@
     <ClCompile Include="TerminalKittyImagePipeline.cpp" />
     <ClCompile Include="TerminalCommandSurfaceModel.cpp" />
     <ClCompile Include="TerminalRuntimeLoader.cpp" />
+    <ClCompile Include="TerminalQuestionView.cpp" />
     <ClCompile Include="TerminalSecurity.cpp" />
     <ClCompile Include="TerminalSession.cpp" />
     <ClCompile Include="TerminalVt.cpp" />
@@ -59,6 +60,7 @@
     <ClInclude Include="TerminalKittyImagePipeline.h" />
     <ClInclude Include="TerminalCommandSurfaceModel.h" />
     <ClInclude Include="TerminalRuntimeLoader.h" />
+    <ClInclude Include="TerminalQuestionView.h" />
     <ClInclude Include="TerminalSecurity.h" />
     <ClInclude Include="TerminalSession.h" />
     <ClInclude Include="TerminalVt.h" />

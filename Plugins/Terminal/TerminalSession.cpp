@@ -1034,19 +1034,12 @@ void Terminal::prepareClose() noexcept
     _commandSurfaceStatusOverride.clear();
     ScrubFindRows(_commandSurfaceFindRows);
     ScrubSuggestionRows(_commandSurfaceSuggestionRows);
-    _commandSurfaceKind                    = CommandSurfaceKind::None;
-    _commandSurfaceInsertionPending        = false;
-    _commandSurfaceHistoryTrusted          = false;
-    _unsafePasteConfirmationVisible        = false;
-    _hyperlinkConfirmationVisible          = false;
-    _osc52ConfirmationVisible              = false;
+    _commandSurfaceKind             = CommandSurfaceKind::None;
+    _commandSurfaceInsertionPending = false;
+    _commandSurfaceHistoryTrusted   = false;
+    retireQuestion(false);
     _translatedCharacterSuppressionPending = false;
     _osc52PostPending.store(false, std::memory_order_release);
-    SecureZeroMemory(_pendingUnsafePaste.data(), _pendingUnsafePaste.size());
-    _pendingUnsafePaste.clear();
-    _pendingHyperlink.clear();
-    SecureZeroMemory(_pendingOsc52Text.data(), _pendingOsc52Text.size() * sizeof(wchar_t));
-    _pendingOsc52Text.clear();
     releaseReportedMouseButtons();
     if (const HWND hwnd = _windowHandle.load(std::memory_order_acquire); hwnd != nullptr && GetCapture() == hwnd)
     {

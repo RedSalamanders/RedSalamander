@@ -1214,21 +1214,13 @@ struct GhosttyClipboardDataView final
     size_t length       = 0u;
 };
 
-// Ghostty ABI-local by design: the staged Product and Candidate request tails
-// differ, and only callback-lifetime borrowed fields may be inspected here.
-[[nodiscard]] constexpr bool GhosttySizedFieldPresent(size_t recordSize, size_t fieldOffset, size_t fieldSize) noexcept
-{
-    return fieldOffset <= recordSize && fieldSize <= recordSize - fieldOffset;
-}
-
 [[nodiscard]] inline GhosttyClipboardWriteResult ValidateGhosttyClipboardWrite(const GhosttyClipboardWrite* write,
                                                                                size_t maximumBytes,
                                                                                GhosttyClipboardDataView& selectedView) noexcept
 {
-    selectedView                 = {};
-    constexpr size_t minimumSize = offsetof(GhosttyClipboardWrite, contents_len) + sizeof(size_t);
-    if (write == nullptr || write->size < minimumSize || write->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD ||
-        write->contents_len > kMaximumClipboardRepresentations || (write->contents_len != 0u && write->contents == nullptr))
+    selectedView = {};
+    if (write == nullptr || write->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD || write->contents_len > kMaximumClipboardRepresentations ||
+        (write->contents_len != 0u && write->contents == nullptr))
     {
         return GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED;
     }
@@ -1287,8 +1279,7 @@ inline void CaptureRuntimeClipboard(GhosttyTerminal /*terminal*/, void* userData
     {
         ++capture->callbackCount;
     }
-    if (capture != nullptr && write != nullptr && write->size >= offsetof(GhosttyClipboardWrite, contents_len) + sizeof(size_t) && write->contents != nullptr &&
-        write->contents_len == 1u)
+    if (capture != nullptr && write != nullptr && write->contents != nullptr && write->contents_len == 1u)
     {
         const GhosttyClipboardContent& content = write->contents[0];
         if (content.data.ptr != nullptr && content.data.len <= capture->data.size())
@@ -1300,8 +1291,7 @@ inline void CaptureRuntimeClipboard(GhosttyTerminal /*terminal*/, void* userData
             result = GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS;
         }
     }
-    if (capture != nullptr && write != nullptr && GhosttySizedFieldPresent(write->size, offsetof(GhosttyClipboardWrite, reply), sizeof(write->reply)) &&
-        write->reply != nullptr)
+    if (capture != nullptr && write != nullptr && write->reply != nullptr)
     {
         GhosttyClipboardWriteReply reply{};
         reply.size     = sizeof(reply);

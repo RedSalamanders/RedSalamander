@@ -238,12 +238,19 @@ private:
     return reinterpret_cast<FolderView*>(GetWindowLongPtrW(folderViewHwnd, GWLP_USERDATA));
 }
 
-[[nodiscard]] bool RequireQueuedShellFileOperationTask(CaseState& state,
-                                                       FolderWindow::FileOperationState* fileOps,
-                                                       const std::unordered_set<uint64_t>& existingTaskIds,
-                                                       FileSystemOperation expectedOperation,
-                                                       const std::filesystem::path& expectedDestination,
-                                                       std::wstring_view context) noexcept
+enum class ShellFileOperationWitness
+{
+    Admission,
+    Completion,
+};
+
+[[nodiscard]] bool RequireShellFileOperationTask(CaseState& state,
+                                                 FolderWindow::FileOperationState* fileOps,
+                                                 const std::unordered_set<uint64_t>& existingTaskIds,
+                                                 FileSystemOperation expectedOperation,
+                                                 const std::filesystem::path& expectedDestination,
+                                                 std::wstring_view context,
+                                                 ShellFileOperationWitness witness = ShellFileOperationWitness::Admission) noexcept
 {
     using namespace std::chrono_literals;
 
@@ -283,14 +290,17 @@ private:
     {
         PumpPendingMessages();
 
-        std::vector<FolderWindow::FileOperationState::Task*> tasks;
-        fileOps->CollectTasks(tasks);
-        for (auto* task : tasks)
+        if (witness == ShellFileOperationWitness::Admission)
         {
-            if (task && ! existingTaskIds.contains(task->GetId()))
+            std::vector<FolderWindow::FileOperationState::Task*> tasks;
+            fileOps->CollectTasks(tasks);
+            for (auto* task : tasks)
             {
-                validate(task->GetOperation(), task->GetDestinationFolder(), task->_flags, S_OK);
-                return state.failure.empty();
+                if (task && ! existingTaskIds.contains(task->GetId()))
+                {
+                    validate(task->GetOperation(), task->GetDestinationFolder(), task->_flags, S_OK);
+                    return state.failure.empty();
+                }
             }
         }
 
@@ -311,7 +321,8 @@ private:
         std::this_thread::sleep_for(20ms);
     }
 
-    state.Require(false, std::format(L"{} should create a queued File Operations task.", context));
+    state.Require(false,
+                  std::format(L"{} should {} a File Operations task.", context, witness == ShellFileOperationWitness::Completion ? L"complete" : L"queue"));
     return false;
 }
 
@@ -3207,7 +3218,7 @@ struct ClipboardDropEffectReadStatus
     state.Require(HostGetTestPromptRequestCount() == 0u,
                   std::format(L"Routine clipboard paste queue route must not show a generic File Operations confirmation prompt; saw {}.",
                               HostGetTestPromptRequestCount()));
-    return RequireQueuedShellFileOperationTask(state, fileOps, existingTaskIds, FILESYSTEM_COPY, destRoot, L"Clipboard paste");
+    return RequireShellFileOperationTask(state, fileOps, existingTaskIds, FILESYSTEM_COPY, destRoot, L"Clipboard paste");
 }
 
 [[nodiscard]] bool TestFileOpsFolderPickerMoveUsesHostQueue(HWND mainWindow, CaseState& state) noexcept
@@ -3299,7 +3310,7 @@ struct ClipboardDropEffectReadStatus
     state.Require(HostGetTestPromptRequestCount() == 0u,
                   std::format(L"Routine folder-picker Move should not show a second generic File Operations confirmation prompt; saw {}.",
                               HostGetTestPromptRequestCount()));
-    return RequireQueuedShellFileOperationTask(state, fileOps, existingTaskIds, FILESYSTEM_MOVE, destRoot, L"Folder-picker move");
+    return RequireShellFileOperationTask(state, fileOps, existingTaskIds, FILESYSTEM_MOVE, destRoot, L"Folder-picker move");
 }
 
 [[nodiscard]] bool TestFileOpsMissingCallbackRejectsDirectFallback(HWND mainWindow, CaseState& state) noexcept
@@ -3617,14 +3628,31 @@ struct ClipboardDropEffectReadStatus
         return false;
     }
 
-    auto existingTaskIds = CollectFileOperationTaskIdsForShellCommandTest(fileOps);
-    DWORD performed      = DROPEFFECT_NONE;
-    HRESULT dropHr       = folderView->DebugPerformFileDropForSelfTest({alpha}, DROPEFFECT_COPY, &performed, archivePoint.value());
+    auto existingTaskIds            = CollectFileOperationTaskIdsForShellCommandTest(fileOps);
+    const auto requireCompletedDrop = [&](FileSystemOperation operation, const std::filesystem::path& target, std::wstring_view context) noexcept
+    {
+        if (! RequireShellFileOperationTask(state, fileOps, existingTaskIds, operation, target, context, ShellFileOperationWitness::Completion))
+        {
+            return false;
+        }
+
+        // Completion can start a pane refresh. The next valid drop needs the refreshed destination.
+        RedSalamander::TestSupport::MessagePumpWaitOptions wait{};
+        wait.timeout       = SelfTest::Scale(3000ms);
+        const auto settled = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept { return folderView->IsCurrentFolderEnumerated(); }, wait);
+        return state.Require(settled.conditionMet, std::format(L"{} should leave the drop destination enumerated.", context));
+    };
+
+    DWORD performed = DROPEFFECT_NONE;
+    HRESULT dropHr  = folderView->DebugPerformFileDropForSelfTest({alpha}, DROPEFFECT_COPY, &performed, archivePoint.value());
     state.Require(SUCCEEDED(dropHr) && performed == DROPEFFECT_COPY,
                   std::format(L"Hovered subfolder drop should report COPY; hr=0x{:08X}, effect={}.",
                               static_cast<unsigned long>(dropHr),
                               static_cast<unsigned long>(performed)));
-    static_cast<void>(RequireQueuedShellFileOperationTask(state, fileOps, existingTaskIds, FILESYSTEM_COPY, archive, L"Hovered subfolder drop"));
+    if (! requireCompletedDrop(FILESYSTEM_COPY, archive, L"Hovered subfolder drop"))
+    {
+        return false;
+    }
     state.Require(WaitForPathExistsForShellCommandTest(archive / alpha.filename(), SelfTest::Scale(5000ms)),
                   L"Hovered subfolder drop should copy into Archive.");
 
@@ -3632,15 +3660,27 @@ struct ClipboardDropEffectReadStatus
     performed       = DROPEFFECT_NONE;
     dropHr          = folderView->DebugPerformFileDropForSelfTest({beta}, DROPEFFECT_COPY, &performed);
     state.Require(SUCCEEDED(dropHr) && performed == DROPEFFECT_COPY, L"Background drop should report COPY.");
-    static_cast<void>(RequireQueuedShellFileOperationTask(state, fileOps, existingTaskIds, FILESYSTEM_COPY, destRoot, L"Background drop"));
+    if (! requireCompletedDrop(FILESYSTEM_COPY, destRoot, L"Background drop"))
+    {
+        return false;
+    }
     state.Require(WaitForPathExistsForShellCommandTest(destRoot / beta.filename(), SelfTest::Scale(5000ms)),
                   L"Background drop should copy into the displayed folder.");
 
     existingTaskIds = CollectFileOperationTaskIdsForShellCommandTest(fileOps);
     performed       = DROPEFFECT_NONE;
     dropHr = folderView->DebugPerformFileDropForSelfTest({delta}, DROPEFFECT_COPY, &performed, POINT{-1, -1}, false, DROPEFFECT_COPY | DROPEFFECT_MOVE, 0u);
-    state.Require(SUCCEEDED(dropHr) && performed == DROPEFFECT_MOVE, L"No-modifier same-volume drop should select MOVE when COPY and MOVE are both allowed.");
-    static_cast<void>(RequireQueuedShellFileOperationTask(state, fileOps, existingTaskIds, FILESYSTEM_MOVE, destRoot, L"Same-volume default drop"));
+    state.Require(
+        SUCCEEDED(dropHr) && performed == DROPEFFECT_MOVE,
+        std::format(L"No-modifier same-volume drop should select MOVE when COPY and MOVE are both allowed. hr=0x{:08X}, effect={}, enumerated={}, Alt={}.",
+                    static_cast<unsigned long>(dropHr),
+                    static_cast<unsigned long>(performed),
+                    folderView->IsCurrentFolderEnumerated(),
+                    (GetKeyState(VK_MENU) & 0x8000) != 0));
+    if (! requireCompletedDrop(FILESYSTEM_MOVE, destRoot, L"Same-volume default drop"))
+    {
+        return false;
+    }
     state.Require(WaitForPathExistsForShellCommandTest(destRoot / delta.filename(), SelfTest::Scale(5000ms)),
                   L"Same-volume default MOVE should eventually commit through the host.");
 
@@ -3651,7 +3691,10 @@ struct ClipboardDropEffectReadStatus
                   std::format(L"External asynchronous MOVE must report COPY until completion; hr=0x{:08X}, effect={}.",
                               static_cast<unsigned long>(dropHr),
                               static_cast<unsigned long>(performed)));
-    static_cast<void>(RequireQueuedShellFileOperationTask(state, fileOps, existingTaskIds, FILESYSTEM_MOVE, destRoot, L"External asynchronous MOVE drop"));
+    if (! requireCompletedDrop(FILESYSTEM_MOVE, destRoot, L"External asynchronous MOVE drop"))
+    {
+        return false;
+    }
     state.Require(WaitForPathExistsForShellCommandTest(destRoot / gamma.filename(), SelfTest::Scale(5000ms)),
                   L"External asynchronous MOVE task should eventually commit through the host.");
 
@@ -3671,7 +3714,10 @@ struct ClipboardDropEffectReadStatus
         {sameFolderSource}, DROPEFFECT_COPY, &performed, POINT{-1, -1}, false, DROPEFFECT_COPY | DROPEFFECT_MOVE, MK_CONTROL);
     state.Require(dropHr == S_OK && performed == DROPEFFECT_COPY,
                   std::format(L"Ctrl+drag into the same folder must use Copy. hr=0x{:08X}, effect={}.", static_cast<unsigned long>(dropHr), performed));
-    static_cast<void>(RequireQueuedShellFileOperationTask(state, fileOps, existingTaskIds, FILESYSTEM_COPY, destRoot, L"Same-folder Ctrl+drag"));
+    if (! requireCompletedDrop(FILESYSTEM_COPY, destRoot, L"Same-folder Ctrl+drag"))
+    {
+        return false;
+    }
     state.Require(WaitForPathExistsForShellCommandTest(sibling, SelfTest::Scale(5000ms)) && ReadUtf8TextFileForCommandSelfTest(sameFolderSource) == L"beta" &&
                       ReadUtf8TextFileForCommandSelfTest(sibling) == L"beta",
                   L"Same-folder Ctrl+drag must preserve the original and create a matching sibling.");

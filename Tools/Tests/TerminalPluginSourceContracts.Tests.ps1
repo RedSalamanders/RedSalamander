@@ -30,6 +30,7 @@ Describe 'Embedded Terminal plugin source contracts' {
     BeforeAll {
         $source = Get-RSTerminalPluginImplementationSource
         $header = Get-RSTerminalText -Path 'Plugins\Terminal\Terminal.h'
+        $question = Get-RSTerminalText -Path 'Plugins\Terminal\TerminalQuestionView.cpp'
         $commandSurfaceModel = Get-RSTerminalText -Path 'Plugins\Terminal\TerminalCommandSurfaceModel.cpp'
         $accessibility = Get-RSTerminalText -Path 'Plugins\Terminal\TerminalAccessibility.cpp'
         $loader = Get-RSTerminalText -Path 'Plugins\Terminal\TerminalRuntimeLoader.cpp'
@@ -132,12 +133,15 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match 'routeInputMessage\(nullptr, WM_CHAR, static_cast<WPARAM>\(L''\\r''\)'
         $source | Should Match 'routeInputMessage\(nullptr, WM_KEYDOWN, VK_UP'
         $source | Should Match 'routeInputMessage\(nullptr, WM_CHAR, static_cast<WPARAM>\(L''a''\)'
-        $source | Should Match 'confirmationEscapeKeydown\s*=\s*routeInputMessage\(nullptr, WM_KEYDOWN, VK_ESCAPE'
-        $source | Should Match 'confirmationEscapeChar\s*=\s*routeInputMessage\(nullptr, WM_CHAR, static_cast<WPARAM>\(L''\\x1B''\)'
+        $source | Should Match 'questionTerminal\.routeInputMessage\(owner, WM_KEYDOWN, VK_ESCAPE'
+        $source | Should Match 'questionTerminal\.routeInputMessage\(owner, WM_CHAR, static_cast<WPARAM>\(L''\\x1B''\)'
+        $source | Should Match 'SendMessageW\(child, WM_KEYUP, VK_ESCAPE'
         $source | Should Match 'surfaceEscapeKeydown\s*=\s*routeInputMessage\(nullptr, WM_KEYDOWN, VK_ESCAPE'
         $source | Should Match 'surfaceEscapeChar\s*=\s*routeInputMessage\(nullptr, WM_CHAR, static_cast<WPARAM>\(L''\\x1B''\)'
         $source | Should Match 'case\s+VK_ESCAPE:\s*MarkTranslatedCharacterConsumed\(_translatedCharacterSuppressionPending\);\s*closeCommandSurface\(\)'
-        $source | Should Match 'else if\s*\(wParam == VK_ESCAPE\)\s*\{\s*MarkTranslatedCharacterConsumed\(_translatedCharacterSuppressionPending\);\s*resolveConfirmation\(false\)'
+        $question | Should Match '_host\.SetCancelButton\(_cancel\)'
+        $question | Should Match '_decisionKey != 0u && wParam == _decisionKey'
+        $question | Should Match 'PostMessageW\(_owner, WndMsg::kTerminalQuestionCompleted, _token, 0\)'
     }
 
     It 'keeps the UI-facing Close method free of joins and wait APIs' {
@@ -282,9 +286,12 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match 'pasteClipboard\(\)'
         $source | Should Match 'SecureZeroMemory\(encoded\.data\(\), encoded\.size\(\)\)'
         $source | Should Match '_pendingUnsafePaste\s*=\s*std::move\(source\)'
-        $source | Should Match '_unsafePasteConfirmationVisible\s*=\s*true'
-        $source | Should Match 'void\s+Terminal::resolveConfirmation\(bool accept\)'
-        $source | Should Match 'drawConfirmation\(widthDip, heightDip\)'
+        $source | Should Match 'presentQuestion\(TerminalQuestionKind::UnsafePaste\)'
+        $source | Should Match 'Terminal::resolveQuestion\(WPARAM token\)'
+        $source | Should Not Match 'drawConfirmation|confirmationAccessibilityText'
+        $question | Should Match '_host\.Attach\(_window\.get\(\)\)'
+        $question | Should Match 'AddChild<DxUi::Button>'
+        $question | Should Match '_host\.HandleMessage\(hwnd, message, wParam, lParam, handled\)'
         $source | Should Match 'confirmationVisible\(\)'
         $source | Should Match 'SecureZeroMemory\(_pendingUnsafePaste\.data\(\), _pendingUnsafePaste\.size\(\)\)'
         $resources | Should Match 'IDS_TERMINAL_UNSAFE_PASTE_MESSAGE'
@@ -298,7 +305,7 @@ Describe 'Embedded Terminal plugin source contracts' {
         $header | Should Match 'static void GhosttyClipboardWrite'
         $header | Should Not Match 'static GhosttyClipboardWriteResult GhosttyClipboardWrite'
         $source | Should Match 'GhosttyClipboardWriteResult\s+Terminal::handleGhosttyClipboardWrite'
-        $source | Should Match 'offsetof\(::GhosttyClipboardWrite, reply\)'
+        $source | Should Match 'write == nullptr \|\| write->reply == nullptr'
         $source | Should Match 'GhosttyClipboardWriteReply reply\{\}'
         $source | Should Match 'write->reply\(write, &reply\)'
         $source | Should Match 'reply\.remember\s*=\s*false'
@@ -322,7 +329,8 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match 'DrainPostedPayloadsForWindow\(hwnd\)'
         $source | Should Match 'TryUtf16FromUtf8Strict\(payload->utf8\)'
         $source | Should Match 'TrySetUnicodeText\('
-        $source | Should Match '_osc52ConfirmationVisible\s*=\s*true'
+        $source | Should Match 'presentQuestion\(TerminalQuestionKind::ClipboardWrite\)'
+        $source | Should Match 'payload->sessionGeneration != _sessionGeneration\.load'
         $resources | Should Match 'IDS_TERMINAL_OSC52_MESSAGE'
 
         $callback = [regex]::Match(
@@ -353,7 +361,7 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match 'StartsWithNoCase\(uri, L"mailto:"\)'
         $source | Should Match 'ShellExecuteW\(hwnd, L"open"'
         $source | Should Match 'GetKeyState\(VK_CONTROL\)[\s\S]*?activateHyperlinkAt\(point\)'
-        $source | Should Match '_hyperlinkConfirmationVisible\s*=\s*true'
+        $source | Should Match 'presentQuestion\(TerminalQuestionKind::Hyperlink\)'
         $resources | Should Match 'IDS_TERMINAL_HYPERLINK_MESSAGE'
     }
 
@@ -365,7 +373,10 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match 'GHOSTTY_TERMINAL_OPT_SELECTION'
         $source | Should Match 'terminalSelectWord\(_ghosttyTerminal'
         $source | Should Match 'terminalSelectAll\(_ghosttyTerminal'
-        $source | Should Match 'terminalSelectionFormatBuffer\(_ghosttyTerminal'
+        $source | Should Match 'GHOSTTY_TERMINAL_DATA_SELECTION, &selection'
+        $source | Should Match 'formatterSet\(_selectionFormatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection\)'
+        $source | Should Match 'formatterFormatBuffer\(_selectionFormatter'
+        $source | Should Match 'formatterSet\(_selectionFormatter, GHOSTTY_FORMATTER_OPT_SELECTION, nullptr\)'
         $source | Should Match 'Common::Clipboard::TrySetUnicodeText'
         $source | Should Match 'case WM_LBUTTONDBLCLK:'
         $source | Should Match 'case WM_COPY:'
@@ -388,7 +399,7 @@ Describe 'Embedded Terminal plugin source contracts' {
     It 'round-trips one visible native scrollbar through Ghostty absolute rows' {
         $source | Should Match 'WS_TABSTOP \| WS_VSCROLL'
         $source | Should Match 'GHOSTTY_TERMINAL_DATA_SCROLLBAR'
-        $source | Should Match 'GHOSTTY_SCROLL_VIEWPORT_ROW'
+        $source | Should Match 'GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW'
         $source | Should Match 'case WM_VSCROLL:'
         $source | Should Match 'case SB_THUMBTRACK:'
         $source | Should Match 'SetScrollInfo\(hwnd, SB_VERT, &info, TRUE\)'
@@ -404,7 +415,7 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match '#include "PaneVisualState\.h"'
         $header | Should Match 'void\s+drawInactivePaneOverlay\(float widthDip, float heightDip, bool paneFocused\) noexcept'
         $source | Should Match 'renderPerf\.SetDetail\(paneFocused \? L"focused" : L"unfocused"\)'
-        $source | Should Match 'drawConfirmation\(widthDip, heightDip\);\s*drawInactivePaneOverlay\(widthDip, heightDip, paneFocused\);'
+        $source | Should Match 'drawCommandSurface\(widthDip, heightDip\);\s*drawInactivePaneOverlay\(widthDip, heightDip, paneFocused\);'
         $source | Should Match 'Common::PaneVisualState::ResolveInactiveContentOverlayAlpha\(paneFocused, _themeHighContrast\)'
         $source | Should Match 'FillRectangle\(D2D1::RectF\(0\.0f, 0\.0f, widthDip, heightDip\), _foregroundBrush\.get\(\)\)'
         $source | Should Match 'Terminal::routeAccessibilityMessage[\s\S]*?case WM_SETFOCUS:[\s\S]*?InvalidateRect\(hwnd, nullptr, FALSE\)[\s\S]*?case WM_KILLFOCUS:[\s\S]*?InvalidateRect\(hwnd, nullptr, FALSE\)'
@@ -501,7 +512,7 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match '_kittyImages\.try_emplace\(imageKey\)'
         $source | Should Match 'imageIterator->first\.imageId != imageId[\s\S]*?_kittyImages\.erase\(imageIterator\)[\s\S]*?_kittySupersededImageCount'
         $source | Should Match '_kittyImages\.find\(placement\.imageKey\)'
-        $source | Should Match 'imageWork\.source\.assign\(source, source \+ sourceLength\)'
+        $source | Should Match 'imageWork\.source\.assign\(pixels\.ptr, pixels\.ptr \+ pixels\.len\)'
         $source | Should Match 'result == GHOSTTY_NO_VALUE \? KittyImageState::EnginePending : KittyImageState::Rejected'
         $source | Should Match 'image\.state == KittyImageState::EnginePending \|\| retryDeferred'
         $source | Should Match 'image\.state == KittyImageState::Rejected'
@@ -520,9 +531,9 @@ Describe 'Embedded Terminal plugin source contracts' {
         $source | Should Match '_kittyPipeline\.Stop\(\)[\s\S]*?_runtime\.Unload\(\)'
         $source | Should Match 'GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA'
         $source | Should Match 'D2D1_ALPHA_MODE_PREMULTIPLIED'
-        $source | Should Match 'drawKittyLayer\(GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG\)'
-        $source | Should Match 'drawKittyLayer\(GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT\)'
-        $source | Should Match 'drawKittyLayer\(GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT\)'
+        $source | Should Match 'drawKittyLayer\(GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND\)'
+        $source | Should Match 'drawKittyLayer\(GHOSTTY_IMAGE_LAYER_BELOW_TEXT\)'
+        $source | Should Match 'drawKittyLayer\(GHOSTTY_IMAGE_LAYER_ABOVE_TEXT\)'
         $loader | Should Match 'GUID_WICPixelFormat32bppRGBA'
         $loader | Should Match 'pixels > kMaximumKittyPixels'
         $loader | Should Match 'sysSet\(GHOSTTY_SYS_OPT_DECODE_PNG, nullptr\)'
@@ -667,7 +678,7 @@ Describe 'Embedded Terminal plugin source contracts' {
                 'ghostty_render_state_end_update',
                 'ghostty_render_state_row_cells_get',
                 'ghostty_cell_get',
-                'ghostty_key_encoder_setopt_from_terminal',
+                'ghostty_key_encoder_set_from_terminal',
                 'ghostty_key_encoder_encode',
                 'ghostty_paste_is_safe',
                 'ghostty_paste_encode',
@@ -678,9 +689,9 @@ Describe 'Embedded Terminal plugin source contracts' {
                 'ghostty_tracked_grid_ref_snapshot',
                 'ghostty_terminal_select_word',
                 'ghostty_terminal_select_all',
-                'ghostty_terminal_selection_format_buf',
+                'ghostty_formatter_set',
                 'ghostty_terminal_scroll_viewport',
-                'ghostty_mouse_encoder_setopt_from_terminal',
+                'ghostty_mouse_encoder_set_from_terminal',
                 'ghostty_mouse_encoder_encode',
                 'ghostty_mouse_event_set_position',
                 'ghostty_terminal_get',
@@ -689,6 +700,7 @@ Describe 'Embedded Terminal plugin source contracts' {
                 'ghostty_sys_set',
                 'ghostty_kitty_graphics_get',
                 'ghostty_kitty_graphics_image',
+                'ghostty_kitty_graphics_image_get',
                 'ghostty_kitty_graphics_image_get_multi',
                 'ghostty_kitty_graphics_placement_iterator_new',
                 'ghostty_kitty_graphics_placement_iterator_free',
@@ -712,23 +724,18 @@ Describe 'Embedded Terminal plugin source contracts' {
 
     It 'initializes every versioned Ghostty record used by the adapter and exercises exact terminal modes' {
         foreach ($record in @(
-                'GhosttyStyle'
-                'GhosttyGridRef'
-                'GhosttySelection'
                 'GhosttyTerminalSelectWordOptions'
-                'GhosttyTerminalSelectionFormatOptions'
                 'GhosttyMouseEncoderSize'
-                'GhosttyKittyGraphicsPlacementRenderInfo'
-                'GhosttyFormatterTerminalOptions')) {
+                'GhosttyKittyGraphicsPlacementRenderInfo')) {
             $source | Should Match ("$record\s+\w+\{\};[\s\S]{0,160}?\.size\s*=\s*sizeof\(")
         }
         $source | Should Match 'sizeof\(GhosttyKittyPlacementLimits\)'
         foreach ($mode in @(
-                'GHOSTTY_MODE_DECCKM'
-                'GHOSTTY_MODE_NORMAL_MOUSE'
-                'GHOSTTY_MODE_SGR_MOUSE'
+                'GHOSTTY_MODE_CURSOR_KEYS'
+                'GHOSTTY_MODE_MOUSE_EVENT_NORMAL'
+                'GHOSTTY_MODE_MOUSE_FORMAT_SGR'
                 'GHOSTTY_MODE_FOCUS_EVENT'
-                'GHOSTTY_MODE_ALT_SCREEN_SAVE'
+                'GHOSTTY_MODE_ALT_SCREEN_SAVE_CURSOR_CLEAR_ENTER'
                 'GHOSTTY_MODE_BRACKETED_PASTE')) {
             $source | Should Match $mode
         }
@@ -806,21 +813,18 @@ Describe 'Embedded Terminal plugin source contracts' {
     }
 
     It 'supports offline reproduction and stages the complete private-runtime notice closure' {
-        $terminalSpec | Should Match 'all\s+eight notices as one\s+atomic\s+manifest unit'
+        $terminalSpec | Should Match 'all\s+locked notices as one\s+atomic\s+manifest unit'
         $runtimeBuilder | Should Match '\[switch\]\$Offline'
         $runtimeBuilder | Should Match 'Offline verification requires the pinned Zig archive cache'
-        $runtimeBuilder | Should Match 'Offline verification requires the pinned Ghostty source checkout'
+        $runtimeBuilder | Should Match 'Offline verification requires the pinned Ghostty release archive'
+        $runtimeBuilder | Should Match 'Expand-RSGhosttyReleaseArchiveInputs'
+        $runtimeBuilder | Should Match 'Set-RSGhosttyReleaseArchiveOverlay'
         $runtimeBuilder | Should Match 'deps\.files\.ghostty\.org serves source tarballs'
         $runtimeBuilder | Should Match 'ArgumentList @\(''fetch'', \$sourceArchive\)'
         $runtimeBuilder | Should Match 'Environment @\{ ZIG_GLOBAL_CACHE_DIR = \$fetchCacheRoot \}'
         $runtimeBuilder | Should Match '\$actualPackageName\s+-cne\s+\$packageName'
         $runtimeBuilder | Should Match '\$dependencyId package content hash mismatch'
         $runtimeBuilder | Should Match '\$dependencyId canonical package archive SHA-256 mismatch'
-        $runtimeBuilder | Should Match '\$uucodeSourceArchiveSha256\s*=\s*\[string\]\$uucodeLock\.sourceArchive\.sha256'
-        $runtimeBuilder | Should Match '\$uucodeSourceInternalRoot\s*=\s*\[string\]\$uucodeLock\.sourceArchive\.internalRoot'
-        $runtimeBuilder | Should Match '\$uucodePackageCacheFileName\s*=\s*\[string\]\$uucodeLock\.contentArchive\.fileName'
-        $runtimeBuilder | Should Match '\$uucodePackageInternalRoot\s*=\s*\[string\]\$uucodeLock\.contentArchive\.internalRoot'
-        $runtimeBuilder | Should Match '\$uucodeLicenseSha256\s*=\s*\[string\]\$uucodeLock\.licenseSha256'
         foreach ($dependency in @($runtimeLock.dependencies)) {
             [string]$dependency.sourceArchive.sha256 | Should Match '^[0-9a-f]{64}$'
             [string]$dependency.contentArchive.sha256 | Should Match '^[0-9a-f]{64}$'
@@ -856,7 +860,7 @@ Describe 'Embedded Terminal plugin source contracts' {
             $noticeName = Split-Path ([string]$notice.outputRelativePath) -Leaf
             $runtimeManifest | Should Match ([regex]::Escape("TerminalRuntime\$noticeName"))
         }
-        $runtimeBuilder | Should Match 'schemaVersion\s*=\s*5'
+        $runtimeBuilder | Should Match 'runtime identity schema 6 for release archives'
         $runtimeBuilder | Should Match 'licenseSha256\s*=\s*\$expectedLicenseHashes'
     }
 

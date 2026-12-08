@@ -29,6 +29,8 @@
 #include <windowsx.h>
 
 #pragma comment(lib, "crypt32")
+#pragma comment(lib, "d3d11")
+#pragma comment(lib, "dxgi")
 #pragma comment(lib, "imm32")
 #pragma comment(lib, "advapi32")
 #pragma comment(lib, "shell32")
@@ -45,6 +47,7 @@
 #include "WindowMessages.h"
 #include "resource.h"
 #include <DxUi/DxUi.h>
+#include <DxUi/FrameRuntime.h>
 #include <DxUi/Typography.h>
 
 extern HINSTANCE g_hInstance;
@@ -71,11 +74,8 @@ bool Terminal::updateSelection(POINT clientPoint) noexcept
 {
     const GhosttyPoint currentPoint = terminalPointFromClient(clientPoint);
     GhosttyGridRef anchor{};
-    anchor.size = sizeof(anchor);
     GhosttyGridRef current{};
-    current.size = sizeof(current);
     GhosttySelection selection{};
-    selection.size = sizeof(selection);
     {
         std::scoped_lock lock(_terminalMutex);
         if (_ghosttyTerminal == nullptr || _selectionAnchor == nullptr || _runtime.terminalGridRef == nullptr || _runtime.trackedGridRefSnapshot == nullptr ||
@@ -119,9 +119,7 @@ bool Terminal::selectWordAt(POINT clientPoint) noexcept
 {
     stopSelection();
     GhosttyGridRef cell{};
-    cell.size = sizeof(cell);
     GhosttySelection selection{};
-    selection.size = sizeof(selection);
     GhosttyTerminalSelectWordOptions options{};
     options.size = sizeof(options);
     {
@@ -149,7 +147,6 @@ bool Terminal::selectAll() noexcept
 {
     stopSelection();
     GhosttySelection selection{};
-    selection.size = sizeof(selection);
     {
         std::scoped_lock lock(_terminalMutex);
         if (_ghosttyTerminal == nullptr || _runtime.terminalSelectAll == nullptr ||
@@ -172,46 +169,36 @@ bool Terminal::copySelection(bool* selectionPresent) noexcept
     {
         *selectionPresent = false;
     }
-    GhosttyTerminalSelectionFormatOptions options{};
-    options.size    = sizeof(options);
-    options.emit    = GHOSTTY_FORMATTER_FORMAT_PLAIN;
-    options.unwrap  = true;
-    options.trim    = true;
-    size_t required = 0u;
+    std::unique_ptr<uint8_t[]> bytes;
+    size_t required      = 0u;
+    size_t written       = 0u;
+    const auto wipeBytes = wil::scope_exit([&bytes, &required]() noexcept
     {
-        std::scoped_lock lock(_terminalMutex);
-        if (_ghosttyTerminal == nullptr || _runtime.terminalSelectionFormatBuffer == nullptr)
-        {
-            return false;
-        }
-        const GhosttyResult query = _runtime.terminalSelectionFormatBuffer(_ghosttyTerminal, options, nullptr, 0u, &required);
-        if (query == GHOSTTY_NO_VALUE || required == 0u)
-        {
-            return false;
-        }
-        if (query != GHOSTTY_OUT_OF_SPACE || required > _config.maxFormattedBytes)
-        {
-            return false;
-        }
-    }
-
-    auto bytes = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[required]);
-    if (! bytes)
-    {
-        return false;
-    }
-    size_t written = 0u;
-    {
-        std::scoped_lock lock(_terminalMutex);
-        if (_ghosttyTerminal == nullptr ||
-            _runtime.terminalSelectionFormatBuffer(_ghosttyTerminal, options, bytes.get(), required, &written) != GHOSTTY_SUCCESS || written == 0u ||
-            written > required)
+        if (bytes)
         {
             SecureZeroMemory(bytes.get(), required);
+        }
+    });
+    {
+        std::scoped_lock lock(_terminalMutex);
+        if (! setSelectionFormatter())
+        {
+            return false;
+        }
+        const auto resetSelection =
+            wil::scope_exit([this]() noexcept { static_cast<void>(_runtime.formatterSet(_selectionFormatter, GHOSTTY_FORMATTER_OPT_SELECTION, nullptr)); });
+        if (_runtime.formatterFormatBuffer(_selectionFormatter, nullptr, 0u, &required) != GHOSTTY_OUT_OF_SPACE || required == 0u ||
+            required > _config.maxFormattedBytes)
+        {
+            return false;
+        }
+        bytes.reset(new (std::nothrow) uint8_t[required]);
+        if (! bytes || _runtime.formatterFormatBuffer(_selectionFormatter, bytes.get(), required, &written) != GHOSTTY_SUCCESS || written == 0u ||
+            written > required)
+        {
             return false;
         }
     }
-    const auto wipeBytes                   = wil::scope_exit([&bytes, required]() noexcept { SecureZeroMemory(bytes.get(), required); });
     const std::optional<std::wstring> text = Common::Strings::TryUtf16FromUtf8Strict(std::string_view(reinterpret_cast<const char*>(bytes.get()), written));
     if (! text.has_value() || text.value().empty())
     {
@@ -239,15 +226,24 @@ bool Terminal::copySelection(bool* selectionPresent) noexcept
 
 bool Terminal::hasSelection() noexcept
 {
-    GhosttyTerminalSelectionFormatOptions options{};
-    options.size    = sizeof(options);
-    options.emit    = GHOSTTY_FORMATTER_FORMAT_PLAIN;
-    options.unwrap  = true;
-    options.trim    = true;
-    size_t required = 0u;
     std::scoped_lock lock(_terminalMutex);
-    return _ghosttyTerminal != nullptr && _runtime.terminalSelectionFormatBuffer != nullptr &&
-           _runtime.terminalSelectionFormatBuffer(_ghosttyTerminal, options, nullptr, 0u, &required) == GHOSTTY_OUT_OF_SPACE && required != 0u;
+    if (! setSelectionFormatter())
+    {
+        return false;
+    }
+    const auto resetSelection =
+        wil::scope_exit([this]() noexcept { static_cast<void>(_runtime.formatterSet(_selectionFormatter, GHOSTTY_FORMATTER_OPT_SELECTION, nullptr)); });
+    size_t required = 0u;
+    return _runtime.formatterFormatBuffer(_selectionFormatter, nullptr, 0u, &required) == GHOSTTY_OUT_OF_SPACE && required != 0u;
+}
+
+bool Terminal::setSelectionFormatter() noexcept
+{
+    // The caller holds _terminalMutex until formatting and clearing the borrowed grid references.
+    GhosttySelection selection{};
+    return _ghosttyTerminal != nullptr && _selectionFormatter != nullptr &&
+           _runtime.terminalGet(_ghosttyTerminal, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS &&
+           _runtime.formatterSet(_selectionFormatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS;
 }
 
 void Terminal::clearSelection() noexcept
@@ -303,42 +299,38 @@ bool Terminal::encodeMouse(GhosttyMouseAction action, GhosttyMouseButton button,
 
     {
         std::scoped_lock lock(_terminalMutex);
-        if (_ghosttyTerminal == nullptr)
+        if (_ghosttyTerminal == nullptr || _runtime.mouseEncoderSetFromTerminal(_mouseEncoder, _ghosttyTerminal) != GHOSTTY_SUCCESS)
         {
             return false;
         }
-        _runtime.mouseEncoderSetFromTerminal(_mouseEncoder, _ghosttyTerminal);
     }
-    _runtime.mouseEncoderSetOption(_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
-    _runtime.mouseEncoderSetOption(_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButtonPressed);
-    _runtime.mouseEventSetAction(_mouseEvent, action);
-    if (button == GHOSTTY_MOUSE_BUTTON_UNKNOWN)
+    const GhosttyResult buttonResult =
+        button == GHOSTTY_MOUSE_BUTTON_UNKNOWN ? _runtime.mouseEventClearButton(_mouseEvent) : _runtime.mouseEventSetButton(_mouseEvent, button);
+    if (buttonResult != GHOSTTY_SUCCESS || _runtime.mouseEncoderSetOption(_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size) != GHOSTTY_SUCCESS ||
+        _runtime.mouseEncoderSetOption(_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButtonPressed) != GHOSTTY_SUCCESS ||
+        _runtime.mouseEventSetAction(_mouseEvent, action) != GHOSTTY_SUCCESS || _runtime.mouseEventSetMods(_mouseEvent, modifiers) != GHOSTTY_SUCCESS ||
+        _runtime.mouseEventSetPosition(_mouseEvent, GhosttyMousePosition{static_cast<float>(clientPoint.x), static_cast<float>(clientPoint.y)}) !=
+            GHOSTTY_SUCCESS)
     {
-        _runtime.mouseEventClearButton(_mouseEvent);
+        return false;
     }
-    else
-    {
-        _runtime.mouseEventSetButton(_mouseEvent, button);
-    }
-    _runtime.mouseEventSetMods(_mouseEvent, modifiers);
-    _runtime.mouseEventSetPosition(_mouseEvent, GhosttyMousePosition{static_cast<float>(clientPoint.x), static_cast<float>(clientPoint.y)});
 
-    std::array<char, 128u> encoded{};
+    std::array<uint8_t, 128u> encoded{};
     size_t written       = 0u;
     GhosttyResult result = _runtime.mouseEncoderEncode(_mouseEncoder, _mouseEvent, encoded.data(), encoded.size(), &written);
     if (result == GHOSTTY_SUCCESS)
     {
-        return written != 0u && writeInput(std::string_view(encoded.data(), written));
+        return written != 0u && written <= encoded.size() && writeInput(std::string_view(reinterpret_cast<const char*>(encoded.data()), written));
     }
     if (result != GHOSTTY_OUT_OF_SPACE || written == 0u || written > 4096u)
     {
         return false;
     }
-    std::vector<char> overflow(written);
+    std::vector<uint8_t> overflow(written);
     size_t overflowWritten = 0u;
     result                 = _runtime.mouseEncoderEncode(_mouseEncoder, _mouseEvent, overflow.data(), overflow.size(), &overflowWritten);
     return result == GHOSTTY_SUCCESS && overflowWritten != 0u && overflowWritten <= overflow.size() &&
-           writeInput(std::string_view(overflow.data(), overflowWritten));
+           writeInput(std::string_view(reinterpret_cast<const char*>(overflow.data()), overflowWritten));
 }
 
 void Terminal::NotifyKittyReady(void* context) noexcept
@@ -372,15 +364,14 @@ void Terminal::releaseReportedMouseButtons() noexcept
 void Terminal::scrollViewport(intptr_t rows) noexcept
 {
     GhosttyTerminalScrollViewport scroll{};
-    scroll.tag         = GHOSTTY_SCROLL_VIEWPORT_DELTA;
+    scroll.tag         = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
     scroll.value.delta = rows;
     {
         std::scoped_lock lock(_terminalMutex);
-        if (_ghosttyTerminal == nullptr || _runtime.terminalScrollViewport == nullptr)
+        if (_ghosttyTerminal == nullptr || _runtime.terminalScrollViewport(_ghosttyTerminal, scroll) != GHOSTTY_SUCCESS)
         {
             return;
         }
-        _runtime.terminalScrollViewport(_ghosttyTerminal, scroll);
 #if defined(ENABLE_TESTS)
         ++_debugScrollViewportMutationCount;
 #endif
@@ -395,15 +386,14 @@ void Terminal::scrollViewport(intptr_t rows) noexcept
 void Terminal::scrollViewportTo(uint64_t row) noexcept
 {
     GhosttyTerminalScrollViewport scroll{};
-    scroll.tag       = GHOSTTY_SCROLL_VIEWPORT_ROW;
+    scroll.tag       = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW;
     scroll.value.row = static_cast<size_t>(std::min<uint64_t>(row, static_cast<uint64_t>((std::numeric_limits<size_t>::max)())));
     {
         std::scoped_lock lock(_terminalMutex);
-        if (_ghosttyTerminal == nullptr || _runtime.terminalScrollViewport == nullptr)
+        if (_ghosttyTerminal == nullptr || _runtime.terminalScrollViewport(_ghosttyTerminal, scroll) != GHOSTTY_SUCCESS)
         {
             return;
         }
-        _runtime.terminalScrollViewport(_ghosttyTerminal, scroll);
     }
     updateScrollbar();
     if (const HWND hwnd = _windowHandle.load(std::memory_order_acquire); hwnd != nullptr)
@@ -574,19 +564,19 @@ bool Terminal::encodeSpecialKey(WPARAM virtualKey, LPARAM keyData, bool released
 
     {
         std::scoped_lock lock(_terminalMutex);
-        if (_ghosttyTerminal == nullptr)
+        if (_ghosttyTerminal == nullptr || _runtime.keyEncoderSetFromTerminal(_keyEncoder, _ghosttyTerminal) != GHOSTTY_SUCCESS)
         {
             return false;
         }
-        _runtime.keyEncoderSetFromTerminal(_keyEncoder, _ghosttyTerminal);
     }
     const GhosttyKeyAction action =
         released ? GHOSTTY_KEY_ACTION_RELEASE : ((keyData & (static_cast<LPARAM>(1u) << 30u)) != 0 ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS);
-    _runtime.keyEventSetAction(_keyEvent, action);
-    _runtime.keyEventSetKey(_keyEvent, key);
-    _runtime.keyEventSetMods(_keyEvent, modifiers);
-    _runtime.keyEventSetUtf8(_keyEvent, nullptr, 0u);
-    _runtime.keyEventSetUnshiftedCodepoint(_keyEvent, 0u);
+    if (_runtime.keyEventSetAction(_keyEvent, action) != GHOSTTY_SUCCESS || _runtime.keyEventSetKey(_keyEvent, key) != GHOSTTY_SUCCESS ||
+        _runtime.keyEventSetMods(_keyEvent, modifiers) != GHOSTTY_SUCCESS || _runtime.keyEventSetUtf8(_keyEvent, GhosttyString{}) != GHOSTTY_SUCCESS ||
+        _runtime.keyEventSetUnshiftedCodepoint(_keyEvent, 0u) != GHOSTTY_SUCCESS)
+    {
+        return false;
+    }
 
     const auto writeEncodedInput = [&](std::string_view bytes) noexcept
     {
@@ -607,14 +597,18 @@ bool Terminal::encodeSpecialKey(WPARAM virtualKey, LPARAM keyData, bool released
         }
     };
 
-    std::array<char, 128u> encoded{};
+    std::array<uint8_t, 128u> encoded{};
     size_t length        = 0u;
     GhosttyResult result = _runtime.keyEncoderEncode(_keyEncoder, _keyEvent, encoded.data(), encoded.size(), &length);
     if (result == GHOSTTY_SUCCESS)
     {
+        if (length > encoded.size())
+        {
+            return false;
+        }
         if (length != 0u)
         {
-            writeEncodedInput(std::string_view(encoded.data(), length));
+            writeEncodedInput(std::string_view(reinterpret_cast<const char*>(encoded.data()), length));
         }
         return true;
     }
@@ -622,14 +616,14 @@ bool Terminal::encodeSpecialKey(WPARAM virtualKey, LPARAM keyData, bool released
     {
         return false;
     }
-    std::vector<char> overflow(length);
+    std::vector<uint8_t> overflow(length);
     size_t written = 0u;
     result         = _runtime.keyEncoderEncode(_keyEncoder, _keyEvent, overflow.data(), overflow.size(), &written);
     if (result != GHOSTTY_SUCCESS || written > overflow.size())
     {
         return false;
     }
-    writeEncodedInput(std::string_view(overflow.data(), written));
+    writeEncodedInput(std::string_view(reinterpret_cast<const char*>(overflow.data()), written));
     return true;
 }
 
@@ -974,45 +968,181 @@ HRESULT Terminal::ensureTextResources() noexcept
     return S_OK;
 }
 
-HRESULT Terminal::ensureDeviceResources() noexcept
+namespace
 {
-    RETURN_IF_FAILED(ensureTextResources());
-    if (! _d2dFactory)
+[[nodiscard]] bool HasMonitorOutput(IDXGIAdapter& adapter, HMONITOR monitor) noexcept
+{
+    if (monitor == nullptr)
     {
-        const HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, _d2dFactory.put());
-        if (FAILED(hr))
+        return false;
+    }
+
+    wil::com_ptr_nothrow<IDXGIOutput> output;
+    for (UINT index = 0u; SUCCEEDED(adapter.EnumOutputs(index, output.put())); ++index)
+    {
+        DXGI_OUTPUT_DESC descriptor{};
+        if (SUCCEEDED(output->GetDesc(&descriptor)) && descriptor.AttachedToDesktop != FALSE && descriptor.Monitor == monitor)
         {
-            return hr;
+            return true;
         }
     }
+    return false;
+}
+
+[[nodiscard]] wil::com_ptr_nothrow<IDXGIAdapter1> FindTerminalPresentAdapter(HMONITOR monitor) noexcept
+{
+    wil::com_ptr_nothrow<IDXGIFactory1> factory;
+    if (monitor == nullptr || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))))
+    {
+        return {};
+    }
+
+    wil::com_ptr_nothrow<IDXGIAdapter1> adapter;
+    for (UINT index = 0u; SUCCEEDED(factory->EnumAdapters1(index, adapter.put())); ++index)
+    {
+        if (HasMonitorOutput(*adapter.get(), monitor))
+        {
+            return adapter;
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] HRESULT BindTerminalSwapChainBuffer(IDXGISwapChain1& swapChain, ID2D1DeviceContext& target, UINT dpi) noexcept
+{
+    wil::com_ptr_nothrow<IDXGISurface> surface;
+    RETURN_IF_FAILED(swapChain.GetBuffer(0u, IID_PPV_ARGS(surface.put())));
+    const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+                                                    static_cast<float>(dpi),
+                                                    static_cast<float>(dpi));
+    wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+    RETURN_IF_FAILED(target.CreateBitmapFromDxgiSurface(surface.get(), &properties, bitmap.put()));
+    target.SetTarget(bitmap.get());
+    return S_OK;
+}
+} // namespace
+
+HRESULT Terminal::createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType) noexcept
+{
+    wil::com_ptr_nothrow<ID3D11Device> graphicsDevice;
+    wil::com_ptr_nothrow<ID3D11DeviceContext> immediateContext;
+    RETURN_IF_FAILED(D3D11CreateDevice(
+        adapter, driverType, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0u, D3D11_SDK_VERSION, graphicsDevice.put(), nullptr, immediateContext.put()));
+    wil::com_ptr_nothrow<IDXGIDevice> dxgiDevice;
+    RETURN_IF_FAILED(graphicsDevice.query_to(dxgiDevice.put()));
+    wil::com_ptr_nothrow<IDXGIAdapter> actualAdapter;
+    RETURN_IF_FAILED(dxgiDevice->GetAdapter(actualAdapter.put()));
+    if (driverType != D3D_DRIVER_TYPE_WARP)
+    {
+        DXGI_ADAPTER_DESC adapterDescription{};
+        RETURN_IF_FAILED(actualAdapter->GetDesc(&adapterDescription));
+        constexpr UINT microsoftVendorId   = 0x1414u;
+        constexpr UINT basicRenderDeviceId = 0x008cu;
+        if (adapterDescription.VendorId == microsoftVendorId && adapterDescription.DeviceId == basicRenderDeviceId)
+        {
+            // Use the HWND compatibility target on the Microsoft Basic Render driver.
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+    }
+    wil::com_ptr_nothrow<IDXGIFactory2> dxgiFactory;
+    RETURN_IF_FAILED(actualAdapter->GetParent(IID_PPV_ARGS(dxgiFactory.put())));
+
+    wil::com_ptr_nothrow<IDXGISwapChain1> swapChain;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> drawingContext;
+    auto discardOnFailure = wil::scope_exit([&]() noexcept
+    {
+        drawingContext.reset();
+        swapChain.reset();
+        immediateContext->ClearState();
+        immediateContext->Flush();
+    });
+
+    DXGI_SWAP_CHAIN_DESC1 descriptor{};
+    descriptor.Width            = size.width;
+    descriptor.Height           = size.height;
+    descriptor.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+    descriptor.SampleDesc.Count = 1u;
+    descriptor.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    descriptor.BufferCount      = 2u;
+    descriptor.Scaling          = DXGI_SCALING_STRETCH;
+    // Terminal clears and redraws the whole target in each WM_PAINT.
+    descriptor.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    descriptor.AlphaMode  = DXGI_ALPHA_MODE_IGNORE;
+    RETURN_IF_FAILED(dxgiFactory->CreateSwapChainForHwnd(graphicsDevice.get(), hwnd, &descriptor, nullptr, nullptr, swapChain.put()));
+    RETURN_IF_FAILED(dxgiFactory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
+
+    wil::com_ptr_nothrow<ID2D1Device> drawingDevice;
+    RETURN_IF_FAILED(_d2dFactory->CreateDevice(dxgiDevice.get(), drawingDevice.put()));
+    RETURN_IF_FAILED(drawingDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, drawingContext.put()));
+    drawingContext->SetDpi(static_cast<float>(_dpi), static_cast<float>(_dpi));
+    RETURN_IF_FAILED(BindTerminalSwapChainBuffer(*swapChain.get(), *drawingContext.get(), _dpi));
+
+    _renderTarget.attach(drawingContext.detach());
+    _presentAdapter       = std::move(actualAdapter);
+    _presentDeviceContext = std::move(immediateContext);
+    _renderSwapChain      = std::move(swapChain);
+    discardOnFailure.release();
+    return S_OK;
+}
+
+HRESULT Terminal::ensureDeviceResources() noexcept
+{
+    const HWND hwnd = _windowHandle.load(std::memory_order_acquire);
+    if (hwnd == nullptr)
+    {
+        return E_HANDLE;
+    }
+    const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (_renderTarget && monitor != _renderMonitor)
+    {
+        if (! _presentAdapter || ! HasMonitorOutput(*_presentAdapter.get(), monitor))
+        {
+            discardDeviceResources();
+        }
+        _renderMonitor = monitor;
+    }
+
+    RETURN_IF_FAILED(ensureTextResources());
     if (! _renderTarget)
     {
-        const HWND hwnd = _windowHandle.load(std::memory_order_acquire);
-        if (hwnd == nullptr)
-        {
-            return E_HANDLE;
-        }
         RECT client{};
-        GetClientRect(hwnd, &client);
+        RETURN_IF_WIN32_BOOL_FALSE(GetClientRect(hwnd, &client));
         const D2D1_SIZE_U size =
             D2D1::SizeU(static_cast<UINT32>(std::max(0L, client.right - client.left)), static_cast<UINT32>(std::max(0L, client.bottom - client.top)));
-        HRESULT hr = _d2dFactory->CreateHwndRenderTarget(D2D1::RenderTargetProperties(), D2D1::HwndRenderTargetProperties(hwnd, size), _renderTarget.put());
-        if (FAILED(hr))
+        if (size.width == 0u || size.height == 0u)
         {
-            return hr;
+            return S_FALSE;
         }
+        if (! _d2dFactory)
+        {
+            RETURN_IF_FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, _d2dFactory.put()));
+        }
+
+        const auto adapter   = FindTerminalPresentAdapter(monitor);
+        const HRESULT flipHr = createFlipRenderTarget(hwnd, size, adapter.get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE);
+        if (FAILED(flipHr))
+        {
+            // The HWND render target also supports software and remote graphics configurations.
+            wil::com_ptr_nothrow<ID2D1HwndRenderTarget> fallbackTarget;
+            RETURN_IF_FAILED(
+                _d2dFactory->CreateHwndRenderTarget(D2D1::RenderTargetProperties(), D2D1::HwndRenderTargetProperties(hwnd, size), fallbackTarget.put()));
+            fallbackTarget->SetDpi(static_cast<float>(_dpi), static_cast<float>(_dpi));
+            _renderTarget.attach(fallbackTarget.detach());
+        }
+        _renderMonitor = monitor;
         ++_kittyDeviceGeneration;
         if (_kittyDeviceGeneration == 0u)
         {
             ++_kittyDeviceGeneration;
         }
-        _renderTarget->SetDpi(static_cast<float>(_dpi), static_cast<float>(_dpi));
-        hr = _renderTarget->CreateSolidColorBrush(DxUi::ColorFromArgb(_foregroundArgb), _foregroundBrush.put());
+        const HRESULT hr = _renderTarget->CreateSolidColorBrush(DxUi::ColorFromArgb(_foregroundArgb), _foregroundBrush.put());
         if (FAILED(hr))
         {
             discardDeviceResources();
             return hr;
         }
+        Debug::Perf::EmitValue(L"terminal.render.flip_presentation", _renderSwapChain ? 1u : 0u);
     }
     return S_OK;
 }
@@ -1046,7 +1176,27 @@ HRESULT Terminal::resizeRenderTargetToClient() noexcept
     }
 
     const auto startedAt = std::chrono::steady_clock::now();
-    const HRESULT hr     = _renderTarget->Resize(size);
+    HRESULT hr           = S_OK;
+    if (_renderSwapChain)
+    {
+        auto& target = *static_cast<ID2D1DeviceContext*>(_renderTarget.get());
+        target.SetTarget(nullptr);
+        _presentDeviceContext->ClearState();
+        hr = _renderSwapChain->ResizeBuffers(0u, size.width, size.height, DXGI_FORMAT_UNKNOWN, 0u);
+        if (SUCCEEDED(hr))
+        {
+            hr = BindTerminalSwapChainBuffer(*_renderSwapChain.get(), target, _dpi);
+        }
+        if (FAILED(hr))
+        {
+            // The old target is detached. Recover the whole presentation chain before drawing again.
+            hr = D2DERR_RECREATE_TARGET;
+        }
+    }
+    else
+    {
+        hr = static_cast<ID2D1HwndRenderTarget*>(_renderTarget.get())->Resize(size);
+    }
     if (SUCCEEDED(hr))
     {
         ++_kittyResizeCount;
@@ -1106,6 +1256,15 @@ void Terminal::discardDeviceResources() noexcept
     }
     _foregroundBrush.reset();
     _renderTarget.reset();
+    _renderSwapChain.reset();
+    if (_presentDeviceContext)
+    {
+        _presentDeviceContext->ClearState();
+        _presentDeviceContext->Flush();
+        _presentDeviceContext.reset();
+    }
+    _presentAdapter.reset();
+    _renderMonitor = nullptr;
     _overlayBoldTextFormat.reset();
     _overlayTextFormat.reset();
     _boldItalicTextFormat.reset();
@@ -1311,33 +1470,44 @@ bool Terminal::captureKittyGraphicsLocked(TerminalKittyGenerationWork& work, std
         }
 
         uint64_t imageGeneration = 0u;
-        const std::array fields{GHOSTTY_KITTY_IMAGE_DATA_GENERATION};
-        std::array<void*, 1u> imageGenerationValues{{&imageGeneration}};
-        if (_runtime.kittyGraphicsImageGetMulti(image, fields.size(), fields.data(), imageGenerationValues.data(), nullptr) != GHOSTTY_SUCCESS ||
-            imageGeneration == 0u)
+        if (_runtime.kittyGraphicsImageGet(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION, &imageGeneration) != GHOSTTY_SUCCESS || imageGeneration == 0u)
         {
             continue;
         }
 
         const KittyImageKey imageKey{imageId, imageGeneration};
-        for (auto imageIterator = _kittyImages.begin(); imageIterator != _kittyImages.end();)
-        {
-            if (imageIterator->first.imageId != imageId || imageIterator->first.imageGeneration == imageGeneration)
-            {
-                ++imageIterator;
-                continue;
-            }
-            _kittyCachedBytes -= std::min(_kittyCachedBytes, imageIterator->second.bgra.size());
-            imageIterator = _kittyImages.erase(imageIterator);
-            ++_kittySupersededImageCount;
-        }
         auto [snapshotIterator, inserted] = _kittyImages.try_emplace(imageKey);
-        static_cast<void>(inserted);
-        KittyImageSnapshot& snapshot = snapshotIterator->second;
+        KittyImageSnapshot& snapshot      = snapshotIterator->second;
+        if (inserted)
+        {
+            snapshot.graphics = graphics;
+            for (auto imageIterator = _kittyImages.begin(); imageIterator != _kittyImages.end();)
+            {
+                if (imageIterator->first.imageId != imageId || imageIterator == snapshotIterator)
+                {
+                    ++imageIterator;
+                    continue;
+                }
+                KittyImageSnapshot& previous = imageIterator->second;
+                if (snapshot.fallbackGeneration == 0u && previous.graphics == graphics && previous.state == KittyImageState::Ready)
+                {
+                    snapshot.fallbackGeneration = imageIterator->first.imageGeneration;
+                    ++imageIterator;
+                    continue;
+                }
+                _kittyCachedBytes -= std::min(_kittyCachedBytes, previous.bgra.size());
+                imageIterator = _kittyImages.erase(imageIterator);
+                ++_kittySupersededImageCount;
+            }
+        }
         if (snapshot.lastVisibleEpoch != _kittyCacheEpoch)
         {
             snapshot.lastVisibleEpoch = _kittyCacheEpoch;
             visibleImages.push_back(VisibleImage{imageKey, image});
+            if (const auto fallback = _kittyImages.find(KittyImageKey{imageId, snapshot.fallbackGeneration}); fallback != _kittyImages.end())
+            {
+                fallback->second.lastVisibleEpoch = _kittyCacheEpoch;
+            }
         }
 
         KittyPlacementSnapshot placement{};
@@ -1402,25 +1572,20 @@ bool Terminal::captureKittyGraphicsLocked(TerminalKittyGenerationWork& work, std
                 continue;
             }
 
-            uint32_t width                           = 0u;
-            uint32_t height                          = 0u;
-            GhosttyKittyImageFormat format           = GHOSTTY_KITTY_IMAGE_FORMAT_MAX_VALUE;
-            GhosttyKittyImageCompression compression = GHOSTTY_KITTY_IMAGE_COMPRESSION_MAX_VALUE;
-            const uint8_t* source                    = nullptr;
-            size_t sourceLength                      = 0u;
-            const std::array<GhosttyKittyGraphicsImageData, 6u> keys{GHOSTTY_KITTY_IMAGE_DATA_WIDTH,
-                                                                     GHOSTTY_KITTY_IMAGE_DATA_HEIGHT,
-                                                                     GHOSTTY_KITTY_IMAGE_DATA_FORMAT,
-                                                                     GHOSTTY_KITTY_IMAGE_DATA_COMPRESSION,
-                                                                     GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR,
-                                                                     GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN};
-            std::array<void*, 6u> values{&width, &height, &format, &compression, &source, &sourceLength};
-            const GhosttyResult imageResult = _runtime.kittyGraphicsImageGetMulti(visible.image, keys.size(), keys.data(), values.data(), nullptr);
-            if (handleKittyImageQueryResult(snapshot, imageResult))
-            {
-                continue;
-            }
-            if (source == nullptr || width == 0u || height == 0u || compression != GHOSTTY_KITTY_IMAGE_COMPRESSION_NONE)
+            uint32_t width                 = 0u;
+            uint32_t height                = 0u;
+            size_t expectedLength          = 0u;
+            GhosttyKittyImageFormat format = GHOSTTY_KITTY_IMAGE_FORMAT_MAX_VALUE;
+            constexpr std::array keys{
+                GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH,
+                GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT,
+                GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT,
+                GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_EXPECTED_LEN,
+            };
+            std::array<void*, keys.size()> values{&width, &height, &format, &expectedLength};
+            size_t fieldsWritten = 0u;
+            if (_runtime.kittyGraphicsImageGetMulti(visible.image, keys.size(), keys.data(), values.data(), &fieldsWritten) != GHOSTTY_SUCCESS ||
+                fieldsWritten != keys.size() || width == 0u || height == 0u)
             {
                 snapshot.state            = KittyImageState::Rejected;
                 snapshot.pendingRequestId = 0u;
@@ -1463,8 +1628,19 @@ bool Terminal::captureKittyGraphicsLocked(TerminalKittyGenerationWork& work, std
             }
             const uint64_t expectedSourceBytes = pixelCount * sourceBytesPerPixel;
             const uint64_t convertedBytes      = pixelCount * 4u;
-            if (expectedSourceBytes != sourceLength || expectedSourceBytes > TerminalKittyImagePipeline::MaximumSourceBytes ||
+            if (expectedSourceBytes != expectedLength || expectedSourceBytes > TerminalKittyImagePipeline::MaximumSourceBytes ||
                 convertedBytes > TerminalKittyImagePipeline::MaximumConvertedBytes)
+            {
+                snapshot.state            = KittyImageState::Rejected;
+                snapshot.pendingRequestId = 0u;
+                continue;
+            }
+            GhosttyString pixels{};
+            if (handleKittyImageQueryResult(snapshot, _runtime.kittyGraphicsImageGet(visible.image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &pixels)))
+            {
+                continue;
+            }
+            if (pixels.ptr == nullptr || pixels.len != expectedLength)
             {
                 snapshot.state            = KittyImageState::Rejected;
                 snapshot.pendingRequestId = 0u;
@@ -1486,8 +1662,8 @@ bool Terminal::captureKittyGraphicsLocked(TerminalKittyGenerationWork& work, std
             imageWork.height          = height;
             imageWork.imageGeneration = visible.key.imageGeneration;
             imageWork.format          = pixelFormat;
-            imageWork.source.assign(source, source + sourceLength);
-            totalSourceBytes += sourceLength;
+            imageWork.source.assign(pixels.ptr, pixels.ptr + pixels.len);
+            totalSourceBytes += pixels.len;
             totalConvertedBytes += static_cast<size_t>(convertedBytes);
             work.images.push_back(std::move(imageWork));
         }
@@ -1559,14 +1735,20 @@ void Terminal::consumeKittyReady() noexcept
         {
             continue;
         }
+        KittyImageSnapshot& image  = imageIterator->second;
+        const auto fallback        = _kittyImages.find(KittyImageKey{converted.imageId, image.fallbackGeneration});
+        const size_t replacedBytes = fallback == _kittyImages.end() ? 0u : fallback->second.bgra.size();
+        const auto availableBytes  = [&]() noexcept
+        {
+            return TerminalKittyImagePipeline::MaximumConvertedBytes -
+                   std::min(_kittyCachedBytes - replacedBytes, TerminalKittyImagePipeline::MaximumConvertedBytes);
+        };
         const size_t convertedBytes = converted.bgra.size();
-        while (convertedBytes >
-                   TerminalKittyImagePipeline::MaximumConvertedBytes - std::min(_kittyCachedBytes, TerminalKittyImagePipeline::MaximumConvertedBytes) &&
-               evictionIndex < evictionCandidates.size())
+        while (convertedBytes > availableBytes() && evictionIndex < evictionCandidates.size())
         {
             const KittyImageKey evictedKey = evictionCandidates[evictionIndex++];
             const auto evictedIterator     = _kittyImages.find(evictedKey);
-            if (evictedIterator == _kittyImages.end())
+            if (evictedIterator == _kittyImages.end() || evictedIterator == fallback)
             {
                 continue;
             }
@@ -1577,8 +1759,7 @@ void Terminal::consumeKittyReady() noexcept
             _kittyImages.erase(evictedIterator);
         }
 
-        KittyImageSnapshot& image = imageIterator->second;
-        if (convertedBytes > TerminalKittyImagePipeline::MaximumConvertedBytes - std::min(_kittyCachedBytes, TerminalKittyImagePipeline::MaximumConvertedBytes))
+        if (convertedBytes > availableBytes())
         {
             image.state                   = KittyImageState::Deferred;
             image.pendingRequestId        = 0u;
@@ -1586,9 +1767,16 @@ void Terminal::consumeKittyReady() noexcept
             image.deferredVisibleKeyCount = _kittyCaptureVisibleImageKeys;
             continue;
         }
-        image.width  = converted.width;
-        image.height = converted.height;
-        image.bgra   = std::move(converted.bgra);
+        if (fallback != _kittyImages.end())
+        {
+            _kittyCachedBytes -= replacedBytes;
+            _kittyImages.erase(fallback);
+            ++_kittySupersededImageCount;
+        }
+        image.fallbackGeneration = 0u;
+        image.width              = converted.width;
+        image.height             = converted.height;
+        image.bgra               = std::move(converted.bgra);
         image.bitmap.reset();
         image.uploadState            = KittyBitmapUploadState::Eligible;
         image.uploadHr               = S_OK;
@@ -1733,32 +1921,46 @@ bool Terminal::recoverKittyDeviceAfterFrame(HWND hwnd) noexcept
     return true;
 }
 
-void Terminal::drawKittyLayer(GhosttyKittyPlacementLayer layer) noexcept
+void Terminal::drawKittyLayer(GhosttyImageLayer layer) noexcept
 {
     constexpr int32_t belowBackgroundMaximum = (std::numeric_limits<int32_t>::min)() / 2;
     const float pixelToDip                   = 96.0f / static_cast<float>(std::max<UINT>(_dpi, 1u));
     for (const KittyPlacementSnapshot& placement : _kittyPlacements)
     {
-        const bool matches = layer == GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG     ? placement.z < belowBackgroundMaximum
-                             : layer == GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT ? placement.z >= belowBackgroundMaximum && placement.z < 0
-                                                                                 : layer == GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT && placement.z >= 0;
+        const bool matches = layer == GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND ? placement.z < belowBackgroundMaximum
+                             : layer == GHOSTTY_IMAGE_LAYER_BELOW_TEXT     ? placement.z >= belowBackgroundMaximum && placement.z < 0
+                                                                           : layer == GHOSTTY_IMAGE_LAYER_ABOVE_TEXT && placement.z >= 0;
         if (! matches)
         {
             continue;
         }
         ++_kittyFrameImageLookupCount;
-        const auto imageIterator = _kittyImages.find(placement.imageKey);
+        auto imageIterator = _kittyImages.find(placement.imageKey);
+        if (imageIterator == _kittyImages.end())
+        {
+            continue;
+        }
+        if (imageIterator->second.state != KittyImageState::Ready && imageIterator->second.fallbackGeneration != 0u)
+        {
+            ++_kittyFrameImageLookupCount;
+            imageIterator = _kittyImages.find(KittyImageKey{placement.imageKey.imageId, imageIterator->second.fallbackGeneration});
+        }
         if (imageIterator == _kittyImages.end() || imageIterator->second.state != KittyImageState::Ready)
         {
             continue;
         }
-        KittyImageSnapshot& image            = imageIterator->second;
+        KittyImageSnapshot& image = imageIterator->second;
+        const auto& info          = placement.renderInfo;
+        if (info.source_x > image.width || info.source_width > image.width - info.source_x || info.source_y > image.height ||
+            info.source_height > image.height - info.source_y)
+        {
+            continue;
+        }
         const KittyBitmapUploadResult upload = ensureKittyBitmap(image);
         if (upload.disposition != KittyBitmapUploadDisposition::Ready && upload.disposition != KittyBitmapUploadDisposition::Uploaded)
         {
             continue;
         }
-        const auto& info = placement.renderInfo;
         const float left = static_cast<float>(info.viewport_col) * _cellWidthDip + static_cast<float>(placement.xOffsetPixels) * pixelToDip;
         const float top  = static_cast<float>(info.viewport_row) * _cellHeightDip + static_cast<float>(placement.yOffsetPixels) * pixelToDip;
         const D2D1_RECT_F destination =
@@ -1894,7 +2096,7 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
         return false;
     }
 
-    drawKittyLayer(GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG);
+    drawKittyLayer(GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND);
 
     {
         const D2D1_ANTIALIAS_MODE previousAntialiasMode = _renderTarget->GetAntialiasMode();
@@ -1915,7 +2117,6 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
                 GhosttyCell rawCell  = 0u;
                 GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
                 GhosttyStyle style{};
-                style.size      = sizeof(style);
                 bool selected   = false;
                 bool hasStyling = false;
                 GhosttyColorRgb background{};
@@ -1942,7 +2143,7 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
                 {
                     foregroundArgb = ArgbFromGhostty(foreground);
                 }
-                if (style.inverse)
+                if ((style.flags & GHOSTTY_STYLE_FLAG_INVERSE) != 0u)
                 {
                     std::swap(backgroundArgb, foregroundArgb);
                 }
@@ -1950,7 +2151,7 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
                 {
                     backgroundArgb = _selectionBackgroundArgb;
                 }
-                if (explicitBackground || selected || style.inverse)
+                if (explicitBackground || selected || (style.flags & GHOSTTY_STYLE_FLAG_INVERSE) != 0u)
                 {
                     const float left           = static_cast<float>(backgroundColumnIndex) * _cellWidthDip;
                     const float top            = static_cast<float>(backgroundRowIndex) * _cellHeightDip;
@@ -1964,7 +2165,7 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
             ++backgroundRowIndex;
         }
     }
-    drawKittyLayer(GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT);
+    drawKittyLayer(GHOSTTY_IMAGE_LAYER_BELOW_TEXT);
     if (_runtime.renderStateGet(_renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &_renderRows) != GHOSTTY_SUCCESS)
     {
         return false;
@@ -1985,7 +2186,6 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
             GhosttyCell rawCell  = 0u;
             GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
             GhosttyStyle style{};
-            style.size      = sizeof(style);
             bool selected   = false;
             bool hasStyling = false;
             bool hyperlink  = false;
@@ -2016,7 +2216,7 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
             {
                 foregroundArgb = ArgbFromGhostty(foreground);
             }
-            if (style.inverse)
+            if ((style.flags & GHOSTTY_STYLE_FLAG_INVERSE) != 0u)
             {
                 std::swap(backgroundArgb, foregroundArgb);
             }
@@ -2025,7 +2225,7 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
                 backgroundArgb = _selectionBackgroundArgb;
                 foregroundArgb = _selectionForegroundArgb;
             }
-            if (style.faint)
+            if ((style.flags & GHOSTTY_STYLE_FLAG_FAINT) != 0u)
             {
                 foregroundArgb = WithAlpha(foregroundArgb, 0x8Fu);
             }
@@ -2034,7 +2234,7 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
             const float top            = static_cast<float>(rowIndex) * _cellHeightDip;
             const float cellWidth      = wide == GHOSTTY_CELL_WIDE_WIDE ? _cellWidthDip * 2.0f : _cellWidthDip;
             const D2D1_RECT_F cellRect = D2D1::RectF(left, top, std::min(widthDip, left + cellWidth), std::min(heightDip, top + _cellHeightDip));
-            if (wide != GHOSTTY_CELL_WIDE_SPACER_TAIL && wide != GHOSTTY_CELL_WIDE_SPACER_HEAD && ! style.invisible)
+            if (wide != GHOSTTY_CELL_WIDE_SPACER_TAIL && wide != GHOSTTY_CELL_WIDE_SPACER_HEAD && ! (style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) != 0u)
             {
                 std::array<uint8_t, 256u> graphemeBytes{};
                 GhosttyBuffer grapheme{graphemeBytes.data(), graphemeBytes.size(), 0u};
@@ -2050,15 +2250,15 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
                         noteIconGlyphRequested();
                     }
                     IDWriteTextFormat* textFormat = _textFormat.get();
-                    if (style.bold && style.italic)
+                    if ((style.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0u && (style.flags & GHOSTTY_STYLE_FLAG_ITALIC) != 0u)
                     {
                         textFormat = _boldItalicTextFormat.get();
                     }
-                    else if (style.bold)
+                    else if ((style.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0u)
                     {
                         textFormat = _boldTextFormat.get();
                     }
-                    else if (style.italic)
+                    else if ((style.flags & GHOSTTY_STYLE_FLAG_ITALIC) != 0u)
                     {
                         textFormat = _italicTextFormat.get();
                     }
@@ -2070,17 +2270,17 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
 
             _foregroundBrush->SetColor(DxUi::ColorFromArgb(foregroundArgb));
             const float lineWidth = std::max(1.0f, 96.0f / static_cast<float>(std::max<UINT>(_dpi, 1u)));
-            if (style.underline != GHOSTTY_SGR_UNDERLINE_NONE || hyperlink)
+            if (GHOSTTY_STYLE_UNDERLINE(style) != GHOSTTY_SGR_UNDERLINE_NONE || hyperlink)
             {
                 const float y = std::max(cellRect.top, cellRect.bottom - lineWidth);
                 _renderTarget->DrawLine(D2D1::Point2F(cellRect.left, y), D2D1::Point2F(cellRect.right, y), _foregroundBrush.get(), lineWidth);
             }
-            if (style.strikethrough)
+            if ((style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0u)
             {
                 const float y = cellRect.top + (cellRect.bottom - cellRect.top) * 0.52f;
                 _renderTarget->DrawLine(D2D1::Point2F(cellRect.left, y), D2D1::Point2F(cellRect.right, y), _foregroundBrush.get(), lineWidth);
             }
-            if (style.overline)
+            if ((style.flags & GHOSTTY_STYLE_FLAG_OVERLINE) != 0u)
             {
                 _renderTarget->DrawLine(
                     D2D1::Point2F(cellRect.left, cellRect.top), D2D1::Point2F(cellRect.right, cellRect.top), _foregroundBrush.get(), lineWidth);
@@ -2090,11 +2290,11 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
         ++rowIndex;
     }
 
-    bool cursorVisible                              = false;
-    bool cursorInViewport                           = false;
-    uint16_t cursorX                                = 0u;
-    uint16_t cursorY                                = 0u;
-    GhosttyRenderStateCursorVisualStyle cursorStyle = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
+    bool cursorVisible             = false;
+    bool cursorInViewport          = false;
+    uint16_t cursorX               = 0u;
+    uint16_t cursorY               = 0u;
+    GhosttyCursorStyle cursorStyle = GHOSTTY_CURSOR_STYLE_BLOCK;
     if (_runtime.renderStateGet(_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &cursorVisible) == GHOSTTY_SUCCESS &&
         _runtime.renderStateGet(_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE, &cursorInViewport) == GHOSTTY_SUCCESS && cursorVisible &&
         cursorInViewport && _runtime.renderStateGet(_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &cursorX) == GHOSTTY_SUCCESS &&
@@ -2106,14 +2306,14 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
         D2D1_RECT_F cursorRect = D2D1::RectF(left, top, left + _cellWidthDip, top + _cellHeightDip);
         switch (cursorStyle)
         {
-            case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR: cursorRect.right = cursorRect.left + std::max(1.0f, _cellWidthDip * 0.16f); break;
-            case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE: cursorRect.top = cursorRect.bottom - std::max(1.0f, _cellHeightDip * 0.12f); break;
-            case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW:
-            case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK:
-            case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_MAX_VALUE: break;
+            case GHOSTTY_CURSOR_STYLE_BAR: cursorRect.right = cursorRect.left + std::max(1.0f, _cellWidthDip * 0.16f); break;
+            case GHOSTTY_CURSOR_STYLE_UNDERLINE: cursorRect.top = cursorRect.bottom - std::max(1.0f, _cellHeightDip * 0.12f); break;
+            case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW:
+            case GHOSTTY_CURSOR_STYLE_BLOCK:
+            case GHOSTTY_CURSOR_STYLE_MAX_VALUE: break;
         }
         _foregroundBrush->SetColor(DxUi::ColorFromArgb(WithAlpha(_cursorArgb, 0xB0u)));
-        if (cursorStyle == GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW || GetFocus() != _windowHandle.load(std::memory_order_acquire))
+        if (cursorStyle == GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW || GetFocus() != _windowHandle.load(std::memory_order_acquire))
         {
             _renderTarget->DrawRectangle(cursorRect, _foregroundBrush.get());
         }
@@ -2140,7 +2340,7 @@ bool Terminal::renderStructuredScreen(float widthDip, float heightDip) noexcept
         _renderTarget->DrawLine(
             D2D1::Point2F(compositionRect.left, underlineY), D2D1::Point2F(compositionRect.right, underlineY), _foregroundBrush.get(), 1.0f);
     }
-    drawKittyLayer(GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT);
+    drawKittyLayer(GHOSTTY_IMAGE_LAYER_ABOVE_TEXT);
     return true;
 }
 
@@ -2154,10 +2354,10 @@ void Terminal::clearRenderDirtyState() noexcept
     const bool clean = false;
     while (_runtime.renderRowIteratorNext(_renderRows))
     {
-        static_cast<void>(_runtime.renderRowSet(_renderRows, GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY, &clean));
+        static_cast<void>(_runtime.renderRowSet(_renderRows, GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY, &clean));
     }
     const GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
-    static_cast<void>(_runtime.renderStateSet(_renderState, GHOSTTY_RENDER_STATE_OPTION_DIRTY, &dirty));
+    static_cast<void>(_runtime.renderStateSet(_renderState, GHOSTTY_RENDER_STATE_OPT_DIRTY, &dirty));
 }
 
 void Terminal::publishAccessibilitySnapshot() noexcept
@@ -2176,14 +2376,6 @@ void Terminal::publishAccessibilitySnapshot() noexcept
         }
         text.append(fontNoticeText());
     }
-    if (std::wstring confirmation = confirmationAccessibilityText(); ! confirmation.empty())
-    {
-        if (! text.empty())
-        {
-            text.append(L"\r\n");
-        }
-        text.append(confirmation);
-    }
     if (std::wstring surface = commandSurfaceAccessibilityText(); ! surface.empty())
     {
         if (! text.empty())
@@ -2195,7 +2387,18 @@ void Terminal::publishAccessibilitySnapshot() noexcept
     _accessibility->Publish(std::move(text), hwnd != nullptr && GetFocus() == hwnd);
 }
 
-void Terminal::render() noexcept
+HRESULT Terminal::endRenderFrame() noexcept
+{
+    HRESULT hr = _renderTarget->EndDraw();
+    if (hr == S_OK && _renderSwapChain)
+    {
+        // Submit the complete frame and let DXGI coalesce older queued frames.
+        hr = _renderSwapChain->Present(0u, 0u);
+    }
+    return DxUi::IsDeviceLossHResult(hr) ? D2DERR_RECREATE_TARGET : hr;
+}
+
+HRESULT Terminal::render() noexcept
 {
     Debug::Perf::Scope renderPerf(L"terminal.render.frame_us");
     renderPerf.SetValue0(_columns);
@@ -2209,16 +2412,16 @@ void Terminal::render() noexcept
     const HWND hwnd = _windowHandle.load(std::memory_order_acquire);
     if (hwnd == nullptr)
     {
-        return;
+        return E_HANDLE;
     }
     const bool paneFocused = GetFocus() == hwnd;
     renderPerf.SetDetail(paneFocused ? L"focused" : L"unfocused");
     const wil::unique_hdc_paint paintDc = wil::BeginPaint(hwnd, &paint);
     const HRESULT resourcesHr           = ensureDeviceResources();
-    if (FAILED(resourcesHr))
+    if (resourcesHr != S_OK)
     {
         renderPerf.SetHr(resourcesHr);
-        return;
+        return resourcesHr;
     }
 
     const HRESULT resizeHr = resizeRenderTargetToClient();
@@ -2227,17 +2430,21 @@ void Terminal::render() noexcept
         _kittyRecreateTargetAfterFrame = true;
         static_cast<void>(recoverKittyDeviceAfterFrame(hwnd));
         renderPerf.SetHr(resizeHr);
-        return;
+        return resizeHr;
     }
     if (FAILED(resizeHr))
     {
         renderPerf.SetHr(resizeHr);
-        return;
+        return resizeHr;
     }
     RECT client{};
     GetClientRect(hwnd, &client);
     const D2D1_SIZE_U size =
         D2D1::SizeU(static_cast<UINT32>(std::max(0L, client.right - client.left)), static_cast<UINT32>(std::max(0L, client.bottom - client.top)));
+    if (size.width == 0u || size.height == 0u)
+    {
+        return S_FALSE;
+    }
 
     _renderTarget->BeginDraw();
     _renderTarget->Clear(DxUi::ColorFromArgb(_backgroundArgb));
@@ -2257,24 +2464,24 @@ void Terminal::render() noexcept
     }
     drawFontNotice(widthDip, heightDip);
     drawCommandSurface(widthDip, heightDip);
-    drawConfirmation(widthDip, heightDip);
     drawInactivePaneOverlay(widthDip, heightDip, paneFocused);
-    const HRESULT drawHr = _renderTarget->EndDraw();
-    renderPerf.SetHr(drawHr);
+    const HRESULT drawHr = endRenderFrame();
     if (drawHr == D2DERR_RECREATE_TARGET)
     {
         _kittyRecreateTargetAfterFrame = true;
     }
     const bool recoveredDevice = recoverKittyDeviceAfterFrame(hwnd);
-    if (! recoveredDevice && SUCCEEDED(drawHr) && structured)
+    const HRESULT frameHr      = recoveredDevice ? D2DERR_RECREATE_TARGET : drawHr;
+    renderPerf.SetHr(frameHr);
+    if (frameHr == S_OK && structured)
     {
         clearRenderDirtyState();
     }
-    Debug::Perf::EmitDurationUs(L"terminal.frame_total_us", Debug::Perf::ElapsedUs(frameStartedAt), _kittyFrameUploadBytes, _kittyFrameUploadCount, drawHr);
+    Debug::Perf::EmitDurationUs(L"terminal.frame_total_us", Debug::Perf::ElapsedUs(frameStartedAt), _kittyFrameUploadBytes, _kittyFrameUploadCount, frameHr);
     Debug::Perf::EmitValue(L"terminal.kitty.image_lookup_count", _kittyFrameImageLookupCount);
     Debug::Perf::EmitValue(L"terminal.kitty.frame_upload_bytes", _kittyFrameUploadBytes);
     Debug::Perf::EmitValue(L"terminal.kitty.frame_upload_count", _kittyFrameUploadCount);
-    if (SUCCEEDED(drawHr))
+    if (frameHr == S_OK)
     {
         const int64_t nowNs    = SteadyTimestampNs();
         const int64_t inputNs  = _lastInputTimestampNs.exchange(0, std::memory_order_acq_rel);
@@ -2288,10 +2495,11 @@ void Terminal::render() noexcept
             Debug::Perf::EmitDurationUs(L"terminal.output_to_frame_us", static_cast<uint64_t>(nowNs - outputNs) / 1000u);
         }
     }
-    if (! recoveredDevice && _kittyUploadDeferred)
+    if (frameHr == S_OK && _kittyUploadDeferred)
     {
         requestKittyRepaint(hwnd);
     }
+    return frameHr;
 }
 
 void Terminal::drawInactivePaneOverlay(float widthDip, float heightDip, bool paneFocused) noexcept

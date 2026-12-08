@@ -10,6 +10,14 @@ function Copy-RSGhosttyRuntimeLockFixture {
         ConvertFrom-Json -Depth 100 -NoEnumerate -DateKind String
 }
 
+function New-RSGhosttyLegacyLockFixture {
+    $path = Join-Path $repoRoot 'Specs/TestRuns/4cb089111a23/Terminal/20261028_174540_ghostty140-product/provenance/runtime.lock.json'
+    $lock = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -Depth 100 -NoEnumerate -DateKind String
+    Import-Module (Join-Path $repoRoot 'Tools/TerminalEngine/TerminalEngineTextIdentity.psm1') -Scope Local
+    $lock.overlay.normalizedTextSha256 = (Get-RSTerminalLfTextIdentity -LiteralPath (Join-Path $repoRoot $lock.overlay.path)).Sha256
+    return $lock
+}
+
 function New-RSGhosttyLockedPackageFixture {
     # A nested canonical root covers transports whose wrapper directory differs
     # from the final Zig hash-named package directory.
@@ -40,7 +48,7 @@ Describe 'Ghostty archive download retries' {
         @($errors).Count | Should Be 0
         $calls=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.CommandAst] -and
             $node.GetCommandName() -ceq 'Invoke-CheckedProcess' -and $node.Extent.Text.Contains('Get-RSGhosttyRuntimeDownloadArguments')},$true))
-        $calls.Count | Should Be 2
+        $calls.Count | Should Be 3
         $zigCall = @($calls | Where-Object { $_.Extent.Text.Contains('$zigArchiveUri') })
         $sourceCall = @($calls | Where-Object { $_.Extent.Text.Contains('$dependency.sourceArchive.url') })
         $zigCall.Count | Should Be 1
@@ -159,13 +167,13 @@ public sealed class RSGhosttyDownloadHttpV1 : IDisposable {
 }
 
 Describe 'Ghostty runtime rollback notice contract' {
-    It 'keeps all eight locked notices in the documented atomic rollback unit' {
+    It 'keeps all locked notices in the documented atomic rollback unit' {
         $lock = Read-RSGhosttyRuntimeLock -LiteralPath $lockPath -SchemaPath $schemaPath -RepoRoot $repoRoot
-        @($lock.notices).Count | Should Be 8
-        @($lock.notices.outputRelativePath | Sort-Object -Unique).Count | Should Be 8
+        @($lock.notices).Count | Should Be 7
+        @($lock.notices.outputRelativePath | Sort-Object -Unique).Count | Should Be @($lock.notices).Count
         $terminalSpec = [IO.File]::ReadAllText(
             (Join-Path $repoRoot 'Specs/Terminal/Terminal_EmbeddedPlugin.md'))
-        $terminalSpec | Should Match 'all\s+eight notices as one\s+atomic\s+manifest unit'
+        $terminalSpec | Should Match 'all\s+locked notices as one\s+atomic\s+manifest unit'
     }
 }
 
@@ -657,9 +665,9 @@ Describe 'Ghostty active product runtime lock' {
             -SchemaPath $schemaPath `
             -RepoRoot $repoRoot
 
-        $first.upstream.commit | Should Be '83fb95624b0439ee660c2679b43b38c8b63769cd'
-        $first.upstream.tree | Should Be '4dbd485a3b72c6ced65ad7ea447644a5967e382e'
-        @($first.abi.exports).Count | Should Be 207
+        $first.upstream.commit | Should Be '573c4a21e02311ae87844af26b6a7a179f82858e'
+        $first.upstream.tree | Should Be 'debe1ec1d0651d73f26a76722b7ed6fd94f033f8'
+        @($first.abi.exports).Count | Should Be 209
         (Get-RSGhosttyRuntimeLockDigest -Lock $first) | Should Be (Get-RSGhosttyRuntimeLockDigest -Lock $second)
     }
 
@@ -679,23 +687,18 @@ Describe 'Ghostty active product runtime lock' {
         ($actual -join "`0") | Should Be ($expected -join "`0")
     }
 
-    It 'keeps changed canonical representations separate from retained pre-upgrade downloads' {
-        $legacyPath = Join-Path $repoRoot 'Specs/TestRuns/4cb089111a23/Terminal/20261028_174540_ghostty140-product/provenance/runtime.lock.json'
-        $legacy = Get-Content -LiteralPath $legacyPath -Raw | ConvertFrom-Json -Depth 100
+    It 'uses the official archive closure without aliasing legacy downloads' {
+        $legacy = New-RSGhosttyLegacyLockFixture
         $current = Copy-RSGhosttyRuntimeLockFixture
-        $oldDownloads = @{}
-        foreach ($dependency in $legacy.dependencies) {
-            foreach ($archive in @($dependency.sourceArchive, $dependency.contentArchive)) {
-                $oldDownloads[$archive.fileName] = $archive.sha256
-            }
-        }
-        foreach ($dependency in $current.dependencies) {
-            foreach ($archive in @($dependency.sourceArchive, $dependency.contentArchive)) {
-                if ($oldDownloads.ContainsKey($archive.fileName)) {
-                    $archive.sha256 | Should Be $oldDownloads[$archive.fileName]
-                }
-            }
-        }
+        $oldDownloads = @($legacy.upstream.archive.fileName) + @($legacy.dependencies | ForEach-Object {
+            $_.sourceArchive.fileName
+            $_.contentArchive.fileName
+        })
+        @($current.dependencies).Count | Should Be 0
+        $current.runtimeIdentity.schemaVersion | Should Be 6
+        $current.upstream.archive.fileName | Should Be 'libghostty-vt-1.0.2.tar.gz'
+        ($oldDownloads -ccontains $current.upstream.archive.fileName) | Should Be $false
+        ($oldDownloads -ccontains 'libghostty-vt-1.0.2-deps.tar.gz') | Should Be $false
     }
 
     It 'keeps the product builder lock-driven without duplicated active identities' {
@@ -950,7 +953,7 @@ Describe 'Ghostty active product runtime lock' {
     }
 
     It 'validates an ordinally sorted multi-dependency lock and dependency notice closure' {
-        $fixture = Copy-RSGhosttyRuntimeLockFixture
+        $fixture = New-RSGhosttyLegacyLockFixture
         $synthetic = $fixture.dependencies[0] |
             ConvertTo-Json -Depth 100 |
             ConvertFrom-Json -Depth 100 -NoEnumerate -DateKind String
@@ -982,23 +985,25 @@ Describe 'Ghostty active product runtime lock' {
             -SchemaPath $schemaPath `
             -RepoRoot $repoRoot
 
-        (@($lock.dependencies.id) -join ',') | Should Be 'a-test,aro,pixels,translate-c,uucode,wuffs'
+        (@($lock.dependencies.id) -join ',') | Should Be 'a-test,translate-c,uucode,wuffs'
         (@($lock.notices.id) -contains 'a-test') | Should Be $true
     }
 
     It 'rejects a dependency notice that names an undeclared dependency' {
-        Assert-RSInvalidGhosttyRuntimeLock -ExpectedMessage "names unknown dependency 'missing-dependency'" -Mutate {
+        Assert-RSInvalidGhosttyRuntimeLock -ExpectedMessage 'does not match a locked bundle license' -Mutate {
             param($lock)
-            @($lock.notices | Where-Object { $_.id -ceq 'uucode' })[0].source.dependencyId =
-                'missing-dependency'
+            @($lock.notices | Where-Object { $_.id -ceq 'uucode' })[0].source.packageName = 'missing-package'
         }
     }
 
     It 'rejects case-insensitive download and notice path collisions' {
-        Assert-RSInvalidGhosttyRuntimeLock -ExpectedMessage 'download fileName.*duplicate' -Mutate {
+        Assert-RSInvalidGhosttyRuntimeLock -ExpectedMessage 'Ghostty release record and Product source or overlay lock disagree' -Mutate {
             param($lock)
-            $lock.dependencies[0].sourceArchive.fileName =
-                $lock.toolchain.archives[0].fileName.ToUpperInvariant()
+            $lock.upstream.archive.fileName = $lock.toolchain.archives[0].fileName.ToUpperInvariant()
+        }
+        Assert-RSInvalidGhosttyRuntimeLock -ExpectedMessage 'does not match the reviewed normalized text SHA-256' -Mutate {
+            param($lock)
+            $lock.upstream.releaseRecord.normalizedTextSha256 = 'a' * 64
         }
         Assert-RSInvalidGhosttyRuntimeLock -ExpectedMessage 'notices\.outputRelativePath.*duplicate' -Mutate {
             param($lock)

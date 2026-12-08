@@ -1822,6 +1822,35 @@
       "replacement": null
     },
     {
+      "path": "Tools/Test-GhosttyVtReleaseArchives.ps1",
+      "kind": "command",
+      "visibility": "public",
+      "lifecycle": "active",
+      "purpose": "Verify the reviewed independent libghostty-vt release signatures and stage exact source and Zig package members and the Windows overlay.",
+      "usage": "Run during I59 candidate archive qualification with independently downloaded release files and a pinned Minisign binary in .build.",
+      "usedBy": [
+        "Ghostty runtime upgrade maintainers"
+      ],
+      "prerequisites": [
+        "Exact downloaded release and repeat files",
+        "Windows Git and tar.exe",
+        "Reviewed Minisign 0.12 executable and candidate archive record"
+      ],
+      "sideEffects": [
+        "Creates a fresh verified source and dependency staging directory beneath .build"
+      ],
+      "outputs": [
+        "Signature and immutable candidate input identities",
+        "Verified patched source and offline Zig package roots"
+      ],
+      "ownerSpec": "Specs/Terminal/Terminal_EmbeddedPlugin.md",
+      "tests": [
+        "Tools/Tests/GhosttyReleaseArchive.Tests.ps1",
+        "Tools/Tests/ToolingGovernance.Tests.ps1"
+      ],
+      "replacement": null
+    },
+    {
       "path": "Tools/Test-TerminalEngineRound4Closeout.ps1",
       "kind": "command",
       "visibility": "public",
@@ -1852,7 +1881,7 @@
       "kind": "command",
       "visibility": "public",
       "lifecycle": "active",
-      "purpose": "Validate changed, staged, complete, or paired Terminal VT evidence with strict identity/performance bindings and an optional exact reviewed Zig toolchain transition.",
+      "purpose": "Validate changed, staged, complete, or paired Terminal VT evidence with strict identity/performance bindings, an optional exact reviewed Zig transition, and retained build receipts for cross-source comparisons.",
       "usage": "Use BaselineRunPath plus CandidateRunPath for Terminal VT comparison; declare ZigToolchainTransition only for an exact reviewed baseline,candidate compiler transition.",
       "usedBy": [
         "Performance validation workflow",
@@ -2077,6 +2106,9 @@
       "usage": "Import from build.ps1, Run-AllTests.ps1, same-workflow portable producer/consumers, and focused build-evidence tests; vcpkg tlogs may name deployed profile outputs or canonical platform-root sources that resolve beside the declared target, while one MSBuild-resolved toolchain record and digest bind cache keys, receipts, portable attestations, and workflow outputs. Identity probes reuse contained capture with explicit child-only canonical environment overrides.",
       "consumerClosure": "derived-references",
       "usedBy": [
+        "Tools/Modules/Testing/TestRunArchive.psm1",
+        "Tools/TerminalEngine/GhosttyVtProductQualification.psm1",
+        "Tools/Tests/TestRunArchive.Tests.ps1",
         "Tools/Tests/BuildReproducibility.Tests.ps1",
         "build.ps1",
         ".github/workflows/build-reusable.yml",
@@ -3475,6 +3507,36 @@
       "replacement": null
     },
     {
+      "path": "Tools/TerminalEngine/GhosttyReleaseArchive.psm1",
+      "kind": "module",
+      "visibility": "internal",
+      "lifecycle": "active",
+      "purpose": "Authenticate independent Ghostty VT release archives, validate their complete staged inputs, and apply the reviewed source overlay in isolation.",
+      "usage": "Import through Test-GhosttyVtReleaseArchives.ps1 to prepare candidate source and Zig system packages.",
+      "usedBy": [
+        "Tools/Test-GhosttyVtReleaseArchives.ps1",
+        "Tools/Tests/GhosttyReleaseArchive.Tests.ps1"
+      ],
+      "prerequisites": [
+        "Guarded archive helpers",
+        "Pinned Minisign binary",
+        "Reviewed source, package, and overlay identities"
+      ],
+      "sideEffects": [
+        "Creates and patches a newly owned staging tree beneath .build"
+      ],
+      "outputs": [
+        "Authenticated source and package roots",
+        "Canonical archive and patched-member identities"
+      ],
+      "ownerSpec": "Specs/Terminal/Terminal_EmbeddedPlugin.md",
+      "tests": [
+        "Tools/Tests/GhosttyReleaseArchive.Tests.ps1",
+        "Tools/Tests/ToolingGovernance.Tests.ps1"
+      ],
+      "replacement": null
+    },
+    {
       "path": "Tools/TerminalEngine/GhosttyRuntimeLifecycle.psm1",
       "kind": "module",
       "visibility": "internal",
@@ -3547,6 +3609,62 @@
       "replacement": null
     },
     {
+      "path": "Tools/TerminalEngine/GhosttyVtProductQualification.psm1",
+      "kind": "module",
+      "visibility": "internal",
+      "lifecycle": "active",
+      "purpose": "Run the native VT upgrade corpus against receipt-bound Release products and verify the frozen incumbent rollback.",
+      "usage": "Import from the native product qualification workflow. Supply the verified incumbent and candidate build roots and an initialized test sandbox.",
+      "usedBy": [
+        ".github/workflows/ghostty-runtime-product-qualification.yml",
+        "Tools/Tests/ToolingGovernance.Tests.ps1"
+      ],
+      "prerequisites": [
+        "Native test-enabled Release product with verified Terminal and PluginContractTests receipts",
+        "Initialized RedSalamander test sandbox",
+        "Tools/Modules/Build/BuildEvidence.psm1"
+      ],
+      "sideEffects": [
+        "Launches the hidden native test corpus in a contained process",
+        "Archives the corpus and stages rollback below the owning repository roots"
+      ],
+      "outputs": [
+        "Receipt-bound raw VT corpus archive",
+        "Rollback result with restored file count and behavior control digests"
+      ],
+      "ownerSpec": "Specs/Terminal/Terminal_EmbeddedPlugin.md",
+      "tests": [
+        "Tools/Tests/ReleaseWorkflowPolicy.Tests.ps1",
+        "Tools/Tests/ToolingGovernance.Tests.ps1"
+      ],
+      "replacement": null
+    },
+    {
+      "path": "Tools/TerminalEngine/Patches/Ghostty-Vt102-WindowsPrivateRuntime.patch",
+      "kind": "patch",
+      "visibility": "internal",
+      "lifecycle": "active",
+      "purpose": "Carry the five RedSalamander private-runtime concerns onto the exact libghostty-vt 1.0.2 archive source.",
+      "usage": "Apply through the independent-release archive checker after verifying the pristine source inventory and recorded patch digest.",
+      "usedBy": [
+        "Tools/Test-GhosttyVtReleaseArchives.ps1",
+        "Tools/TerminalEngine/GhosttyReleaseArchive.psm1"
+      ],
+      "prerequisites": [
+        "Verified 1.0.2 release source tree"
+      ],
+      "sideEffects": [],
+      "outputs": [
+        "Reviewed C/Zig private ABI and Windows overlay"
+      ],
+      "ownerSpec": "Specs/Terminal/Terminal_EmbeddedPlugin.md",
+      "tests": [
+        "Tools/Tests/GhosttyReleaseArchive.Tests.ps1",
+        "Tools/Tests/ToolingGovernance.Tests.ps1"
+      ],
+      "replacement": null
+    },
+    {
       "path": "Tools/TerminalEngine/Patches/Ghostty-WindowsPrivateRuntime.patch",
       "kind": "patch",
       "visibility": "internal",
@@ -3576,6 +3694,7 @@
       "purpose": "Validate and safely extract locked terminal source archives.",
       "usage": "Import from the selected Ghostty runtime lifecycle and archive consumers.",
       "usedBy": [
+        "Tools/TerminalEngine/GhosttyReleaseArchive.psm1",
         "Tools/TerminalEngine/GhosttyRuntimeLifecycle.psm1",
         "Tools/TerminalEngineEvaluator.psm1",
         "Tools/TerminalEngine/Invoke-TerminalEngineCollectionProvider.ps1",

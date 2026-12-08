@@ -1,4 +1,4 @@
-﻿# Private tooling-governance module; import through its reviewed callers.
+# Private tooling-governance module; import through its reviewed callers.
 Set-StrictMode -Version Latest
 
 function ConvertTo-RSForwardSlashPath {
@@ -655,6 +655,7 @@ function Test-RSProtectedDoneHistory {
             'Specs/Plans/Done/CodeReview_Remediation_2026-11-13.md',
             'Specs/Plans/Done/FileOperations_WorkflowAndUxCoherenceStudy_2026-11-23.md',
             'Specs/Plans/Done/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md',
+            'Specs/Plans/Done/Terminal_LibGhosttyVt100_Migration_2026-11-07.md',
             'Specs/Plans/Done/DxUiApi6Adoption_2026-11-25.md',
             'Specs/Plans/Done/EcosystemAuditRemediation_2026-12-01.md',
             # Exact reviewed I27 gallery companions; no subtree wildcard admission.

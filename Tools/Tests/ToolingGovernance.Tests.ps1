@@ -293,6 +293,7 @@ Describe 'Repository tooling governance' {
                 Module = 'Tools/TerminalEngine/GhosttyRuntimeLifecycle.psm1'
                 Exports = @(
                     'Read-RSGhosttyRuntimeLock',
+                    'Get-RSGhosttyRuntimeReleaseRecord',
                     'Get-RSGhosttyRuntimeLockDigest',
                     'Get-RSGhosttyRuntimeLockPlatform',
                     'Get-RSGhosttyRuntimeLockDependency',
@@ -328,6 +329,11 @@ Describe 'Repository tooling governance' {
                     'New-RSGhosttyRuntimeStatusReport',
                     'Write-RSGhosttyRuntimeStatusReport')
                 Consumers = @('Tools/Get-GhosttyTerminalRuntimeStatus.ps1')
+            },
+            [pscustomobject]@{
+                Module = 'Tools/TerminalEngine/GhosttyVtProductQualification.psm1'
+                Exports = @('Invoke-RSTerminalVtProductCorpus', 'Invoke-RSTerminalVtProductRollback')
+                Consumers = @('.github/workflows/ghostty-runtime-product-qualification.yml')
             },
             [pscustomobject]@{
                 Module = 'Tools/TerminalEngine/TerminalEngineArchive.psm1'

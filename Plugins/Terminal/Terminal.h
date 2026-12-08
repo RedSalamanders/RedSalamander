@@ -20,8 +20,10 @@
 #include <utility>
 #include <vector>
 
-#include <d2d1.h>
+#include <d2d1_1.h>
+#include <d3d11.h>
 #include <dwrite.h>
+#include <dxgi1_2.h>
 
 #pragma comment(lib, "d2d1")
 #pragma comment(lib, "dwrite")
@@ -40,6 +42,9 @@
 #if defined(ENABLE_TESTS)
 #include "TerminalVtUpgrade.Tests.Contract.h"
 #endif
+
+class TerminalQuestionView;
+enum class TerminalQuestionKind : uint8_t;
 
 [[nodiscard]] const char* GetTerminalStaticConfigurationSchema() noexcept;
 [[nodiscard]] bool CanUnloadTerminalModuleNow() noexcept;
@@ -154,6 +159,7 @@ private:
 
     struct Osc52ClipboardPayload final
     {
+        uint64_t sessionGeneration = 0u;
         ~Osc52ClipboardPayload() noexcept
         {
             SecureZeroMemory(utf8.data(), utf8.size());
@@ -263,6 +269,8 @@ private:
         wil::com_ptr<ID2D1Bitmap> bitmap;
         KittyImageState state              = KittyImageState::Missing;
         uint64_t pendingRequestId          = 0u;
+        uint64_t fallbackGeneration        = 0u;
+        GhosttyKittyGraphics graphics      = nullptr;
         uint64_t lastVisibleEpoch          = 0u;
         size_t deferredPinnedBytes         = 0u;
         size_t deferredVisibleKeyCount     = 0u;
@@ -300,6 +308,7 @@ private:
     static void GhosttyWritePty(GhosttyTerminal terminal, void* userData, const uint8_t* data, size_t length) noexcept;
     static void GhosttyClipboardWrite(GhosttyTerminal terminal, void* userData, const ::GhosttyClipboardWrite* write) noexcept;
     [[nodiscard]] GhosttyClipboardWriteResult handleGhosttyClipboardWrite(const ::GhosttyClipboardWrite* write) noexcept;
+    [[nodiscard]] HRESULT setOsc52Policy(Osc52Policy policy, uint32_t maxBytes) noexcept;
     static void CALLBACK CloseThreadpoolCallback(PTP_CALLBACK_INSTANCE instance, void* context, PTP_WORK work) noexcept;
     static void CALLBACK InputDrainCallback(PTP_CALLBACK_INSTANCE instance, void* context) noexcept;
     static void CALLBACK CommandSurfaceJoinCallback(PTP_CALLBACK_INSTANCE instance, void* context) noexcept;
@@ -329,10 +338,12 @@ private:
     [[nodiscard]] bool pasteClipboard() noexcept;
     [[nodiscard]] bool encodePasteSource(std::string source) noexcept;
     [[nodiscard]] bool confirmationVisible() const noexcept;
-    [[nodiscard]] std::wstring confirmationAccessibilityText() const;
-    void resolveConfirmation(bool accept) noexcept;
-    void drawConfirmation(float widthDip, float heightDip) noexcept;
-    [[nodiscard]] bool handleConfirmationClick(POINT clientPoint) noexcept;
+    [[nodiscard]] bool presentQuestion(TerminalQuestionKind kind) noexcept;
+    void resolveQuestion(WPARAM token) noexcept;
+    void retireQuestion(bool restoreFocus) noexcept;
+#if defined(ENABLE_TESTS)
+    void debugCheckGraphicalQuestions(unsigned int& passed, unsigned int& failed) noexcept;
+#endif
     [[nodiscard]] std::wstring resolveFontFamily() noexcept;
     void noteIconGlyphRequested() noexcept;
     [[nodiscard]] bool fontNoticeVisible() const noexcept;
@@ -357,6 +368,7 @@ private:
     void flushShortcutRouteMetrics() noexcept;
     [[nodiscard]] bool copySelection(bool* selectionPresent = nullptr) noexcept;
     [[nodiscard]] bool hasSelection() noexcept;
+    [[nodiscard]] bool setSelectionFormatter() noexcept;
     void clearSelection() noexcept;
     [[nodiscard]] bool updateSelection(POINT clientPoint) noexcept;
     void stopSelection() noexcept;
@@ -376,7 +388,7 @@ private:
     void clearQueuedInput() noexcept;
     [[nodiscard]] bool encodeSpecialKey(WPARAM virtualKey, LPARAM keyData, bool released) noexcept;
     void resizeTerminal() noexcept;
-    void render() noexcept;
+    [[nodiscard]] HRESULT render() noexcept;
     [[nodiscard]] HRESULT resizeRenderTargetToClient() noexcept;
     void handleResize(HWND hwnd) noexcept;
     [[nodiscard]] bool handleTimer(HWND hwnd, UINT_PTR timerId) noexcept;
@@ -393,7 +405,7 @@ private:
     [[nodiscard]] static bool needsKittyReplacementWork(const KittyImageSnapshot& image, uint64_t currentRequestId, bool retryDeferred) noexcept;
     [[nodiscard]] static bool isCurrentKittyConversionResult(const KittyImageSnapshot& image, uint64_t requestId) noexcept;
     void consumeKittyReady() noexcept;
-    void drawKittyLayer(GhosttyKittyPlacementLayer layer) noexcept;
+    void drawKittyLayer(GhosttyImageLayer layer) noexcept;
     [[nodiscard]] KittyBitmapUploadResult ensureKittyBitmap(KittyImageSnapshot& image) noexcept;
     [[nodiscard]] bool recoverKittyDeviceAfterFrame(HWND hwnd) noexcept;
     void clearRenderDirtyState() noexcept;
@@ -401,6 +413,8 @@ private:
     void discardDeviceResources() noexcept;
     [[nodiscard]] HRESULT ensureTextResources() noexcept;
     [[nodiscard]] HRESULT ensureDeviceResources() noexcept;
+    [[nodiscard]] HRESULT createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType) noexcept;
+    [[nodiscard]] HRESULT endRenderFrame() noexcept;
     void updateCellMetrics() noexcept;
     [[nodiscard]] std::wstring formatScreen() noexcept;
     void setDiagnostic(std::wstring text) noexcept;
@@ -423,6 +437,7 @@ private:
     TerminalRuntimeLoader _runtime;
     GhosttyTerminal _ghosttyTerminal                              = nullptr;
     GhosttyFormatter _formatter                                   = nullptr;
+    GhosttyFormatter _selectionFormatter                          = nullptr;
     GhosttyRenderState _renderState                               = nullptr;
     GhosttyRenderStateRowIterator _renderRows                     = nullptr;
     GhosttyRenderStateRowCells _renderCells                       = nullptr;
@@ -510,9 +525,13 @@ private:
     uint64_t _debugScrollViewportMutationCount = 0u;
 #endif
 
-    wil::com_ptr<ID2D1Factory> _d2dFactory;
+    wil::com_ptr_nothrow<ID2D1Factory1> _d2dFactory;
     wil::com_ptr<IDWriteFactory> _dwriteFactory;
-    wil::com_ptr<ID2D1HwndRenderTarget> _renderTarget;
+    wil::com_ptr_nothrow<ID2D1RenderTarget> _renderTarget;
+    wil::com_ptr_nothrow<IDXGIAdapter> _presentAdapter;
+    wil::com_ptr_nothrow<ID3D11DeviceContext> _presentDeviceContext;
+    wil::com_ptr_nothrow<IDXGISwapChain1> _renderSwapChain;
+    HMONITOR _renderMonitor = nullptr;
     wil::com_ptr<ID2D1SolidColorBrush> _foregroundBrush;
     wil::com_ptr<IDWriteTextFormat> _textFormat;
     wil::com_ptr<IDWriteTextFormat> _boldTextFormat;
@@ -600,9 +619,7 @@ private:
     std::string _pendingUnsafePaste;
     std::wstring _pendingHyperlink;
     std::wstring _pendingOsc52Text;
-    bool _unsafePasteConfirmationVisible = false;
-    bool _hyperlinkConfirmationVisible   = false;
-    bool _osc52ConfirmationVisible       = false;
+    std::unique_ptr<TerminalQuestionView> _question;
 
     CommandSurfaceKind _commandSurfaceKind = CommandSurfaceKind::None;
     uint64_t _commandSurfaceGeneration     = 0u;
@@ -640,18 +657,6 @@ private:
 #if defined(ENABLE_TESTS)
     std::string _debugCapturedInput;
 #endif
-    std::wstring _unsafePasteTitle;
-    std::wstring _unsafePasteMessage;
-    std::wstring _unsafePasteAccept;
-    std::wstring _unsafePasteCancel;
-    std::wstring _hyperlinkTitle;
-    std::wstring _hyperlinkMessage;
-    std::wstring _hyperlinkAccept;
-    std::wstring _hyperlinkCancel;
-    std::wstring _osc52Title;
-    std::wstring _osc52Message;
-    std::wstring _osc52Accept;
-    std::wstring _osc52Cancel;
 
     TerminalInstanceId _instanceId{};
     std::atomic<TerminalLifecycleState> _lifecycle{TerminalLifecycleState::Created};

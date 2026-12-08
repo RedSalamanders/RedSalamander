@@ -61,7 +61,7 @@ so session lifetime, Ghostty/VT, and security gates are not one 9k-line file:
 | Facade | `Terminal.cpp` / `Terminal.h` | COM vtable, Open/Close orchestration, child HWND, WindowProc routing, actions, command-surface UI |
 | Session | `TerminalSession.cpp` / `TerminalSession.h` | ConPTY, process job, integration named pipe, input queue, Close worker joins |
 | VT | `TerminalVt.cpp` / `TerminalVt.h` | Ghostty encode/decode, selection, viewport/scroll, render snapshot |
-| Security | `TerminalSecurity.cpp` / `TerminalSecurity.h` | unsafe paste overlay, OSC 52, hyperlink confirmation, InsertPath sanitization |
+| Security | `TerminalSecurity.cpp`, `TerminalSecurity.h`, `TerminalQuestionView.cpp` | unsafe paste, OSC clipboard consent, hyperlink questions, InsertPath sanitization |
 | Shared helpers | `TerminalInternal.h` / `TerminalInternal.cpp` | plugin-local helpers and process-wide instance/window counts |
 | Existing | Kitty pipeline, command-surface model, accessibility, runtime loader | unchanged |
 
@@ -235,8 +235,19 @@ Every private host-side Floating Terminal `WM_APP` identifier is declared in
    Ghostty PNG callbacks reuse that thread context and never initialize COM or
    activate a WIC factory per image. Setup failure emits one warning and leaves
    text rendering available while PNG decode fails closed. The formatted text API
-   remains a bounded diagnostic fallback only. Render-state dirty flags are
-   cleared only after `EndDraw` succeeds. The terminal measures the configured
+   remains a bounded diagnostic fallback only. Terminal draws the complete
+   HWND with Direct2D into a two-buffer DXGI swap chain. `Present(0, 0)`
+   submits the complete frame and lets DXGI coalesce older queued frames.
+   Terminal selects the adapter for the window's monitor. Automatic
+   presentation uses the HWND render target when the selected device is the
+   Microsoft Basic Render Driver (`0x1414:0x008c`) or hardware flip cannot
+   initialize. The lifecycle harness can explicitly select WARP flip.
+   Hidden and zero-size hosts suspend painting. Resize rebinds the
+   swap-chain buffer while retaining device-owned image bitmaps. Device
+   loss drops the presentation chain, preserves CPU image data and
+   schedules a fresh paint. A flip frame clears render-state dirty flags
+   after both `EndDraw` and Present succeed. The HWND compatibility renderer
+   clears them after a successful `EndDraw`. The terminal measures the configured
    monospace font through DirectWrite, quantizes cell width and height to whole
    physical pixels at the current DPI, and fills cell backgrounds with aliased
    Direct2D geometry so adjacent colored cells have no grid seams or artificial
@@ -321,9 +332,10 @@ Every private host-side Floating Terminal `WM_APP` identifier is declared in
    immutable bounded screen publications. Character, word, line, paragraph,
    page, and document movement/expansion use the shared DxUi text-unit boundary
    implementation and never split UTF-16 surrogate pairs or combining-mark
-   sequences. A visible security confirmation is appended as localized action
-   text to the passive document snapshot without exposing pending OSC 52
-   content. Retired providers and ranges retain passive snapshot state only,
+   sequences. The question child exposes its localized content and action
+   buttons through its DxUi provider. The Terminal document describes the VT
+   screen and its passive command surfaces. Retired providers and ranges
+   retain passive snapshot state only,
    return `UIA_E_ELEMENTNOTAVAILABLE` after retirement, and disconnect before
    the child is destroyed.
 8. The plugin manager may unload `Terminal.dll` only after its terminal and
@@ -438,7 +450,7 @@ different default foreground/background colors.
 When the terminal child does not own keyboard focus, its complete rendered
 scene is composited toward the terminal background with the shared inactive-pane
 text opacity used by FolderView. This includes explicit ANSI colors, cell
-backgrounds, selection, cursor, Kitty graphics, and confirmation content; the
+backgrounds, selection, cursor, and Kitty graphics; the
 native themed scrollbar is not covered by the content overlay. Focus transitions
 invalidate the child immediately. High Contrast suppresses this dimming overlay.
 
@@ -449,10 +461,23 @@ terminal caret. `Ctrl+Shift+V`, Shift+Insert, and `WM_PASTE` perform one bounded
 Unicode clipboard read, normalize line endings, convert strictly to UTF-8, ask
 Ghostty whether the payload is safe, and encode the complete request for the
 live bracketed-paste mode before admission. With `warnOnUnsafePaste` enabled,
-the plugin retains one bounded pending request and shows a localized
-nonblocking confirmation overlay. Enter accepts, Escape or Cancel rejects,
-input and pointer reporting are suppressed behind the overlay, and pending
-bytes are scrubbed on every resolution and close path.
+the plugin retains one bounded pending request and opens a localized
+nonblocking DxUi question in the current Terminal. The approve button
+initially has logical focus. Tab and arrow keys move between the action
+buttons. Enter and Space activate the focused button, and Escape cancels.
+Keyboard answers complete on release and the question consumes their
+translated characters. Pending paste bytes are scrubbed on every
+resolution and close path.
+
+Both embedded and floating Terminal hosts give the live question HWND
+priority over application shortcuts. The question takes native focus
+from the foreground Terminal that owns it and returns focus to that
+Terminal when still held at completion. Pending output continues through
+ConPTY, the VT screen and the Terminal Document/Text provider. Consent
+binds to the HWND's current request and Terminal session generation.
+Inactive or retired requests are discarded on delivery. Each child
+retires its DxUi controls and accessibility host before the Terminal
+window and plugin reach their unload quiet point.
 
 Terminal-application clipboard writes use Ghostty's normalized clipboard
 callback; the plugin never parses OSC 52 or base64 itself. The synchronous
@@ -472,8 +497,8 @@ truthfully report consent or clipboard I/O that has not happened. OSC 52 and
 OSC 1337 discard that reply, while Kitty OSC 5522 is disabled before callback.
 It never calls a clipboard API while the Ghostty/session lock is held. An opaque
 owned payload crosses to the terminal UI thread. `osc52Policy=deny` rejects the callback, `ask`
-uses the same localized nonblocking confirmation surface without publishing
-the content, and `allow` writes immediately on the UI thread. Pending
+opens the localized DxUi question and publishes the clipboard value only
+on the admitted approval. The question describes the request. `allow` writes immediately on the UI thread. Pending
 UTF-8/UTF-16 content is scrubbed after commit, rejection, stale-message drain,
 or close. The clipboard-read callback remains explicitly null: OSC 52 reads are
 ignored and Kitty reads fail closed with `EPERM`.
@@ -512,9 +537,9 @@ active so system accessibility colors win.
 before application-mouse reporting or local selection begins. URI retrieval is
 bounded to 8 KiB and converted from UTF-8 strictly. Only `http`, `https`, and
 `mailto` schemes without control characters are eligible. `hyperlinkPolicy`
-controls whether activation is disabled, requires the localized nonblocking
-confirmation overlay, or opens immediately through the default Windows
-application. The default is `ask`; ordinary clicks never activate a link.
+controls whether activation is disabled, requires the localized DxUi
+question with the validated destination, or opens immediately through
+the default Windows application. The default is `ask`; ordinary clicks never activate a link.
 
 The contextual same-folder decision consumes only the authenticated root
 PowerShell report. A user-issued `cd` is observed at the next idle event. Until
@@ -544,7 +569,7 @@ oversized, embedded-control, and undersized records fail before state mutation.
 
 While an embedded or floating Terminal child owns input, routing order is:
 
-1. plugin-owned confirmations, Find, Suggestions, selection, and composition;
+1. a live DxUi question child, then plugin-owned Find, Suggestions, selection, and composition;
 2. an exact Terminal-scope binding, including explicit pass-through;
 3. the small allowlisted host/Application command set;
 4. the original key message to Ghostty and ConPTY.
@@ -581,9 +606,9 @@ Tab/Backspace/Space when those keys are Ghostty-encoded), the plugin arms
 one-shot translated-character suppression so the host
 does not write the character twice. Arrow, Home/End, and function-key encodes
 MUST NOT arm suppression, or the next typed character is swallowed. Enter
-remains a single CR. Escape consumed to cancel a visible confirmation or close
-Find/Suggestions MUST also arm the one-shot before clearing that UI state;
-otherwise the subsequent translated `WM_CHAR 0x1B` would escape into ConPTY.
+remains a single CR. Escape that closes Find or Suggestions MUST also arm
+the one-shot before clearing that UI state so the subsequent translated `WM_CHAR 0x1B` is consumed. The question child processes its own key and
+character messages before the Terminal input route.
 The host owns global Preferences,
 settings-file launch, Command Palette, pane focus/splitter, embedded content
 navigation, floating-window tabs, and close policy.
@@ -677,7 +702,7 @@ the normal schema/configuration persistence pipeline. Supported fields are:
 | `fontSizeDip` | `14` | 8 through 32, JSON integer or real | text metrics and grid size |
 | `maxFormattedMiB` | `8` | 1 through 32 | temporary formatted-screen bound |
 | `pasteMaxBytes` | `4194304` | 4,096 through 8,388,608 | hard UTF-8 bound for one atomic paste |
-| `warnOnUnsafePaste` | on | boolean option | require the plugin-owned nonblocking confirmation overlay for unsafe paste |
+| `warnOnUnsafePaste` | on | boolean option | require the plugin-owned nonblocking DxUi question for unsafe paste |
 | `followPathWhenIdle` | off | boolean option | requests follow; does not authorize it without trusted idle/cwd proof |
 | `hyperlinkPolicy` | `ask` | `disabled`, `ask`, `open` | policy for Ctrl+click activation of bounded OSC 8 HTTP/HTTPS/mail links |
 | `osc52Policy` | `ask` | `deny`, `ask`, `allow` | policy for decoded terminal-application writes to the standard Windows clipboard |
@@ -734,18 +759,13 @@ draws. Neither condition may degrade silently.
 The canonical product lock is
 `External/TerminalEngine/GhosttyRuntimeLock.v1.json`, validated against
 `Specs/Terminal/GhosttyRuntimeLock.schema.json`. It is the only source of the
-active upstream commit/tree/archive, Ghostty version, Zig archive and executable
-identity, dependency archives, normalized overlay identity and concern set,
-build tuple, platform/machine/size envelopes, import/export ABI, eight notices,
-and runtime pairing contract. Builder-local copies of those values are
-prohibited. The current lock selects Ghostty commit
-`83fb95624b0439ee660c2679b43b38c8b63769cd` (Ghostty `v1.4.0`), tree
-`4dbd485a3b72c6ced65ad7ea447644a5967e382e`, one Zig 0.17.0 archive per build
-host (ARM64 `zig-aarch64-windows-0.17.0.zip` SHA-256
-`0a59d91fa1cb40cf068e9b0954434ce973500c7a2ea749f1e01af62cdab52d26`, x64
-`zig-x86_64-windows-0.17.0.zip` SHA-256
-`b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428`),
-`fast`, SIMD disabled, stripped output, and no themes/terminfo/termcap emission.
+active upstream tag, commit, tree, source and dependency bundle, Zig archive and
+executable identity, normalized overlay identity and concern set, build tuple,
+platform/machine/size envelopes, import/export ABI, notices, and runtime pairing
+contract. The release record binds the independent libghostty-vt `1.0.2` tag
+`vt-1.0.2` to its signed source and dependency archives. The build uses a native
+Zig 0.17.0 host archive, `ReleaseFast`, SIMD disabled, stripped output, and no
+themes/terminfo/termcap emission.
 The two archives ship the same `lib` tree and license; only `zig.exe` differs.
 `Get-RSGhosttyRuntimeHostPlatform` maps the machine's OS architecture (not the
 PowerShell process architecture) to `toolchain.archives[].hostPlatform`, and
@@ -756,8 +776,8 @@ under emulation: there its first-use maker bootstrap (the `zig fetch` and
 making progress and never exited, which held hosted ARM64 jobs until their
 six-hour limit. A lock without exactly one archive for the build host fails
 before any download.
-Ghostty and libghostty have separate release cycles; this pins the libghostty-vt
-source shipped with Ghostty 1.4.0. The tracked Windows overlay selects LLVM/LLD
+The loader checks the independent libghostty-vt version and each required feature.
+The reviewed Windows overlay selects LLVM/LLD
 and propagates stripping to `libghostty-vt`. The static companion is built but
 never staged or shipped. Zig/LLD does not promise byte-identical output for
 this source graph: clean builds may have different timestamps, CodeView IDs,
@@ -803,8 +823,11 @@ Zig 0.17 builds use `Expand-RSGhosttyRuntimeLockedPackages` to materialize a
 dedicated, guarded hash-named package directory from the lock's verified content
 archives. The builder passes it to `--system`, which disables remote package
 fetching, including transitive lazy dependencies. Source-local `zig-pkg` caches
-and default user caches are not input authority. Native qualification must
-reuse this package staging helper and the candidate's complete closure.
+and default user caches are not input authority. The official release route verifies raw archive hashes, safe tar member plans,
+the pristine and patched source inventories, and the complete dependency and
+license inventory before running Zig with `--system`. Its schema 6 receipt
+binds the release record and both archives, plus the same raw DLL pairing.
+The legacy Git candidate route retains schema 5.
 The build receipt and CI runtime-cache input closure includes the guarded-path
 module plus the canonical JSON helper's DxUi/process helpers. A helper change
 must invalidate both identities. Canonical archives produced by local `zig fetch`
@@ -831,6 +854,12 @@ observation entrypoint. Its schema is
 schema-validated, and confined below `.build/TerminalEngineStatus`. `Locked`
 mode performs no network access and validates the canonical lock only. `Online`
 mode observes the official Ghostty default branch and OSV commit advisories.
+A release-archive lock also records the pinned libghostty-vt release and
+annotated tag object separately from the Ghostty source version. Full Online
+observations compare that reference with the official repository and report
+the newest stable `vt-*` tag by numeric version. A missing or moved pinned
+tag requires manual review. Advisory-only and explicit candidate modes
+keep their existing network scope.
 `Candidate` mode requires one lowercase full commit, resolves exactly that
 commit, records the requested identity, and rejects branch-head substitution.
 No mode edits the lock or another tracked file. The documented `Locked`
@@ -1156,13 +1185,14 @@ platform product. That header contains the exact built DLL size and raw
 SHA-256, and `TerminalRuntimeLoader.cpp` compiles those values into
 `Terminal.dll`. The shipped `Terminal.dll` and `ghostty-vt.dll` are consequently
 an atomic byte-exact pair even when a later clean build produces another valid
-hash. `terminal-runtime-identity.json` schema 5 records the pair's raw hash,
+hash. `terminal-runtime-identity.json` uses schema 6 for release archives
+and schema 5 for legacy Git sources. It records the pair's raw hash,
 size, PE identity, input locks, build arguments, overlay hash, and a diagnostic
 normalized SHA-256. The diagnostic normalization zeros only the structurally
 located COFF/debug timestamps and RSDS PDB GUID; it is never the runtime trust
 decision and never hides code-layout changes.
 
-The reviewed runtime ABI is exactly 207 exports. The lock stores the full sorted
+The reviewed runtime ABI is exactly 209 exports. The lock stores the full sorted
 set, the full sorted loader-required subset, the derived count, and the
 sorted-name SHA-256
 `ed27a2250374deab6e91a2c986ef66e33167499c47913b3b55bd5774468679d0`;
@@ -1259,8 +1289,7 @@ in C++. It records the input and pairing contract here and in
 full RedSalamander suite, clean portable extraction, and before/after
 performance scenarios. Do not combine an engine upgrade with unrelated product
 behavior. Rollback restores the prior source/tool/overlay tuple and ships the
-previous `Terminal.dll`, private DLL, identity JSON, and all eight notices as one
-atomic manifest unit.
+previous `Terminal.dll`, private DLL, identity JSON, and all locked notices as one atomic manifest unit.
 
 ## Verification and release qualification
 
@@ -1310,14 +1339,21 @@ has separate contextual/full metrics. The first focused green evidence, includin
 their non-release caveat, is archived at
 `Specs/TestRuns/7d3a1247382a/Commands/2026-08-02_005913/`.
 
+Native VT source qualification checks Kitty placement bytes against an
+independent allocator after growth, count-limit rejection, retained empty
+capacity and teardown. Apply the witness to a fresh copy of the complete
+verified archive and overlay. The ARM64 product qualification artifact
+records the tested source, witness hash, observed bytes and paired DLL
+identity in `placement-allocator.json`.
+
 ### VT runtime upgrade comparison corpus
 
 `Specs/Terminal/TerminalVtUpgradeCorpus.v1.json` is the authoritative,
 measurement-only corpus for comparing the product Ghostty pin with an isolated
 upgrade candidate. It is frozen before the product lock changes. A
-test-enabled Release x64 `PluginContractTests.exe` runs it with
-`--terminal-vt-upgrade-corpus <archive-directory>`; normal Release product
-binaries do not contain the export.
+test-enabled native x64 or ARM64 Release `PluginContractTests.exe` runs it
+with `--terminal-vt-upgrade-corpus <archive-directory>`. The export is present
+when the build enables tests.
 
 The corpus covers printable UTF-8 and wide cells, SGR and OSC 8, cursor/erase/
 scroll/alternate-screen state, deterministic resize actions, decoded OSC 52
@@ -1335,9 +1371,16 @@ claim-bearing archive also records untimed PTY-output and semantic-snapshot
 control digests from the same corpus with all declared expected-delta steps
 omitted. Those control digests must match the current-pin control byte for
 byte; this prevents a named parser correction from masking unrelated drift.
-The original current-pin archive predates these additive control fields and
-remains schema-valid; admission requires a same-commit Product control archive
-and candidate archive that both contain them.
+Historical archives that predate the control fields remain schema-valid.
+Admission requires the original Product and candidate archives with both
+control digests. Both runs must execute natively on the same x64 or ARM64 host.
+A cross-source comparison supplies `-BaselineBuildOutputPath` and
+`-CandidateBuildOutputPath` to the paired command. Each named directory under
+`.build` must contain its immutable test-enabled Release build receipt, the
+test executable, Terminal DLL, runtime DLL, and runtime identity. The
+comparator verifies the receipt projection, recorded source commit and
+architecture, and exact artifact bytes for each run. Without the retained
+build paths the command requires the same source commit and branch.
 
 Every claim-bearing run retains exactly 200 raw Release samples for VT writes,
 snapshot copies, and steady-state hosted renders, plus p50/p95 and a frozen
@@ -1687,12 +1730,15 @@ gate is not green.
   after the current frame, one repaint is requested, and the retained CPU BGRA
   generation is reuploaded against the next target. Repeated placements cannot
   multiply upload attempts inside that frame.
-- Ordinary `WM_SIZE` calls `ID2D1HwndRenderTarget::Resize`, recomputes Terminal
-  geometry/scrollbar state, and repaints without discarding brushes, text
-  formats, or Kitty bitmaps. Full discard remains reserved for DPI/theme policy
-  changes and an actual recreate-target result. The deterministic resize storm
-  uses a real HWND render target and a real Ghostty-produced cached image; 32
-  distinct resizes must preserve the same bitmap identity with no reupload.
+- Ordinary nonempty `WM_SIZE` resizes the swap-chain buffers or the HWND
+  compatibility target, recomputes Terminal geometry and scrollbar state, and
+  repaints with the same brushes, text formats, and Kitty bitmaps. Zero-size
+  layout keeps the presentation chain for the next usable size. Visibility,
+  display and DPI/theme policy changes, and device loss can drop the chain.
+  The deterministic resize storm uses a real HWND render target and a real
+  Ghostty-produced cached image. All 32 resizes preserve the same bitmap
+  identity with zero reuploads. The hidden WARP witness also presents before
+  and after a zero-size layout and restoration using the same chain.
 - Active-close coverage pauses a real 4096x4096 RGBA conversion only after the
   worker has entered `Convert`, then calls `Stop`. The current conversion loop is
   intentionally non-cooperative: shutdown requests stop, completes that one

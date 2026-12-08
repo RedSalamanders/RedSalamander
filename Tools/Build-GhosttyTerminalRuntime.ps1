@@ -30,7 +30,7 @@ With -PassThru, a PSCustomObject containing the verified runtime identity. Other
 .NOTES
 Prerequisites: PowerShell 7, Git, the canonical schema, the selected lock, locked source/toolchain caches or network access when not offline, and the reviewed overlay/notices. Side effects: Product mode may update .build\TerminalEngine; candidate mode may update only .build\TerminalEngineUpgrade. Native children are kill-on-close contained. An exact independently owned output blocks replacement and is never killed.
 
-The delegated lifecycle preserves runtime identity schemaVersion = 5 and pairingContract = 'generated-raw-sha256-v1'. GhosttyRuntimeLifecycle.psm1 owns Get-TerminalRuntimeIdentityHeaderText, $generatedIdentityHeader publication in Product mode, and $expectedLicenseHashes verification.
+The delegated lifecycle uses runtime identity schema 6 for release archives, preserves schema 5 for Git candidates, and keeps pairingContract = 'generated-raw-sha256-v1'. GhosttyRuntimeLifecycle.psm1 owns Get-TerminalRuntimeIdentityHeaderText, $generatedIdentityHeader publication in Product mode, and $expectedLicenseHashes verification.
 Zig bootstrap, build, and fetch caches use explicit per-child repository-local environment paths, preserving caller variables.
 The lock's Zig archive for this machine's OS architecture is used: native aarch64 Zig on ARM64 hosts, never the x86-64 build under emulation.
 Native child processes have a default 30-minute exit deadline and a 120-second post-exit output deadline. On timeout the builder logs a snapshot of the contained process tree, terminates only that tree, and fails.

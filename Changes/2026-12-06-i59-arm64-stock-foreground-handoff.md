@@ -1,0 +1,1 @@
+- Let hosted ARM64 test setup take one fresh foreground capture after an approved stock prompt retires. The bounded retry uses the normal desktop and identity checks. The focused desktop and source-contract tests passed. Native Full Release is the remaining witness.

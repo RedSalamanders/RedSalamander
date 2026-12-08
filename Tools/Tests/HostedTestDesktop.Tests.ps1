@@ -1411,6 +1411,10 @@ Describe 'Approved hosted ARM64 stock preparation' {
         $global:stockDiagnostic='instanceAvailable=True; creationMatchesCapture=True; childReads=1; parentReads=0; relationReads=1'
         Mock Get-RSHostedStockSurface {
             $surface=$global:stockObservations.Dequeue()
+            if ($null -eq $surface) {
+                if ($AllowUnavailableIdentity) { return }
+                throw 'Foreground identity is unavailable.'
+            }
             $surface | Add-Member NoteProperty CapturedUtc '2026-11-14T00:00:00.0000000Z' -Force
             $surface | Add-Member NoteProperty CreationKnown $true -Force
             $surface | Add-Member NoteProperty CreationFileTime100ns 200 -Force
@@ -1447,12 +1451,32 @@ Describe 'Approved hosted ARM64 stock preparation' {
             $surface | Add-Member ScriptMethod RequestClose { $global:stockCloses.Add($this.Kind) }
             $surface | Add-Member ScriptMethod Dispose { }
             $global:stockObservations.Enqueue($surface)
+            if ($kind -ceq 'Account') { $global:stockObservations.Enqueue($null) }
         }
         & (Get-Module HostedTestDesktop) { param($d) Invoke-RSHostedStockPreparationCore -Directory $d -SourceHead ('a'*40) -ObservationMilliseconds 0 } $dir
         ($global:stockCloses -join ',') | Should Be 'Account,Search'
         $completion=Get-Content (Join-Path $dir 'completion.json') -Raw | ConvertFrom-Json
         $completion.completed | Should Be $true
         $completion.last_observation.kind | Should Be 'Shell'
+        $completion.observation_count | Should Be 3
+    }
+    It 'fails if the fresh capture after an approved close still has no identity' {
+        Import-Module (Join-Path $repoRoot 'Tools/Modules/Testing/TestSandbox.psm1') -Force
+        $dir=New-RSTestSandboxScratchDirectory -RepoRoot $repoRoot -Harness 'tools-pester' -Case ('hosted-stock-handoff-'+[guid]::NewGuid().ToString('N'))
+        $surface=[pscustomobject]@{Kind='Account';Window=123;Thread=1;Process=2;Session=3;Title='Account';Class='fixture';Image='fixture';ApplicationId='fixture';ForegroundDesktop='';ForegroundDesktopError=5}
+        $surface | Add-Member ScriptMethod RequestClose { $global:stockCloses.Add($this.Kind) }
+        $surface | Add-Member ScriptMethod Dispose { }
+        $global:stockObservations.Enqueue($surface)
+        $global:stockObservations.Enqueue($null)
+        $global:stockObservations.Enqueue($null)
+
+        { & (Get-Module HostedTestDesktop) { param($d) Invoke-RSHostedStockPreparationCore -Directory $d -SourceHead ('a'*40) -ObservationMilliseconds 0 } $dir } |
+            Should Throw 'Foreground identity is unavailable.'
+        ($global:stockCloses -join ',') | Should Be 'Account'
+        $global:stockObservations.Count | Should Be 0
+        $completion=Get-Content (Join-Path $dir 'completion.json') -Raw | ConvertFrom-Json
+        $completion.completed | Should Be $false
+        $completion.last_observation.kind | Should Be 'Account'
     }
     It 'retains a failing close and never requests a second close' {
         Import-Module (Join-Path $repoRoot 'Tools/Modules/Testing/TestSandbox.psm1') -Force

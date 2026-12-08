@@ -29,7 +29,6 @@ BEGIN
     IDS_TERMINAL_OSC52_MESSAGE "Program v tomto terminálu žádá o povolení nahradit obsah schránky Windows."
     IDS_TERMINAL_OSC52_ACCEPT "Povolit"
     IDS_TERMINAL_OSC52_CANCEL "Zakázat"
-    IDS_TERMINAL_CONFIRMATION_ACCESSIBILITY "{0}\r\n{1}\r\n{2} (Enter)\r\n{3} (Escape)"
     IDS_TERMINAL_ACCESSIBILITY_NAME "Terminál"
     IDS_TERMINAL_FONT_UNAVAILABLE "Písmo „{0}“ není nainstalováno. Místo něj se používá „{1}“."
     IDS_TERMINAL_FONT_MISSING_GLYPHS "Písmo „{0}“ neobsahuje ikony (glyfy Nerd Font), takže se některé znaky zobrazují jako čtverečky."

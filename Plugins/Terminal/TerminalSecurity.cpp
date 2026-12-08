@@ -1,6 +1,7 @@
 #include "Terminal.h"
 #include "TerminalAccessibility.h"
 #include "TerminalInternal.h"
+#include "TerminalQuestionView.h"
 
 #include <algorithm>
 #include <array>
@@ -52,6 +53,23 @@ using namespace TerminalPluginDetail;
 
 #include "TerminalSecurity.h"
 
+HRESULT Terminal::setOsc52Policy(Osc52Policy policy, uint32_t maxBytes) noexcept
+{
+    std::scoped_lock lock(_terminalMutex);
+    if (_ghosttyTerminal != nullptr)
+    {
+        // An absent write effect lets the terminal skip decoding clipboard data denied by policy.
+        const void* callback = policy == Osc52Policy::Deny ? nullptr : reinterpret_cast<const void*>(&Terminal::GhosttyClipboardWrite);
+        if (_runtime.terminalSet(_ghosttyTerminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, callback) != GHOSTTY_SUCCESS)
+        {
+            return E_FAIL;
+        }
+    }
+    _osc52MaxBytes.store(maxBytes, std::memory_order_release);
+    _osc52Policy.store(policy, std::memory_order_release);
+    return S_OK;
+}
+
 GhosttyClipboardWriteResult Terminal::handleGhosttyClipboardWrite(const ::GhosttyClipboardWrite* write) noexcept
 {
     if (_closing.load(std::memory_order_acquire))
@@ -81,6 +99,7 @@ GhosttyClipboardWriteResult Terminal::handleGhosttyClipboardWrite(const ::Ghostt
         _osc52PostPending.store(false, std::memory_order_release);
         return GHOSTTY_CLIPBOARD_WRITE_RESULT_IO_ERROR;
     }
+    payload->sessionGeneration = _sessionGeneration.load(std::memory_order_acquire);
     if (selected.length != 0u)
     {
         payload->utf8.assign(reinterpret_cast<const char*>(selected.data), selected.length);
@@ -102,7 +121,7 @@ GhosttyClipboardWriteResult Terminal::handleGhosttyClipboardWrite(const ::Ghostt
 
 void Terminal::GhosttyClipboardWrite(GhosttyTerminal /*terminal*/, void* userData, const ::GhosttyClipboardWrite* write) noexcept
 {
-    if (write == nullptr || ! GhosttySizedFieldPresent(write->size, offsetof(::GhosttyClipboardWrite, reply), sizeof(write->reply)) || write->reply == nullptr)
+    if (write == nullptr || write->reply == nullptr)
     {
         return;
     }
@@ -181,10 +200,12 @@ bool Terminal::pasteClipboard() noexcept
             MessageBeep(MB_ICONWARNING);
             return false;
         }
-        _pendingUnsafePaste             = std::move(source);
-        _unsafePasteConfirmationVisible = true;
-        publishAccessibilitySnapshot();
-        InvalidateRect(hwnd, nullptr, FALSE);
+        _pendingUnsafePaste = std::move(source);
+        if (! presentQuestion(TerminalQuestionKind::UnsafePaste))
+        {
+            MessageBeep(MB_ICONWARNING);
+            return false;
+        }
         return true;
     }
 
@@ -213,7 +234,7 @@ bool Terminal::encodePasteSource(std::string source) noexcept
     {
         return false;
     }
-    std::vector<char> encoded(source.size() + kBracketedPasteWrapperBytes);
+    std::vector<uint8_t> encoded(source.size() + kBracketedPasteWrapperBytes);
     const auto wipeEncoded     = wil::scope_exit([&encoded]() noexcept { SecureZeroMemory(encoded.data(), encoded.size()); });
     size_t written             = 0u;
     const GhosttyResult result = _runtime.pasteEncode(source.data(), source.size(), bracketed, encoded.data(), encoded.size(), &written);
@@ -221,7 +242,7 @@ bool Terminal::encodePasteSource(std::string source) noexcept
     {
         return false;
     }
-    if (! writeInput(std::string_view(encoded.data(), written)))
+    if (! writeInput(std::string_view(reinterpret_cast<const char*>(encoded.data()), written)))
     {
         return false;
     }
@@ -231,180 +252,151 @@ bool Terminal::encodePasteSource(std::string source) noexcept
 
 bool Terminal::confirmationVisible() const noexcept
 {
-    return _unsafePasteConfirmationVisible || _hyperlinkConfirmationVisible || _osc52ConfirmationVisible;
+    return _question != nullptr;
 }
 
-std::wstring Terminal::confirmationAccessibilityText() const
+bool Terminal::presentQuestion(TerminalQuestionKind kind) noexcept
 {
-    if (! confirmationVisible())
-    {
-        return {};
-    }
-    const bool hyperlink        = _hyperlinkConfirmationVisible;
-    const bool osc52            = _osc52ConfirmationVisible;
-    const std::wstring& title   = osc52 ? _osc52Title : hyperlink ? _hyperlinkTitle : _unsafePasteTitle;
-    const std::wstring& message = osc52 ? _osc52Message : hyperlink ? _hyperlinkMessage : _unsafePasteMessage;
-    const std::wstring& accept  = osc52 ? _osc52Accept : hyperlink ? _hyperlinkAccept : _unsafePasteAccept;
-    const std::wstring& cancel  = osc52 ? _osc52Cancel : hyperlink ? _hyperlinkCancel : _unsafePasteCancel;
-    // Never expose pending OSC52 contents. The same visible labels become the
-    // document's accessible prompt, including the keyboard actions.
-    return FormatStringResource(g_hInstance, IDS_TERMINAL_CONFIRMATION_ACCESSIBILITY, title, message, accept, cancel);
-}
-
-void Terminal::resolveConfirmation(bool accept) noexcept
-{
-    if (! confirmationVisible())
-    {
-        return;
-    }
-    const bool paste                = _unsafePasteConfirmationVisible;
-    const bool hyperlink            = _hyperlinkConfirmationVisible;
-    const bool osc52                = _osc52ConfirmationVisible;
-    _unsafePasteConfirmationVisible = false;
-    _hyperlinkConfirmationVisible   = false;
-    _osc52ConfirmationVisible       = false;
-    std::string source;
-    std::wstring uri;
-    std::wstring clipboardText;
-    if (paste)
-    {
-        source = std::move(_pendingUnsafePaste);
-        SecureZeroMemory(_pendingUnsafePaste.data(), _pendingUnsafePaste.size());
-        _pendingUnsafePaste.clear();
-    }
-    if (hyperlink)
-    {
-        uri = std::move(_pendingHyperlink);
-        _pendingHyperlink.clear();
-    }
-    if (osc52)
-    {
-        clipboardText = std::move(_pendingOsc52Text);
-        SecureZeroMemory(_pendingOsc52Text.data(), _pendingOsc52Text.size() * sizeof(wchar_t));
-        _pendingOsc52Text.clear();
-        _osc52PostPending.store(false, std::memory_order_release);
-    }
-    if (const HWND hwnd = _windowHandle.load(std::memory_order_acquire); hwnd != nullptr)
-    {
-        publishAccessibilitySnapshot();
-        InvalidateRect(hwnd, nullptr, FALSE);
-    }
-    if (accept && paste)
-    {
-        static_cast<void>(encodePasteSource(std::move(source)));
-    }
-    if (accept && hyperlink)
-    {
-        static_cast<void>(openHyperlink(uri));
-    }
-    if (accept && osc52)
-    {
-        static_cast<void>(commitOsc52Clipboard(clipboardText));
-    }
-    SecureZeroMemory(source.data(), source.size());
-    SecureZeroMemory(clipboardText.data(), clipboardText.size() * sizeof(wchar_t));
-}
-
-void Terminal::drawConfirmation(float widthDip, float heightDip) noexcept
-{
-    if (! confirmationVisible() || ! _renderTarget || ! _foregroundBrush || ! _overlayTextFormat || ! _overlayBoldTextFormat)
-    {
-        return;
-    }
-    const bool hyperlink            = _hyperlinkConfirmationVisible;
-    const bool osc52                = _osc52ConfirmationVisible;
-    const std::wstring& title       = osc52 ? _osc52Title : hyperlink ? _hyperlinkTitle : _unsafePasteTitle;
-    const std::wstring& baseMessage = osc52 ? _osc52Message : hyperlink ? _hyperlinkMessage : _unsafePasteMessage;
-    const std::wstring& acceptText  = osc52 ? _osc52Accept : hyperlink ? _hyperlinkAccept : _unsafePasteAccept;
-    const std::wstring& cancelText  = osc52 ? _osc52Cancel : hyperlink ? _hyperlinkCancel : _unsafePasteCancel;
-    std::wstring message            = baseMessage;
-    if (hyperlink && ! _pendingHyperlink.empty())
-    {
-        message.append(L"\n");
-        message.append(_pendingHyperlink.substr(0u, 1024u));
-    }
-    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, widthDip, heightDip);
-    _foregroundBrush->SetColor(DxUi::ColorFromArgb(WithAlpha(_backgroundArgb, 0xD0u)));
-    _renderTarget->FillRectangle(bounds, _foregroundBrush.get());
-
-    const float panelWidth   = std::min(560.0f, std::max(240.0f, widthDip - 32.0f));
-    const float panelHeight  = std::min(190.0f, std::max(150.0f, heightDip - 32.0f));
-    const float left         = std::max(0.0f, (widthDip - panelWidth) * 0.5f);
-    const float top          = std::max(0.0f, (heightDip - panelHeight) * 0.5f);
-    const D2D1_RECT_F panel  = D2D1::RectF(left, top, left + panelWidth, top + panelHeight);
-    const uint32_t panelArgb = _themeHighContrast ? _backgroundArgb : (_themeDark ? _backgroundArgb : 0xFFF7F7F7u);
-    _foregroundBrush->SetColor(DxUi::ColorFromArgb(panelArgb));
-    _renderTarget->FillRectangle(panel, _foregroundBrush.get());
-    _foregroundBrush->SetColor(DxUi::ColorFromArgb(_foregroundArgb));
-    _renderTarget->DrawRectangle(panel, _foregroundBrush.get(), 1.0f);
-
-    const D2D1_RECT_F titleRect = D2D1::RectF(left + 18.0f, top + 14.0f, panel.right - 18.0f, top + 44.0f);
-    _renderTarget->DrawTextW(
-        title.data(), static_cast<UINT32>(title.size()), _overlayBoldTextFormat.get(), titleRect, _foregroundBrush.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    const D2D1_RECT_F messageRect = D2D1::RectF(left + 18.0f, top + 48.0f, panel.right - 18.0f, panel.bottom - 58.0f);
-    _renderTarget->DrawTextW(
-        message.data(), static_cast<UINT32>(message.size()), _overlayTextFormat.get(), messageRect, _foregroundBrush.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-    const D2D1_RECT_F accept = D2D1::RectF(panel.right - 274.0f, panel.bottom - 46.0f, panel.right - 146.0f, panel.bottom - 12.0f);
-    const D2D1_RECT_F cancel = D2D1::RectF(panel.right - 138.0f, panel.bottom - 46.0f, panel.right - 10.0f, panel.bottom - 12.0f);
-    _foregroundBrush->SetColor(DxUi::ColorFromArgb(_selectionBackgroundArgb));
-    _renderTarget->FillRectangle(accept, _foregroundBrush.get());
-    _foregroundBrush->SetColor(DxUi::ColorFromArgb(_selectionForegroundArgb));
-    _renderTarget->DrawTextW(
-        acceptText.data(), static_cast<UINT32>(acceptText.size()), _overlayTextFormat.get(), accept, _foregroundBrush.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    _foregroundBrush->SetColor(DxUi::ColorFromArgb(_foregroundArgb));
-    _renderTarget->DrawRectangle(cancel, _foregroundBrush.get(), 1.0f);
-    _renderTarget->DrawTextW(
-        cancelText.data(), static_cast<UINT32>(cancelText.size()), _overlayTextFormat.get(), cancel, _foregroundBrush.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-}
-
-bool Terminal::handleConfirmationClick(POINT clientPoint) noexcept
-{
-    if (! confirmationVisible())
+    if (_question)
     {
         return false;
     }
-    RECT client{};
-    const HWND hwnd = _windowHandle.load(std::memory_order_acquire);
-    if (hwnd == nullptr || GetClientRect(hwnd, &client) == FALSE)
+
+    const HWND owner = _windowHandle.load(std::memory_order_acquire);
+    if (! owner || _closing.load(std::memory_order_acquire))
     {
-        return true;
+        retireQuestion(false);
+        return false;
     }
-    const float scale       = 96.0f / static_cast<float>(std::max<UINT>(_dpi, 1u));
-    const float widthDip    = static_cast<float>(client.right - client.left) * scale;
-    const float heightDip   = static_cast<float>(client.bottom - client.top) * scale;
-    const float panelWidth  = std::min(560.0f, std::max(240.0f, widthDip - 32.0f));
-    const float panelHeight = std::min(190.0f, std::max(150.0f, heightDip - 32.0f));
-    const float left        = std::max(0.0f, (widthDip - panelWidth) * 0.5f);
-    const float top         = std::max(0.0f, (heightDip - panelHeight) * 0.5f);
-    const D2D1_POINT_2F point{static_cast<float>(clientPoint.x) * scale, static_cast<float>(clientPoint.y) * scale};
-    const D2D1_RECT_F accept = D2D1::RectF(left + panelWidth - 274.0f, top + panelHeight - 46.0f, left + panelWidth - 146.0f, top + panelHeight - 12.0f);
-    const D2D1_RECT_F cancel = D2D1::RectF(left + panelWidth - 138.0f, top + panelHeight - 46.0f, left + panelWidth - 10.0f, top + panelHeight - 12.0f);
-    if (point.x >= accept.left && point.x <= accept.right && point.y >= accept.top && point.y <= accept.bottom)
+
+    const uint64_t session = _sessionGeneration.load(std::memory_order_acquire);
+    const TerminalTheme theme{
+        .sizeBytes               = sizeof(TerminalTheme),
+        .dpi                     = _dpi,
+        .dark                    = _themeDark ? 1u : 0u,
+        .highContrast            = _themeHighContrast ? 1u : 0u,
+        .backgroundArgb          = _backgroundArgb,
+        .foregroundArgb          = _foregroundArgb,
+        .selectionBackgroundArgb = _selectionBackgroundArgb,
+        .selectionForegroundArgb = _selectionForegroundArgb,
+        .hyperlinkArgb           = _hyperlinkArgb,
+    };
+
+    auto question                       = std::make_unique<TerminalQuestionView>(owner, session, kind);
+    const std::wstring_view destination = kind == TerminalQuestionKind::Hyperlink ? std::wstring_view(_pendingHyperlink) : std::wstring_view{};
+    if (! question->Show(theme, destination) || _closing.load(std::memory_order_acquire) || _windowHandle.load(std::memory_order_acquire) != owner ||
+        _sessionGeneration.load(std::memory_order_acquire) != session)
     {
-        resolveConfirmation(true);
+        retireQuestion(false);
+        return false;
     }
-    else if (point.x >= cancel.left && point.x <= cancel.right && point.y >= cancel.top && point.y <= cancel.bottom)
+
+    _question = std::move(question);
+    if (GetCapture() == owner)
     {
-        resolveConfirmation(false);
+        releaseReportedMouseButtons();
+        stopSelection();
+        if (GetCapture() == owner)
+        {
+            ReleaseCapture();
+        }
     }
+    _question->FocusFromOwner();
     return true;
 }
 
+void Terminal::retireQuestion(bool restoreFocus) noexcept
+{
+    auto question = std::move(_question);
+    SecureZeroMemory(_pendingUnsafePaste.data(), _pendingUnsafePaste.size());
+    _pendingUnsafePaste.clear();
+    _pendingHyperlink.clear();
+    SecureZeroMemory(_pendingOsc52Text.data(), _pendingOsc52Text.size() * sizeof(wchar_t));
+    _pendingOsc52Text.clear();
+    if (question && question->Kind() == TerminalQuestionKind::ClipboardWrite)
+    {
+        _osc52PostPending.store(false, std::memory_order_release);
+    }
+    if (question && restoreFocus)
+    {
+        question->RestoreOwnerFocus();
+    }
+}
+
+void Terminal::resolveQuestion(WPARAM token) noexcept
+{
+    if (! _question)
+    {
+        return;
+    }
+    const std::optional<bool> decision = _question->TakeDecision(token);
+    if (! decision)
+    {
+        return;
+    }
+
+    const TerminalQuestionKind kind = _question->Kind();
+    const uint64_t session          = _question->Session();
+    const HWND owner                = _windowHandle.load(std::memory_order_acquire);
+    const auto canApplyDecision     = [&]() noexcept
+    {
+        return ! _closing.load(std::memory_order_acquire) && _sessionGeneration.load(std::memory_order_acquire) == session &&
+               _windowHandle.load(std::memory_order_acquire) == owner && IsWindowVisible(owner) != FALSE && IsIconic(GetAncestor(owner, GA_ROOT)) == FALSE;
+    };
+    if (! *decision || ! canApplyDecision())
+    {
+        retireQuestion(true);
+        return;
+    }
+
+    std::string source         = std::exchange(_pendingUnsafePaste, {});
+    std::wstring destination   = std::exchange(_pendingHyperlink, {});
+    std::wstring clipboardText = std::exchange(_pendingOsc52Text, {});
+    const auto scrub           = wil::scope_exit([&]() noexcept
+    {
+        SecureZeroMemory(source.data(), source.size());
+        SecureZeroMemory(clipboardText.data(), clipboardText.size() * sizeof(wchar_t));
+    });
+    retireQuestion(true);
+
+    if (! canApplyDecision())
+    {
+        return;
+    }
+    switch (kind)
+    {
+        case TerminalQuestionKind::UnsafePaste: static_cast<void>(encodePasteSource(std::move(source))); break;
+        case TerminalQuestionKind::Hyperlink:
+            if (_config.hyperlinkPolicy != L"disabled")
+            {
+                static_cast<void>(openHyperlink(destination));
+            }
+            break;
+        case TerminalQuestionKind::ClipboardWrite:
+            if (_osc52Policy.load(std::memory_order_acquire) != Osc52Policy::Deny)
+            {
+                static_cast<void>(commitOsc52Clipboard(clipboardText));
+            }
+            break;
+    }
+}
+
+namespace
+{
+[[nodiscard]] bool IsSupportedHyperlink(std::wstring_view uri) noexcept
+{
+    return ! uri.empty() && uri.size() <= kMaximumHyperlinkBytes &&
+           (OrdinalString::StartsWithNoCase(uri, L"http://") || OrdinalString::StartsWithNoCase(uri, L"https://") ||
+            OrdinalString::StartsWithNoCase(uri, L"mailto:")) &&
+           std::ranges::none_of(uri, [](wchar_t character) noexcept { return character < 0x20 || character == 0x7F; });
+}
+} // namespace
+
 bool Terminal::openHyperlink(std::wstring_view uri) noexcept
 {
-    if (uri.empty() || uri.size() > kMaximumHyperlinkBytes ||
-        (! OrdinalString::StartsWithNoCase(uri, L"http://") && ! OrdinalString::StartsWithNoCase(uri, L"https://") &&
-         ! OrdinalString::StartsWithNoCase(uri, L"mailto:")))
+    if (! IsSupportedHyperlink(uri))
     {
         return false;
-    }
-    for (const wchar_t character : uri)
-    {
-        if (character < 0x20 || character == 0x7F)
-        {
-            return false;
-        }
     }
     const std::wstring owned(uri);
     const HWND hwnd        = _windowHandle.load(std::memory_order_acquire);
@@ -420,7 +412,11 @@ bool Terminal::commitOsc52Clipboard(std::wstring_view text) noexcept
 
 void Terminal::handleOsc52Clipboard(std::unique_ptr<Osc52ClipboardPayload> payload) noexcept
 {
-    if (! payload || _closing.load(std::memory_order_acquire))
+    if (! payload || payload->sessionGeneration != _sessionGeneration.load(std::memory_order_acquire))
+    {
+        return;
+    }
+    if (_closing.load(std::memory_order_acquire))
     {
         _osc52PostPending.store(false, std::memory_order_release);
         return;
@@ -455,19 +451,17 @@ void Terminal::handleOsc52Clipboard(std::unique_ptr<Osc52ClipboardPayload> paylo
         MessageBeep(MB_ICONWARNING);
         return;
     }
-    _pendingOsc52Text         = std::move(text);
-    _osc52ConfirmationVisible = true;
-    if (const HWND hwnd = _windowHandle.load(std::memory_order_acquire); hwnd != nullptr)
+    _pendingOsc52Text = std::move(text);
+    if (! presentQuestion(TerminalQuestionKind::ClipboardWrite))
     {
-        publishAccessibilitySnapshot();
-        InvalidateRect(hwnd, nullptr, FALSE);
+        _osc52PostPending.store(false, std::memory_order_release);
+        MessageBeep(MB_ICONWARNING);
     }
 }
 
 bool Terminal::activateHyperlinkAt(POINT clientPoint) noexcept
 {
     GhosttyGridRef cell{};
-    cell.size = sizeof(cell);
     std::vector<uint8_t> bytes;
     size_t required = 0u;
     {
@@ -511,23 +505,148 @@ bool Terminal::activateHyperlinkAt(POINT clientPoint) noexcept
     }
     if (_config.hyperlinkPolicy == L"ask")
     {
-        if (confirmationVisible())
+        if (confirmationVisible() || ! IsSupportedHyperlink(uri))
         {
             MessageBeep(MB_ICONWARNING);
             return true;
         }
-        _pendingHyperlink             = uri;
-        _hyperlinkConfirmationVisible = true;
-        if (const HWND hwnd = _windowHandle.load(std::memory_order_acquire); hwnd != nullptr)
+        _pendingHyperlink = uri;
+        if (! presentQuestion(TerminalQuestionKind::Hyperlink))
         {
-            publishAccessibilitySnapshot();
-            InvalidateRect(hwnd, nullptr, FALSE);
+            MessageBeep(MB_ICONWARNING);
         }
         return true;
     }
     static_cast<void>(openHyperlink(uri));
     return true;
 }
+
+#if defined(ENABLE_TESTS)
+void Terminal::debugCheckGraphicalQuestions(unsigned int& passed, unsigned int& failed) noexcept
+{
+    const auto check = [&](bool condition, std::wstring_view description) noexcept
+    { Common::DebugSelfTest::Check{L"Terminal graphical questions"}(condition, description, passed, failed); };
+
+    for (const bool embedded : {false, true})
+    {
+        const HWND priorFocus = GetFocus();
+        const wil::unique_hwnd frame(CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP | WS_CLIPCHILDREN, 0, 0, 640, 400, nullptr, nullptr, g_hInstance, nullptr));
+        wil::unique_hwnd pane;
+        if (embedded && frame)
+        {
+            pane.reset(CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN, 0, 0, 640, 400, frame.get(), nullptr, g_hInstance, nullptr));
+        }
+        const HWND parent = embedded ? pane.get() : frame.get();
+        Terminal questionTerminal;
+        const bool hosted = parent && SUCCEEDED(questionTerminal.createWindow(parent));
+        check(hosted, embedded ? L"embedded question Terminal host" : L"floating question Terminal host");
+        if (! hosted)
+        {
+            continue;
+        }
+
+        const HWND owner = questionTerminal._window.get();
+        questionTerminal._sessionGeneration.store(1u, std::memory_order_release);
+        SetWindowPos(owner, nullptr, 0, 0, 640, 400, SWP_NOACTIVATE | SWP_NOZORDER);
+        questionTerminal._pendingUnsafePaste = "fixture\r\n";
+        const bool shown                     = questionTerminal.presentQuestion(TerminalQuestionKind::UnsafePaste);
+        const HWND child                     = GetWindow(owner, GW_CHILD);
+        check(shown && child && GetPropW(child, WndMsg::kTerminalQuestionOwnerProperty) == owner && IsWindowVisible(child) == FALSE && GetFocus() == priorFocus,
+              L"hidden graphical question has its own owned HWND without taking focus");
+        if (! shown || ! child)
+        {
+            continue;
+        }
+
+        const HRESULT engine = questionTerminal.initializeEngine();
+        check(SUCCEEDED(engine), L"question test initializes the live VT engine");
+        if (SUCCEEDED(engine))
+        {
+            constexpr std::string_view output = "child output during a question";
+            questionTerminal._runtime.terminalVtWrite(questionTerminal._ghosttyTerminal, reinterpret_cast<const uint8_t*>(output.data()), output.size());
+            const std::wstring text = questionTerminal.formatScreen();
+            check(text.find(L"child output during a question") != std::wstring::npos &&
+                      text.find(LoadStringResource(g_hInstance, IDS_TERMINAL_UNSAFE_PASTE_TITLE)) == std::wstring::npos,
+                  L"VT output remains readable without question chrome in the transcript");
+        }
+
+        questionTerminal.DebugClearCapturedInput();
+        const auto terminalKey  = questionTerminal.routeInputMessage(owner, WM_KEYDOWN, VK_ESCAPE, 1);
+        const auto terminalChar = questionTerminal.routeInputMessage(owner, WM_CHAR, static_cast<WPARAM>(L'\x1B'), 1);
+        check(terminalKey.handled && terminalChar.handled && questionTerminal.confirmationVisible() && questionTerminal.DebugTakeCapturedInput().empty(),
+              L"question Escape and translated character stay out of the Terminal input route");
+        check(! questionTerminal.presentQuestion(TerminalQuestionKind::Hyperlink) && questionTerminal._pendingUnsafePaste == "fixture\r\n",
+              L"overlapping question preserves its original pending request");
+
+        SendMessageW(child, WM_KEYDOWN, VK_ESCAPE, 1);
+        SendMessageW(child, WM_KEYDOWN, VK_ESCAPE, (1ll << 30) | 2);
+        SendMessageW(child, WM_CHAR, static_cast<WPARAM>(L'\x1B'), 1);
+        MSG completion{};
+        check(PeekMessageW(&completion, owner, WndMsg::kTerminalQuestionCompleted, WndMsg::kTerminalQuestionCompleted, PM_NOREMOVE) == FALSE,
+              L"held or repeated Escape has no early question completion");
+        SendMessageW(child, WM_KEYUP, VK_ESCAPE, (1ll << 31) | (1ll << 30) | 1);
+        const bool resolved = PeekMessageW(&completion, owner, WndMsg::kTerminalQuestionCompleted, WndMsg::kTerminalQuestionCompleted, PM_REMOVE) != FALSE;
+        if (resolved)
+        {
+            DispatchMessageW(&completion);
+        }
+        check(resolved && ! questionTerminal.confirmationVisible() && questionTerminal._pendingUnsafePaste.empty() && IsWindow(child) == FALSE &&
+                  GetFocus() == priorFocus && questionTerminal.DebugTakeCapturedInput().empty(),
+              L"DxUi Escape resolves the owned question once and retires its pending paste");
+        const WPARAM staleToken = completion.wParam;
+
+        questionTerminal._osc52PostPending.store(true, std::memory_order_release);
+        auto staleClipboard  = std::make_unique<Osc52ClipboardPayload>();
+        staleClipboard->utf8 = "prior session";
+        questionTerminal.handleOsc52Clipboard(std::move(staleClipboard));
+        check(! questionTerminal.confirmationVisible() && questionTerminal._osc52PostPending.load(std::memory_order_acquire),
+              L"an earlier clipboard payload cannot consume the live session's admission");
+
+        auto liveClipboard               = std::make_unique<Osc52ClipboardPayload>();
+        liveClipboard->sessionGeneration = 1u;
+        liveClipboard->utf8              = "fixture clipboard text";
+        questionTerminal.handleOsc52Clipboard(std::move(liveClipboard));
+        const HWND clipboardChild = GetWindow(owner, GW_CHILD);
+        const bool clipboardHosted =
+            questionTerminal.confirmationVisible() && clipboardChild && questionTerminal._pendingOsc52Text == L"fixture clipboard text";
+        check(clipboardHosted, L"current clipboard request uses its own graphical question");
+        if (clipboardHosted)
+        {
+            SendMessageW(owner, WndMsg::kTerminalQuestionCompleted, staleToken, 0);
+            check(questionTerminal.confirmationVisible() && questionTerminal._pendingOsc52Text == L"fixture clipboard text",
+                  L"a late answer leaves the replacement question and its payload intact");
+
+            SendMessageW(clipboardChild, WM_KEYDOWN, VK_RETURN, 1);
+            SendMessageW(clipboardChild, WM_KEYDOWN, VK_RETURN, (1ll << 30) | 2);
+            SendMessageW(clipboardChild, WM_CHAR, L'\r', 1);
+            check(PeekMessageW(&completion, owner, WndMsg::kTerminalQuestionCompleted, WndMsg::kTerminalQuestionCompleted, PM_NOREMOVE) == FALSE,
+                  L"repeated Enter does not publish an approval while the key is held");
+            SendMessageW(clipboardChild, WM_KEYUP, VK_RETURN, (1ll << 31) | (1ll << 30) | 1);
+            const bool answered = PeekMessageW(&completion, owner, WndMsg::kTerminalQuestionCompleted, WndMsg::kTerminalQuestionCompleted, PM_REMOVE) != FALSE;
+            if (answered)
+            {
+                DispatchMessageW(&completion);
+            }
+            check(answered && ! questionTerminal.confirmationVisible() && questionTerminal._pendingOsc52Text.empty() &&
+                      ! questionTerminal._osc52PostPending.load(std::memory_order_acquire) && GetFocus() == priorFocus &&
+                      questionTerminal.DebugTakeCapturedInput().empty(),
+                  L"an inactive question drops the deferred answer and retires its clipboard payload");
+        }
+        questionTerminal.retireQuestion(false);
+
+        questionTerminal._pendingHyperlink = L"https://example.invalid/synthetic?a=1&b=2";
+        const bool hyperlinkHosted         = questionTerminal.presentQuestion(TerminalQuestionKind::Hyperlink);
+        const HWND hyperlinkChild          = GetWindow(owner, GW_CHILD);
+        check(hyperlinkHosted && hyperlinkChild && GetPropW(hyperlinkChild, WndMsg::kTerminalQuestionOwnerProperty) == owner,
+              L"hyperlink confirmation uses the active question host");
+        questionTerminal._window.reset();
+        check(! questionTerminal.confirmationVisible() && questionTerminal._pendingHyperlink.empty() && IsWindow(hyperlinkChild) == FALSE &&
+                  GetFocus() == priorFocus,
+              L"owner destruction retires the question window and pending destination");
+    }
+}
+#endif
 
 std::wstring Terminal::quotePath(std::wstring_view path) const
 {

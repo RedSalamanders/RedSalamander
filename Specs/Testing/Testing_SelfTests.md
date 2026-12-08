@@ -1007,6 +1007,9 @@ Environment variables may select alternate test inputs such as profile names, bu
   arguments `--update --confirm --prompt-before-exit`. Missing or mismatched evidence refuses
   the close; one request may retire only a destroyed or hidden non-foreground original HWND
   within five seconds. No WSL command is executed and no process is terminated.
+  If the next foreground capture lacks an HWND, thread or process identity after an approved
+  stock surface retires, preparation waits one polling interval and captures again with the
+  full desktop and identity checks. An unavailable identity on that retry fails setup.
   During startup, a hidden console with the exact WSL image, title, class and AUMID stays
   observation-only within the existing startup deadline. Observe fresh foreground snapshots
   until a safe foreground appears or the visible updater can undergo full authorization.

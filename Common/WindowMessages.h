@@ -42,6 +42,21 @@ inline constexpr UINT kTerminalCommandSurfaceReady = WM_APP + 0x369;
 // Payload-less cross-thread completion: wParam is TRUE only when the
 // authenticated shell accepted a pending Suggestions insertion response.
 inline constexpr UINT kTerminalSuggestionInsertionComplete = WM_APP + 0x36A;
+// Payload-less and UI-thread-owned. wParam identifies the live question.
+inline constexpr UINT kTerminalQuestionCompleted = WM_APP + 0x36B;
+
+// The active child advertises its immediate Terminal owner to the message pump.
+inline constexpr wchar_t kTerminalQuestionOwnerProperty[] = L"RedSalamander.Terminal.QuestionOwner";
+
+[[nodiscard]] inline bool IsTerminalQuestionKeyMessage(const MSG& message) noexcept
+{
+    if (message.hwnd == nullptr || message.message < WM_KEYFIRST || message.message > WM_KEYLAST)
+    {
+        return false;
+    }
+    const HANDLE owner = GetPropW(message.hwnd, kTerminalQuestionOwnerProperty);
+    return owner != nullptr && owner == GetParent(message.hwnd);
+}
 
 inline constexpr UINT kFloatingTerminalCloseEmpty     = WM_APP + 0x188;
 inline constexpr UINT kFloatingTerminalRestoreNextTab = WM_APP + 0x189;

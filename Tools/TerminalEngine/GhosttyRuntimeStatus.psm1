@@ -317,6 +317,39 @@ function Get-RSGhosttyStatusRealObservation {
     }
 }
 
+function Read-RSGhosttyStatusVtReferences {
+    param([AllowNull()][object]$References)
+
+    if ($References -isnot [array] -or $References.Length -gt 256) {
+        throw [FormatException]::new('The upstream VT tag list has an invalid shape or size.')
+    }
+
+    $tags = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $References) {
+        $ref = if ($null -ne $entry) { $entry.PSObject.Properties['ref'] }
+        if ($null -eq $ref -or $ref.Value -isnot [string]) {
+            throw [FormatException]::new('An upstream reference is missing its name.')
+        }
+        if ($ref.Value -cnotmatch '^refs/tags/(?<tag>vt-(?<version>(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})))\z') {
+            continue
+        }
+
+        $tag = $Matches.tag
+        $version = $Matches.version
+        $parsed = $null
+        $target = $entry.PSObject.Properties['object']
+        if (-not [version]::TryParse($version, [ref]$parsed) -or $null -eq $target -or $null -eq $target.Value -or
+            $null -eq $target.Value.PSObject.Properties['type'] -or $null -eq $target.Value.PSObject.Properties['sha'] -or
+            $target.Value.type -isnot [string] -or $target.Value.sha -isnot [string] -or
+            $target.Value.type -cne 'tag' -or $target.Value.sha -cnotmatch '^[0-9a-f]{40}\z' -or
+            -not $tags.TryAdd($tag, [ordered]@{ version = $version; tag = $tag; tagObject = [string]$target.Value.sha })) {
+            throw [FormatException]::new("Invalid or repeated upstream VT tag '$tag'.")
+        }
+    }
+
+    return ,$tags
+}
+
 function Get-RSGhosttyStatusAdvisoryObservation {
     param(
         [Parameter(Mandatory = $true)][pscustomobject]$Lock,
@@ -393,6 +426,10 @@ function New-RSGhosttyRuntimeStatusReport {
     $schemaPath = Join-Path $repoRoot 'Specs\Terminal\GhosttyRuntimeLock.schema.json'
     $lock = Read-RSGhosttyRuntimeLock -LiteralPath $lockPath -SchemaPath $schemaPath -RepoRoot $repoRoot
     $lockSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $lockPath).Hash.ToLowerInvariant()
+    $release = Get-RSGhosttyRuntimeReleaseRecord -RepoRoot $repoRoot -Lock $lock
+    $lockedVt = if ($null -ne $release) {
+        [ordered]@{ version = [string]$release.version; tag = [string]$release.tag; tagObject = [string]$release.upstreamTagObject }
+    }
     $sourceCommit = Get-RSGhosttyStatusRepositoryCommit -RepoRoot $repoRoot
     if (-not [string]::IsNullOrWhiteSpace($ExpectedSourceCommit) -and $sourceCommit -cne $ExpectedSourceCommit) {
         throw "Current source commit '$sourceCommit' does not match the required release binding '$ExpectedSourceCommit'."
@@ -402,6 +439,7 @@ function New-RSGhosttyRuntimeStatusReport {
     $generatedText = Get-RSGhosttyStatusUtcText $GeneratedUtc
     $networkAttempts = @()
     $observed = $null
+    $fixtureVtReferences = $null
     if ($Mode -ceq 'Locked') {
         $observed = [pscustomobject]@{
             substitutionRefused = $false
@@ -418,6 +456,7 @@ function New-RSGhosttyRuntimeStatusReport {
         $fixture = Read-RSGhosttyStatusFixture -LiteralPath $NetworkFixturePath -AttemptedUtc $GeneratedUtc
         $networkAttempts = @($fixture.Attempt)
         if ($null -ne $fixture.Value) {
+            $fixtureVtReferences = $fixture.Value.PSObject.Properties['vtRefs']
             if ($AdvisoryOnly) {
                 $observed = [pscustomobject]@{
                     substitutionRefused = $false
@@ -458,6 +497,40 @@ function New-RSGhosttyRuntimeStatusReport {
         $observed = $real.Value
     }
 
+    $latestStableVt = $null
+    $vtObservationIssue = $null
+    if ($Mode -ceq 'Online' -and -not $AdvisoryOnly -and $null -ne $lockedVt -and $null -ne $observed) {
+        $references = $null
+        $checkReferences = $false
+        if ([string]::IsNullOrWhiteSpace($NetworkFixturePath)) {
+            $response = Invoke-RSGhosttyStatusWebRequest -Source github -Uri 'https://api.github.com/repos/ghostty-org/ghostty/git/matching-refs/tags/vt-' -AttemptedUtc $GeneratedUtc
+            $networkAttempts += $response.Attempt
+            $references = $response.Value
+            $checkReferences = $response.Attempt.outcome -ceq 'success'
+        }
+        elseif ($null -ne $fixtureVtReferences) {
+            $references = $fixtureVtReferences.Value
+            $checkReferences = $true
+        }
+
+        if ($checkReferences) {
+            try {
+                $tags = Read-RSGhosttyStatusVtReferences -References $references
+                $latestStableVt = $tags.Values | Sort-Object { [version]$_.version } -Descending | Select-Object -First 1
+                $remotePin = $null
+                if (-not $tags.TryGetValue($lockedVt.tag, [ref]$remotePin)) {
+                    $vtObservationIssue = 'locked-vt-tag-missing'
+                }
+                elseif ($remotePin.tagObject -cne $lockedVt.tagObject) {
+                    $vtObservationIssue = 'locked-vt-tag-moved'
+                }
+            }
+            catch [FormatException] {
+                $vtObservationIssue = 'vt-tag-observation-malformed'
+            }
+        }
+    }
+
     $reasons = [Collections.Generic.List[string]]::new()
     $result = 'required-manual'
     $nextAction = 'manual-admission'
@@ -486,6 +559,9 @@ function New-RSGhosttyRuntimeStatusReport {
         $nextAction = 'retry-observation'
         $reasons.Add('network-refused')
     }
+    elseif ($null -ne $vtObservationIssue) {
+        $reasons.Add($vtObservationIssue)
+    }
     elseif ([bool]$observed.substitutionRefused) {
         $result = 'required-manual'
         $nextAction = 'manual-admission'
@@ -505,6 +581,11 @@ function New-RSGhosttyRuntimeStatusReport {
         $result = 'security-review'
         $nextAction = 'review-security'
         $reasons.Add('advisory-review-required')
+    }
+    elseif ($null -ne $latestStableVt -and [version]$latestStableVt.version -gt [version]$lockedVt.version) {
+        $result = 'update-observed'
+        $nextAction = 'review-update'
+        $reasons.Add('stable-vt-update-observed')
     }
     elseif ([string]$observed.commit -ceq [string]$lock.upstream.commit) {
         $result = 'current'
@@ -546,6 +627,7 @@ function New-RSGhosttyRuntimeStatusReport {
             commit = [string]$lock.upstream.commit
             tree = [string]$lock.upstream.tree
             version = [string]$lock.upstream.version
+            libraryRelease = $lockedVt
             zigVersion = [string]$lock.toolchain.zigVersion
         }
         observation = [ordered]@{
@@ -558,6 +640,7 @@ function New-RSGhosttyRuntimeStatusReport {
             observedUtc = $generatedText
             candidateRequestedCommit = if ($Mode -ceq 'Candidate') { $CandidateCommit } else { $null }
         }
+        latestStableVtRelease = $latestStableVt
         advisories = $advisories
         networkAttempts = @($networkAttempts)
         nextAction = $nextAction

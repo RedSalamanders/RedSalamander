@@ -220,7 +220,7 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
     {
         return initializeHr;
     }
-    _osc52Policy.store(Osc52Policy::Deny, std::memory_order_release);
+    RETURN_IF_FAILED(setOsc52Policy(Osc52Policy::Deny, _osc52MaxBytes.load(std::memory_order_acquire)));
 
     wil::unique_hwnd renderWindow(CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 960, 640, nullptr, nullptr, g_hInstance, nullptr));
     if (! renderWindow)
@@ -234,10 +234,11 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
         discardDeviceResources();
         _windowHandle.store(nullptr, std::memory_order_release);
     });
-    if (FAILED(ensureDeviceResources()))
+    if (ensureDeviceResources() != S_OK)
     {
         return E_FAIL;
     }
+    evidence->usedFlipPresentation = static_cast<bool>(_renderSwapChain);
 
     const auto placementCount = [this](size_t& count, size_t& allocatedBytes) noexcept
     {
@@ -269,13 +270,13 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
         {
             return false;
         }
-        uint16_t columns                                = 0u;
-        uint16_t rows                                   = 0u;
-        bool cursorVisible                              = false;
-        bool cursorInViewport                           = false;
-        uint16_t cursorX                                = 0u;
-        uint16_t cursorY                                = 0u;
-        GhosttyRenderStateCursorVisualStyle cursorStyle = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
+        uint16_t columns               = 0u;
+        uint16_t rows                  = 0u;
+        bool cursorVisible             = false;
+        bool cursorInViewport          = false;
+        uint16_t cursorX               = 0u;
+        uint16_t cursorY               = 0u;
+        GhosttyCursorStyle cursorStyle = GHOSTTY_CURSOR_STYLE_BLOCK;
         if (_runtime.renderStateGet(_renderState, GHOSTTY_RENDER_STATE_DATA_COLS, &columns) != GHOSTTY_SUCCESS ||
             _runtime.renderStateGet(_renderState, GHOSTTY_RENDER_STATE_DATA_ROWS, &rows) != GHOSTTY_SUCCESS ||
             _runtime.renderStateGet(_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &cursorVisible) != GHOSTTY_SUCCESS ||
@@ -311,7 +312,6 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
                 bool selected        = false;
                 bool hasStyling      = false;
                 GhosttyStyle style{};
-                style.size = sizeof(style);
                 GhosttyColorRgb background{};
                 GhosttyColorRgb foreground{};
                 const bool rawReady = _runtime.renderRowCellsGet(_renderCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &rawCell) == GHOSTTY_SUCCESS;
@@ -339,14 +339,14 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
                                              static_cast<unsigned>(wide),
                                              hyperlink ? 1 : 0,
                                              selected ? 1 : 0,
-                                             style.bold ? 1 : 0,
-                                             style.italic ? 1 : 0,
-                                             style.faint ? 1 : 0,
-                                             style.blink ? 1 : 0,
-                                             style.inverse ? 1 : 0,
-                                             style.invisible ? 1 : 0,
-                                             style.overline ? 1 : 0,
-                                             style.underline,
+                                             (style.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0u ? 1 : 0,
+                                             (style.flags & GHOSTTY_STYLE_FLAG_ITALIC) != 0u ? 1 : 0,
+                                             (style.flags & GHOSTTY_STYLE_FLAG_FAINT) != 0u ? 1 : 0,
+                                             (style.flags & GHOSTTY_STYLE_FLAG_BLINK) != 0u ? 1 : 0,
+                                             (style.flags & GHOSTTY_STYLE_FLAG_INVERSE) != 0u ? 1 : 0,
+                                             (style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) != 0u ? 1 : 0,
+                                             (style.flags & GHOSTTY_STYLE_FLAG_OVERLINE) != 0u ? 1 : 0,
+                                             GHOSTTY_STYLE_UNDERLINE(style),
                                              explicitBackground ? 1 : 0,
                                              background.r,
                                              background.g,
@@ -420,17 +420,19 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
                 uint32_t width                  = 0u;
                 uint32_t height                 = 0u;
                 GhosttyKittyImageFormat format  = GHOSTTY_KITTY_IMAGE_FORMAT_MAX_VALUE;
-                const uint8_t* pixels           = nullptr;
-                size_t pixelBytes               = 0u;
-                const std::array<GhosttyKittyGraphicsImageData, 5u> imageKeys{{GHOSTTY_KITTY_IMAGE_DATA_WIDTH,
-                                                                               GHOSTTY_KITTY_IMAGE_DATA_HEIGHT,
-                                                                               GHOSTTY_KITTY_IMAGE_DATA_FORMAT,
-                                                                               GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR,
-                                                                               GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN}};
-                std::array<void*, imageKeys.size()> imageValues{{&width, &height, &format, &pixels, &pixelBytes}};
+                size_t expectedBytes            = 0u;
+                constexpr std::array imageKeys{GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH,
+                                               GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT,
+                                               GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT,
+                                               GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_EXPECTED_LEN};
+                std::array<void*, imageKeys.size()> imageValues{&width, &height, &format, &expectedBytes};
+                size_t fieldsWritten = 0u;
+                GhosttyString pixels{};
                 if (image == nullptr ||
-                    _runtime.kittyGraphicsImageGetMulti(image, imageKeys.size(), imageKeys.data(), imageValues.data(), nullptr) != GHOSTTY_SUCCESS ||
-                    (pixelBytes != 0u && pixels == nullptr))
+                    _runtime.kittyGraphicsImageGetMulti(image, imageKeys.size(), imageKeys.data(), imageValues.data(), &fieldsWritten) != GHOSTTY_SUCCESS ||
+                    fieldsWritten != imageKeys.size() ||
+                    _runtime.kittyGraphicsImageGet(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &pixels) != GHOSTTY_SUCCESS || pixels.ptr == nullptr ||
+                    pixels.len != expectedBytes)
                 {
                     return false;
                 }
@@ -450,8 +452,8 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
                                              width,
                                              height,
                                              static_cast<unsigned>(format),
-                                             pixelBytes));
-                canonical.append(reinterpret_cast<const char*>(pixels), pixelBytes);
+                                             pixels.len));
+                canonical.append(reinterpret_cast<const char*>(pixels.ptr), pixels.len);
                 canonical.push_back('\n');
                 ++observedPlacements;
             }
@@ -541,7 +543,10 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
         ++evidence->kittyCompletedProbeCount;
 
         InvalidateRect(renderWindow.get(), nullptr, FALSE);
-        render();
+        if (render() != S_OK)
+        {
+            return E_FAIL;
+        }
         const uint64_t requestId = _kittyRequestId;
         const auto kittyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         bool kittyReady          = false;
@@ -567,7 +572,10 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
             return E_FAIL;
         }
         InvalidateRect(renderWindow.get(), nullptr, FALSE);
-        render();
+        if (render() != S_OK)
+        {
+            return E_FAIL;
+        }
 
         std::string snapshotCanonical;
         const auto snapshotStartedAt = std::chrono::steady_clock::now();
@@ -590,11 +598,15 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
 
         InvalidateRect(renderWindow.get(), nullptr, FALSE);
         const auto hostedRenderStartedAt = std::chrono::steady_clock::now();
-        render();
-        const uint64_t hostedRenderUs = ElapsedUs(hostedRenderStartedAt);
-        if (! _renderTarget)
+        const HRESULT renderHr           = render();
+        const uint64_t hostedRenderUs    = ElapsedUs(hostedRenderStartedAt);
+        if (renderHr != S_OK)
         {
-            return E_FAIL;
+            return FAILED(renderHr) ? renderHr : E_FAIL;
+        }
+        if (static_cast<bool>(_renderSwapChain) != evidence->usedFlipPresentation)
+        {
+            return E_UNEXPECTED;
         }
 
         if (! expectedDigestsSet)
@@ -641,7 +653,10 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
         return E_FAIL;
     }
     InvalidateRect(renderWindow.get(), nullptr, FALSE);
-    render();
+    if (render() != S_OK)
+    {
+        return E_FAIL;
+    }
     const uint64_t controlRequestId = _kittyRequestId;
     const auto controlKittyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     bool controlKittyReady          = false;

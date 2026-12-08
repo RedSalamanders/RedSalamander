@@ -6,6 +6,7 @@
 #include <chrono>
 #include <clocale>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -15,6 +16,7 @@
 #include <optional>
 #include <ranges>
 #include <set>
+#include <source_location>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -35,6 +37,9 @@
 
 #include <yyjson.h>
 
+#if defined(ENABLE_TESTS)
+#include "DxUiPluginFailureRegistration.h"
+#endif
 #include "Helpers.h"
 #include "PaneVisualState.h"
 #include "PathUtils.h"
@@ -50,6 +55,7 @@
 extern HINSTANCE g_hInstance;
 
 #include "TerminalInternal.h"
+#include "TerminalQuestionView.h"
 
 using namespace TerminalPluginDetail;
 
@@ -82,7 +88,7 @@ bool CanUnloadTerminalModuleNow() noexcept
         }
         g_terminalWindowClassRegistered = false;
     }
-    return true;
+    return TerminalQuestionView::UnregisterWindowClass();
 }
 
 #ifdef ENABLE_TESTS
@@ -204,6 +210,13 @@ HRESULT Terminal::DebugRunInputRoutingContractSelfTests(unsigned int* passedTest
         return E_FAIL;
     }
 
+    // Route the fixture's synthetic messages with neutral modifiers on the test thread.
+    std::array<BYTE, 256u> originalKeys{};
+    RETURN_IF_WIN32_BOOL_FALSE(GetKeyboardState(originalKeys.data()));
+    const auto restoreKeyboard = wil::scope_exit([&originalKeys]() noexcept { static_cast<void>(SetKeyboardState(originalKeys.data())); });
+    std::array<BYTE, 256u> neutralKeys{};
+    RETURN_IF_WIN32_BOOL_FALSE(SetKeyboardState(neutralKeys.data()));
+
     DebugClearCapturedInput();
     static_cast<void>(ConsumeTranslatedCharacterSuppression(_translatedCharacterSuppressionPending));
     const auto enterKeydown           = routeInputMessage(nullptr, WM_KEYDOWN, VK_RETURN, 1);
@@ -229,18 +242,7 @@ HRESULT Terminal::DebugRunInputRoutingContractSelfTests(unsigned int* passedTest
                       upThenA.size(),
                       upThenA.find('a') != std::string::npos));
 
-    DebugClearCapturedInput();
-    static_cast<void>(ConsumeTranslatedCharacterSuppression(_translatedCharacterSuppressionPending));
-    _unsafePasteConfirmationVisible           = true;
-    const auto confirmationEscapeKeydown      = routeInputMessage(nullptr, WM_KEYDOWN, VK_ESCAPE, 1);
-    const auto confirmationEscapeChar         = routeInputMessage(nullptr, WM_CHAR, static_cast<WPARAM>(L'\x1B'), 1);
-    const std::string confirmationEscapeBytes = DebugTakeCapturedInput();
-    check(confirmationEscapeKeydown.handled && confirmationEscapeChar.handled && ! confirmationVisible() && confirmationEscapeBytes.empty(),
-          std::format(L"confirmation Escape suppression (keydownHandled={}, charHandled={}, visible={}, bytes={})",
-                      confirmationEscapeKeydown.handled,
-                      confirmationEscapeChar.handled,
-                      confirmationVisible(),
-                      confirmationEscapeBytes.size()));
+    debugCheckGraphicalQuestions(*passedTests, *failedTests);
 
     DebugClearCapturedInput();
     static_cast<void>(ConsumeTranslatedCharacterSuppression(_translatedCharacterSuppressionPending));
@@ -311,7 +313,6 @@ HRESULT Terminal::DebugRunInputRoutingContractSelfTests(unsigned int* passedTest
     clipboardContent.data.ptr = reinterpret_cast<const uint8_t*>(clipboardText.data());
     clipboardContent.data.len = clipboardText.size();
     ::GhosttyClipboardWrite clipboardWrite{};
-    clipboardWrite.size         = sizeof(clipboardWrite);
     clipboardWrite.location     = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
     clipboardWrite.contents     = &clipboardContent;
     clipboardWrite.contents_len = 1u;
@@ -357,13 +358,13 @@ HRESULT Terminal::DebugRunRuntimeLifecycleSelfTests(unsigned int* passedTests, u
     { Common::DebugSelfTest::Check{L"Terminal runtime lifecycle contract"}(condition, name, *passedTests, *failedTests); };
     const auto engineReleased = [](const Terminal& terminal) noexcept
     {
-        return ! terminal._runtime.IsLoaded() && terminal._ghosttyTerminal == nullptr && terminal._formatter == nullptr && terminal._renderState == nullptr &&
-               terminal._renderRows == nullptr && terminal._renderCells == nullptr && terminal._keyEncoder == nullptr && terminal._keyEvent == nullptr &&
-               terminal._mouseEncoder == nullptr && terminal._mouseEvent == nullptr && terminal._kittyPlacementIterator == nullptr &&
-               terminal._kittyPipeline.GetStats().activeWorkers == 0u;
+        return ! terminal._runtime.IsLoaded() && terminal._ghosttyTerminal == nullptr && terminal._formatter == nullptr &&
+               terminal._selectionFormatter == nullptr && terminal._renderState == nullptr && terminal._renderRows == nullptr &&
+               terminal._renderCells == nullptr && terminal._keyEncoder == nullptr && terminal._keyEvent == nullptr && terminal._mouseEncoder == nullptr &&
+               terminal._mouseEvent == nullptr && terminal._kittyPlacementIterator == nullptr && terminal._kittyPipeline.GetStats().activeWorkers == 0u;
     };
 
-    constexpr uint32_t kInitializationStageCount = 24u;
+    constexpr uint32_t kInitializationStageCount = 26u;
     for (uint32_t stage = 1u; stage <= kInitializationStageCount; ++stage)
     {
         Terminal terminal;
@@ -417,12 +418,18 @@ HRESULT Terminal::DebugRunRuntimeLifecycleSelfTests(unsigned int* passedTests, u
                             : MessageRouteResult{};
             check(kittyPosted && kittyRoute.handled, L"Kitty-ready payload crosses the registry on the current session generation");
 
-            terminal._osc52Policy.store(Osc52Policy::Allow, std::memory_order_release);
             terminal._debugClipboardCallbackCount.store(0u, std::memory_order_release);
             terminal._debugClipboardReplyCount.store(0u, std::memory_order_release);
             terminal._debugClipboardReplyResult.store(GHOSTTY_CLIPBOARD_WRITE_RESULT_MAX_VALUE, std::memory_order_release);
             terminal._debugOsc52PayloadPostCount.store(0u, std::memory_order_release);
             constexpr std::string_view clipboardWrite = "\x1b]52;c;Y2xpcGJvYXJkLXRlc3Q=\x1b\\";
+            check(SUCCEEDED(terminal.SetConfiguration(R"({"osc52Policy":"deny"})")), L"live OSC 52 deny configuration applies");
+            terminal._runtime.terminalVtWrite(terminal._ghosttyTerminal, reinterpret_cast<const uint8_t*>(clipboardWrite.data()), clipboardWrite.size());
+            check(terminal._debugClipboardCallbackCount.load(std::memory_order_acquire) == 0u &&
+                      terminal._debugOsc52PayloadPostCount.load(std::memory_order_acquire) == 0u &&
+                      ! terminal._osc52PostPending.load(std::memory_order_acquire),
+                  L"denied OSC 52 data reaches neither the host callback nor the UI queue");
+            check(SUCCEEDED(terminal.SetConfiguration(R"({"osc52Policy":"allow"})")), L"live OSC 52 allow configuration restores the callback");
             terminal._runtime.terminalVtWrite(terminal._ghosttyTerminal, reinterpret_cast<const uint8_t*>(clipboardWrite.data()), clipboardWrite.size());
             check(terminal._debugClipboardCallbackCount.load(std::memory_order_acquire) == 1u &&
                       terminal._debugClipboardReplyCount.load(std::memory_order_acquire) == 1u &&
@@ -726,7 +733,7 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
     {
         return E_POINTER;
     }
-    const auto check = [passedTests, failedTests](bool condition) noexcept
+    const auto check = [passedTests, failedTests](bool condition, std::source_location where = std::source_location::current()) noexcept
     {
         if (condition)
         {
@@ -735,6 +742,7 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
         else
         {
             ++*failedTests;
+            std::fprintf(stderr, "Kitty cache self-check failed at Terminal.cpp:%u.\n", static_cast<unsigned int>(where.line()));
         }
     };
 
@@ -771,7 +779,7 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
 
     const bool terminalSized = _runtime.terminalResize(_ghosttyTerminal, _columns, _rows, 8u, 16u) == GHOSTTY_SUCCESS;
 
-    constexpr std::string_view imageA     = "\x1b_Ga=T,t=d,f=24,i=101,p=101,s=1,v=1,c=1,r=1,q=2;/wAA\x1b\\";
+    constexpr std::string_view imageA     = "\x1b_Ga=T,t=d,f=24,i=101,p=101,s=2,v=1,c=1,r=1,q=2;/wAA/wAA\x1b\\";
     constexpr std::string_view scrollback = "\r\n01\r\n02\r\n03\r\n04\r\n05\r\n06\r\n07\r\n08\r\n09\r\n10"
                                             "\r\n11\r\n12\r\n13\r\n14\r\n15\r\n16\r\n17\r\n18\r\n19\r\n20"
                                             "\r\n21\r\n22\r\n23\r\n24\r\n25\r\n26\r\n27\r\n28\r\n29\r\n30"
@@ -785,7 +793,7 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
     const bool scrollbarReady = terminalSized && _runtime.terminalGet(_ghosttyTerminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &scrollbar) == GHOSTTY_SUCCESS &&
                                 scrollbar.total > scrollbar.len;
     GhosttyTerminalScrollViewport scroll{};
-    scroll.tag       = GHOSTTY_SCROLL_VIEWPORT_ROW;
+    scroll.tag       = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW;
     scroll.value.row = 0u;
     if (scrollbarReady)
     {
@@ -867,9 +875,27 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
     const auto retainedA     = _kittyImages.find(imageAKey);
     check(revealedReady && retainedA != _kittyImages.end() && retainedA->second.state == KittyImageState::Ready);
 
-    constexpr std::string_view imageAReplacement = "\x1b_Ga=T,t=d,f=24,i=101,p=101,s=1,v=1,c=1,r=1,q=2;AAH/\x1b\\";
-    const size_t supersededBeforeReplacement     = _kittySupersededImageCount;
-    _runtime.terminalVtWrite(_ghosttyTerminal, reinterpret_cast<const uint8_t*>(imageAReplacement.data()), imageAReplacement.size());
+    constexpr std::string_view imageAFirstChunk = "\x1b_Ga=T,t=d,f=24,i=101,p=101,s=2,v=1,c=1,r=1,q=2,m=1;AAH/\x1b\\";
+    constexpr std::string_view imageAFinalChunk = "\x1b_Gm=0;CQoL\x1b\\";
+    const size_t supersededBeforeReplacement    = _kittySupersededImageCount;
+
+    scroll.value.row = 0u;
+    check(_runtime.terminalScrollViewport(_ghosttyTerminal, scroll) == GHOSTTY_SUCCESS);
+    _runtime.terminalVtWrite(_ghosttyTerminal, reinterpret_cast<const uint8_t*>(imageAFirstChunk.data()), imageAFirstChunk.size());
+    TerminalKittyGenerationWork partialWork;
+    std::vector<KittyPlacementSnapshot> partialPlacements;
+    bool partialSubmitted = false;
+    bool partialCaptured  = false;
+    {
+        std::scoped_lock lock(_terminalMutex);
+        partialCaptured = captureKittyGraphicsLocked(partialWork, partialPlacements, partialSubmitted);
+    }
+    check(partialCaptured && ! partialSubmitted &&
+          std::ranges::any_of(partialPlacements, [&imageAKey](const KittyPlacementSnapshot& placement) noexcept { return placement.imageKey == imageAKey; }));
+
+    scroll.value.row = static_cast<size_t>(scrollbar.total - scrollbar.len);
+    check(_runtime.terminalScrollViewport(_ghosttyTerminal, scroll) == GHOSTTY_SUCCESS);
+    _runtime.terminalVtWrite(_ghosttyTerminal, reinterpret_cast<const uint8_t*>(imageAFinalChunk.data()), imageAFinalChunk.size());
     TerminalKittyGenerationWork replacementWork;
     std::vector<KittyPlacementSnapshot> replacementPlacements;
     bool replacementSubmitted = false;
@@ -891,15 +917,21 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
     const KittyImageKey replacementImageKey{101u, replacementImageGeneration};
     const bool replacementPlacementVisible = std::ranges::any_of(
         replacementPlacements, [&replacementImageKey](const KittyPlacementSnapshot& placement) noexcept { return placement.imageKey == replacementImageKey; });
-    const bool oldGenerationRemoved = _kittyImages.find(imageAKey) == _kittyImages.end();
+    const auto previousImage       = _kittyImages.find(imageAKey);
+    const auto replacementSnapshot = _kittyImages.find(replacementImageKey);
+    constexpr std::array<uint8_t, 6u> expectedPixels{0u, 1u, 255u, 9u, 10u, 11u};
     check(replacementCaptured && replacementSubmitted && replacementPlacementVisible && replacementImageGeneration != 0u &&
-          replacementImageGeneration != imageAGeneration && oldGenerationRemoved && _kittySupersededImageCount == supersededBeforeReplacement + 1u);
+          replacementImageGeneration != imageAGeneration && replacementImage != replacementWork.images.end() &&
+          std::ranges::equal(replacementImage->source, expectedPixels) && previousImage != _kittyImages.end() &&
+          previousImage->second.state == KittyImageState::Ready && replacementSnapshot != _kittyImages.end() &&
+          replacementSnapshot->second.fallbackGeneration == imageAGeneration && _kittySupersededImageCount == supersededBeforeReplacement);
     const uint64_t replacementRequestId    = replacementWork.requestId;
     const uint64_t activeStorageGeneration = replacementWork.storageGeneration;
     const bool replacementSubmitAccepted   = replacementSubmitted && _kittyPipeline.Submit(std::move(replacementWork));
     const bool replacementReady            = replacementSubmitAccepted && waitForReady(replacementImageKey, replacementRequestId);
     const auto retainedB                   = _kittyImages.find(imageBKey);
     check(replacementSubmitAccepted && replacementReady && retainedB != _kittyImages.end() && retainedB->second.state == KittyImageState::Ready);
+    check(_kittyImages.find(imageAKey) == _kittyImages.end() && _kittySupersededImageCount == supersededBeforeReplacement + 1u);
 
     const bool resized = _runtime.terminalResize(_ghosttyTerminal, 100u, 30u, 8u, 16u) == GHOSTTY_SUCCESS;
     TerminalKittyGenerationWork resizedWork;
@@ -1006,14 +1038,13 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
     constexpr int32_t belowBackgroundMaximum = (std::numeric_limits<int32_t>::min)() / 2;
     uint64_t legacyDrawComparisons           = 0u;
     const auto legacyDrawStartedAt           = std::chrono::steady_clock::now();
-    for (const GhosttyKittyPlacementLayer layer :
-         {GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG, GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT, GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT})
+    for (const GhosttyImageLayer layer : {GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, GHOSTTY_IMAGE_LAYER_BELOW_TEXT, GHOSTTY_IMAGE_LAYER_ABOVE_TEXT})
     {
         for (const KittyPlacementSnapshot& placement : highCardinalityPlacements)
         {
-            const bool matches = layer == GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG     ? placement.z < belowBackgroundMaximum
-                                 : layer == GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT ? placement.z >= belowBackgroundMaximum && placement.z < 0
-                                                                                     : layer == GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT && placement.z >= 0;
+            const bool matches = layer == GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND ? placement.z < belowBackgroundMaximum
+                                 : layer == GHOSTTY_IMAGE_LAYER_BELOW_TEXT     ? placement.z >= belowBackgroundMaximum && placement.z < 0
+                                                                               : layer == GHOSTTY_IMAGE_LAYER_ABOVE_TEXT && placement.z >= 0;
             if (! matches)
             {
                 continue;
@@ -1090,9 +1121,9 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
     _kittyFrameUploadBytes        = 0u;
     _kittyFrameUploadCount        = 0u;
     const auto keyedDrawStartedAt = std::chrono::steady_clock::now();
-    drawKittyLayer(GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG);
-    drawKittyLayer(GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT);
-    drawKittyLayer(GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT);
+    drawKittyLayer(GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND);
+    drawKittyLayer(GHOSTTY_IMAGE_LAYER_BELOW_TEXT);
+    drawKittyLayer(GHOSTTY_IMAGE_LAYER_ABOVE_TEXT);
     const uint64_t keyedDrawUs = Debug::Perf::ElapsedUs(keyedDrawStartedAt);
     Debug::Perf::EmitValue(L"terminal.kitty.image_lookup_count", _kittyFrameImageLookupCount);
     Debug::Perf::EmitDurationUs(L"terminal.kitty.keyed_draw_lookup_us", std::max<uint64_t>(1u, keyedDrawUs), _kittyFrameImageLookupCount);
@@ -1222,8 +1253,8 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
             const bool recoveredAfterFrame               = recoverKittyDeviceAfterFrame(kittyRenderWindow.get());
             check(recreateUpload.disposition == KittyBitmapUploadDisposition::RecreateTarget &&
                   uploadImage.uploadState == KittyBitmapUploadState::RecreatePending && uploadImage.uploadHr == D2DERR_RECREATE_TARGET &&
-                  uploadImage.uploadAttemptCount == 1u && recoveredAfterFrame && ! _renderTarget && _kittyDeviceRecoveryCount == 1u &&
-                  _kittyRepaintRequestCount == 2u);
+                  uploadImage.uploadAttemptCount == 1u && recoveredAfterFrame && ! _renderTarget && ! _renderSwapChain && ! _presentDeviceContext &&
+                  _kittyDeviceRecoveryCount == 1u && _kittyRepaintRequestCount == 2u);
 
             const HRESULT recreatedResourcesHr = ensureDeviceResources();
             resetUploadImage(uploadImage);
@@ -1254,6 +1285,65 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
             Debug::Perf::EmitValue(L"terminal.kitty.resize_retained_bitmap_bytes", _kittyResizeRetainedBitmapBytes);
         }
     }
+
+    std::wstring_view warpStage;
+    const auto validateWarpPresentation = [this, &warpStage]() noexcept -> HRESULT
+    {
+        warpStage = L"create the isolated HWND";
+        const wil::unique_hwnd window(CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 320, 240, nullptr, nullptr, g_hInstance, nullptr));
+        RETURN_LAST_ERROR_IF_NULL(window.get());
+        _windowHandle.store(window.get(), std::memory_order_release);
+        const auto restoreWindow = wil::scope_exit([this]() noexcept
+        {
+            discardDeviceResources();
+            _windowHandle.store(nullptr, std::memory_order_release);
+        });
+
+        warpStage = L"create the WARP device and flip chain";
+        RETURN_IF_FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, _d2dFactory.put()));
+        RETURN_IF_FAILED(createFlipRenderTarget(window.get(), D2D1::SizeU(320u, 240u), nullptr, D3D_DRIVER_TYPE_WARP));
+        DXGI_SWAP_CHAIN_DESC1 descriptor{};
+        RETURN_IF_FAILED(_renderSwapChain->GetDesc1(&descriptor));
+        RETURN_HR_IF(E_UNEXPECTED, descriptor.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD || descriptor.BufferCount != 2u);
+
+        warpStage                   = L"present the first frame";
+        const auto initialTarget    = _renderTarget;
+        const auto initialSwapChain = _renderSwapChain;
+        _renderTarget->BeginDraw();
+        _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+        if (const HRESULT hr = endRenderFrame(); hr != S_OK)
+        {
+            return hr;
+        }
+
+        warpStage                  = L"suspend at zero size";
+        constexpr UINT resizeFlags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER;
+        RETURN_IF_WIN32_BOOL_FALSE(SetWindowPos(window.get(), nullptr, 0, 0, 0, 0, resizeFlags));
+        RECT bounds{};
+        RETURN_IF_WIN32_BOOL_FALSE(GetClientRect(window.get(), &bounds));
+        RETURN_HR_IF(E_UNEXPECTED, IsRectEmpty(&bounds) == FALSE);
+        handleResize(window.get());
+        RETURN_HR_IF(E_UNEXPECTED, _renderTarget.get() != initialTarget.get() || _renderSwapChain.get() != initialSwapChain.get());
+
+        warpStage = L"restore and present the resized frame";
+        RETURN_IF_WIN32_BOOL_FALSE(SetWindowPos(window.get(), nullptr, 0, 0, 421, 301, resizeFlags));
+        const HRESULT resizeHr = resizeRenderTargetToClient();
+        if (resizeHr != S_OK)
+        {
+            return resizeHr;
+        }
+        const auto size = _renderTarget->GetPixelSize();
+        RETURN_HR_IF(E_UNEXPECTED, size.width != 421u || size.height != 301u);
+        _renderTarget->BeginDraw();
+        _renderTarget->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+        return endRenderFrame();
+    };
+    const HRESULT warpHr = validateWarpPresentation();
+    if (warpHr != S_OK)
+    {
+        std::fprintf(stderr, "WARP flip could not %ls (HRESULT 0x%08lX).\n", warpStage.data(), static_cast<unsigned long>(warpHr));
+    }
+    check(warpHr == S_OK);
     return *failedTests == 0u ? S_OK : E_FAIL;
 }
 
@@ -1263,9 +1353,19 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
     {
         return E_POINTER;
     }
-    *passedTests     = 0u;
-    *failedTests     = 0u;
-    const auto check = [passedTests, failedTests](bool condition) noexcept
+    *passedTests = 0u;
+    *failedTests = 0u;
+
+#if defined(ENABLE_TESTS)
+    // The test runner calls this export directly before constructing its question controls.
+    const HRESULT registrationHr = Common::DxUiPluginFailure::EnsureRegistered();
+    if (FAILED(registrationHr))
+    {
+        return registrationHr;
+    }
+#endif
+
+    const auto check = [passedTests, failedTests](bool condition, std::source_location where = std::source_location::current()) noexcept
     {
         if (condition)
         {
@@ -1274,6 +1374,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
         else
         {
             ++*failedTests;
+            std::fprintf(stderr, "Terminal runtime self-check failed at Terminal.cpp:%u.\n", static_cast<unsigned int>(where.line()));
         }
     };
 
@@ -1540,16 +1641,19 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
         return runtime.GetTerminalMode(terminal, mode, value) == GHOSTTY_SUCCESS && value == expected;
     };
 
-    check(modeEquals(GHOSTTY_MODE_DECCKM, false) && modeEquals(GHOSTTY_MODE_NORMAL_MOUSE, false) && modeEquals(GHOSTTY_MODE_SGR_MOUSE, false) &&
-          modeEquals(GHOSTTY_MODE_FOCUS_EVENT, false) && modeEquals(GHOSTTY_MODE_ALT_SCREEN_SAVE, false) && modeEquals(GHOSTTY_MODE_BRACKETED_PASTE, false));
+    check(modeEquals(GHOSTTY_MODE_CURSOR_KEYS, false) && modeEquals(GHOSTTY_MODE_MOUSE_EVENT_NORMAL, false) &&
+          modeEquals(GHOSTTY_MODE_MOUSE_FORMAT_SGR, false) && modeEquals(GHOSTTY_MODE_FOCUS_EVENT, false) &&
+          modeEquals(GHOSTTY_MODE_ALT_SCREEN_SAVE_CURSOR_CLEAR_ENTER, false) && modeEquals(GHOSTTY_MODE_BRACKETED_PASTE, false));
     constexpr std::string_view enableModes = "\x1b[?1h\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?1049h\x1b[?2004h";
     writeVt(enableModes);
-    check(modeEquals(GHOSTTY_MODE_DECCKM, true) && modeEquals(GHOSTTY_MODE_NORMAL_MOUSE, true) && modeEquals(GHOSTTY_MODE_SGR_MOUSE, true) &&
-          modeEquals(GHOSTTY_MODE_FOCUS_EVENT, true) && modeEquals(GHOSTTY_MODE_ALT_SCREEN_SAVE, true) && modeEquals(GHOSTTY_MODE_BRACKETED_PASTE, true));
+    check(modeEquals(GHOSTTY_MODE_CURSOR_KEYS, true) && modeEquals(GHOSTTY_MODE_MOUSE_EVENT_NORMAL, true) && modeEquals(GHOSTTY_MODE_MOUSE_FORMAT_SGR, true) &&
+          modeEquals(GHOSTTY_MODE_FOCUS_EVENT, true) && modeEquals(GHOSTTY_MODE_ALT_SCREEN_SAVE_CURSOR_CLEAR_ENTER, true) &&
+          modeEquals(GHOSTTY_MODE_BRACKETED_PASTE, true));
     constexpr std::string_view disableModes = "\x1b[?2004l\x1b[?1049l\x1b[?1004l\x1b[?1006l\x1b[?1000l\x1b[?1l";
     writeVt(disableModes);
-    check(modeEquals(GHOSTTY_MODE_DECCKM, false) && modeEquals(GHOSTTY_MODE_NORMAL_MOUSE, false) && modeEquals(GHOSTTY_MODE_SGR_MOUSE, false) &&
-          modeEquals(GHOSTTY_MODE_FOCUS_EVENT, false) && modeEquals(GHOSTTY_MODE_ALT_SCREEN_SAVE, false) && modeEquals(GHOSTTY_MODE_BRACKETED_PASTE, false));
+    check(modeEquals(GHOSTTY_MODE_CURSOR_KEYS, false) && modeEquals(GHOSTTY_MODE_MOUSE_EVENT_NORMAL, false) &&
+          modeEquals(GHOSTTY_MODE_MOUSE_FORMAT_SGR, false) && modeEquals(GHOSTTY_MODE_FOCUS_EVENT, false) &&
+          modeEquals(GHOSTTY_MODE_ALT_SCREEN_SAVE_CURSOR_CLEAR_ENTER, false) && modeEquals(GHOSTTY_MODE_BRACKETED_PASTE, false));
 
     // A UTF-8 continuation byte in the C1 range must remain DCS payload and
     // must not escape into a live CSI that renders the payload's trailing X.
@@ -1590,12 +1694,12 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
         std::array<uint8_t, 16u> graphemeBytes{};
         GhosttyBuffer grapheme{graphemeBytes.data(), graphemeBytes.size(), 0u};
         GhosttyStyle style{};
-        style.size = sizeof(style);
         GhosttyColorRgb foreground{};
         GhosttyColorRgb background{};
         check(runtime.renderRowCellsGet(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &grapheme) == GHOSTTY_SUCCESS &&
               std::string_view(reinterpret_cast<const char*>(grapheme.ptr), grapheme.len) == "A");
-        check(runtime.renderRowCellsGet(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style) == GHOSTTY_SUCCESS && style.bold);
+        check(runtime.renderRowCellsGet(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style) == GHOSTTY_SUCCESS &&
+              (style.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0u);
         check(runtime.renderRowCellsGet(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &foreground) == GHOSTTY_SUCCESS &&
               runtime.renderRowCellsGet(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &background) == GHOSTTY_SUCCESS &&
               (foreground.r != background.r || foreground.g != background.g || foreground.b != background.b));
@@ -1608,7 +1712,6 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
     hyperlinkPoint.value.coordinate.x = 0u;
     hyperlinkPoint.value.coordinate.y = 1u;
     GhosttyGridRef hyperlinkCell{};
-    hyperlinkCell.size = sizeof(hyperlinkCell);
     std::array<uint8_t, 128u> hyperlinkUri{};
     size_t hyperlinkLength = 0u;
     check(runtime.terminalGridRef(terminal, hyperlinkPoint, &hyperlinkCell) == GHOSTTY_SUCCESS &&
@@ -1622,14 +1725,13 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
     boundaryContent.mime.len = clipboardMime.size();
     boundaryContent.data.ptr = clipboardBoundaryBytes.data();
     GhosttyClipboardWrite boundaryWrite{};
-    boundaryWrite.size         = sizeof(boundaryWrite);
     boundaryWrite.location     = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
     boundaryWrite.contents     = &boundaryContent;
     boundaryWrite.contents_len = 1u;
     GhosttyClipboardDataView boundaryView{};
-    boundaryWrite.size = offsetof(GhosttyClipboardWrite, contents_len) + sizeof(size_t) - 1u;
+    boundaryWrite.contents = nullptr;
     check(ValidateGhosttyClipboardWrite(&boundaryWrite, kGhosttyClipboardWriteMaxBytes, boundaryView) == GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED);
-    boundaryWrite.size       = sizeof(boundaryWrite);
+    boundaryWrite.contents   = &boundaryContent;
     boundaryContent.data.ptr = nullptr;
     boundaryContent.data.len = 1u;
     check(ValidateGhosttyClipboardWrite(&boundaryWrite, kGhosttyClipboardWriteMaxBytes, boundaryView) == GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA);
@@ -1657,7 +1759,6 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
         runtime.terminalSet(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ, nullptr) == GHOSTTY_SUCCESS &&
         runtime.terminalSet(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES, &clipboardWriteMaxBytes) == GHOSTTY_SUCCESS &&
         runtime.terminalSet(terminal, GHOSTTY_TERMINAL_OPT_KITTY_CLIPBOARD_WRITE_ENABLED, &kittyClipboardWriteEnabled) == GHOSTTY_SUCCESS;
-    check(! GhosttySizedFieldPresent(offsetof(GhosttyClipboardWrite, reply), offsetof(GhosttyClipboardWrite, reply), sizeof(boundaryWrite.reply)));
     clipboardCallbackConfigured =
         clipboardCallbackConfigured &&
         runtime.terminalSet(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, reinterpret_cast<const void*>(&CaptureRuntimeClipboard)) == GHOSTTY_SUCCESS;
@@ -1699,81 +1800,106 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
     runtime.keyEventSetAction(event, GHOSTTY_KEY_ACTION_PRESS);
     runtime.keyEventSetKey(event, GHOSTTY_KEY_ARROW_UP);
     runtime.keyEventSetMods(event, 0u);
-    runtime.keyEventSetUtf8(event, nullptr, 0u);
+    check(runtime.keyEventSetUtf8(event, GhosttyString{}) == GHOSTTY_SUCCESS);
     runtime.keyEventSetUnshiftedCodepoint(event, 0u);
-    runtime.keyEncoderSetFromTerminal(encoder, terminal);
-    std::array<char, 32u> normalBytes{};
+    check(runtime.keyEncoderSetFromTerminal(encoder, terminal) == GHOSTTY_SUCCESS);
+    std::array<uint8_t, 32u> normalBytes{};
     size_t normalLength              = 0u;
     const GhosttyResult normalResult = runtime.keyEncoderEncode(encoder, event, normalBytes.data(), normalBytes.size(), &normalLength);
 
     constexpr std::string_view applicationCursor = "\x1b[?1h";
     runtime.terminalVtWrite(terminal, reinterpret_cast<const uint8_t*>(applicationCursor.data()), applicationCursor.size());
-    runtime.keyEncoderSetFromTerminal(encoder, terminal);
-    std::array<char, 32u> applicationBytes{};
+    check(runtime.keyEncoderSetFromTerminal(encoder, terminal) == GHOSTTY_SUCCESS);
+    std::array<uint8_t, 32u> applicationBytes{};
     size_t applicationLength              = 0u;
     const GhosttyResult applicationResult = runtime.keyEncoderEncode(encoder, event, applicationBytes.data(), applicationBytes.size(), &applicationLength);
-    check(normalResult == GHOSTTY_SUCCESS && applicationResult == GHOSTTY_SUCCESS && normalLength != 0u && applicationLength != 0u &&
-          std::string_view(normalBytes.data(), normalLength) != std::string_view(applicationBytes.data(), applicationLength));
+    check(normalResult == GHOSTTY_SUCCESS && normalLength == 3u &&
+          std::string_view(reinterpret_cast<const char*>(normalBytes.data()), normalLength) == "\x1b[A");
+    check(applicationResult == GHOSTTY_SUCCESS && applicationLength == 3u &&
+          std::string_view(reinterpret_cast<const char*>(applicationBytes.data()), applicationLength) == "\x1bOA");
+
+    constexpr std::array<uint8_t, 1u> keyText{{'a'}};
+    check(runtime.keyEventSetKey(event, GHOSTTY_KEY_A) == GHOSTTY_SUCCESS &&
+          runtime.keyEventSetUtf8(event, GhosttyString{keyText.data(), keyText.size()}) == GHOSTTY_SUCCESS);
+    size_t keyBytesWritten = 0u;
+    check(runtime.keyEncoderEncode(encoder, event, nullptr, 0u, &keyBytesWritten) == GHOSTTY_OUT_OF_SPACE && keyBytesWritten == keyText.size());
+    std::array<uint8_t, 1u> encodedKey{};
+    check(runtime.keyEncoderEncode(encoder, event, encodedKey.data(), encodedKey.size(), &keyBytesWritten) == GHOSTTY_SUCCESS &&
+          keyBytesWritten == encodedKey.size() && encodedKey == keyText);
 
     std::array<char, 32u> pasteSource{'a', '\n', 'b'};
-    std::array<char, 64u> pasteOutput{};
+    std::array<uint8_t, 64u> pasteOutput{};
     size_t pasteLength              = 0u;
     const bool unsafePaste          = ! runtime.pasteIsSafe(pasteSource.data(), 3u);
     const GhosttyResult pasteResult = runtime.pasteEncode(pasteSource.data(), 3u, true, pasteOutput.data(), pasteOutput.size(), &pasteLength);
     check(unsafePaste);
-    check(pasteResult == GHOSTTY_SUCCESS && pasteLength == 15u && std::string_view(pasteOutput.data(), pasteLength) == "\x1b[200~a\nb\x1b[201~");
+    check(pasteResult == GHOSTTY_SUCCESS && pasteLength == 15u &&
+          std::string_view(reinterpret_cast<const char*>(pasteOutput.data()), pasteLength) == "\x1b[200~a\nb\x1b[201~");
 
     GhosttySelection selection{};
-    selection.size         = sizeof(selection);
     const bool selectedAll = runtime.terminalSelectAll(terminal, &selection) == GHOSTTY_SUCCESS &&
                              runtime.terminalSet(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS;
     check(selectedAll);
-    GhosttyTerminalSelectionFormatOptions selectionOptions{};
-    selectionOptions.size   = sizeof(selectionOptions);
-    selectionOptions.emit   = GHOSTTY_FORMATTER_FORMAT_PLAIN;
-    selectionOptions.unwrap = true;
-    selectionOptions.trim   = true;
+    GhosttyFormatter selectionFormatter  = nullptr;
+    const auto releaseSelectionFormatter = wil::scope_exit([&]() noexcept
+    {
+        if (selectionFormatter != nullptr)
+        {
+            runtime.formatterFree(selectionFormatter);
+        }
+    });
+    GhosttySelection selectionSnapshot{};
+    constexpr bool unwrap = true;
     std::array<uint8_t, 64u> selectedText{};
     size_t selectedLength = 0u;
-    check(selectedAll &&
-          runtime.terminalSelectionFormatBuffer(terminal, selectionOptions, selectedText.data(), selectedText.size(), &selectedLength) == GHOSTTY_SUCCESS &&
-          selectedLength != 0u && std::string_view(reinterpret_cast<const char*>(selectedText.data()), selectedLength).contains('A'));
+    check(selectedAll && runtime.terminalGet(terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &selectionSnapshot) == GHOSTTY_SUCCESS &&
+          runtime.formatterTerminalNew(nullptr, &selectionFormatter, terminal) == GHOSTTY_SUCCESS && selectionFormatter != nullptr &&
+          runtime.formatterSet(selectionFormatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap) == GHOSTTY_SUCCESS &&
+          runtime.formatterSet(selectionFormatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selectionSnapshot) == GHOSTTY_SUCCESS &&
+          runtime.formatterFormatBuffer(selectionFormatter, selectedText.data(), selectedText.size(), &selectedLength) == GHOSTTY_SUCCESS &&
+          selectedLength != 0u && selectedLength <= selectedText.size() &&
+          std::string_view(reinterpret_cast<const char*>(selectedText.data()), selectedLength).contains('A'));
+    if (selectionFormatter != nullptr)
+    {
+        check(runtime.formatterSet(selectionFormatter, GHOSTTY_FORMATTER_OPT_SELECTION, nullptr) == GHOSTTY_SUCCESS);
+    }
 
     GhosttyPoint trackedPoint{};
     trackedPoint.tag                = GHOSTTY_POINT_TAG_VIEWPORT;
     trackedPoint.value.coordinate.x = 0u;
     trackedPoint.value.coordinate.y = 0u;
     GhosttyGridRef trackedSnapshot{};
-    trackedSnapshot.size              = sizeof(trackedSnapshot);
     const bool trackedSelectionAnchor = runtime.terminalGridRefTrack(terminal, trackedPoint, &trackedCell) == GHOSTTY_SUCCESS && trackedCell != nullptr &&
                                         runtime.trackedGridRefSnapshot(trackedCell, &trackedSnapshot) == GHOSTTY_SUCCESS && trackedSnapshot.node != nullptr;
     check(trackedSelectionAnchor);
 
     constexpr std::string_view mouseMode = "\x1b[?1000h\x1b[?1006h";
     runtime.terminalVtWrite(terminal, reinterpret_cast<const uint8_t*>(mouseMode.data()), mouseMode.size());
-    runtime.mouseEncoderSetFromTerminal(mouseEncoder, terminal);
+    check(runtime.mouseEncoderSetFromTerminal(mouseEncoder, terminal) == GHOSTTY_SUCCESS);
     GhosttyMouseEncoderSize mouseSize{};
     mouseSize.size          = sizeof(mouseSize);
     mouseSize.screen_width  = 80u;
     mouseSize.screen_height = 40u;
     mouseSize.cell_width    = 10u;
     mouseSize.cell_height   = 20u;
-    runtime.mouseEncoderSetOption(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &mouseSize);
+    check(runtime.mouseEncoderSetOption(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &mouseSize) == GHOSTTY_SUCCESS);
     const auto appendMouseBytes = [&](GhosttyMouseAction action, GhosttyMouseButton button, bool anyButtonPressed, std::string& output) noexcept
     {
-        runtime.mouseEncoderSetOption(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButtonPressed);
-        runtime.mouseEventSetAction(mouseEvent, action);
-        runtime.mouseEventSetButton(mouseEvent, button);
-        runtime.mouseEventSetMods(mouseEvent, 0u);
-        runtime.mouseEventSetPosition(mouseEvent, GhosttyMousePosition{5.0f, 5.0f});
-        std::array<char, 64u> encoded{};
-        size_t encodedLength       = 0u;
-        const GhosttyResult result = runtime.mouseEncoderEncode(mouseEncoder, mouseEvent, encoded.data(), encoded.size(), &encodedLength);
-        if (result != GHOSTTY_SUCCESS || encodedLength == 0u)
+        if (runtime.mouseEncoderSetOption(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButtonPressed) != GHOSTTY_SUCCESS ||
+            runtime.mouseEventSetAction(mouseEvent, action) != GHOSTTY_SUCCESS || runtime.mouseEventSetButton(mouseEvent, button) != GHOSTTY_SUCCESS ||
+            runtime.mouseEventSetMods(mouseEvent, 0u) != GHOSTTY_SUCCESS ||
+            runtime.mouseEventSetPosition(mouseEvent, GhosttyMousePosition{5.0f, 5.0f}) != GHOSTTY_SUCCESS)
         {
             return false;
         }
-        output.append(encoded.data(), encodedLength);
+        std::array<uint8_t, 64u> encoded{};
+        size_t encodedLength       = 0u;
+        const GhosttyResult result = runtime.mouseEncoderEncode(mouseEncoder, mouseEvent, encoded.data(), encoded.size(), &encodedLength);
+        if (result != GHOSTTY_SUCCESS || encodedLength == 0u || encodedLength > encoded.size())
+        {
+            return false;
+        }
+        output.append(reinterpret_cast<const char*>(encoded.data()), encodedLength);
         return true;
     };
     const auto pressMouseButton = [&](uint8_t& buttons, GhosttyMouseButton button, std::string& output) noexcept
@@ -1839,14 +1965,16 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
         uint32_t imageId = 0u;
         kittyPixelReady  = runtime.kittyPlacementGet(kittyPlacements, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID, &imageId) == GHOSTTY_SUCCESS;
         const GhosttyKittyGraphicsImage image = kittyPixelReady ? runtime.kittyGraphicsImage(graphics, imageId) : nullptr;
-        const uint8_t* data                   = nullptr;
-        size_t dataLength                     = 0u;
         GhosttyKittyImageFormat format        = GHOSTTY_KITTY_IMAGE_FORMAT_MAX_VALUE;
-        const std::array<GhosttyKittyGraphicsImageData, 3u> keys{
-            GHOSTTY_KITTY_IMAGE_DATA_FORMAT, GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR, GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN};
-        std::array<void*, 3u> values{&format, &data, &dataLength};
-        kittyPixelReady = image != nullptr && runtime.kittyGraphicsImageGetMulti(image, keys.size(), keys.data(), values.data(), nullptr) == GHOSTTY_SUCCESS &&
-                          format == GHOSTTY_KITTY_IMAGE_FORMAT_RGB && data != nullptr && dataLength == 3u && data[0] == 0xFFu && data[1] == 0u && data[2] == 0u;
+        size_t expectedBytes                  = 0u;
+        GhosttyString pixels{};
+        constexpr std::array keys{GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_EXPECTED_LEN};
+        std::array<void*, keys.size()> values{&format, &expectedBytes};
+        size_t written  = 0u;
+        kittyPixelReady = image != nullptr && runtime.kittyGraphicsImageGetMulti(image, keys.size(), keys.data(), values.data(), &written) == GHOSTTY_SUCCESS &&
+                          written == keys.size() && format == GHOSTTY_KITTY_IMAGE_FORMAT_RGB && expectedBytes == 3u &&
+                          runtime.kittyGraphicsImageGet(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &pixels) == GHOSTTY_SUCCESS && pixels.ptr != nullptr &&
+                          pixels.len == expectedBytes && pixels.ptr[0] == 0xFFu && pixels.ptr[1] == 0u && pixels.ptr[2] == 0u;
     }
     check(kittyPixelReady);
 
@@ -1930,12 +2058,18 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
         uint32_t width                        = 0u;
         uint32_t height                       = 0u;
         GhosttyKittyImageFormat format        = GHOSTTY_KITTY_IMAGE_FORMAT_MAX_VALUE;
-        size_t dataLength                     = 0u;
-        const std::array<GhosttyKittyGraphicsImageData, 4u> keys{
-            GHOSTTY_KITTY_IMAGE_DATA_WIDTH, GHOSTTY_KITTY_IMAGE_DATA_HEIGHT, GHOSTTY_KITTY_IMAGE_DATA_FORMAT, GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN};
-        std::array<void*, 4u> values{&width, &height, &format, &dataLength};
-        if (image != nullptr && runtime.kittyGraphicsImageGetMulti(image, keys.size(), keys.data(), values.data(), nullptr) == GHOSTTY_SUCCESS && width == 1u &&
-            height == 1u && format == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA && dataLength == 4u)
+        size_t expectedBytes                  = 0u;
+        GhosttyString pixels{};
+        constexpr std::array keys{GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH,
+                                  GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT,
+                                  GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT,
+                                  GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_EXPECTED_LEN};
+        std::array<void*, keys.size()> values{&width, &height, &format, &expectedBytes};
+        size_t written = 0u;
+        if (image != nullptr && runtime.kittyGraphicsImageGetMulti(image, keys.size(), keys.data(), values.data(), &written) == GHOSTTY_SUCCESS &&
+            written == keys.size() && width == 1u && height == 1u && format == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA && expectedBytes == 4u &&
+            runtime.kittyGraphicsImageGet(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &pixels) == GHOSTTY_SUCCESS && pixels.ptr != nullptr &&
+            pixels.len == expectedBytes)
         {
             foundDecodedPng = true;
             break;
@@ -1951,7 +2085,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
     check(scrollbackReady);
 
     GhosttyTerminalScrollViewport scroll{};
-    scroll.tag       = GHOSTTY_SCROLL_VIEWPORT_ROW;
+    scroll.tag       = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW;
     scroll.value.row = 0u;
     runtime.terminalScrollViewport(terminal, scroll);
     check(scrollbackReady && runtime.terminalGet(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &scrollbar) == GHOSTTY_SUCCESS && scrollbar.offset == 0u);
@@ -2121,18 +2255,6 @@ Terminal::Terminal()
     _metaShortId          = L"terminal";
     _metaName             = LoadStringResource(g_hInstance, IDS_TERMINAL_NAME);
     _metaDescription      = LoadStringResource(g_hInstance, IDS_TERMINAL_DESCRIPTION);
-    _unsafePasteTitle     = LoadStringResource(g_hInstance, IDS_TERMINAL_UNSAFE_PASTE_TITLE);
-    _unsafePasteMessage   = LoadStringResource(g_hInstance, IDS_TERMINAL_UNSAFE_PASTE_MESSAGE);
-    _unsafePasteAccept    = LoadStringResource(g_hInstance, IDS_TERMINAL_UNSAFE_PASTE_ACCEPT);
-    _unsafePasteCancel    = LoadStringResource(g_hInstance, IDS_TERMINAL_UNSAFE_PASTE_CANCEL);
-    _hyperlinkTitle       = LoadStringResource(g_hInstance, IDS_TERMINAL_HYPERLINK_TITLE);
-    _hyperlinkMessage     = LoadStringResource(g_hInstance, IDS_TERMINAL_HYPERLINK_MESSAGE);
-    _hyperlinkAccept      = LoadStringResource(g_hInstance, IDS_TERMINAL_HYPERLINK_ACCEPT);
-    _hyperlinkCancel      = LoadStringResource(g_hInstance, IDS_TERMINAL_HYPERLINK_CANCEL);
-    _osc52Title           = LoadStringResource(g_hInstance, IDS_TERMINAL_OSC52_TITLE);
-    _osc52Message         = LoadStringResource(g_hInstance, IDS_TERMINAL_OSC52_MESSAGE);
-    _osc52Accept          = LoadStringResource(g_hInstance, IDS_TERMINAL_OSC52_ACCEPT);
-    _osc52Cancel          = LoadStringResource(g_hInstance, IDS_TERMINAL_OSC52_CANCEL);
     _metaData.id          = _metaId.c_str();
     _metaData.shortId     = _metaShortId.c_str();
     _metaData.name        = _metaName.c_str();
@@ -2409,6 +2531,9 @@ HRESULT STDMETHODCALLTYPE Terminal::SetConfiguration(const char* configurationJs
     }
     const auto freeWritten = wil::scope_exit([&] noexcept { free(written); });
 
+    const Osc52Policy clipboardPolicy = next.osc52Policy == L"deny" ? Osc52Policy::Deny : next.osc52Policy == L"allow" ? Osc52Policy::Allow : Osc52Policy::Ask;
+    RETURN_IF_FAILED(setOsc52Policy(clipboardPolicy, next.osc52MaxBytes));
+
     // A font selection change is the one moment worth paying for a font-collection rescan: the user
     // may have just installed the family, and a cached "not available" answer would outlive it.
     // Picking a different family also re-arms the notice the user dismissed for the previous one.
@@ -2425,11 +2550,6 @@ HRESULT STDMETHODCALLTYPE Terminal::SetConfiguration(const char* configurationJs
         _liveFontSizeDip = _config.fontSizeDip;
     }
     _followPathWhenIdle.store(_config.followPathWhenIdle, std::memory_order_release);
-    _osc52Policy.store(_config.osc52Policy == L"deny"    ? Osc52Policy::Deny
-                       : _config.osc52Policy == L"allow" ? Osc52Policy::Allow
-                                                         : Osc52Policy::Ask,
-                       std::memory_order_release);
-    _osc52MaxBytes.store(_config.osc52MaxBytes, std::memory_order_release);
     {
         std::scoped_lock stateLock(_stateMutex);
         if (! _followPathWhenIdle.load(std::memory_order_acquire))
@@ -2691,9 +2811,9 @@ HRESULT Terminal::createWindow(HWND parent) noexcept
 
 HRESULT Terminal::initializeEngine() noexcept
 {
-    const bool alreadyInitialized = _runtime.IsLoaded() || _ghosttyTerminal != nullptr || _formatter != nullptr || _renderState != nullptr ||
-                                    _renderRows != nullptr || _renderCells != nullptr || _keyEncoder != nullptr || _keyEvent != nullptr ||
-                                    _mouseEncoder != nullptr || _mouseEvent != nullptr || _kittyPlacementIterator != nullptr;
+    const bool alreadyInitialized = _runtime.IsLoaded() || _ghosttyTerminal != nullptr || _formatter != nullptr || _selectionFormatter != nullptr ||
+                                    _renderState != nullptr || _renderRows != nullptr || _renderCells != nullptr || _keyEncoder != nullptr ||
+                                    _keyEvent != nullptr || _mouseEncoder != nullptr || _mouseEvent != nullptr || _kittyPlacementIterator != nullptr;
     if (alreadyInitialized)
     {
         const HRESULT hr           = HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
@@ -2732,16 +2852,19 @@ HRESULT Terminal::initializeEngine() noexcept
         return fail(2u, E_FAIL);
     }
 
-    GhosttyFormatterTerminalOptions options{};
-    options.size              = sizeof(options);
-    options.emit              = GHOSTTY_FORMATTER_FORMAT_PLAIN;
-    options.unwrap            = false;
-    options.trim              = true;
-    options.extra.size        = sizeof(options.extra);
-    options.extra.screen.size = sizeof(options.extra.screen);
-    if (_runtime.formatterTerminalNew(nullptr, &_formatter, _ghosttyTerminal, options) != GHOSTTY_SUCCESS || _formatter == nullptr || injectFailure(3u))
+    if (_runtime.formatterTerminalNew(nullptr, &_formatter, _ghosttyTerminal) != GHOSTTY_SUCCESS || _formatter == nullptr || injectFailure(3u))
     {
         return fail(3u, E_FAIL);
+    }
+    if (_runtime.formatterTerminalNew(nullptr, &_selectionFormatter, _ghosttyTerminal) != GHOSTTY_SUCCESS || _selectionFormatter == nullptr ||
+        injectFailure(25u))
+    {
+        return fail(25u, E_FAIL);
+    }
+    constexpr bool unwrapSelection = true;
+    if (_runtime.formatterSet(_selectionFormatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrapSelection) != GHOSTTY_SUCCESS || injectFailure(26u))
+    {
+        return fail(26u, E_FAIL);
     }
 
     if (_runtime.renderStateNew(nullptr, &_renderState) != GHOSTTY_SUCCESS || _renderState == nullptr || injectFailure(4u))
@@ -2786,9 +2909,7 @@ HRESULT Terminal::initializeEngine() noexcept
     {
         return fail(13u, E_FAIL);
     }
-    if (_runtime.terminalSet(_ghosttyTerminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, reinterpret_cast<const void*>(&Terminal::GhosttyClipboardWrite)) !=
-            GHOSTTY_SUCCESS ||
-        injectFailure(14u))
+    if (FAILED(setOsc52Policy(_osc52Policy.load(std::memory_order_acquire), _osc52MaxBytes.load(std::memory_order_acquire))) || injectFailure(14u))
     {
         return fail(14u, E_FAIL);
     }
@@ -2888,6 +3009,11 @@ void Terminal::releaseEngine() noexcept
         {
             _runtime.renderStateFree(_renderState);
             _renderState = nullptr;
+        }
+        if (_selectionFormatter != nullptr && _runtime.formatterFree != nullptr)
+        {
+            _runtime.formatterFree(_selectionFormatter);
+            _selectionFormatter = nullptr;
         }
         if (_formatter != nullptr && _runtime.formatterFree != nullptr)
         {
@@ -3578,6 +3704,11 @@ HRESULT STDMETHODCALLTYPE Terminal::SetTheme(const TerminalTheme* theme) noexcep
     _selectionBackgroundArgb = theme->selectionBackgroundArgb;
     _selectionForegroundArgb = theme->selectionForegroundArgb;
     _hyperlinkArgb           = theme->hyperlinkArgb;
+    if (_question)
+    {
+        _question->SetTheme(*theme);
+        _question->Resize();
+    }
     discardDeviceResources();
     resizeTerminal();
     if (const HWND hwnd = _windowHandle.load(std::memory_order_acquire); hwnd != nullptr)
@@ -4095,16 +4226,6 @@ Terminal::MessageRouteResult Terminal::routeInputMessage(HWND, UINT message, WPA
         case WM_SYSKEYDOWN:
             if (confirmationVisible())
             {
-                if (wParam == VK_RETURN)
-                {
-                    MarkTranslatedCharacterConsumed(_translatedCharacterSuppressionPending);
-                    resolveConfirmation(true);
-                }
-                else if (wParam == VK_ESCAPE)
-                {
-                    MarkTranslatedCharacterConsumed(_translatedCharacterSuppressionPending);
-                    resolveConfirmation(false);
-                }
                 return {true, 0};
             }
             if (_commandSurfaceKind != CommandSurfaceKind::None)
@@ -4216,7 +4337,7 @@ Terminal::MessageRouteResult Terminal::routeMouseMessage(HWND hwnd, UINT message
         {
             SetFocus(hwnd);
             const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            if (handleConfirmationClick(point))
+            if (confirmationVisible())
             {
                 return {true, 0};
             }
@@ -4263,7 +4384,7 @@ Terminal::MessageRouteResult Terminal::routeMouseMessage(HWND hwnd, UINT message
         }
         case WM_LBUTTONDBLCLK:
             SetFocus(hwnd);
-            if (handleConfirmationClick(POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}))
+            if (confirmationVisible())
             {
                 return {true, 0};
             }
@@ -4456,6 +4577,10 @@ Terminal::MessageRouteResult Terminal::routeImeMessage(HWND hwnd, UINT message, 
             updateImeCandidatePosition();
             return {true, 0};
         case WM_IME_COMPOSITION:
+            if (confirmationVisible())
+            {
+                return {true, 0};
+            }
             if ((lParam & GCS_RESULTSTR) != 0)
             {
                 const std::optional<std::wstring> result = ReadImeString(hwnd, GCS_RESULTSTR);
@@ -4499,6 +4624,11 @@ Terminal::MessageRouteResult Terminal::routeAccessibilityMessage(HWND hwnd, UINT
             publishAccessibilitySnapshot();
             return {true, _accessibility ? _accessibility->HandleGetObject(wParam, lParam) : 0};
         case WM_SETFOCUS:
+            if (_question)
+            {
+                _question->FocusFromOwner();
+                return {true, 0};
+            }
             publishAccessibilitySnapshot();
             InvalidateRect(hwnd, nullptr, FALSE);
             return {true, 0};
@@ -4534,6 +4664,7 @@ Terminal::MessageRouteResult Terminal::routeSessionMessage(HWND hwnd, UINT messa
             InvalidateRect(hwnd, nullptr, FALSE);
             return {true, 0};
         }
+        case WndMsg::kTerminalQuestionCompleted: resolveQuestion(wParam); return {true, 0};
         case WndMsg::kTerminalKittyReady:
         {
             std::unique_ptr<ReadyWakePayload> payload = TakeMessagePayload<ReadyWakePayload>(hwnd, message, lParam);
@@ -4631,32 +4762,60 @@ Terminal::MessageRouteResult Terminal::routeClipboardMessage(HWND hwnd, UINT mes
     switch (message)
     {
         case WndMsg::kTerminalClipboardWrite: handleOsc52Clipboard(TakeMessagePayload<Osc52ClipboardPayload>(hwnd, message, lParam)); return {true, 0};
-        case WM_PASTE: static_cast<void>(pasteClipboard()); return {true, 0};
-        case WM_COPY: static_cast<void>(copySelection()); return {true, 0};
+        case WM_PASTE:
+            if (! confirmationVisible())
+                static_cast<void>(pasteClipboard());
+            return {true, 0};
+        case WM_COPY:
+            if (! confirmationVisible())
+                static_cast<void>(copySelection());
+            return {true, 0};
         default: return {};
     }
 }
 
-Terminal::MessageRouteResult Terminal::routeRenderMessage(HWND hwnd, UINT message, WPARAM, LPARAM) noexcept
+Terminal::MessageRouteResult Terminal::routeRenderMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM) noexcept
 {
     switch (message)
     {
         case WM_ERASEBKGND: return {true, 1};
         case WM_PAINT:
+            if (IsWindowVisible(hwnd) == FALSE || IsIconic(GetAncestor(hwnd, GA_ROOT)) != FALSE)
+            {
+                PAINTSTRUCT paint{};
+                const auto paintDc = wil::BeginPaint(hwnd, &paint);
+                return {true, 0};
+            }
             consumeOutputReady();
             updateScrollbar();
             if (UiaClientsAreListening() != FALSE)
             {
                 publishAccessibilitySnapshot();
             }
-            render();
+            static_cast<void>(render());
             return {true, 0};
-        case WM_SIZE: handleResize(hwnd); return {true, 0};
+        case WM_SHOWWINDOW:
+            if (wParam == FALSE && _renderTarget)
+            {
+                discardDeviceResources();
+            }
+            return {};
+        case WM_SIZE:
+            handleResize(hwnd);
+            if (_question)
+                _question->Resize();
+            return {true, 0};
+        case WM_DISPLAYCHANGE:
+            discardDeviceResources();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return {};
         case WM_DPICHANGED_AFTERPARENT:
             _dpi = GetDpiForWindow(hwnd);
             discardDeviceResources();
             resizeTerminal();
             updateScrollbar();
+            if (_question)
+                _question->Resize();
             InvalidateRect(hwnd, nullptr, FALSE);
             return {true, 0};
         default: return {};
@@ -4672,6 +4831,7 @@ Terminal::MessageRouteResult Terminal::routeTeardownMessage(HWND hwnd, UINT mess
 
     // Stop payload adoption first, then retire providers before publishing the destroyed window state.
     static_cast<void>(DrainPostedPayloadsForWindow(hwnd));
+    retireQuestion(false);
     _osc52PostPending.store(false, std::memory_order_release);
     _outputNotificationPending.store(false, std::memory_order_release);
     if (_accessibility)

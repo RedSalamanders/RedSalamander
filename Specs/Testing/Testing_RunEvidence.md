@@ -447,8 +447,15 @@ Admission requires the explicit paired form
 <candidate-run>`. It validates each archive, recomputes nearest-rank
 percentiles from the raw rows, binds the common environment, requires distinct
 runtime/build identities, verifies control and declared-delta digests, and
-applies the 1.10 ceiling from Product p95. A candidate's own threshold field is
-not independent authority and cannot make a regressed pair pass.
+applies the 1.10 ceiling from Product p95.
+
+Each pair runs natively on the same x64 or ARM64 machine. A cross-source
+pair also supplies `-BaselineBuildOutputPath` and `-CandidateBuildOutputPath`
+under `.build`. The validator matches each archive to its immutable
+test-enabled Release receipt and to the exact test executable, Terminal
+DLL, runtime DLL, and runtime identity bytes. An upgrade checkpoint that
+retains a frozen Product comparison also records the original ceilings and
+their result against the candidate's raw samples.
 
 ### Exact Resume
 

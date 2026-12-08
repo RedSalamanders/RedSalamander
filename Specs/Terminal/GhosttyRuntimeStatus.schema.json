@@ -47,6 +47,7 @@
         "commit": { "$ref": "#/$defs/sha1" },
         "tree": { "$ref": "#/$defs/sha1" },
         "version": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "libraryRelease": { "$ref": "#/$defs/vtRelease" },
         "zigVersion": { "type": "string", "minLength": 1, "maxLength": 40 }
       }
     },
@@ -65,6 +66,7 @@
         "candidateRequestedCommit": { "$ref": "#/$defs/nullableSha1" }
       }
     },
+    "latestStableVtRelease": { "$ref": "#/$defs/vtRelease" },
     "advisories": {
       "type": "array",
       "maxItems": 128,
@@ -99,6 +101,16 @@
     "nextAction": { "enum": ["none", "review-update", "review-security", "freeze-candidate", "retry-observation", "manual-admission"] }
   },
   "$defs": {
+    "vtRelease": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["version", "tag", "tagObject"],
+      "properties": {
+        "version": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,9})\\.(0|[1-9][0-9]{0,9})\\.(0|[1-9][0-9]{0,9})$", "maxLength": 32 },
+        "tag": { "type": "string", "pattern": "^vt-(0|[1-9][0-9]{0,9})\\.(0|[1-9][0-9]{0,9})\\.(0|[1-9][0-9]{0,9})$", "maxLength": 35 },
+        "tagObject": { "$ref": "#/$defs/sha1" }
+      }
+    },
     "sha1": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "nullableSha1": {
