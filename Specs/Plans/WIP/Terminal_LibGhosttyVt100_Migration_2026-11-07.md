@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — The 1.0.2 runtime is admitted. DxUi questions passed the native host interaction checks and original speed gate. Both portable packages and x64 question-only rollback passed. Final native Full Release and ARM64 question-only rollback are in progress.**
+Status: **ACTIVE — The 1.0.2 runtime is admitted. DxUi questions passed the native host interaction checks and original speed gate. Both portable packages and question-only rollbacks passed. Final native Full Release is in progress.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -2892,8 +2892,12 @@ The local package, speed and rollback receipts are indexed in
 ZIP also passed clean-extraction startup and plugin contracts. It binds
 the signed source and dependency archives, the 209 exports, all seven
 runtime notices, and the byte-identical forced offline rebuild of the
-admitted ARM64 DLL. The separate question-only rollback smoke is running.
-[ARM64 portable qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/48043617918/job/147399006967)
+admitted ARM64 DLL. The question-only rollback restored all 179 P6 files
+with the same runtime and notices. The restored package passed native
+clean-extraction smoke using the source-bound tests-disabled harness
+and the marked test root from portable qualification.
+[ARM64 portable qualification](https://github.com/RedSalamanders/RedSalamander/actions/runs/48043617918/job/147399006967) ·
+[ARM64 question-only rollback](https://github.com/RedSalamanders/RedSalamander/actions/runs/48064612431/job/147471250268)
 
 The standalone ARM64 settings-save retry on the P6 runtime passed five
 fresh process runs. One launch was blocked by an unapproved foreground
