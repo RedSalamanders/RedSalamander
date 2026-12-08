@@ -1,6 +1,6 @@
 # I59 libghostty-vt 1.0.2 migration, ABI review, and Terminal improvements
 
-Status: **ACTIVE — The 1.0.2 runtime is admitted. DxUi questions passed the native host interaction checks and original speed gate. Both portable packages and question-only rollbacks passed. Final native Full Release is in progress.**
+Status: **ACTIVE — The 1.0.2 runtime is admitted. DxUi questions passed the native host interaction checks and original speed gate. Both portable packages and question-only rollbacks passed. Final x64 Full Release passed. Final native ARM64 Full Release is in progress.**
 Priority: P1 before the next Terminal runtime promotion.
 Owner: Terminal runtime maintainer. Requested reviewer: Eric.
 Planned: 2026-11-07 at RedSalamander `7e7c4e8c68f5b02de7592aeb0e52f6607ce2be81`,
@@ -2858,6 +2858,15 @@ presentation, zero-size suspension and resized presentation.
 [ARM64 first measured replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/48022281050/job/147326087397) ·
 [ARM64 two-order replay](https://github.com/RedSalamanders/RedSalamander/actions/runs/48034729857/job/147368482569)
 
+The archived runs retain both legs of each accepted order and the
+first measured ARM64 miss. Each run includes its 200 raw samples per
+metric, trace and performance metrics.
+[x64 incumbent first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261208_104204_i59-vt102-x64-audit-e75-load-ab/results.json) ·
+[x64 candidate first](../../../Measurements/TestRuns/4cb089111a23/Terminal/20261208_104523_i59-vt102-x64-audit-e75-load-ba/results.json) ·
+[ARM64 incumbent first](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261208_104103_i59-vt102-arm64-ab/results.json) ·
+[ARM64 candidate first](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261208_104128_i59-vt102-arm64-ba/results.json) ·
+[First ARM64 miss](../../../Measurements/TestRuns/2b33e064be99/Terminal/20261208_094906_i59-vt102-arm64/results.json)
+
 Same-runtime question measurements held the 1.0.2 DLL bytes fixed with
 one cold observation, five warmup cycles and 100 measured cycles per leg.
 On x64, steady first-frame p95 rose from 2.7 ms to 32.0–33.1 ms, and the
@@ -2880,6 +2889,13 @@ audit fix. The final native Full Release retry uses `e75c52010`.
 [First x64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48009872172/job/147285046236) ·
 [First ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48009872172/job/147285046290) ·
 [Final Full Release retry](https://github.com/RedSalamanders/RedSalamander/actions/runs/48035269442)
+
+The final x64 Full Release passed with 3,132 passes, zero failures and
+74 skips. All 18 suites ran fresh, including 1,570 tooling tests. The
+additional File Operations skip was the hosted volume's unknown storage
+kind. The final native ARM64 job is the remaining admitting gate.
+[Final x64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48035269442/job/147370435000) ·
+[Final ARM64 Full Release](https://github.com/RedSalamanders/RedSalamander/actions/runs/48035269442/job/147370435864)
 
 The x64 tests-disabled portable ZIP passed native clean-extraction
 startup, CLI help and built-in plugin contracts. The question-only
