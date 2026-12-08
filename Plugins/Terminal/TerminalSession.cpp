@@ -1034,9 +1034,9 @@ void Terminal::prepareClose() noexcept
     _commandSurfaceStatusOverride.clear();
     ScrubFindRows(_commandSurfaceFindRows);
     ScrubSuggestionRows(_commandSurfaceSuggestionRows);
-    _commandSurfaceKind                    = CommandSurfaceKind::None;
-    _commandSurfaceInsertionPending        = false;
-    _commandSurfaceHistoryTrusted          = false;
+    _commandSurfaceKind             = CommandSurfaceKind::None;
+    _commandSurfaceInsertionPending = false;
+    _commandSurfaceHistoryTrusted   = false;
     retireQuestion(false);
     _translatedCharacterSuppressionPending = false;
     _osc52PostPending.store(false, std::memory_order_release);

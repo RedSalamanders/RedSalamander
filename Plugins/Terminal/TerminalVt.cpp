@@ -1012,32 +1012,23 @@ namespace
 {
     wil::com_ptr_nothrow<IDXGISurface> surface;
     RETURN_IF_FAILED(swapChain.GetBuffer(0u, IID_PPV_ARGS(surface.put())));
-    const auto properties =
-        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                               D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
-                               static_cast<float>(dpi),
-                               static_cast<float>(dpi));
+    const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+                                                    static_cast<float>(dpi),
+                                                    static_cast<float>(dpi));
     wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
     RETURN_IF_FAILED(target.CreateBitmapFromDxgiSurface(surface.get(), &properties, bitmap.put()));
     target.SetTarget(bitmap.get());
     return S_OK;
 }
-}
+} // namespace
 
 HRESULT Terminal::createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType) noexcept
 {
     wil::com_ptr_nothrow<ID3D11Device> graphicsDevice;
     wil::com_ptr_nothrow<ID3D11DeviceContext> immediateContext;
-    RETURN_IF_FAILED(D3D11CreateDevice(adapter,
-                                      driverType,
-                                      nullptr,
-                                      D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                      nullptr,
-                                      0u,
-                                      D3D11_SDK_VERSION,
-                                      graphicsDevice.put(),
-                                      nullptr,
-                                      immediateContext.put()));
+    RETURN_IF_FAILED(D3D11CreateDevice(
+        adapter, driverType, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0u, D3D11_SDK_VERSION, graphicsDevice.put(), nullptr, immediateContext.put()));
     wil::com_ptr_nothrow<IDXGIDevice> dxgiDevice;
     RETURN_IF_FAILED(graphicsDevice.query_to(dxgiDevice.put()));
     wil::com_ptr_nothrow<IDXGIAdapter> actualAdapter;
@@ -1046,7 +1037,7 @@ HRESULT Terminal::createFlipRenderTarget(HWND hwnd, D2D1_SIZE_U size, IDXGIAdapt
     {
         DXGI_ADAPTER_DESC adapterDescription{};
         RETURN_IF_FAILED(actualAdapter->GetDesc(&adapterDescription));
-        constexpr UINT microsoftVendorId = 0x1414u;
+        constexpr UINT microsoftVendorId   = 0x1414u;
         constexpr UINT basicRenderDeviceId = 0x008cu;
         if (adapterDescription.VendorId == microsoftVendorId && adapterDescription.DeviceId == basicRenderDeviceId)
         {
@@ -1128,9 +1119,8 @@ HRESULT Terminal::ensureDeviceResources() noexcept
             RETURN_IF_FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, _d2dFactory.put()));
         }
 
-        const auto adapter = FindTerminalPresentAdapter(monitor);
-        const HRESULT flipHr =
-            createFlipRenderTarget(hwnd, size, adapter.get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE);
+        const auto adapter   = FindTerminalPresentAdapter(monitor);
+        const HRESULT flipHr = createFlipRenderTarget(hwnd, size, adapter.get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE);
         if (FAILED(flipHr))
         {
             // The HWND render target also supports software and remote graphics configurations.
@@ -2481,7 +2471,7 @@ HRESULT Terminal::render() noexcept
         _kittyRecreateTargetAfterFrame = true;
     }
     const bool recoveredDevice = recoverKittyDeviceAfterFrame(hwnd);
-    const HRESULT frameHr     = recoveredDevice ? D2DERR_RECREATE_TARGET : drawHr;
+    const HRESULT frameHr      = recoveredDevice ? D2DERR_RECREATE_TARGET : drawHr;
     renderPerf.SetHr(frameHr);
     if (frameHr == S_OK && structured)
     {

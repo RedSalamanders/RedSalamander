@@ -322,9 +322,7 @@ enum class ShellFileOperationWitness
     }
 
     state.Require(false,
-                  std::format(L"{} should {} a File Operations task.",
-                              context,
-                              witness == ShellFileOperationWitness::Completion ? L"complete" : L"queue"));
+                  std::format(L"{} should {} a File Operations task.", context, witness == ShellFileOperationWitness::Completion ? L"complete" : L"queue"));
     return false;
 }
 
@@ -3630,7 +3628,7 @@ struct ClipboardDropEffectReadStatus
         return false;
     }
 
-    auto existingTaskIds = CollectFileOperationTaskIdsForShellCommandTest(fileOps);
+    auto existingTaskIds            = CollectFileOperationTaskIdsForShellCommandTest(fileOps);
     const auto requireCompletedDrop = [&](FileSystemOperation operation, const std::filesystem::path& target, std::wstring_view context) noexcept
     {
         if (! RequireShellFileOperationTask(state, fileOps, existingTaskIds, operation, target, context, ShellFileOperationWitness::Completion))
@@ -3640,7 +3638,7 @@ struct ClipboardDropEffectReadStatus
 
         // Completion can start a pane refresh. The next valid drop needs the refreshed destination.
         RedSalamander::TestSupport::MessagePumpWaitOptions wait{};
-        wait.timeout = SelfTest::Scale(3000ms);
+        wait.timeout       = SelfTest::Scale(3000ms);
         const auto settled = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept { return folderView->IsCurrentFolderEnumerated(); }, wait);
         return state.Require(settled.conditionMet, std::format(L"{} should leave the drop destination enumerated.", context));
     };
@@ -3672,12 +3670,13 @@ struct ClipboardDropEffectReadStatus
     existingTaskIds = CollectFileOperationTaskIdsForShellCommandTest(fileOps);
     performed       = DROPEFFECT_NONE;
     dropHr = folderView->DebugPerformFileDropForSelfTest({delta}, DROPEFFECT_COPY, &performed, POINT{-1, -1}, false, DROPEFFECT_COPY | DROPEFFECT_MOVE, 0u);
-    state.Require(SUCCEEDED(dropHr) && performed == DROPEFFECT_MOVE,
-                  std::format(L"No-modifier same-volume drop should select MOVE when COPY and MOVE are both allowed. hr=0x{:08X}, effect={}, enumerated={}, Alt={}.",
-                              static_cast<unsigned long>(dropHr),
-                              static_cast<unsigned long>(performed),
-                              folderView->IsCurrentFolderEnumerated(),
-                              (GetKeyState(VK_MENU) & 0x8000) != 0));
+    state.Require(
+        SUCCEEDED(dropHr) && performed == DROPEFFECT_MOVE,
+        std::format(L"No-modifier same-volume drop should select MOVE when COPY and MOVE are both allowed. hr=0x{:08X}, effect={}, enumerated={}, Alt={}.",
+                    static_cast<unsigned long>(dropHr),
+                    static_cast<unsigned long>(performed),
+                    folderView->IsCurrentFolderEnumerated(),
+                    (GetKeyState(VK_MENU) & 0x8000) != 0));
     if (! requireCompletedDrop(FILESYSTEM_MOVE, destRoot, L"Same-volume default drop"))
     {
         return false;

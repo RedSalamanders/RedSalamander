@@ -37,6 +37,9 @@
 
 #include <yyjson.h>
 
+#if defined(ENABLE_TESTS)
+#include "DxUiPluginFailureRegistration.h"
+#endif
 #include "Helpers.h"
 #include "PaneVisualState.h"
 #include "PathUtils.h"
@@ -1251,8 +1254,7 @@ HRESULT Terminal::DebugRunKittyCacheSelfTests(unsigned int* passedTests, unsigne
             check(recreateUpload.disposition == KittyBitmapUploadDisposition::RecreateTarget &&
                   uploadImage.uploadState == KittyBitmapUploadState::RecreatePending && uploadImage.uploadHr == D2DERR_RECREATE_TARGET &&
                   uploadImage.uploadAttemptCount == 1u && recoveredAfterFrame && ! _renderTarget && ! _renderSwapChain && ! _presentDeviceContext &&
-                  _kittyDeviceRecoveryCount == 1u &&
-                  _kittyRepaintRequestCount == 2u);
+                  _kittyDeviceRecoveryCount == 1u && _kittyRepaintRequestCount == 2u);
 
             const HRESULT recreatedResourcesHr = ensureDeviceResources();
             resetUploadImage(uploadImage);
@@ -1351,8 +1353,18 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderTerminalDebugSel
     {
         return E_POINTER;
     }
-    *passedTests     = 0u;
-    *failedTests     = 0u;
+    *passedTests = 0u;
+    *failedTests = 0u;
+
+#if defined(ENABLE_TESTS)
+    // The test runner calls this export directly before constructing its question controls.
+    const HRESULT registrationHr = Common::DxUiPluginFailure::EnsureRegistered();
+    if (FAILED(registrationHr))
+    {
+        return registrationHr;
+    }
+#endif
+
     const auto check = [passedTests, failedTests](bool condition, std::source_location where = std::source_location::current()) noexcept
     {
         if (condition)
@@ -2519,8 +2531,7 @@ HRESULT STDMETHODCALLTYPE Terminal::SetConfiguration(const char* configurationJs
     }
     const auto freeWritten = wil::scope_exit([&] noexcept { free(written); });
 
-    const Osc52Policy clipboardPolicy =
-        next.osc52Policy == L"deny" ? Osc52Policy::Deny : next.osc52Policy == L"allow" ? Osc52Policy::Allow : Osc52Policy::Ask;
+    const Osc52Policy clipboardPolicy = next.osc52Policy == L"deny" ? Osc52Policy::Deny : next.osc52Policy == L"allow" ? Osc52Policy::Allow : Osc52Policy::Ask;
     RETURN_IF_FAILED(setOsc52Policy(clipboardPolicy, next.osc52MaxBytes));
 
     // A font selection change is the one moment worth paying for a font-collection rescan: the user
@@ -2898,8 +2909,7 @@ HRESULT Terminal::initializeEngine() noexcept
     {
         return fail(13u, E_FAIL);
     }
-    if (FAILED(setOsc52Policy(_osc52Policy.load(std::memory_order_acquire), _osc52MaxBytes.load(std::memory_order_acquire))) ||
-        injectFailure(14u))
+    if (FAILED(setOsc52Policy(_osc52Policy.load(std::memory_order_acquire), _osc52MaxBytes.load(std::memory_order_acquire))) || injectFailure(14u))
     {
         return fail(14u, E_FAIL);
     }

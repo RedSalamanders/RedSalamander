@@ -86,13 +86,6 @@ jobs:
           "- Mode: $($report.mode)$(if ($advisoryOnly) { ' (advisory-only)' })" >> $env:GITHUB_STEP_SUMMARY
           "- Result: $($report.result)" >> $env:GITHUB_STEP_SUMMARY
           "- Locked commit: $($report.canonicalLock.commit)" >> $env:GITHUB_STEP_SUMMARY
-          "- Ghostty source version $($report.canonicalLock.version)" >> $env:GITHUB_STEP_SUMMARY
-          if ($null -ne $report.canonicalLock.libraryRelease) {
-            "- Locked libghostty-vt $($report.canonicalLock.libraryRelease.version)" >> $env:GITHUB_STEP_SUMMARY
-          }
-          if ($null -ne $report.latestStableVtRelease) {
-            "- Latest observed stable libghostty-vt $($report.latestStableVtRelease.version)" >> $env:GITHUB_STEP_SUMMARY
-          }
           "- Observed commit: $($report.observation.commit)" >> $env:GITHUB_STEP_SUMMARY
           "- Next action: $($report.nextAction)" >> $env:GITHUB_STEP_SUMMARY
 

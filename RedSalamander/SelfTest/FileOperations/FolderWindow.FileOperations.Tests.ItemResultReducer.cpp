@@ -2619,8 +2619,8 @@ struct KeepAwakeSelfTestApi final
 // Contextual decisions stay in Issues. The terminal outcomes must match the on-disk files.
 [[nodiscard]] bool RunFileOperationBulkCollisionPoliciesSelfTest(SelfTestState& state) noexcept
 {
-    using State  = FolderWindow::FileOperationState;
-    using Action = State::Task::ConflictAction;
+    using State                 = FolderWindow::FileOperationState;
+    using Action                = State::Task::ConflictAction;
     auto& fileOperations        = *state.fileOps;
     const auto& localFileSystem = state.fsLocal;
     wil::com_ptr<IFileSystemIO> io;
@@ -2977,41 +2977,40 @@ struct KeepAwakeSelfTestApi final
         const uint64_t skipDecisions    = CountTestPolicyApplications(diagnostics, task._taskId, Action::SkipSameSizeAndDate);
         const uint64_t olderDecisions   = CountTestPolicyApplications(diagnostics, task._taskId, Action::ReplaceOlder);
         const uint64_t smallerDecisions = CountTestPolicyApplications(diagnostics, task._taskId, Action::ReplaceSmaller);
-        const bool counts  = skipDecisions == expectedSkipSame && olderDecisions == expectedReplaceOlder && smallerDecisions == expectedReplaceSmaller &&
-                             summary.skippedItemCount == expectedSkipped && summary.publishedItemCount == expectedReplaced && summary.failedItemCount == 0u;
+        const bool counts = skipDecisions == expectedSkipSame && olderDecisions == expectedReplaceOlder && smallerDecisions == expectedReplaceSmaller &&
+                            summary.skippedItemCount == expectedSkipped && summary.publishedItemCount == expectedReplaced && summary.failedItemCount == 0u;
         const unsigned int concurrency = task._perItemMaxConcurrency;
         const bool matches = concurrency == 1u && prompts && offersMatchPairs.load(std::memory_order_acquire) && counts && grants && cachedDecisions == 0u &&
                              bytesMatch && destinationEntries == scenario.pairs.size() && leftoverEntries == 0u &&
                              executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        AppendLog(std::format(
-            L"Bulk collision policies {}: execute=0x{:08X} final=0x{:08X} prompts={}/{} answered={} offers={} skippedSame={}/{} "
-            L"replacedOlder={}/{} replacedSmaller={}/{} skipped={}/{} published={}/{} failed={} cached={} grants={} "
-            L"bytes={} entries={} leftovers={} concurrency={}/1 passed={}",
-            scenario.name,
-            static_cast<unsigned long>(executeHr),
-            static_cast<unsigned long>(finalHr),
-            static_cast<uint64_t>(task._perf.conflictPromptCount),
-            expectedPrompts,
-            answered.load(std::memory_order_acquire),
-            offersMatchPairs.load(std::memory_order_acquire),
-            skipDecisions,
-            expectedSkipSame,
-            olderDecisions,
-            expectedReplaceOlder,
-            smallerDecisions,
-            expectedReplaceSmaller,
-            summary.skippedItemCount,
-            expectedSkipped,
-            summary.publishedItemCount,
-            expectedReplaced,
-            summary.failedItemCount,
-            cachedDecisions,
-            grants,
-            bytesMatch,
-            destinationEntries,
-            leftoverEntries,
-            concurrency,
-            matches));
+        AppendLog(std::format(L"Bulk collision policies {}: execute=0x{:08X} final=0x{:08X} prompts={}/{} answered={} offers={} skippedSame={}/{} "
+                              L"replacedOlder={}/{} replacedSmaller={}/{} skipped={}/{} published={}/{} failed={} cached={} grants={} "
+                              L"bytes={} entries={} leftovers={} concurrency={}/1 passed={}",
+                              scenario.name,
+                              static_cast<unsigned long>(executeHr),
+                              static_cast<unsigned long>(finalHr),
+                              static_cast<uint64_t>(task._perf.conflictPromptCount),
+                              expectedPrompts,
+                              answered.load(std::memory_order_acquire),
+                              offersMatchPairs.load(std::memory_order_acquire),
+                              skipDecisions,
+                              expectedSkipSame,
+                              olderDecisions,
+                              expectedReplaceOlder,
+                              smallerDecisions,
+                              expectedReplaceSmaller,
+                              summary.skippedItemCount,
+                              expectedSkipped,
+                              summary.publishedItemCount,
+                              expectedReplaced,
+                              summary.failedItemCount,
+                              cachedDecisions,
+                              grants,
+                              bytesMatch,
+                              destinationEntries,
+                              leftoverEntries,
+                              concurrency,
+                              matches));
         passed = matches && passed;
     }
     return passed;

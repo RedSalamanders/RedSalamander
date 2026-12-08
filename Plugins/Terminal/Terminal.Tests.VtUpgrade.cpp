@@ -598,8 +598,8 @@ HRESULT Terminal::DebugRunVtUpgradeCorpus(TerminalVtUpgradeTestContract::Evidenc
 
         InvalidateRect(renderWindow.get(), nullptr, FALSE);
         const auto hostedRenderStartedAt = std::chrono::steady_clock::now();
-        const HRESULT renderHr = render();
-        const uint64_t hostedRenderUs = ElapsedUs(hostedRenderStartedAt);
+        const HRESULT renderHr           = render();
+        const uint64_t hostedRenderUs    = ElapsedUs(hostedRenderStartedAt);
         if (renderHr != S_OK)
         {
             return FAILED(renderHr) ? renderHr : E_FAIL;
