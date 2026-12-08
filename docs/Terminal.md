@@ -1,8 +1,10 @@
 # Embedded and Floating Terminal
 
 RedSalamander's Terminal plugin provides shells inside the file-manager panes
-and in a separate window. Open **Commands -> Command Shell**, **Ctrl+Alt+T** or
-**Alt+7** to open or reuse the Terminal opposite the active folder.
+and in a separate window. From a file pane, press **Alt+7** or choose
+**Terminal Pane** from its pane menu to open or reuse the Terminal in the
+opposite pane. Choose **Commands → Terminal → Command Shell Window** or press
+**Ctrl+Alt+T** from a file pane to open the floating window.
 
 The terminal engine uses the libghostty-vt 1.0.2 library release. Terminal
 applies the clipboard policy and limits image and placement storage.
@@ -76,10 +78,62 @@ unsafe paste, clipboard writes that require approval, and links set to
 **Tab** or the arrow keys. **Enter** or **Space** activates the focused
 button. **Escape** cancels the question.
 
-Keep **Warn on unsafe paste** enabled when pasted text may contain commands
+Keep **Warn before multiline paste** enabled when pasted text may contain commands
 or control characters. The clipboard and hyperlink policies control which
 requests ask for approval. Child shells and TUIs use the Terminal input and
 output stream for their own prompts.
+
+## Test the Terminal questions in Release
+
+Open **View → Preferences → Plugins → Terminal** and check these settings.
+
+| Setting | Test value |
+| --- | --- |
+| Default Windows shell | PowerShell |
+| Warn before multiline paste | On |
+| Application clipboard writes | Ask before writing |
+| Terminal hyperlinks | Ask before opening |
+
+From a local Windows folder, open an embedded Terminal with **Alt+7** and a
+floating Terminal with **Commands → Terminal → Command Shell Window**. Run
+each test from an idle PowerShell prompt in both hosts. The question appears
+inside the active Terminal.
+
+### Unsafe paste
+
+Copy both lines together and press **Ctrl+Shift+V** in the Terminal.
+
+```text
+echo I59 synthetic first
+echo I59 synthetic second
+```
+
+**Confirm paste** offers **Cancel** to discard the paste and **Paste** to
+send the lines to PowerShell. Repeat the test to check both actions.
+
+### Clipboard write
+
+From an idle PowerShell prompt, send this OSC 52 clipboard request.
+
+```powershell
+Set-Clipboard -Value 'I59-before'; [Console]::Write([string][char]27 + ']52;c;STU5IGNvbmZpcm1lZCBjbGlwYm9hcmQ=' + [char]7)
+```
+
+Choose **Deny** in **Allow clipboard write**, then paste into Notepad. The
+clipboard should still contain `I59-before`. Run the command again, choose
+**Allow**, and paste into Notepad again. Expect `I59 confirmed clipboard`.
+
+### Hyperlink
+
+Print an OSC 8 link from PowerShell.
+
+```powershell
+[Console]::WriteLine(('{0}]8;;https://example.com/{0}\I59 test link{0}]8;;{0}\' -f [char]27))
+```
+
+Hold **Ctrl** and click **I59 test link**. **Open terminal link** shows
+`https://example.com/`. Choose **Cancel** to dismiss the question, then
+repeat and choose **Open** to launch the URL in the default browser.
 
 ## Find and history suggestions
 
@@ -99,13 +153,13 @@ Open **Preferences -> Plugins -> Terminal** for the plugin options:
 
 | Option | Purpose |
 | --- | --- |
-| Default shell | Automatic, PowerShell or Command Prompt for Windows paths. |
+| Default Windows shell | Automatic, PowerShell or Command Prompt for Windows paths. |
 | Font family / size | Monospace text appearance; a font notice explains fallback or missing prompt glyphs. |
 | Formatted-screen and paste limits | Bound retained formatted text and one paste operation. |
-| Warn on unsafe paste | Ask before an unsafe paste is admitted. |
+| Warn before multiline paste | Ask before an unsafe paste is admitted. |
 | Follow path when idle | Request guarded following of the source pane at trusted idle PowerShell prompts. |
-| Hyperlink policy | Disable, ask about or open supported Ctrl+click links. |
-| OSC 52 clipboard policy / limit | Control clipboard-write requests from terminal applications. |
+| Terminal hyperlinks | Disable, ask about or open supported Ctrl+click links. |
+| Application clipboard writes | Control clipboard-write requests from terminal applications. |
 
 Customize key bindings under **Preferences -> Keyboard -> Terminal**. **Pass
 through to terminal** forwards a chord to the shell/TUI; **No action** reserves
