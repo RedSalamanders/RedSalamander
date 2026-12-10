@@ -4,7 +4,7 @@
   "repository": "RedSalamanders/RedSalamander",
   "engine": {
     "repository": "RedSalamanders/.github",
-    "ref": "7d93e47e3e151dc6bdcdd2dd287f4bb9aa5c2745"
+    "ref": "a9ad3c57523c1738611cc1408fb24f958928d0e7"
   },
   "kind": "application",
   "adapter": "Tools/Invoke-ProjectCi.ps1",
@@ -65,12 +65,16 @@
     "smokeTests": [
       {
         "command": "RedSalamander",
-        "arguments": ["-h"],
+        "arguments": [
+          "-h"
+        ],
         "timeoutSeconds": 60
       },
       {
         "command": "red",
-        "arguments": ["/?"],
+        "arguments": [
+          "/?"
+        ],
         "timeoutSeconds": 60
       }
     ],
