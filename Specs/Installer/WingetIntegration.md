@@ -9,7 +9,9 @@ The x64 and ARM64 ZIPs are the only supported product package artifacts.
 
 ## Release Artifact Contract
 
-Official product releases consume one original successful `Qualify main Release` run. Its matching receipts and retained x64 and ARM64 ZIPs are the authoritative publication inputs. The hosted publication operation promotes those exact bytes; it does not rebuild or restamp them.
+Official product releases consume one original successful `qualify.yml` run from the selected source branch.
+Its matching receipts and retained x64 and ARM64 ZIPs are the authoritative publication inputs.
+The hosted publication operation promotes those exact bytes.
 
 Use the exact version, archive names, and SHA-256 values recorded for that qualification when generating the Winget manifest. Both architecture archives are required. Missing or expired artifacts require a fresh qualification, and conflicting tags, release assets, or Winget submissions are retained for review.
 
@@ -69,9 +71,16 @@ same-directory replacement. Review the contamination marker after abandoned owne
 
 ## Hosted Publication Entry Point
 
-The app-local publication adapter is `.github/workflows/publish.yml`. It runs only through `workflow_dispatch` on `main`, requires a `qualification_run` ID, and exposes `Prepare`, `Release`, or `Winget`; `Prepare` is the default. The workflow delegates to the reusable publication engine pinned in `.ci/project.json`, and the caller pin must match that engine reference.
+The normal entry point is the [shared Project release flow](https://github.com/RedSalamanders/.github/blob/main/Specs/ProjectRelease.md).
+Open the Windows picker from the RedSalamander checkout.
 
-Select the original successful `Qualify main Release` run. `Prepare` previews the selected run, `Release` publishes its qualified ZIPs, and `Winget` verifies both native installs before submitting the manifest. The manual publication workflow does not compile or create a new qualification. Its exact artifact, version, checksum, and publication checks are owned by the pinned engine and the project adapter.
+```powershell
+pwsh -NoProfile -STA -File ./.ci-engine/Tools/Start-ProjectRelease.ps1
+```
+
+Choose a branch and version, then select **Release** or **Release + WinGet**. The generated caller requires the
+version PR to merge before qualifying the source. The advanced `.github/workflows/publish.yml` action accepts an
+exact main qualification run ID for `Prepare`, `Release` or `Winget` recovery.
 
 Product releases publish portable ZIP assets only. The Winget manifest requires anonymous immutable release URLs, matching ZIP hashes, the configured nested executable, and the project license. The qualification and publication contract is defined in [Build_UnifiedCI.md](../Build/Build_UnifiedCI.md); local manifest shape and generation remain described above.
 
