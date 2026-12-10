@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Adopt the shared release picker and action. The version PR precedes qualification, and the operator can publish the qualified ZIPs with or without a WinGet submission.
 - Corrected the embedded and floating Terminal shortcuts in the guides and
   added Release test steps for the three Terminal questions.
 - Added graphical DxUi confirmation buttons for unsafe paste, clipboard
