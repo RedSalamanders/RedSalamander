@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: RedSalamanders/.github
-          ref: 7d93e47e3e151dc6bdcdd2dd287f4bb9aa5c2745
+          ref: a9ad3c57523c1738611cc1408fb24f958928d0e7
           path: .ci-engine
           persist-credentials: false
       - shell: pwsh

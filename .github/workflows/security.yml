@@ -13,6 +13,6 @@ permissions:
   actions: read
 jobs:
   security:
-    uses: RedSalamanders/.github/.github/workflows/security.yml@7d93e47e3e151dc6bdcdd2dd287f4bb9aa5c2745
+    uses: RedSalamanders/.github/.github/workflows/security.yml@a9ad3c57523c1738611cc1408fb24f958928d0e7
     with:
-      engine_ref: 7d93e47e3e151dc6bdcdd2dd287f4bb9aa5c2745
+      engine_ref: a9ad3c57523c1738611cc1408fb24f958928d0e7
