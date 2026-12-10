@@ -1,1 +1,0 @@
-- Keep shared WinGet installer metadata at the manifest root and use the exact GitHub release date for native installation checks and submission.
