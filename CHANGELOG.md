@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Keep shared WinGet installer metadata at the manifest root and use the exact GitHub release date for native installation checks and submission.
 - Adopt the shared release picker and action. The version PR precedes qualification, and the operator can publish the qualified ZIPs with or without a WinGet submission.
 - Corrected the embedded and floating Terminal shortcuts in the guides and
   added Release test steps for the three Terminal questions.
