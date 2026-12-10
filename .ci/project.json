@@ -4,7 +4,7 @@
   "repository": "RedSalamanders/RedSalamander",
   "engine": {
     "repository": "RedSalamanders/.github",
-    "ref": "d8ace2938e23e4a325b235bb0e567d34b255af68"
+    "ref": "7d93e47e3e151dc6bdcdd2dd287f4bb9aa5c2745"
   },
   "kind": "application",
   "adapter": "Tools/Invoke-ProjectCi.ps1",
@@ -52,7 +52,6 @@
   "formatExclude": [
     "Tools/TerminalEngine/**"
   ],
-  "versionBase": "7.0",
   "winget": {
     "identifier": "RedSalamanders.RedSalamander",
     "executable": "RedLauncher.exe",

@@ -1,0 +1,43 @@
+name: Project release
+run-name: ${{ inputs.operation }} · ${{ inputs.source_branch }} ${{ inputs.version }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: "Source branch. Use main in the GitHub ref dropdown."
+        type: string
+        default: main
+      version:
+        description: "Version as major.minor. Leave blank for the Preview suggestion."
+        type: string
+      version_pr:
+        description: "The version PR number from the release picker."
+        type: string
+      operation:
+        description: "Preview a version, release ZIPs, or release ZIPs and submit to WinGet."
+        type: choice
+        options: [Preview, Release, Release + WinGet]
+        default: Preview
+permissions:
+  contents: read
+concurrency:
+  group: explicit-publication
+  cancel-in-progress: false
+  queue: max
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    uses: RedSalamanders/.github/.github/workflows/project-release.yml@7d93e47e3e151dc6bdcdd2dd287f4bb9aa5c2745
+    permissions:
+      actions: write
+      checks: read
+      contents: write
+      pull-requests: read
+    with:
+      engine_ref: 7d93e47e3e151dc6bdcdd2dd287f4bb9aa5c2745
+      source_branch: ${{ inputs.source_branch }}
+      version: ${{ inputs.version }}
+      version_pr: ${{ inputs.version_pr }}
+      operation: ${{ inputs.operation }}
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

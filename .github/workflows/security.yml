@@ -1,7 +1,7 @@
 name: Security without native builds
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'maintenance/**']
   push:
     branches: [main]
   schedule:
@@ -13,6 +13,6 @@ permissions:
   actions: read
 jobs:
   security:
-    uses: RedSalamanders/.github/.github/workflows/security.yml@d8ace2938e23e4a325b235bb0e567d34b255af68
+    uses: RedSalamanders/.github/.github/workflows/security.yml@7d93e47e3e151dc6bdcdd2dd287f4bb9aa5c2745
     with:
-      engine_ref: d8ace2938e23e4a325b235bb0e567d34b255af68
+      engine_ref: 7d93e47e3e151dc6bdcdd2dd287f4bb9aa5c2745

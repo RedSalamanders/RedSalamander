@@ -234,6 +234,11 @@ contracts.
 
 ### Publication
 
+The [shared Project release action](https://github.com/RedSalamanders/.github/blob/main/Specs/ProjectRelease.md)
+reads the version base from [`Common/Version.h`](../../Common/Version.h). The picker selects a branch
+and version before the action merges the version PR and qualifies that branch. Choose **Release** or
+**Release + WinGet** to publish the qualified ZIPs.
+
 The source-and-lock-bound online Ghostty observer remains a compiler-free publication preflight, and its failed report
 is retained. Lock-bound authorized advisory dispositions live in `External/TerminalEngine/GhosttyAdvisoryDispositions.v1.json`
 (validated against `Specs/Terminal/GhosttyAdvisoryDispositions.schema.json`) and apply strictly when both `lockSha256` and
