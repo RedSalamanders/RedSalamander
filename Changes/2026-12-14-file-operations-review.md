@@ -1,0 +1,1 @@
+- Added a File Operations review and plan for safer transfers, clearer access errors and accurate results after user decisions. Explorer comparisons, implementation and live provider tests remain open.
