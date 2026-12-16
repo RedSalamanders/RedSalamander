@@ -2448,7 +2448,7 @@
       "kind": "module",
       "visibility": "internal",
       "lifecycle": "active",
-      "purpose": "Validate clean portable extraction, DxUi source notice hashes, captured child help through both packaged launchers, and the receipt-bound Ghostty runtime and notices.",
+      "purpose": "Validate clean portable extraction, DxUi source notice hashes, captured child help through both packaged launchers, and the receipt-bound Ghostty runtime, notices, and native load/free boundary.",
       "usage": "Import from portable packaging automation and focused reproducibility tests.",
       "usedBy": [
         "Installer/zip/build-zip.ps1",
