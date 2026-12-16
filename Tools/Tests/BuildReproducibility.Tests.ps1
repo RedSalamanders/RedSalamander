@@ -312,20 +312,28 @@ Describe 'Declarative runtime dependency graph' {
         $stage = Join-Path $TestDrive "package-stage-$([Guid]::NewGuid().ToString('N'))"
         $zip = Join-Path $TestDrive "package-$([Guid]::NewGuid().ToString('N')).zip"
         New-RSFakePortablePackageTree -Root $stage -Configuration Release -Platform x64
+        $noticePath = 'Dependencies/DxUiSource/licenses/libfyaml-xxHash-LICENSE.txt'
+        $stagedNotice = Join-Path $stage $noticePath
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $stagedNotice))
+        'Fixture component license' | Set-Content -LiteralPath $stagedNotice
+        $notices = @([pscustomobject]@{ path=$noticePath;sha256=(Get-FileHash -LiteralPath $stagedNotice).Hash.ToLowerInvariant() })
         Compress-Archive -Path "$stage\*" -DestinationPath $zip
 
-        $result = Test-RSPortablePackage `
-            -RepoRoot $repoRoot `
-            -ZipPath $zip `
-            -BuildOutputDir $stage `
-            -Configuration Release `
-            -Platform x64 `
-            -ScratchRoot (Join-Path $TestDrive 'smoke') `
-            -SkipExecution
+        $arguments = @{RepoRoot=$repoRoot;ZipPath=$zip;BuildOutputDir=$stage;Configuration='Release';Platform='x64';
+            DxUiSourceNotices=$notices;ScratchRoot=(Join-Path $TestDrive 'smoke');SkipExecution=$true}
+        $result = Test-RSPortablePackage @arguments
 
         $result.ExecutionSkipped | Should Be $true
         $result.RequiredFileCount | Should Be 20
         $result.GhosttyRuntime.Machine | Should Be 'AMD64'
+
+        'Changed license bytes' | Set-Content -LiteralPath $stagedNotice
+        Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+        Assert-RSThrowsMatching { Test-RSPortablePackage @arguments } -Pattern 'Portable DxUi source notice.*libfyaml-xxHash-LICENSE\.txt'
+
+        Remove-Item -LiteralPath $stagedNotice
+        Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+        Assert-RSThrowsMatching { Test-RSPortablePackage @arguments } -Pattern 'Portable DxUi source notice.*libfyaml-xxHash-LICENSE\.txt'
         Assert-MockCalled -CommandName Test-RSPortableGhosttyRuntime -ModuleName PortablePackageSmoke -Times 1 -Exactly -Scope It
     }
 

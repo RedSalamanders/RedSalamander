@@ -735,7 +735,7 @@
       "kind": "module",
       "visibility": "internal",
       "lifecycle": "active",
-      "purpose": "Own pinned DxUi Source policy and receipt-bound qualified SDK build, artifact-reopen and package provenance; local read-only Git identity/status and compiler-host MSBuild use one silent contained no-window capture backend without artifact-write delegation. The pinned upstream identity helper remains a separate launch surface.",
+      "purpose": "Own pinned DxUi source policy and receipt-bound qualified SDK builds, artifact reopening, package provenance, and offline source notices. Read-only Git identity and compiler-host MSBuild queries share a silent contained capture backend. The pinned upstream identity helper uses its own launch path.",
       "usage": "Import through build, snapshot and dependency restore entrypoints.",
       "usedBy": [
         "build.ps1",
@@ -2448,7 +2448,7 @@
       "kind": "module",
       "visibility": "internal",
       "lifecycle": "active",
-      "purpose": "Validate clean portable extraction, captured child help through both packaged launchers, and the receipt-bound Ghostty runtime, notices, and native load/free boundary.",
+      "purpose": "Validate clean portable extraction, DxUi source notice hashes, captured child help through both packaged launchers, and the receipt-bound Ghostty runtime and notices.",
       "usage": "Import from portable packaging automation and focused reproducibility tests.",
       "usedBy": [
         "Installer/zip/build-zip.ps1",
@@ -2456,7 +2456,8 @@
       ],
       "prerequisites": [
         "Tools/Modules/Build/SanitizedEnvironment.psm1 contained-process support",
-        "Canonical Ghostty lock plus staged shipping-profile identity and notices"
+        "Canonical Ghostty lock plus staged shipping-profile identity and notices",
+        "Verified DxUi notice hashes for source builds"
       ],
       "sideEffects": [
         "Extracts packages",

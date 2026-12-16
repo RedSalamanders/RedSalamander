@@ -1680,6 +1680,7 @@ private:
     void UpdatePreviewFolderTabTooltip(Pane hostPane) noexcept;
     void UpdatePreviewTabSelection(Pane hostPane) noexcept;
     void ClosePreviewViewer(Pane hostPane) noexcept;
+    void ForwardPreviewViewerSettingChange(Pane hostPane, HWND container, WPARAM wp, LPARAM lp) noexcept;
     void LayoutEmbeddedPreviewViewer(Pane hostPane) noexcept;
     bool OpenPreviewFocusedPathWithViewer(Pane sourcePane, Pane hostPane) noexcept;
     void SetPreviewPlaceholder(Pane hostPane, std::wstring text) noexcept;

@@ -535,12 +535,6 @@ HRESULT STDMETHODCALLTYPE ViewerSqlite::SomethingToSave(BOOL* pSomethingToSave) 
 
 ATOM ViewerSqlite::RegisterWndClass(HINSTANCE instance) noexcept
 {
-    static ATOM atom = 0;
-    if (atom != 0)
-    {
-        return atom;
-    }
-
     const std::wstring& className = GetWindowClassName();
     WNDCLASSEXW wc{};
     wc.cbSize        = sizeof(wc);
@@ -550,7 +544,7 @@ ATOM ViewerSqlite::RegisterWndClass(HINSTANCE instance) noexcept
     wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
     wc.style         = CS_HREDRAW | CS_VREDRAW;
 
-    atom = RegisterClassExW(&wc);
+    const ATOM atom = RegisterClassExW(&wc);
     if (atom != 0)
     {
         return atom;
@@ -563,15 +557,14 @@ ATOM ViewerSqlite::RegisterWndClass(HINSTANCE instance) noexcept
 
     WNDCLASSEXW existing{};
     existing.cbSize = sizeof(existing);
-    if (GetClassInfoExW(nullptr, className.c_str(), &existing) == 0)
+    if (GetClassInfoExW(instance, className.c_str(), &existing) == 0)
     {
         return 0;
     }
 
     if (existing.hInstance == instance && existing.lpfnWndProc == WndProcThunk)
     {
-        atom = 1;
-        return atom;
+        return 1;
     }
 
     if (g_viewerSqliteWindowCount.load(std::memory_order_acquire) != 0u)
@@ -584,8 +577,7 @@ ATOM ViewerSqlite::RegisterWndClass(HINSTANCE instance) noexcept
         return 0;
     }
 
-    atom = RegisterClassExW(&wc);
-    return atom;
+    return RegisterClassExW(&wc);
 }
 
 const std::wstring& ViewerSqlite::GetWindowClassName() noexcept
@@ -599,13 +591,26 @@ LRESULT CALLBACK ViewerSqlite::WndProcThunk(HWND hwnd, UINT msg, WPARAM wp, LPAR
     if (msg == WM_NCCREATE)
     {
         const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
-        if (cs != nullptr && cs->lpCreateParams != nullptr)
+        auto* creation = cs ? static_cast<WindowCreation*>(cs->lpCreateParams) : nullptr;
+        if (! creation || DefWindowProcW(hwnd, msg, wp, lp) == FALSE)
         {
-            auto* self = static_cast<ViewerSqlite*>(cs->lpCreateParams);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-            InitPostedPayloadWindow(hwnd);
-            static_cast<void>(g_viewerSqliteWindowCount.fetch_add(1u, std::memory_order_relaxed));
+            return FALSE;
         }
+        SetLastError(ERROR_SUCCESS);
+        if (SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(creation->viewer)) == 0)
+        {
+            const DWORD lastError = GetLastError();
+            if (lastError != ERROR_SUCCESS)
+            {
+                creation->result = HRESULT_FROM_WIN32(lastError);
+                return FALSE;
+            }
+        }
+        // WM_NCDESTROY can run inside CreateWindowExW, including when WM_CREATE refuses the window.
+        creation->viewer->AddRef();
+        InitPostedPayloadWindow(hwnd);
+        static_cast<void>(g_viewerSqliteWindowCount.fetch_add(1u, std::memory_order_relaxed));
+        return TRUE;
     }
 
     auto* self = reinterpret_cast<ViewerSqlite*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -619,6 +624,12 @@ LRESULT CALLBACK ViewerSqlite::WndProcThunk(HWND hwnd, UINT msg, WPARAM wp, LPAR
 
 LRESULT ViewerSqlite::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept
 {
+    // The host normally consumes WM_NCDESTROY. Viewer teardown also owns the window reference and close notification.
+    if (msg == WM_NCDESTROY)
+    {
+        return OnNcDestroy(hwnd);
+    }
+
     bool dxHandled         = false;
     const LRESULT dxResult = _dxHost.HandleMessage(hwnd, msg, wp, lp, dxHandled);
     if (dxHandled)
@@ -835,7 +846,12 @@ LRESULT ViewerSqlite::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcep
             return TRUE;
         }
 #endif
-        case WM_CREATE: OnCreate(hwnd); return 0;
+        case WM_CREATE:
+        {
+            auto* creation   = static_cast<WindowCreation*>(reinterpret_cast<const CREATESTRUCTW*>(lp)->lpCreateParams);
+            creation->result = OnCreate(hwnd);
+            return FAILED(creation->result) ? -1 : 0;
+        }
         case WM_SIZE: OnSize(static_cast<UINT>(LOWORD(lp)), static_cast<UINT>(HIWORD(lp))); return 0;
         case WM_DPICHANGED: OnDpiChanged(hwnd, static_cast<UINT>(HIWORD(wp)), reinterpret_cast<const RECT*>(lp)); return 0;
         case WM_GETMINMAXINFO:
@@ -866,38 +882,6 @@ LRESULT ViewerSqlite::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcep
             OnAsyncQueryComplete(std::move(result), static_cast<uint64_t>(wp));
             return 0;
         }
-        case WM_NCDESTROY:
-        {
-            static_cast<void>(DrainPostedPayloadsForWindow(hwnd));
-            _dxHost.Detach();
-            _root         = nullptr;
-            _resultGrid   = nullptr;
-            _statusStrip  = nullptr;
-            _fileLabel    = nullptr;
-            _fileCombo    = nullptr;
-            _reloadButton = nullptr;
-            _tableLabel   = nullptr;
-            _tableCombo   = nullptr;
-            _prevButton   = nullptr;
-            _nextButton   = nullptr;
-            _queryLabel   = nullptr;
-            _queryField   = nullptr;
-            _runButton    = nullptr;
-            _tableButton  = nullptr;
-            _hWnd.release();
-
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            const uint32_t remainingWindows = g_viewerSqliteWindowCount.fetch_sub(1u, std::memory_order_acq_rel) - 1u;
-            if (remainingWindows == 0u)
-            {
-                static_cast<void>(UnregisterClassW(GetWindowClassName().c_str(), g_hInstance));
-            }
-
-            NotifyViewerClosed();
-
-            Release();
-            return 0;
-        }
         default: break;
     }
 
@@ -912,15 +896,6 @@ HRESULT STDMETHODCALLTYPE ViewerSqlite::Open(const ViewerOpenContext* context) n
         return E_INVALIDARG;
     }
 
-    if (! RegisterWndClass(g_hInstance))
-    {
-        return E_FAIL;
-    }
-
-    _fileSystem = context->fileSystem;
-    LoadOtherFiles(context);
-    _currentPath = _otherFiles.empty() ? std::wstring(context->focusedPath) : _otherFiles[_otherIndex];
-
     const bool embeddedMode   = IsEmbeddedOpen(*context);
     const HWND embeddedParent = embeddedMode ? context->ownerWindow : nullptr;
     if (embeddedMode && (embeddedParent == nullptr || IsWindow(embeddedParent) == FALSE))
@@ -928,6 +903,11 @@ HRESULT STDMETHODCALLTYPE ViewerSqlite::Open(const ViewerOpenContext* context) n
         Debug::Error(L"ViewerSqlite: embedded Open requires a valid ownerWindow parent.");
         return E_INVALIDARG;
     }
+    const wil::com_ptr_nothrow<IViewer> keepAlive         = this;
+    wil::com_ptr_nothrow<IFileSystem> requestedFileSystem = context->fileSystem;
+    LoadOtherFiles(context);
+    _currentPath = _otherFiles.empty() ? std::wstring(context->focusedPath) : _otherFiles[_otherIndex];
+
     if (ShouldRecreateViewerWindow(embeddedMode, embeddedParent))
     {
         static_cast<void>(Close());
@@ -942,8 +922,13 @@ HRESULT STDMETHODCALLTYPE ViewerSqlite::Open(const ViewerOpenContext* context) n
     _currentPage = {};
     ResetTableSort();
 
-    if (! _hWnd)
+    HWND openWindow = _hWnd.get();
+    if (! openWindow)
     {
+        if (! RegisterWndClass(g_hInstance))
+        {
+            return E_FAIL;
+        }
         RECT ownerRect{};
         int x = CW_USEDEFAULT;
         int y = CW_USEDEFAULT;
@@ -973,18 +958,24 @@ HRESULT STDMETHODCALLTYPE ViewerSqlite::Open(const ViewerOpenContext* context) n
         const DWORD style = embeddedMode ? (WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) : WS_OVERLAPPEDWINDOW;
         const std::wstring initialTitle =
             embeddedMode ? std::wstring{} : (_metaName.empty() ? LoadStringResource(g_hInstance, IDS_VIEWERSQLITE_NAME) : _metaName);
-        HWND window = CreateWindowExW(0, GetWindowClassName().c_str(), initialTitle.c_str(), style, x, y, w, h, embeddedParent, nullptr, g_hInstance, this);
-        if (! window)
+        WindowCreation creation{.viewer = this};
+        SetLastError(ERROR_SUCCESS);
+        openWindow = CreateWindowExW(0, GetWindowClassName().c_str(), initialTitle.c_str(), style, x, y, w, h, embeddedParent, nullptr, g_hInstance, &creation);
+        if (! openWindow)
         {
+            if (FAILED(creation.result))
+            {
+                return creation.result;
+            }
             const DWORD lastError = Debug::ErrorWithLastError(L"ViewerSqlite: CreateWindowExW failed.");
-            return HRESULT_FROM_WIN32(lastError);
+            return lastError != ERROR_SUCCESS ? HRESULT_FROM_WIN32(lastError) : E_FAIL;
         }
 
-        _hWnd.reset(window);
-        _embeddedMode = embeddedMode;
-        AddRef();
+        _hWnd.reset(openWindow);
+        _embeddedMode    = embeddedMode;
+        _windowPublished = true;
         ShowWindow(_hWnd.get(), embeddedMode ? SW_SHOWNA : SW_SHOWNORMAL);
-        if (! embeddedMode)
+        if (! embeddedMode && _hWnd.get() == openWindow)
         {
             static_cast<void>(SetForegroundWindow(_hWnd.get()));
         }
@@ -1013,6 +1004,11 @@ HRESULT STDMETHODCALLTYPE ViewerSqlite::Open(const ViewerOpenContext* context) n
         }
     }
 
+    if (_hWnd.get() != openWindow)
+    {
+        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    }
+    _fileSystem = std::move(requestedFileSystem);
     if (_queryField)
     {
         _queryField->SetText(_currentQuery);
@@ -1031,9 +1027,9 @@ HRESULT STDMETHODCALLTYPE ViewerSqlite::Close() noexcept
 {
     AddRef();
     const auto releaseSelf = wil::scope_exit([&]() noexcept { Release(); });
-    static_cast<void>(_requestId.fetch_add(1u, std::memory_order_relaxed));
-    _hWnd.reset();
-    _embeddedMode = false;
+    // Close can notify the caller synchronously, including a reopen on this instance.
+    wil::unique_hwnd window = std::move(_hWnd);
+    window.reset();
     return S_OK;
 }
 
@@ -1077,15 +1073,21 @@ void ViewerSqlite::OnGridSortRequested(const GridSortSpec& sortSpec)
     QueueTablePreview(_currentTable, 0);
 }
 
-void ViewerSqlite::OnCreate(HWND hwnd) noexcept
+HRESULT ViewerSqlite::OnCreate(HWND hwnd) noexcept
 {
+    SetLastError(ERROR_SUCCESS);
+    if (! _dxHost.Attach(hwnd))
+    {
+        const DWORD lastError = GetLastError();
+        return lastError != ERROR_SUCCESS ? HRESULT_FROM_WIN32(lastError) : E_FAIL;
+    }
+
     _dpi = GetDpiForWindow(hwnd);
     if (_dpi == 0u)
     {
         _dpi = USER_DEFAULT_SCREEN_DPI;
     }
 
-    static_cast<void>(_dxHost.Attach(hwnd));
     BuildUi();
     ApplyTheme(hwnd);
     Layout();
@@ -1095,6 +1097,52 @@ void ViewerSqlite::OnCreate(HWND hwnd) noexcept
     UpdateStatusText(ReadStatusText(IDS_VIEWERSQLITE_STATUS_READY));
     UpdateControlState();
     FocusMainContentIfPossible();
+    return S_OK;
+}
+
+LRESULT ViewerSqlite::OnNcDestroy(HWND hwnd) noexcept
+{
+    const bool wasPublished = std::exchange(_windowPublished, false);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    if (_hWnd.get() == hwnd)
+    {
+        _hWnd.release();
+    }
+    _embeddedMode = false;
+    if (wasPublished)
+    {
+        static_cast<void>(_requestId.fetch_add(1u, std::memory_order_relaxed));
+    }
+
+    static_cast<void>(DrainPostedPayloadsForWindow(hwnd));
+    _dxHost.Detach();
+    _root                           = nullptr;
+    _resultGrid                     = nullptr;
+    _statusStrip                    = nullptr;
+    _fileLabel                      = nullptr;
+    _fileCombo                      = nullptr;
+    _reloadButton                   = nullptr;
+    _tableLabel                     = nullptr;
+    _tableCombo                     = nullptr;
+    _prevButton                     = nullptr;
+    _nextButton                     = nullptr;
+    _queryLabel                     = nullptr;
+    _queryField                     = nullptr;
+    _runButton                      = nullptr;
+    _tableButton                    = nullptr;
+    const LRESULT result            = DefWindowProcW(hwnd, WM_NCDESTROY, 0, 0);
+    const uint32_t remainingWindows = g_viewerSqliteWindowCount.fetch_sub(1u, std::memory_order_acq_rel) - 1u;
+    if (remainingWindows == 0u)
+    {
+        static_cast<void>(UnregisterClassW(GetWindowClassName().c_str(), g_hInstance));
+    }
+
+    if (wasPublished)
+    {
+        NotifyViewerClosed();
+    }
+    Release();
+    return result;
 }
 
 void ViewerSqlite::OnSize(UINT /*width*/, UINT /*height*/) noexcept

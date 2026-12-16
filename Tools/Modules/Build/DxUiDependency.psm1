@@ -103,6 +103,15 @@ function Get-RSDxUiOutputKey {
     return $Fingerprint.Substring(0,16)
 }
 
+function Assert-RSDxUiProducerPolicy {
+    param([string]$RepoRoot, [string]$DxUiRoot, $BuildIdentity)
+    $policy = Get-DxUiNativePolicyFields -RepoRoot $RepoRoot -DxUiRoot $DxUiRoot
+    $recorded = $BuildIdentity.Identity.PSObject.Properties['producerNativeBuildPolicySha256']
+    if ($null -eq $recorded -or $recorded.Value -cne $policy.producerNativeBuildPolicySha256) {
+        throw 'Source DxUi provenance does not attest the current pinned producer policy.'
+    }
+}
+
 function Invoke-RSDxUiRestoreProcess {
     param([string]$RepoRoot, [string]$FilePath, [string[]]$Arguments)
     $logs = Join-Path $RepoRoot '.build/logs'
@@ -263,7 +272,9 @@ function Restore-RSDxUiDependency {
             foreach ($entry in $identity.Identity.PSObject.Properties) { $policyIdentity[$entry.Name] = $entry.Value }
         }
         $policyIdentity['releaseOptimizationPolicy'] = 'Gy-REF-GL-LTCG-full-v1'
-foreach($field in (Get-DxUiNativePolicyFields -RepoRoot $RepoRoot).GetEnumerator()){$policyIdentity[$field.Key]=$field.Value}
+        foreach ($field in (Get-DxUiNativePolicyFields -RepoRoot $RepoRoot -DxUiRoot $source).GetEnumerator()) {
+            $policyIdentity[$field.Key] = $field.Value
+        }
         $policyHasher = [Security.Cryptography.SHA256]::Create()
         try { $policyFingerprint = ([BitConverter]::ToString($policyHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($policyIdentity | ConvertTo-Json -Depth 8 -Compress))))).Replace('-','').ToLowerInvariant() }
         finally { $policyHasher.Dispose() }
@@ -341,6 +352,7 @@ function Write-RSDxUiModuleProvenance {
             throw 'The resolved DxUi build identity is stale or uses incompatible STL annotations.'
         }
         Assert-RSDxUiApiRevision -Pin $source.Pin -Recorded (Get-RSDxUiRecordedApiRevision $identity.Identity) -Context 'The resolved DxUi build identity'
+        Assert-RSDxUiProducerPolicy -RepoRoot $RepoRoot -DxUiRoot $source.Source -BuildIdentity $identity
         $archive = Join-Path $dependency "$(Get-RSDxUiOutputKey -Fingerprint $identity.Fingerprint)/$Platform/$Configuration/DxUi.lib"
     }
     foreach ($manifest in Get-ChildItem -LiteralPath $ArtifactManifestDir -Filter '*.manifest' -File) {
@@ -464,6 +476,32 @@ function Close-RSDxUiSdkArtifactInput {
     if($null -ne $Context -and -not $Context.Reader.Closed){& $Context.Module {param($r) Close-CiPinnedSdkInput $r} $Context.Reader}
 }
 
+function Copy-RSDxUiSourcePackageNotices {
+    param([string]$RepoRoot, [string]$PackageRoot, $BuildRecord)
+    $source = Get-RSDxUiSourceIdentity -RepoRoot $RepoRoot
+    $identity = $BuildRecord.buildIdentity
+    Assert-RSDxUiProducerPolicy -RepoRoot $RepoRoot -DxUiRoot $source.Source -BuildIdentity $identity
+    if ($BuildRecord.platform -cnotin @('x64','ARM64')) { throw 'Source DxUi provenance does not identify a supported package platform.' }
+    # A later restore can change resolved props for the platform. Read the
+    # archive output this package's modules actually linked.
+    $outputKey = Get-RSDxUiOutputKey -Fingerprint $identity.Fingerprint
+    $output = Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot '.build/dependencies/DxUi' `
+        -Path (Join-Path $RepoRoot ".build/dependencies/DxUi/$outputKey")
+    Assert-DxUiOutputIdentity -OutputRoot $output -BuildIdentity $identity
+    $triplet = $BuildRecord.platform.ToLowerInvariant() + '-windows'
+    $installed = Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot '.build/dependencies/DxUi' `
+        -Path (Join-Path $output "vcpkg_installed/$($BuildRecord.platform)/$triplet")
+    $destination = Join-Path $PackageRoot 'Dependencies/DxUiSource'
+
+    # Use the same offline notice projection, exact component set and restored WIL
+    # copyright as the pinned producer's SDK package.
+    Import-Module (Join-Path $source.Source 'Tools/SdkNotices.psm1') -Scope Local -ErrorAction Stop
+    Copy-DxUiSdkNotices -Root $source.Source -InstalledRoot $installed -Stage $destination -SourceCommit $source.Pin.commit
+    foreach ($notice in (Assert-DxUiSdkNotices -Root $source.Source -InstalledRoot $installed -Stage $destination -SourceCommit $source.Pin.commit)) {
+        [pscustomobject]@{ path = 'Dependencies/DxUiSource/' + $notice.path; sha256 = $notice.sha256 }
+    }
+}
+
 function Copy-RSDxUiPackageProvenance {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$BuildOutputDir,
@@ -475,6 +513,7 @@ function Copy-RSDxUiPackageProvenance {
     $sdkContext=$null
     $sdkPackageFailure=$null
     $sdkModules=0
+    $sourceBuildRecord=$null
     try {
     if(Test-Path -LiteralPath (Join-Path $BuildOutputDir 'DxUi.sdk-input.json')){
         Import-Module (Join-Path $PSScriptRoot 'BuildEvidence.psm1') -Scope Local
@@ -506,6 +545,11 @@ function Copy-RSDxUiPackageProvenance {
             $record.moduleSha256 -ine (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash) {
             throw "Shipped DxUi module does not match the exact pinned build provenance: $moduleRelative"
         }
+        if ($recipe -ceq 'PinnedSource') {
+            if ($null -ne $sourceBuildRecord -and ($record.buildIdentity.Fingerprint -cne $sourceBuildRecord.buildIdentity.Fingerprint -or
+                $record.platform -cne $sourceBuildRecord.platform)) { throw 'A source package contains mixed DxUi build identities.' }
+            $sourceBuildRecord = $record
+        }
         Copy-Item -LiteralPath $sidecar.FullName -Destination (Join-Path $PackageRoot $relative) -Force
     }
     if($null -ne $sdkContext){
@@ -515,6 +559,9 @@ function Copy-RSDxUiPackageProvenance {
         $destination=Join-Path $PackageRoot 'Dependencies/DxUiSdk'
         [void][IO.Directory]::CreateDirectory($destination)
         Copy-Item -LiteralPath $licenses -Destination $destination -Recurse
+    }else{
+        if ($null -eq $sourceBuildRecord) { throw 'A source package has no shipped DxUi-linked module provenance.' }
+        Copy-RSDxUiSourcePackageNotices -RepoRoot $RepoRoot -PackageRoot $PackageRoot -BuildRecord $sourceBuildRecord
     }
     }catch{$sdkPackageFailure=$_;throw}
     finally{

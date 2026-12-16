@@ -471,6 +471,14 @@ Describe 'Exact DxUi consumer dependency' {
         $origin = Join-Path $root 'fixture-origin'
         [void](New-Item -ItemType Directory -Path (Join-Path $origin 'include') -Force)
         [void](New-Item -ItemType Directory -Path (Join-Path $root 'Dependencies') -Force)
+        foreach ($policyRoot in @($origin,$root)) { [void][IO.Directory]::CreateDirectory((Join-Path $policyRoot 'Build')) }
+        foreach ($relative in @('Directory.Build.props','Directory.Build.targets','Build/NativeBuildPolicy.props',
+            'Build/NativeBuildPolicy.targets','Build/DxUi.AddressSanitizer.targets')) {
+            "producer $relative" | Set-Content -LiteralPath (Join-Path $origin $relative)
+        }
+        foreach ($relative in @('Build/NativeBuildPolicy.targets','Build/PinnedDxUiPolicy.targets')) {
+            "consumer $relative" | Set-Content -LiteralPath (Join-Path $root $relative)
+        }
         'synthetic public header' | Set-Content -LiteralPath (Join-Path $origin 'include/Example.h')
         Invoke-RSDxUiTestGit init --quiet $origin
         Invoke-RSDxUiTestGit -C $origin add .
@@ -484,7 +492,11 @@ Describe 'Exact DxUi consumer dependency' {
         [void](New-Item -ItemType Directory -Path (Split-Path $source) -Force)
         Invoke-RSDxUiTestGit -c core.longpaths=true clone --config core.longpaths=true --quiet --local $origin $source
         if ($LASTEXITCODE -ne 0) { throw 'Cannot clone isolated provenance fixture.' }
-        $identity = @{Fingerprint=('b'*64);Identity=@{commit=$head;apiRevision=3;platform='x64';disableStlAnnotations=$true}}
+        $policy = & (Get-Module DxUiDependency) {
+            param($Root,$Source) Get-DxUiNativePolicyFields -RepoRoot $Root -DxUiRoot $Source
+        } $root $origin
+        $identity = @{Fingerprint=('b'*64);Identity=@{commit=$head;apiRevision=3;platform='x64';disableStlAnnotations=$true;
+            producerNativeBuildPolicySha256=$policy.producerNativeBuildPolicySha256}}
         $identityPath = Join-Path $dependency 'DxUi.identity.x64.json'
         $identity | ConvertTo-Json | Set-Content -LiteralPath $identityPath
         # The output directory is the fingerprint's 16-character prefix; the identity file keeps the full digest.
@@ -507,6 +519,12 @@ Describe 'Exact DxUi consumer dependency' {
         $record.archiveSha256 | Should Be (Get-FileHash -LiteralPath $archive).Hash
         $record.moduleSha256 | Should Be (Get-FileHash -LiteralPath $module).Hash
         $record.publicHeadersGitTree | Should Be (Get-RSDxUiSourceIdentity -RepoRoot $root).PublicHeadersGitTree
+        $record.buildIdentity.Identity.producerNativeBuildPolicySha256 | Should Be $policy.producerNativeBuildPolicySha256
+        $identity.Identity.producerNativeBuildPolicySha256 = 'f'*64
+        $identity | ConvertTo-Json | Set-Content -LiteralPath $identityPath
+        { Write-RSDxUiModuleProvenance @arguments } | Should Throw 'Source DxUi provenance does not attest the current pinned producer policy.'
+        $identity.Identity.producerNativeBuildPolicySha256 = $policy.producerNativeBuildPolicySha256
+        $identity | ConvertTo-Json | Set-Content -LiteralPath $identityPath
         foreach ($invalidLink in @('link.exe "old/DxUi.lib"', ('link.exe "' + $fullFingerprintArchive + '"'),
             ($link + ' "DxUi.lib" '), ($link + ' "Common/DxUi/legacy.obj"'))) {
             $invalidLink | Set-Content -LiteralPath $tlog
@@ -643,13 +661,21 @@ Describe 'DxUi consumer profile evaluation' {
             placement='owned shallow source with long metadata; not Git -C>=265 support'} |
             ConvertTo-Json | Set-Content $budgetRecord -Encoding utf8
         $origin = Join-Path $root 'fixture-origin'
-        foreach ($relative in @('RedSalamander','Dependencies','Build','fixture-origin/include','fixture-origin/Tools')) {
+        foreach ($relative in @('RedSalamander','Dependencies','Build','fixture-origin/include','fixture-origin/Tools','fixture-origin/Build')) {
             [void](New-Item -ItemType Directory -Path (Join-Path $root $relative) -Force)
         }
         foreach ($relative in @('Build/NativeBuildPolicy.targets','Build/PinnedDxUiPolicy.targets')) {
             Copy-Item -LiteralPath (Join-Path $repoRoot $relative) -Destination (Join-Path $root $relative)
         }
-        $expectedPolicy = & (Get-Module DxUiDependency) { param($Root) Get-DxUiNativePolicyFields -RepoRoot $Root } $root
+        foreach ($relative in @('Directory.Build.props','Directory.Build.targets','Build/NativeBuildPolicy.props',
+            'Build/NativeBuildPolicy.targets','Build/DxUi.AddressSanitizer.targets')) {
+            "producer $relative" | Set-Content -LiteralPath (Join-Path $origin $relative)
+        }
+        $expectedPolicy = & (Get-Module DxUiDependency) {
+            param($Root,$Source) Get-DxUiNativePolicyFields -RepoRoot $Root -DxUiRoot $Source
+        } $root $origin
+        $expectedPolicy.producerNativeBuildPolicySha256 | Should Match '^[a-f0-9]{64}$'
+        $expectedPolicy.producerNativeBuildPolicySha256 | Should Not Be $expectedPolicy.nativeBuildPolicySha256
         '<Project><PropertyGroup><RequiredMsvcToolsVersion>14.52</RequiredMsvcToolsVersion></PropertyGroup></Project>' |
             Set-Content -LiteralPath (Join-Path $root 'Directory.Build.props')
         # A real MSBuild evaluation with profile-dependent first-party policy; no compilation or SDK fixture is needed.
@@ -732,6 +758,7 @@ Export-ModuleMember -Function Get-DxUiConsumerBuildIdentity
                         $resolved.Identity.releaseOptimizationPolicy | Should Be 'Gy-REF-GL-LTCG-full-v1'
                         $resolved.Identity.nativeBuildPolicy | Should Be $expectedPolicy.nativeBuildPolicy
                         $resolved.Identity.nativeBuildPolicySha256 | Should Be $expectedPolicy.nativeBuildPolicySha256
+                        $resolved.Identity.producerNativeBuildPolicySha256 | Should Be $expectedPolicy.producerNativeBuildPolicySha256
                         $resolved.Fingerprint | Should Not Be ('a' * 64)
                         [string]$env:PreferredToolArchitecture | Should Be $requestedHost
                     }
@@ -997,6 +1024,7 @@ Describe 'SDK input data records and fail-closed artifact routing' {
 
 Describe 'Packaged DxUi module provenance' {
     It 'ships only included module sidecars and rejects mismatched pins or module bytes' {
+        Mock Copy-RSDxUiSourcePackageNotices { [pscustomobject]@{path='Dependencies/DxUiSource/licenses/LICENSE.txt';sha256=('a'*64)} } -ModuleName DxUiDependency
         $root = Join-Path $TestDrive 'package-provenance'
         $output = Join-Path $root 'build'
         $package = Join-Path $root 'package'
@@ -1008,12 +1036,15 @@ Describe 'Packaged DxUi module provenance' {
         foreach ($relative in @('RedSalamander.exe','Plugins/ViewerText.dll','ProductUiTests.exe')) {
             $module = Join-Path $output $relative
             'fixture binary' | Set-Content -LiteralPath $module
-            $record = @{repository=$pin.repository;commit=$pin.commit;module=[IO.Path]::GetFileName($relative);moduleSha256=(Get-FileHash $module).Hash}
+            $record = @{repository=$pin.repository;commit=$pin.commit;platform='x64';buildIdentity=@{Fingerprint=('a'*64)};
+                module=[IO.Path]::GetFileName($relative);moduleSha256=(Get-FileHash $module).Hash}
             $record | ConvertTo-Json | Set-Content -LiteralPath ($module+'.DxUi.json')
             if ($relative -ne 'ProductUiTests.exe') { Copy-Item -LiteralPath $module -Destination (Join-Path $package $relative) }
         }
         $arguments = @{RepoRoot=$root;BuildOutputDir=$output;PackageRoot=$package}
-        Copy-RSDxUiPackageProvenance @arguments
+        $notices = @(Copy-RSDxUiPackageProvenance @arguments)
+        $notices.Count | Should Be 1
+        $notices[0].path | Should Be 'Dependencies/DxUiSource/licenses/LICENSE.txt'
         @(Get-ChildItem -LiteralPath $package -Filter '*.DxUi.json' -Recurse).Count | Should Be 2
         Test-Path -LiteralPath (Join-Path $package 'ProductUiTests.exe.DxUi.json') | Should Be $false
         $sidecar = Join-Path $output 'RedSalamander.exe.DxUi.json'
@@ -1022,6 +1053,10 @@ Describe 'Packaged DxUi module provenance' {
         $record | ConvertTo-Json | Set-Content -LiteralPath $sidecar
         $rejected=$false; try { Copy-RSDxUiPackageProvenance @arguments } catch { $rejected=$true }; $rejected | Should Be $true
         $record.commit = $pin.commit
+        $record.buildIdentity.Fingerprint = 'b'*64
+        $record | ConvertTo-Json | Set-Content -LiteralPath $sidecar
+        { Copy-RSDxUiPackageProvenance @arguments } | Should Throw 'A source package contains mixed DxUi build identities.'
+        $record.buildIdentity.Fingerprint = 'a'*64
         $record | ConvertTo-Json | Set-Content -LiteralPath $sidecar
         Add-Content -LiteralPath (Join-Path $package 'Plugins/ViewerText.dll') -Value 'changed after build'
         $rejected=$false; try { Copy-RSDxUiPackageProvenance @arguments } catch { $rejected=$true }; $rejected | Should Be $true

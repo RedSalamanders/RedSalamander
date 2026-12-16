@@ -59,6 +59,12 @@ public:
     void OnGridSortRequested(const DxUi::GridSortSpec& sortSpec) override;
 
 private:
+    struct WindowCreation
+    {
+        ViewerSqlite* viewer = nullptr;
+        HRESULT result       = S_OK;
+    };
+
     struct AsyncOpenResult
     {
         ViewerSqlite* viewer = nullptr;
@@ -93,7 +99,8 @@ private:
     static LRESULT CALLBACK WndProcThunk(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept;
     LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept;
 
-    void OnCreate(HWND hwnd) noexcept;
+    [[nodiscard]] HRESULT OnCreate(HWND hwnd) noexcept;
+    LRESULT OnNcDestroy(HWND hwnd) noexcept;
     void OnSize(UINT width, UINT height) noexcept;
     void OnDpiChanged(HWND hwnd, UINT dpi, const RECT* suggestedRect) noexcept;
     void OnAsyncOpenComplete(std::unique_ptr<AsyncOpenResult> result, uint64_t requestIdFromMessage) noexcept;
@@ -134,7 +141,8 @@ private:
     ViewerSqliteEngine::Config _config{};
     std::string _configurationJson;
 
-    bool _loading = false;
+    bool _loading         = false;
+    bool _windowPublished = false;
 
     wil::com_ptr<IHostAlerts> _hostAlerts;
     wil::com_ptr<IFileSystem> _fileSystem;

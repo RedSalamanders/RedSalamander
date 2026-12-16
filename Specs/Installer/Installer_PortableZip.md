@@ -29,6 +29,9 @@ settings schema, license, third-party notices (`THIRD-PARTY-NOTICES.md`), and po
 shipped. The Microsoft Visual C++ runtime for the target architecture is bundled app-locally.
 The runtime manifest stages the ViewerWeb license and NOTICE files under `Plugins/Licenses/ViewerWeb/`.
 The clean-extraction smoke requires all four files.
+Source-built DxUi modules use the exact restored producer's SDK notice inventory and verified WIL copyright
+from that build identity. The offline notices ship under `Dependencies/DxUiSource/licenses/`, including libfyaml
+and bundled xxHash. Qualified SDK packages copy the verified SDK notices under `Dependencies/DxUiSdk/licenses/`.
 
 Before compression, packaging validates the build output through `Tools/Modules/Packaging/RuntimeDependencies.psm1`. A missing
 required runtime dependency or retained obsolete dependency aborts packaging and names the offending path.
@@ -67,6 +70,8 @@ counter. `build.ps1 -Zip` passes the number that stamped the compiled artifacts.
 Every ZIP is expanded into a new directory by `Tools/Modules/Packaging/PortablePackageSmoke.psm1` before it is accepted.
 
 - The four shipping executables and all 15 built-in plugin DLLs must be present.
+- Each staged DxUi source notice must be present in the extracted ZIP and match its verified SHA-256, including the
+  index whose local links resolve to the packaged license files.
 - `Plugins\TerminalRuntime\` must contain the private Ghostty DLL, its exact build identity, and the complete
   runtime notice set for Ghostty, uucode, the uucode Bjoern Hoehrmann component, Unicode data, Wuffs, and Zig. The
   nested output paths are validated as relative descendants of `Plugins\`; rooted and traversal paths are rejected.

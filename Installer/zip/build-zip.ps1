@@ -3,7 +3,7 @@
     Creates a portable ZIP package for RedSalamander.
 .DESCRIPTION
     Builds a versioned portable archive from one compiled output profile, then
-    validates the archive from a clean extraction before accepting it.
+    validates the archive and its pinned DxUi source notices from a clean extraction before accepting it.
 .PARAMETER Configuration
     Build configuration (Debug or Release). Default: Release.
 .PARAMETER Platform
@@ -241,7 +241,7 @@ try {
 
     # Copy Themes folder
     Import-Module (Join-Path $RepoRoot 'Tools/Modules/Build/DxUiDependency.psm1')
-    Copy-RSDxUiPackageProvenance -RepoRoot $RepoRoot -BuildOutputDir $BuildOutputDir -PackageRoot $TempDir
+    $dxUiSourceNotices = @(Copy-RSDxUiPackageProvenance -RepoRoot $RepoRoot -BuildOutputDir $BuildOutputDir -PackageRoot $TempDir)
 
     $ThemesSource = Join-Path $BuildOutputDir "Themes"
     if (Test-Path $ThemesSource) {
@@ -328,6 +328,7 @@ https://github.com/RedSalamanders/RedSalamander
         -BuildOutputDir $BuildOutputDir `
         -Configuration $Configuration `
         -Platform $Platform `
+        -DxUiSourceNotices $dxUiSourceNotices `
         -ScratchRoot (Join-Path $TempDir '.smoke') `
         -SkipExecution:(-not $HostCanExecutePackage)
     if ($SmokeResult.ExecutionSkipped) {
