@@ -4,6 +4,9 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- The SQLite viewer reports initialization failures and releases its window cleanly after a failed open. Embedded viewers receive live Windows settings changes. Source-built portable ZIPs include DxUi's offline notices, and module provenance records the producer's native build policy.
+  The PE viewer crash-control test preserves exact minidump and exception checks under AddressSanitizer.
+- Added a File Operations review and plan for safer transfers, clearer access errors and accurate results after user decisions. Explorer comparisons, implementation and live provider tests remain open.
 - Keep shared WinGet installer metadata at the manifest root and use the exact GitHub release date for native installation checks and submission.
 - Adopt the shared release picker and action. The version PR precedes qualification, and the operator can publish the qualified ZIPs with or without a WinGet submission.
 - Corrected the embedded and floating Terminal shortcuts in the guides and
