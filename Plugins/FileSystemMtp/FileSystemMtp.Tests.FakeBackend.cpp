@@ -256,6 +256,7 @@ public:
         _readFileDelayMs                 = ReadUInt32Option(optionsJsonUtf8, "readFileDelayMs", 0u, 30'000u);
         _cancelUnblocksDelay             = ReadBoolOption(optionsJsonUtf8, "cancelUnblocksDelay", false);
         _moveFallbackDeleteSourceFails   = ReadBoolOption(optionsJsonUtf8, "moveFallbackDeleteSourceFails", false);
+        _replaceSourceAfterOverwriteCopy = ReadBoolOption(optionsJsonUtf8, "replaceSourceAfterOverwriteCopy", false);
         _omitPersistentIdForCreatedFiles = ReadBoolOption(optionsJsonUtf8, "omitPersistentIdForCreatedFiles", false);
         // C9: a device that names existing objects but not the objects it creates; only overwrite temp
         // siblings come back without a persistent id, so the destination resolve before the upload succeeds.
@@ -291,6 +292,10 @@ public:
         {
             _renameItemFailOnceDestinationPath = NormalizeMtpPath(renameItemFailOnceDestinationPath);
         }
+        const auto disconnectPath = ReadStringOptionWide(optionsJsonUtf8, "disconnectAfterOverwriteDeletePath");
+        if (! disconnectPath.empty())
+            _disconnectAfterOverwriteDeletePath = NormalizeMtpPath(disconnectPath);
+        _createCompetingDestinationAfterDisconnect = ReadBoolOption(optionsJsonUtf8, "createCompetingDestinationAfterDisconnect", false);
         std::wstring renameItemFailDestinationPath = ReadStringOptionWide(optionsJsonUtf8, "renameItemFailDestinationPath");
         if (! renameItemFailDestinationPath.empty())
         {
@@ -739,6 +744,7 @@ public:
     {
         const FakeMtpActiveCallScope activeCall(*this);
         std::lock_guard lock(_mutex);
+        RETURN_IF_FAILED(CheckMtpBackendSession());
         const std::wstring normalized = NormalizeMtpPath(path);
         const auto it                 = _nodes.find(normalized);
         if (it == _nodes.end())
@@ -749,29 +755,68 @@ public:
         {
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         }
+        if (normalized == _disconnectAfterOverwriteDeletePath)
+        {
+            auto prior = it->second;
+            RETURN_IF_FAILED(DeleteItemLocked(normalized, recursive));
+            _disconnectAfterOverwriteDeletePath.clear();
+            if (_createCompetingDestinationAfterDisconnect)
+            {
+                _nodes.emplace(normalized, std::move(prior));
+                ReplaceOccupantAsConcurrentWriterLocked(normalized);
+            }
+            return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
+        }
         // The identity comparison and deletion are one fixture transaction. Keeping this atomic is
         // essential because the fake backend is the executable proof for the production contract.
         return DeleteItemLocked(normalized, recursive);
     }
 
-    HRESULT RenameItem(std::wstring_view sourcePath, std::wstring_view destinationPath, bool allowOverwrite) noexcept override
+    HRESULT RenameItem(std::wstring_view sourcePath,
+                       std::wstring_view destinationPath,
+                       bool allowOverwrite,
+                       std::wstring_view expectedSourcePersistentId) noexcept override
     {
         const FakeMtpActiveCallScope activeCall(*this);
         std::lock_guard lock(_mutex);
+        RETURN_IF_FAILED(CheckMtpBackendSession());
+        if (! expectedSourcePersistentId.empty())
+        {
+            const auto* source = FindNodeLocked(NormalizeMtpPath(sourcePath));
+            if (! source || source->persistentId != expectedSourcePersistentId)
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        }
         return RenameItemLocked(sourcePath, destinationPath, allowOverwrite);
     }
 
-    HRESULT CopyItem(std::wstring_view sourcePath, std::wstring_view destinationPath, bool allowOverwrite) noexcept override
+    HRESULT CopyItem(std::wstring_view sourcePath,
+                     std::wstring_view destinationPath,
+                     bool allowOverwrite,
+                     std::wstring_view expectedSourcePersistentId) noexcept override
     {
         const FakeMtpActiveCallScope activeCall(*this);
         static_cast<void>(_copyItemCalls.fetch_add(1u, std::memory_order_acq_rel));
         std::lock_guard lock(_mutex);
+        const std::wstring normalizedSource = NormalizeMtpPath(sourcePath);
+        if (! expectedSourcePersistentId.empty())
+        {
+            const auto* source = FindNodeLocked(normalizedSource);
+            if (! source || source->persistentId != expectedSourcePersistentId)
+            {
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            }
+        }
         uint64_t copiedBytes = 0;
         const HRESULT hr     = CopyItemLocked(sourcePath, destinationPath, allowOverwrite, &copiedBytes);
         if (SUCCEEDED(hr))
         {
             _lastCopyBytes.store(copiedBytes, std::memory_order_release);
             Debug::Perf::EmitValue(L"mtp.transfer.copy_bytes", copiedBytes, S_OK);
+            if (_replaceSourceAfterOverwriteCopy && LeafName(destinationPath).find(L".rs-mtp-overwrite-") != std::wstring::npos)
+            {
+                _replaceSourceAfterOverwriteCopy = false;
+                ReplaceOccupantAsConcurrentWriterLocked(normalizedSource);
+            }
         }
         return hr;
     }
@@ -1249,7 +1294,10 @@ private:
 
     std::wstring _replaceDestinationAfterPropertiesReadPath;
     bool _replaceDestinationAfterPropertiesReadConsumed = false;
+    bool _replaceSourceAfterOverwriteCopy               = false;
     std::wstring _replaceDestinationDuringOverwriteUploadPath;
+    std::wstring _disconnectAfterOverwriteDeletePath;
+    bool _createCompetingDestinationAfterDisconnect       = false;
     bool _replaceDestinationDuringOverwriteUploadConsumed = false;
     std::wstring _renameItemFailOnceDestinationPath;
     bool _renameItemFailOnceConsumed = false;

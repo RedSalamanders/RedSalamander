@@ -636,6 +636,128 @@
         logProof(control + 2u, kNames[control], destination, destinationAfter);
         quietBeforeEnvironmentRestore.release();
     }
+    // Exercise the real Local expected-occupant publication without using a host action or a network server.
+    const auto binding   = destinationFs.try_query<IFileSystemObjectBinding>();
+    const auto publisher = destinationFs.try_query<IFileSystemExpectedOccupantPublication>();
+    if (! binding || ! publisher)
+        return reject(L"Local expected-occupant publication interfaces unavailable");
+    enum class ByNameCase
+    {
+        WritableLegacy,
+        ReadOnlyUnsupported,
+        ReadOnlyInUse,
+        ChangedOccupant,
+    };
+    for (const auto scenario : {ByNameCase::WritableLegacy, ByNameCase::ReadOnlyUnsupported, ByNameCase::ReadOnlyInUse, ByNameCase::ChangedOccupant})
+    {
+        constexpr std::string_view kOld   = "read-only occupant before publication";
+        constexpr std::string_view kNew   = "fully written, private staging bytes";
+        constexpr std::string_view kOther = "occupant that was never approved";
+        const auto caseRoot               = root / std::format(L"expected-occupant-{}", static_cast<unsigned int>(scenario));
+        const auto destination            = caseRoot / L"target.bin";
+        const auto stagePath              = caseRoot / L"owned.rs-tmp";
+        const auto displaced              = caseRoot / L"old-target.bin";
+        const bool readOnly               = scenario != ByNameCase::WritableLegacy;
+        const DWORD originalAttributes    = readOnly ? FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_HIDDEN;
+        if (! RecreateEmptyDirectory(caseRoot) || ! WriteFileTextFsIo(destinationIo, destination, kOld) ||
+            ! SetFileAttributesW(destination.c_str(), originalAttributes))
+            return reject(L"expected-occupant fixture could not write distinct known content and attributes");
+        const auto clearReadOnly = wil::scope_exit([&]() noexcept
+        {
+            for (const auto& path : {destination, displaced})
+            {
+                const DWORD attributes = GetFileAttributesW(path.c_str());
+                if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0u)
+                    static_cast<void>(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL));
+            }
+        });
+        Proof oldProof{};
+        if (! capture(destinationIo, destination, oldProof) || oldProof.bytes != kOld)
+            return reject(L"expected-occupant fixture could not independently read the original bytes and ID");
+
+        constexpr wchar_t kIdentityPath[] = L"REDSALAMANDER_FILEOPS_BIND_IDENTITY_UNSUPPORTED_PATH";
+        constexpr wchar_t kExPath[]       = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_PATH";
+        constexpr wchar_t kExError[]      = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_ERROR";
+        constexpr wchar_t kExFired[]      = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_FIRED";
+        const Env forceOnlyDestinationIdentity(kIdentityPath, destination.native());
+        const Env forceRenameError(kExError, std::to_wstring(ERROR_CALL_NOT_IMPLEMENTED));
+        const Env clearFired(kExFired, std::nullopt);
+        const auto forcedRenamePath = scenario == ByNameCase::ReadOnlyInUse ? std::nullopt : std::optional<std::wstring_view>(destination.native());
+        const Env forceRenamePath(kExPath, forcedRenamePath);
+        FileSystemExpectedOccupant expected{.sizeBytes = sizeof(FileSystemExpectedOccupant)};
+        if (publisher->ReadExpectedOccupant(destination.c_str(), &expected) != S_OK || ((expected.attributes & FILE_ATTRIBUTE_READONLY) != 0u) != readOnly ||
+            expected.fileSizeBytes != kOld.size())
+            return reject(L"the exact destination did not qualify for expected-occupant publication");
+
+        Proof expectation        = oldProof;
+        DWORD expectedAttributes = GetFileAttributesW(destination.c_str());
+        if (scenario == ByNameCase::ChangedOccupant)
+        {
+            if (! SetFileAttributesW(destination.c_str(), FILE_ATTRIBUTE_NORMAL) || ! MoveFileExW(destination.c_str(), displaced.c_str(), 0u) ||
+                ! SetFileAttributesW(displaced.c_str(), originalAttributes) || ! WriteFileTextFsIo(destinationIo, destination, kOther) ||
+                ! SetFileAttributesW(destination.c_str(), FILE_ATTRIBUTE_SYSTEM) || ! capture(destinationIo, destination, expectation) ||
+                expectation.bytes != kOther)
+                return reject(L"could not substitute an independently known occupant after capturing the original facts");
+            expectedAttributes = GetFileAttributesW(destination.c_str());
+        }
+        FileSystemOptions options{};
+        options.sizeBytes = sizeof(options);
+        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr<IFileSystemBoundObject> stage;
+        unsigned long written = 0u;
+        const auto stageBytes = static_cast<unsigned long>(kNew.size());
+        if (binding->CreateExclusiveWriter(stagePath.c_str(), &options, writer.put(), stage.put()) != S_OK || ! writer || ! stage ||
+            writer->Write(kNew.data(), stageBytes, &written) != S_OK || written != stageBytes || writer->Commit() != S_OK)
+            return reject(L"an owned stage did not commit the distinct test payload");
+        writer.reset();
+        auto abortOnFailure = wil::scope_exit([&]() noexcept
+        {
+            FileSystemConditionalMutationResult ignored{.sizeBytes = sizeof(FileSystemConditionalMutationResult)};
+            static_cast<void>(stage->AbortOwnedObject(&options, &ignored));
+        });
+
+        wil::unique_hfile held;
+        if (scenario == ByNameCase::ReadOnlyInUse)
+        {
+            held.reset(CreateFileW(destination.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0u, nullptr));
+            if (! held)
+                return reject(L"could not hold the read-only destination without delete sharing");
+        }
+        FileSystemConditionalMutationResult result{.sizeBytes = sizeof(FileSystemConditionalMutationResult)};
+        wil::com_ptr<IFileSystemBoundObject> published;
+        const auto flags = static_cast<FileSystemFlags>(FILESYSTEM_FLAG_ALLOW_OVERWRITE | (readOnly ? FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY : 0u));
+        const HRESULT hr = publisher->PublishOverExpectedOccupant(stage.get(), destination.c_str(), &expected, flags, &options, &result, published.put());
+        held.reset();
+        const bool hookFired = GetEnvironmentVariableW(kExFired, nullptr, 0u) != 0u;
+        Proof resultProof{};
+        if (! capture(destinationIo, destination, resultProof) || result.outcomeKnown != TRUE)
+            return reject(L"expected-occupant publication lost its destination observation or known outcome");
+        if (scenario == ByNameCase::WritableLegacy)
+        {
+            if (! hookFired || hr != S_OK || ! published || result.mutationCommitted != TRUE || result.originalStillPresent != FALSE ||
+                resultProof.bytes != kNew || GetFileAttributesW(stagePath.c_str()) != INVALID_FILE_ATTRIBUTES)
+                return reject(L"legacy fallback no longer replaces an ordinary occupant with the exact staged bytes");
+            abortOnFailure.release();
+            continue;
+        }
+        if (SUCCEEDED(hr) || published || result.mutationCommitted != FALSE || result.originalStillPresent != TRUE || ! sameProof(resultProof, expectation) ||
+            GetFileAttributesW(destination.c_str()) != expectedAttributes ||
+            (scenario == ByNameCase::ReadOnlyUnsupported && (! hookFired || hr != HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED))) ||
+            (scenario == ByNameCase::ChangedOccupant && (hookFired || hr != HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))))
+            return reject(L"read-only refusal changed the occupant's attributes/bytes or replayed a legacy rename");
+        if (scenario == ByNameCase::ChangedOccupant)
+        {
+            Proof originalAfterSwap{};
+            if (! capture(destinationIo, displaced, originalAfterSwap) || ! sameProof(originalAfterSwap, oldProof) ||
+                (GetFileAttributesW(displaced.c_str()) & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN)) != originalAttributes)
+                return reject(L"the previously approved object was altered after another occupant took its place");
+        }
+        FileSystemConditionalMutationResult aborted{.sizeBytes = sizeof(FileSystemConditionalMutationResult)};
+        if (GetFileAttributesW(stagePath.c_str()) == INVALID_FILE_ATTRIBUTES || stage->AbortOwnedObject(&options, &aborted) != S_OK ||
+            aborted.outcomeKnown != TRUE || GetFileAttributesW(stagePath.c_str()) != INVALID_FILE_ATTRIBUTES)
+            return reject(L"refused publication could not remove its exact retained private stage");
+        abortOnFailure.release();
+    }
     if (! desktop.Finish())
         return reject(L"owned foreground or desktop event drain failed before fixture cleanup");
     if (! cleanup())

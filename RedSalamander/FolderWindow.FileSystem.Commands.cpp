@@ -1762,6 +1762,8 @@ void ApplyTimestampOptionsForChangeAttributes(FileSystemBasicInformation& info, 
 
 [[nodiscard]] std::wstring BuildChangeAttributesReportSummary(const FolderWindow::ChangeAttributesReport& report)
 {
+    if (! report.firstReadOnlyRestoreFailure.empty())
+        return FormatStringResource(nullptr, IDS_FMT_CHANGE_ATTRIBUTES_RESTORE_READONLY_FAILED, report.firstReadOnlyRestoreFailure.native());
     if (report.failures == 0u)
     {
         return FormatStringResource(
@@ -1880,12 +1882,39 @@ struct DirectMutationArtifactGuard final
 
 void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
                                  IFileSystemItemStreams* streamOps,
+                                 bool localProvider,
                                  const std::filesystem::path& path,
                                  const FolderWindow::ChangeAttributesOptions& options,
                                  FolderWindow::ChangeAttributesReport& report,
                                  bool& refreshNeeded) noexcept
 {
     ++report.itemsProcessed;
+
+    // Pin the base before looking up streams by name. An attributes-only handle
+    // does not prevent another process from replacing the file during enumeration.
+    wil::unique_hfile streamBase;
+    if (localProvider && options.removeAlternateDataStreams)
+    {
+        const auto extended = Common::Paths::ToExtendedWin32Path(path.native());
+        streamBase.reset(CreateFileW(extended.c_str(),
+                                     FILE_READ_ATTRIBUTES | FILE_READ_DATA,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                     nullptr,
+                                     OPEN_EXISTING,
+                                     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                     nullptr));
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        if (! streamBase || ! GetFileInformationByHandleEx(streamBase.get(), FileAttributeTagInfo, &tag, sizeof(tag)))
+        {
+            RecordChangeAttributesFailure(report, HRESULT_FROM_WIN32(GetLastError()));
+            return;
+        }
+        if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+        {
+            RecordChangeAttributesFailure(report, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+            return;
+        }
+    }
 
     FileSystemBasicInformation info{};
     info.sizeBytes      = sizeof(FileSystemBasicInformation);
@@ -1904,51 +1933,98 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
     const bool attributesWillChange = desired.attributes != original.attributes;
     const bool timesWillChange      = ! ChangeAttributesTimesEqual(desired, original);
 
+    // Only the explicit stream-removal command can temporarily clear read-only. Keep
+    // the same local object pinned so failure recovery never modifies a replacement.
+    wil::unique_hfile readOnlyFile;
+    bool restoreReadOnly = false;
+    const auto restore   = wil::scope_exit([&]() noexcept
+    {
+        if (! restoreReadOnly)
+            return;
+        FILE_BASIC_INFO current{};
+        HRESULT restoreHr = S_OK;
+        if (! GetFileInformationByHandleEx(readOnlyFile.get(), FileBasicInfo, &current, sizeof(current)))
+            restoreHr = HRESULT_FROM_WIN32(GetLastError());
+        else if ((current.FileAttributes & FILE_ATTRIBUTE_READONLY) == 0u)
+        {
+            FILE_BASIC_INFO update{};
+            update.FileAttributes = (current.FileAttributes & ~FILE_ATTRIBUTE_NORMAL) | FILE_ATTRIBUTE_READONLY;
+            if (! SetFileInformationByHandle(readOnlyFile.get(), FileBasicInfo, &update, sizeof(update)))
+                restoreHr = HRESULT_FROM_WIN32(GetLastError());
+        }
+        if (FAILED(restoreHr))
+        {
+            RecordChangeAttributesFailure(report, restoreHr);
+            if (report.firstReadOnlyRestoreFailure.empty())
+                report.firstReadOnlyRestoreFailure = path;
+            refreshNeeded = true;
+        }
+    });
+
     if (options.removeAlternateDataStreams)
     {
-        FileSystemBasicInformation streamReady = info;
-        streamReady.attributes                 = desired.attributes;
-        if ((streamReady.attributes & FILE_ATTRIBUTE_READONLY) != 0)
-        {
-            streamReady.attributes &= ~FILE_ATTRIBUTE_READONLY;
-        }
-
-        const HRESULT streamReadyHr = SetChangeAttributesBasicInfo(fileIo, path, info, streamReady);
-        if (FAILED(streamReadyHr))
-        {
-            RecordChangeAttributesFailure(report, streamReadyHr);
-        }
-
         std::vector<std::wstring> streamNames;
         const HRESULT collectHr = CollectRemovableStreamsForChangeAttributes(fileIo, path, streamNames);
         if (FAILED(collectHr))
         {
             RecordChangeAttributesFailure(report, collectHr);
+            return;
         }
-        else if (! streamNames.empty())
+        if (! streamNames.empty() && ! streamOps)
         {
-            if (! streamOps)
+            RecordChangeAttributesFailure(report, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+            return;
+        }
+        if (! streamNames.empty() && (info.attributes & FILE_ATTRIBUTE_READONLY) != 0u)
+        {
+            if (! localProvider || (info.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
             {
                 RecordChangeAttributesFailure(report, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+                return;
             }
+            const auto extended = Common::Paths::ToExtendedWin32Path(path.native());
+            readOnlyFile.reset(CreateFileW(extended.c_str(),
+                                           FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                                           FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                           nullptr,
+                                           OPEN_EXISTING,
+                                           FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                           nullptr));
+            FILE_BASIC_INFO checked{};
+            if (! readOnlyFile || ! GetFileInformationByHandleEx(readOnlyFile.get(), FileBasicInfo, &checked, sizeof(checked)))
+            {
+                RecordChangeAttributesFailure(report, HRESULT_FROM_WIN32(GetLastError()));
+                return;
+            }
+            if (checked.FileAttributes != info.attributes || checked.CreationTime.QuadPart != info.creationTime ||
+                checked.LastWriteTime.QuadPart != info.lastWriteTime)
+            {
+                RecordChangeAttributesFailure(report, HRESULT_FROM_WIN32(ERROR_FILE_INVALID));
+                return;
+            }
+            FILE_BASIC_INFO update{};
+            update.FileAttributes = checked.FileAttributes & ~FILE_ATTRIBUTE_READONLY;
+            if (update.FileAttributes == 0u)
+                update.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+            if (! SetFileInformationByHandle(readOnlyFile.get(), FileBasicInfo, &update, sizeof(update)))
+            {
+                RecordChangeAttributesFailure(report, HRESULT_FROM_WIN32(GetLastError()));
+                return;
+            }
+            info.attributes = update.FileAttributes;
+            restoreReadOnly = true;
+        }
+        for (const std::wstring& streamName : streamNames)
+        {
+            const auto streamStartedAt = std::chrono::steady_clock::now();
+            const HRESULT deleteHr     = streamOps->DeleteItemStream(path.c_str(), streamName.c_str());
+            Debug::Perf::Emit(L"fileattrs.stream_remove_us", streamName, Debug::Perf::ElapsedUs(streamStartedAt), 1u, SUCCEEDED(deleteHr) ? 1u : 0u, deleteHr);
+            if (FAILED(deleteHr))
+                RecordChangeAttributesFailure(report, deleteHr);
             else
             {
-                for (const std::wstring& streamName : streamNames)
-                {
-                    const auto streamStartedAt = std::chrono::steady_clock::now();
-                    const HRESULT deleteHr     = streamOps->DeleteItemStream(path.c_str(), streamName.c_str());
-                    Debug::Perf::Emit(
-                        L"fileattrs.stream_remove_us", streamName, Debug::Perf::ElapsedUs(streamStartedAt), 1u, SUCCEEDED(deleteHr) ? 1u : 0u, deleteHr);
-                    if (FAILED(deleteHr))
-                    {
-                        RecordChangeAttributesFailure(report, deleteHr);
-                    }
-                    else
-                    {
-                        ++report.streamsRemoved;
-                        refreshNeeded = true;
-                    }
-                }
+                ++report.streamsRemoved;
+                refreshNeeded = true;
             }
         }
     }
@@ -1959,6 +2035,7 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
         RecordChangeAttributesFailure(report, finalHr);
         return;
     }
+    restoreReadOnly = false;
 
     if (attributesWillChange && info.attributes == desired.attributes)
     {
@@ -1974,6 +2051,7 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
 
 struct ChangeAttributesProgressState final
 {
+    std::shared_ptr<std::stop_source> stop;
     HWND hwnd               = nullptr;
     FolderWindow::Pane pane = FolderWindow::Pane::Left;
     std::wstring title;
@@ -1999,6 +2077,7 @@ struct ChangeAttributesProgressState final
         info.kind                           = FolderWindow::InformationalTaskUpdate::Kind::ChangeAttributes;
         info.taskId                         = taskId;
         info.title                          = title;
+        info.changeAttributesStop           = finished ? nullptr : stop;
         info.changeAttributesCurrentPath    = currentPath;
         info.changeAttributesScannedFolders = scannedFolders;
         info.changeAttributesScannedEntries = scannedEntries;
@@ -8391,6 +8470,77 @@ private:
     return S_OK;
 }
 
+struct ArchiveUnpackOutputProof final
+{
+    struct PublishedOutput final
+    {
+        std::filesystem::path path;
+        Common::Files::LocalFileVersion version;
+    };
+
+    // Keep an explicit bound on the number of open files the queued cleanup can own.
+    static constexpr size_t kMaxOutputs = 4096u;
+    std::vector<PublishedOutput> outputs;
+    bool complete = true;
+
+    void Record(const std::filesystem::path& path, const wil::unique_hfile& file) noexcept
+    {
+        Common::Files::LocalFileVersion version{};
+        if (outputs.size() >= kMaxOutputs || ! file || Common::Files::QueryLocalFileVersion(file.get(), version) != S_OK)
+        {
+            complete = false;
+            outputs.clear();
+            return;
+        }
+        outputs.push_back({path, version});
+    }
+
+    [[nodiscard]] FileOperations::ArchiveUnpackOutputLease PinSurvivingOutputs() const noexcept
+    {
+        if (! complete || outputs.empty())
+            return {};
+        auto handles = std::make_shared<std::vector<wil::unique_hfile>>();
+        handles->reserve(outputs.size());
+        for (const PublishedOutput& output : outputs)
+        {
+            const auto extendedPath = Common::Paths::ToExtendedWin32Path(output.path.native());
+            wil::unique_hfile file(CreateFileW(
+                extendedPath.c_str(), FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            Common::Files::LocalFileVersion version{};
+            if (! file || Common::Files::QueryLocalFileVersion(file.get(), version) != S_OK || version != output.version)
+                return {};
+            handles->push_back(std::move(file));
+        }
+        return handles;
+    }
+};
+
+void RememberArchiveUnpackBackup(ArchiveOperationResult& result, std::filesystem::path backupPath, bool published)
+{
+    if (backupPath.empty())
+        return;
+    if (result.retainedBackupPath.empty())
+    {
+        result.retainedBackupPath      = std::move(backupPath);
+        result.retainedBackupPublished = published;
+        return;
+    }
+    result.additionalRetainedBackupPaths.push_back(std::move(backupPath));
+}
+
+void AppendArchiveUnpackBackups(std::wstring& message, const ArchiveOperationResult& result)
+{
+    if (result.retainedBackupPath.empty())
+        return;
+    message.append(L"\r\n");
+    message.append(result.retainedBackupPath.native());
+    for (const auto& backup : result.additionalRetainedBackupPaths)
+    {
+        message.append(L"\r\n");
+        message.append(backup.native());
+    }
+}
+
 [[nodiscard]] HRESULT ExtractStoredZipFileEntry(ArchiveReadInput& archiveFile,
                                                 const ZipParsedEntry& entry,
                                                 uint64_t dataOffset,
@@ -8398,7 +8548,8 @@ private:
                                                 ArchiveExistingTargetPolicy conflictPolicy,
                                                 const ArchiveCheckpoint& checkpoint,
                                                 uint32_t& outCrc32,
-                                                std::filesystem::path* outRetainedBackup = nullptr) noexcept
+                                                std::filesystem::path* outRetainedBackup,
+                                                ArchiveUnpackOutputProof* outputProof) noexcept
 {
     outCrc32 = 0u;
     if (outRetainedBackup)
@@ -8441,13 +8592,17 @@ private:
     }
 
     RETURN_IF_FAILED(checkpoint(ArchiveWorkCheckpoint::BeforePublish));
-    transactionHr = conflictPolicy == ArchiveExistingTargetPolicy::Replace
-                        ? CommitGuardedUserFile(transaction, acceptedVersion, entry.uncompressedSize, nullptr, outRetainedBackup)
-                        : transaction.Commit(entry.uncompressedSize);
+    wil::unique_hfile publishedFile;
+    auto* const retainedPublication = outputProof && outputProof->complete ? std::addressof(publishedFile) : nullptr;
+    transactionHr                   = conflictPolicy == ArchiveExistingTargetPolicy::Replace
+                                          ? CommitGuardedUserFile(transaction, acceptedVersion, entry.uncompressedSize, retainedPublication, outRetainedBackup)
+                                          : transaction.Commit(entry.uncompressedSize, nullptr, retainedPublication);
     if (FAILED(transactionHr))
     {
         return conflictPolicy == ArchiveExistingTargetPolicy::Skip && IsArchiveTargetExistsFailure(transactionHr) ? S_FALSE : transactionHr;
     }
+    if (retainedPublication)
+        outputProof->Record(targetPath, publishedFile);
     return S_OK;
 }
 
@@ -8671,7 +8826,7 @@ public:
         return S_OK;
     }
 
-    HRESULT Commit(std::filesystem::path* outRetainedBackup = nullptr) noexcept
+    HRESULT Commit(std::filesystem::path* outRetainedBackup, wil::unique_hfile* retainedPublication) noexcept
     {
         if (outRetainedBackup)
         {
@@ -8679,8 +8834,8 @@ public:
         }
         RETURN_IF_FAILED(_checkpoint(ArchiveWorkCheckpoint::BeforePublish));
         return _conflictPolicy == ArchiveExistingTargetPolicy::Replace
-                   ? CommitGuardedUserFile(_transaction, _acceptedVersion, _bytesWritten, nullptr, outRetainedBackup)
-                   : _transaction.Commit(_bytesWritten);
+                   ? CommitGuardedUserFile(_transaction, _acceptedVersion, _bytesWritten, retainedPublication, outRetainedBackup)
+                   : _transaction.Commit(_bytesWritten, nullptr, retainedPublication);
     }
 
     [[nodiscard]] uint64_t BytesWritten() const noexcept
@@ -8802,11 +8957,13 @@ public:
     SevenZipExtractCallback(const std::vector<SevenZipExtractEntry>& entries,
                             ArchiveExistingTargetPolicy conflictPolicy,
                             const ArchiveCheckpoint& checkpoint,
-                            ArchiveOperationResult& result) noexcept
+                            ArchiveOperationResult& result,
+                            ArchiveUnpackOutputProof* outputProof) noexcept
         : _entries(entries),
           _conflictPolicy(conflictPolicy),
           _checkpoint(checkpoint),
-          _result(result)
+          _result(result),
+          _outputProof(outputProof)
     {
     }
 
@@ -8959,15 +9116,10 @@ public:
                     return sizeHr;
                 }
                 std::filesystem::path entryRetainedBackup;
-                const HRESULT commitHr = _activeFileStream->Commit(&entryRetainedBackup);
-                if (! entryRetainedBackup.empty())
-                {
-                    if (FAILED(commitHr) || _result.retainedBackupPath.empty())
-                    {
-                        _result.retainedBackupPath      = std::move(entryRetainedBackup);
-                        _result.retainedBackupPublished = SUCCEEDED(commitHr);
-                    }
-                }
+                wil::unique_hfile publishedFile;
+                auto* const retainedPublication = _outputProof && _outputProof->complete ? std::addressof(publishedFile) : nullptr;
+                const HRESULT commitHr          = _activeFileStream->Commit(&entryRetainedBackup, retainedPublication);
+                RememberArchiveUnpackBackup(_result, std::move(entryRetainedBackup), SUCCEEDED(commitHr));
                 if (FAILED(commitHr))
                 {
                     if (_conflictPolicy == ArchiveExistingTargetPolicy::Skip && IsArchiveTargetExistsFailure(commitHr))
@@ -8982,6 +9134,8 @@ public:
                     _activeEntry = nullptr;
                     return commitHr;
                 }
+                if (retainedPublication)
+                    _outputProof->Record(_activeEntry->targetPath, publishedFile);
                 _result.bytesProcessed = publishedBytes;
             }
 
@@ -9035,6 +9189,7 @@ private:
     ArchiveExistingTargetPolicy _conflictPolicy = ArchiveExistingTargetPolicy::Skip;
     const ArchiveCheckpoint& _checkpoint;
     ArchiveOperationResult& _result;
+    ArchiveUnpackOutputProof* _outputProof   = nullptr;
     HRESULT _resultHr                        = S_OK;
     const SevenZipExtractEntry* _activeEntry = nullptr;
     wil::com_ptr<SevenZipExtractFileOutStream> _activeFileStream;
@@ -9150,7 +9305,8 @@ private:
                                                   const std::filesystem::path& destinationPath,
                                                   std::wstring_view maskText,
                                                   const ArchiveCheckpoint& checkpoint,
-                                                  std::vector<SevenZipExtractEntry>& outEntries)
+                                                  std::vector<SevenZipExtractEntry>& outEntries,
+                                                  bool& allPayloadsSelected)
 {
     outEntries.clear();
     if (! archive)
@@ -9186,6 +9342,7 @@ private:
         }
         if (entryName.empty())
         {
+            allPayloadsSelected = false;
             continue;
         }
 
@@ -9214,6 +9371,7 @@ private:
 
         if (! ShouldExtractArchiveEntryForMask(entryName, relativePath, mask, maskMatchesAll))
         {
+            allPayloadsSelected = allPayloadsSelected && isDirectory;
             continue;
         }
 
@@ -9256,7 +9414,8 @@ private:
                                                             ArchiveExistingTargetPolicy conflictPolicy,
                                                             std::wstring_view maskText,
                                                             IFileSystemBoundObject* source,
-                                                            const ArchiveCheckpoint& checkpoint)
+                                                            const ArchiveCheckpoint& checkpoint,
+                                                            ArchiveUnpackOutputProof* outputProof)
 {
     ArchiveOperationResult result{};
     result.archivePath     = archivePath;
@@ -9317,7 +9476,7 @@ private:
     auto closeArchive = wil::scope_exit([&] { static_cast<void>(archive->Close()); });
 
     std::vector<SevenZipExtractEntry> entries;
-    result.hr = BuildSevenZipExtractEntries(archive.get(), destinationPath, maskText, checkpoint, entries);
+    result.hr = BuildSevenZipExtractEntries(archive.get(), destinationPath, maskText, checkpoint, entries, result.sourceSelectionComplete);
     if (FAILED(result.hr) || entries.empty())
     {
         return result;
@@ -9356,7 +9515,7 @@ private:
         indices.push_back(entry.archiveIndex);
     }
 
-    auto* callbackImpl = new (std::nothrow) SevenZipExtractCallback(entries, conflictPolicy, checkpoint, result);
+    auto* callbackImpl = new (std::nothrow) SevenZipExtractCallback(entries, conflictPolicy, checkpoint, result, outputProof);
     if (! callbackImpl)
     {
         result.hr = E_OUTOFMEMORY;
@@ -9378,7 +9537,8 @@ private:
                                                              ArchiveExistingTargetPolicy conflictPolicy,
                                                              std::wstring_view maskText,
                                                              IFileSystemBoundObject* source,
-                                                             const ArchiveCheckpoint& checkpoint)
+                                                             const ArchiveCheckpoint& checkpoint,
+                                                             ArchiveUnpackOutputProof* outputProof)
 {
     ArchiveOperationResult result{};
     result.archivePath     = archivePath;
@@ -9448,6 +9608,7 @@ private:
             return result;
         if (! ShouldExtractZipEntryForMask(entry, mask, maskMatchesAll))
         {
+            result.sourceSelectionComplete = result.sourceSelectionComplete && entry.directory;
             continue;
         }
 
@@ -9498,12 +9659,9 @@ private:
 
             uint32_t crc32 = 0u;
             std::filesystem::path entryRetainedBackup;
-            result.hr = ExtractStoredZipFileEntry(archiveFile, entry, dataOffset, targetPath, conflictPolicy, checkpoint, crc32, &entryRetainedBackup);
-            if (! entryRetainedBackup.empty() && (FAILED(result.hr) || result.retainedBackupPath.empty()))
-            {
-                result.retainedBackupPath      = std::move(entryRetainedBackup);
-                result.retainedBackupPublished = SUCCEEDED(result.hr);
-            }
+            result.hr =
+                ExtractStoredZipFileEntry(archiveFile, entry, dataOffset, targetPath, conflictPolicy, checkpoint, crc32, &entryRetainedBackup, outputProof);
+            RememberArchiveUnpackBackup(result, std::move(entryRetainedBackup), SUCCEEDED(result.hr));
             if (result.hr == S_FALSE)
             {
                 ++result.skippedConflictCount;
@@ -9842,6 +10000,9 @@ LRESULT FolderWindow::OnChangeAttributesCompleted(LPARAM lp) noexcept
     }
 
     PaneState& state = payload->pane == Pane::Left ? _leftPane : _rightPane;
+    if (state.changeAttributesTaskId == 0u || state.changeAttributesTaskId != payload->report.progressTaskId)
+        return 0;
+    state.changeAttributesTaskId = 0u;
     if (state.changeAttributesThread.joinable())
     {
         state.changeAttributesThread = {};
@@ -9856,7 +10017,10 @@ LRESULT FolderWindow::OnChangeAttributesCompleted(LPARAM lp) noexcept
         state.folderView.ForceRefresh();
     }
 
-    ShowChangeAttributesReportOverlay(*this, payload->pane, payload->report);
+    if (! payload->refreshNeeded && payload->report.failures == 0u && SUCCEEDED(payload->hr))
+        DismissInformationalTask(payload->report.progressTaskId);
+    else if (payload->report.failures != 0u || SUCCEEDED(payload->hr))
+        ShowChangeAttributesReportOverlay(*this, payload->pane, payload->report);
     return 0;
 }
 
@@ -13217,14 +13381,16 @@ void FolderWindow::CommandPack(Pane pane)
         return;
     }
 
-    _fileOperationRequestCompletionCallbacks.insert_or_assign(taskId,
-                                                              [this,
-                                                               pane,
-                                                               pack    = std::move(pack),
-                                                               sources = std::move(selectedPaths)
+    _fileOperationRequestCompletionCallbacks.insert_or_assign(
+        taskId,
+        [this,
+         pane,
+         cacheContext = DirectoryInfoCache::MakeContextKey(cleanupReceipt.pluginId, pluginShortId, cleanupReceipt.instanceContext),
+         pack         = std::move(pack),
+         sources      = std::move(selectedPaths)
 #ifdef ENABLE_TESTS
-                                                                   ,
-                                                               recordDebugResult
+             ,
+         recordDebugResult
 #endif
     ](const FileOperationCompletedEvent& event)
     {
@@ -13254,10 +13420,14 @@ void FolderWindow::CommandPack(Pane pane)
             return;
         }
 
+        // The archive may be in a cached folder that neither pane still shows.
+        // Invalidate the admitted Local context even if the initiating pane changed providers.
         const auto archiveParent = completed.archivePath.parent_path();
+        auto& cache              = DirectoryInfoCache::GetInstance();
+        cache.NotifyPathCreated(cacheContext, completed.archivePath);
         for (PaneState* viewState : {&_leftPane, &_rightPane})
         {
-            if (IsFilePluginShortId(viewState->pluginShortId))
+            if (IsFilePluginShortId(viewState->pluginShortId) && ! cache.IsFolderWatched(viewState->fileSystem.get(), archiveParent))
                 RefreshFolderViewIfPathMatches(viewState->folderView, archiveParent);
         }
 
@@ -13347,6 +13517,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteUnpackArchive(const FileO
     const auto existingTargetPolicy = request.overwrite ? ArchiveExistingTargetPolicy::Replace : ArchiveExistingTargetPolicy::Skip;
     ArchiveOperationResult result{};
     result.destinationPath = plan.targetPath;
+    ArchiveUnpackOutputProof outputProof;
+    const bool mayCleanUp = request.deleteAfter && SUCCEEDED(request.cleanupCapture) && request.cleanup;
 
     for (size_t index = 0u; index < _sourcePaths.size(); ++index)
     {
@@ -13367,6 +13539,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteUnpackArchive(const FileO
             return CancelRequestedDurable() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
         };
 
+        const size_t previouslyPublished = outputProof.outputs.size();
         ArchiveOperationResult current{};
         current.hr = checkpoint(ArchiveWorkCheckpoint::Work);
         if (SUCCEEDED(current.hr))
@@ -13377,9 +13550,11 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteUnpackArchive(const FileO
             if (SUCCEEDED(current.hr))
             {
                 MarkSourceItemMutationPossible(index);
-                current = ExtractStoredZipArchive(archivePath, plan.targetPath, existingTargetPolicy, request.mask, source.get(), checkpoint);
-                if (current.hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && PathMatchSpecW(archivePath.c_str(), L"*.zip") && ! CancelRequestedDurable())
-                    current = ExtractSevenZipArchive(archivePath, plan.targetPath, existingTargetPolicy, request.mask, source.get(), checkpoint);
+                auto* const proof = mayCleanUp && result.sourceSelectionComplete ? &outputProof : nullptr;
+                current           = ExtractStoredZipArchive(archivePath, plan.targetPath, existingTargetPolicy, request.mask, source.get(), checkpoint, proof);
+                if (current.hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && current.entryCount == 0u && PathMatchSpecW(archivePath.c_str(), L"*.zip") &&
+                    ! CancelRequestedDurable())
+                    current = ExtractSevenZipArchive(archivePath, plan.targetPath, existingTargetPolicy, request.mask, source.get(), checkpoint, proof);
             }
         }
         if (FAILED(current.hr) && CancelRequestedDurable())
@@ -13412,8 +13587,11 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteUnpackArchive(const FileO
         result.entryCount += current.entryCount;
         result.bytesProcessed += current.bytesProcessed;
         result.skippedConflictCount += current.skippedConflictCount;
+        RememberArchiveUnpackBackup(result, std::move(current.retainedBackupPath), current.retainedBackupPublished);
+        std::ranges::move(current.additionalRetainedBackupPaths, std::back_inserter(result.additionalRetainedBackupPaths));
         std::ranges::move(current.entries, std::back_inserter(result.entries));
-        result.sourceSelectionComplete = result.sourceSelectionComplete && current.hr == S_OK && ! omitted;
+        result.sourceSelectionComplete = result.sourceSelectionComplete && current.sourceSelectionComplete && current.hr == S_OK && ! omitted &&
+                                         (! mayCleanUp || (outputProof.complete && outputProof.outputs.size() > previouslyPublished));
         if (FAILED(current.hr))
         {
             result.hr = current.hr;
@@ -13423,8 +13601,21 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteUnpackArchive(const FileO
 
     if (SUCCEEDED(result.hr) && CancelRequestedDurable())
         result.hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    if (SUCCEEDED(result.hr) && request.deleteAfter && (! result.sourceSelectionComplete || FAILED(request.cleanupCapture)))
-        result.hr = S_FALSE;
+    if (SUCCEEDED(result.hr) && request.deleteAfter)
+    {
+        if (mayCleanUp && result.sourceSelectionComplete)
+        {
+            _archiveTask->unpackOutputs    = outputProof.PinSurvivingOutputs();
+            result.sourceSelectionComplete = static_cast<bool>(_archiveTask->unpackOutputs);
+        }
+        if (CancelRequestedDurable())
+        {
+            _archiveTask->unpackOutputs.reset();
+            result.hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        }
+        else if (! _archiveTask->unpackOutputs)
+            result.hr = S_FALSE;
+    }
     result.published = result.entryCount != 0u;
 #ifdef ENABLE_TESTS
     const auto rollback         = Common::Files::Testing::LastLocalFileTransactionRollback();
@@ -13655,14 +13846,16 @@ void FolderWindow::CommandUnpack(Pane pane)
         return;
     }
 
-    _fileOperationRequestCompletionCallbacks.insert_or_assign(taskId,
-                                                              [this,
-                                                               pane,
-                                                               unpack  = std::move(unpack),
-                                                               sources = std::move(selectedPaths)
+    _fileOperationRequestCompletionCallbacks.insert_or_assign(
+        taskId,
+        [this,
+         pane,
+         cacheContext = DirectoryInfoCache::MakeContextKey(cleanupReceipt.pluginId, pluginShortId, cleanupReceipt.instanceContext),
+         unpack       = std::move(unpack),
+         sources      = std::move(selectedPaths)
 #ifdef ENABLE_TESTS
-                                                                   ,
-                                                               recordDebugResult
+             ,
+         recordDebugResult
 #endif
     ](const FileOperationCompletedEvent& event)
     {
@@ -13674,9 +13867,16 @@ void FolderWindow::CommandUnpack(Pane pane)
 #endif
         if (completed.published || SUCCEEDED(completed.hr))
         {
+            auto& cache = DirectoryInfoCache::GetInstance();
+            if (completed.published)
+            {
+                cache.NotifyFolderContentsChanged(cacheContext, completed.destinationPath);
+                cache.NotifyPathCreated(cacheContext, completed.destinationPath);
+            }
             for (PaneState* viewState : {&_leftPane, &_rightPane})
             {
-                if (IsFilePluginShortId(viewState->pluginShortId))
+                if (IsFilePluginShortId(viewState->pluginShortId) &&
+                    (! completed.published || ! cache.IsFolderWatched(viewState->fileSystem.get(), completed.destinationPath)))
                     RefreshFolderViewIfPathMatches(viewState->folderView, completed.destinationPath);
             }
         }
@@ -13691,8 +13891,7 @@ void FolderWindow::CommandUnpack(Pane pane)
             FolderView::OverlaySeverity severity = FolderView::OverlaySeverity::Warning;
             if (! completed.retainedBackupPath.empty())
             {
-                message.append(L"\r\n");
-                message.append(completed.retainedBackupPath.native());
+                AppendArchiveUnpackBackups(message, completed);
                 severity = FolderView::OverlaySeverity::Error;
             }
             ShowArchiveOverlay(*this, pane, IDS_CMD_UNPACK, severity, message, completed.hr);
@@ -13703,12 +13902,14 @@ void FolderWindow::CommandUnpack(Pane pane)
         {
             PaneState& cleanupState  = pane == Pane::Left ? _leftPane : _rightPane;
             const auto* exactCleanup = request.cleanup.get();
-            if (event.hr != S_OK || completed.hr != S_OK || ! exactCleanup || cleanupState.fileSystem.get() != exactCleanup->fileSystem.get() ||
-                cleanupState.pluginId != exactCleanup->pluginId || cleanupState.instanceContext != exactCleanup->instanceContext)
+            if (event.hr != S_OK || completed.hr != S_OK || ! exactCleanup || ! unpack->unpackOutputs ||
+                cleanupState.fileSystem.get() != exactCleanup->fileSystem.get() || cleanupState.pluginId != exactCleanup->pluginId ||
+                cleanupState.instanceContext != exactCleanup->instanceContext)
             {
-                const std::wstring message = FAILED(request.cleanupCapture) && completed.sourceSelectionComplete
-                                                 ? ArchiveFailureMessage(IDS_FMT_ARCHIVE_DELETE_ARCHIVE_FAILED, completed.archivePath, request.cleanupCapture)
-                                                 : LoadStringResource(nullptr, IDS_MSG_ARCHIVE_UNPACK_ARCHIVES_KEPT);
+                std::wstring message = FAILED(request.cleanupCapture) && completed.sourceSelectionComplete
+                                           ? ArchiveFailureMessage(IDS_FMT_ARCHIVE_DELETE_ARCHIVE_FAILED, completed.archivePath, request.cleanupCapture)
+                                           : LoadStringResource(nullptr, IDS_MSG_ARCHIVE_UNPACK_ARCHIVES_KEPT);
+                AppendArchiveUnpackBackups(message, completed);
                 ShowArchiveOverlay(*this, pane, IDS_CMD_UNPACK, FolderView::OverlaySeverity::Warning, message, S_FALSE);
                 return;
             }
@@ -13719,7 +13920,9 @@ void FolderWindow::CommandUnpack(Pane pane)
             deleteRequest.sourcePaths                 = sources;
             deleteRequest.flags                       = FILESYSTEM_FLAG_NONE;
             deleteRequest.archiveDeleteAfterConfirmed = true;
-            const HRESULT deleteHr                    = StartFileOperationFromFolderView(pane, std::move(deleteRequest), exactCleanup);
+            auto cleanup                              = *exactCleanup;
+            cleanup.unpackOutputs                     = std::move(unpack->unpackOutputs);
+            const HRESULT deleteHr                    = StartFileOperationFromFolderView(pane, std::move(deleteRequest), &cleanup);
             if (deleteHr == kFileOperationRefusedForPendingExit)
                 return;
             if (FAILED(deleteHr))
@@ -13742,8 +13945,7 @@ void FolderWindow::CommandUnpack(Pane pane)
         FolderView::OverlaySeverity completionSeverity = FolderView::OverlaySeverity::Information;
         if (! completed.retainedBackupPath.empty())
         {
-            completionMessage.append(L"\r\n");
-            completionMessage.append(completed.retainedBackupPath.native());
+            AppendArchiveUnpackBackups(completionMessage, completed);
             completionSeverity = FolderView::OverlaySeverity::Warning;
         }
         ShowArchiveOverlay(*this, pane, IDS_CMD_UNPACK, completionSeverity, completionMessage, S_OK);
@@ -14667,222 +14869,179 @@ void FolderWindow::CommandChangeAttributes(Pane pane)
     const ChangeAttributesOptions options = optionsOpt.value();
     if (IsChangeAttributesNoop(options))
     {
-        ShowChangeAttributesOverlay(*this, pane, FolderView::OverlaySeverity::Warning, IDS_MSG_CHANGE_ATTRIBUTES_NO_CHANGES, S_FALSE);
         Debug::Perf::Emit(L"fileattrs.change_attributes_us", L"no-changes", Debug::Perf::ElapsedUs(startedAt), 0u, 0u, S_FALSE);
         return;
     }
 
-    FileOperationArtifacts::TouchGuardReceipt artifactTouchReceipt;
-    if (! options.includeSubdirectories)
+    const bool recursive = options.includeSubdirectories && allowSubdirectories;
+    if (state.changeAttributesThread.joinable())
     {
-        const HRESULT artifactTouchHr = ConfirmExternalArtifactTouch(pane, paths, &artifactTouchReceipt);
-        if (artifactTouchHr != S_OK)
-        {
-            if (FAILED(artifactTouchHr) && artifactTouchHr != kFileOperationRefusedAlreadyReported)
-            {
-                ShowArtifactTouchGuardFailure(*this, pane, paths.size(), artifactTouchHr);
-            }
-            Debug::Perf::Emit(L"fileattrs.change_attributes_us",
-                              L"artifact-guard",
-                              Debug::Perf::ElapsedUs(startedAt),
-                              static_cast<uint64_t>(paths.size()),
-                              0u,
-                              artifactTouchHr);
-            return;
-        }
+        MessageBeep(MB_ICONWARNING);
+        return;
     }
 
-    wil::com_ptr<IFileSystemItemStreams> streamOps;
-    if (options.removeAlternateDataStreams)
-    {
-        static_cast<void>(state.fileSystem->QueryInterface(__uuidof(IFileSystemItemStreams), streamOps.put_void()));
-    }
+    InformationalTaskUpdate task{};
+    task.kind                         = InformationalTaskUpdate::Kind::ChangeAttributes;
+    task.title                        = LoadStringResource(nullptr, IDS_CMD_CHANGE_ATTRIBUTES);
+    task.changeAttributesCurrentPath  = paths.front();
+    task.changeAttributesStop         = std::make_shared<std::stop_source>();
+    task.changeAttributesEnumerating  = recursive;
+    task.changeAttributesApplying     = ! recursive;
+    task.changeAttributesPlannedItems = static_cast<uint64_t>(paths.size());
+    const uint64_t taskId             = CreateOrUpdateInformationalTask(task);
 
-    if (options.includeSubdirectories && allowSubdirectories)
+    if (taskId == 0u)
     {
-        if (state.changeAttributesThread.joinable())
+        ShowChangeAttributesOverlay(*this, pane, FolderView::OverlaySeverity::Warning, IDS_MSG_CHANGE_ATTRIBUTES_UNSUPPORTED, E_UNEXPECTED);
+        return;
+    }
+    state.changeAttributesTaskId         = taskId;
+    const HWND ownerHwnd                 = _hWnd.get();
+    wil::com_ptr<IFileSystem> fileSystem = state.fileSystem;
+    const std::wstring title             = task.title;
+    const std::wstring pluginId          = state.pluginId;
+    const std::wstring instanceContext   = state.instanceContext;
+    FolderWindow* const owner            = this;
+
+    state.changeAttributesThread = std::jthread(
+        [owner, ownerHwnd, pane, fileSystem, pluginId, instanceContext, paths, options, title, taskId, recursive, stop = task.changeAttributesStop](
+            std::stop_token ownerStop) noexcept
+    {
+        const std::stop_callback forwardStop(ownerStop, [&stop]() noexcept { stop->request_stop(); });
+        const std::stop_token stopToken = stop->get_token();
+        const auto operationStartedAt   = std::chrono::steady_clock::now();
+        const HRESULT coinitHr          = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(coinitHr))
         {
-            MessageBeep(MB_ICONWARNING);
-            return;
+            Debug::Error(L"ChangeAttributes task: CoInitializeEx(COINIT_MULTITHREADED) failed: 0x{:08X}", coinitHr);
+            FAIL_FAST_IF_FAILED(coinitHr);
+        }
+        [[maybe_unused]] const wil::unique_couninitialize_call coUninit;
+
+        ChangeAttributesReport report{};
+        report.progressTaskId = taskId;
+        bool refreshNeeded    = false;
+        HRESULT operationHr   = S_OK;
+
+        ChangeAttributesProgressState progress{};
+        progress.hwnd         = ownerHwnd;
+        progress.pane         = pane;
+        progress.title        = title;
+        progress.stop         = stop;
+        progress.enumerating  = recursive;
+        progress.applying     = ! recursive;
+        progress.taskId       = taskId;
+        progress.plannedItems = static_cast<uint64_t>(paths.size());
+        progress.PostTaskUpdate(false, S_OK);
+
+        wil::com_ptr<IFileSystemIO> workerFileIo;
+        HRESULT hr = fileSystem ? fileSystem->QueryInterface(__uuidof(IFileSystemIO), workerFileIo.put_void()) : E_POINTER;
+        if (FAILED(hr) || ! workerFileIo)
+        {
+            operationHr = FAILED(hr) ? hr : E_POINTER;
+            RecordChangeAttributesFailure(report, operationHr);
         }
 
-        InformationalTaskUpdate task{};
-        task.kind                         = InformationalTaskUpdate::Kind::ChangeAttributes;
-        task.title                        = LoadStringResource(nullptr, IDS_CMD_CHANGE_ATTRIBUTES);
-        task.changeAttributesCurrentPath  = paths.front();
-        task.changeAttributesEnumerating  = true;
-        task.changeAttributesPlannedItems = static_cast<uint64_t>(paths.size());
-        const uint64_t taskId             = CreateOrUpdateInformationalTask(task);
-
-        const HWND ownerHwnd                 = _hWnd.get();
-        wil::com_ptr<IFileSystem> fileSystem = state.fileSystem;
-        const std::wstring title             = task.title;
-        const std::wstring pluginId          = state.pluginId;
-        const std::wstring instanceContext   = state.instanceContext;
-        FolderWindow* const owner            = this;
-
-        state.changeAttributesThread =
-            std::jthread([owner, ownerHwnd, pane, fileSystem, pluginId, instanceContext, paths, options, title, taskId](std::stop_token stopToken) noexcept
+        wil::com_ptr<IFileSystemItemStreams> workerStreamOps;
+        if (SUCCEEDED(operationHr) && options.removeAlternateDataStreams)
         {
-            const auto operationStartedAt = std::chrono::steady_clock::now();
-            const HRESULT coinitHr        = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            if (FAILED(coinitHr))
+            static_cast<void>(fileSystem->QueryInterface(__uuidof(IFileSystemItemStreams), workerStreamOps.put_void()));
+        }
+
+        std::vector<std::filesystem::path> workItems;
+        if (SUCCEEDED(operationHr) && ! recursive)
+            workItems = paths;
+        else if (SUCCEEDED(operationHr))
+        {
+            hr = CollectRecursiveChangeAttributesPaths(fileSystem.get(), workerFileIo.get(), paths, stopToken, progress, report, workItems);
+            if (FAILED(hr))
             {
-                Debug::Error(L"ChangeAttributes task: CoInitializeEx(COINIT_MULTITHREADED) failed: 0x{:08X}", coinitHr);
-                FAIL_FAST_IF_FAILED(coinitHr);
-            }
-            [[maybe_unused]] const wil::unique_couninitialize_call coUninit;
-
-            ChangeAttributesReport report{};
-            report.progressTaskId = taskId;
-            bool refreshNeeded    = false;
-            HRESULT operationHr   = S_OK;
-
-            ChangeAttributesProgressState progress{};
-            progress.hwnd         = ownerHwnd;
-            progress.pane         = pane;
-            progress.title        = title;
-            progress.taskId       = taskId;
-            progress.plannedItems = static_cast<uint64_t>(paths.size());
-            progress.PostTaskUpdate(false, S_OK);
-
-            wil::com_ptr<IFileSystemIO> workerFileIo;
-            HRESULT hr = fileSystem ? fileSystem->QueryInterface(__uuidof(IFileSystemIO), workerFileIo.put_void()) : E_POINTER;
-            if (FAILED(hr) || ! workerFileIo)
-            {
-                operationHr = FAILED(hr) ? hr : E_POINTER;
-                RecordChangeAttributesFailure(report, operationHr);
-            }
-
-            wil::com_ptr<IFileSystemItemStreams> workerStreamOps;
-            if (SUCCEEDED(operationHr) && options.removeAlternateDataStreams)
-            {
-                static_cast<void>(fileSystem->QueryInterface(__uuidof(IFileSystemItemStreams), workerStreamOps.put_void()));
-            }
-
-            std::vector<std::filesystem::path> workItems;
-            if (SUCCEEDED(operationHr))
-            {
-                hr = CollectRecursiveChangeAttributesPaths(fileSystem.get(), workerFileIo.get(), paths, stopToken, progress, report, workItems);
-                if (FAILED(hr))
-                {
-                    operationHr = hr;
+                operationHr = hr;
+                if (hr != HRESULT_FROM_WIN32(ERROR_CANCELLED) && hr != E_ABORT)
                     RecordChangeAttributesFailure(report, hr);
+            }
+        }
+
+        if (SUCCEEDED(operationHr) && stopToken.stop_requested())
+            operationHr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        DirectMutationArtifactGuard artifactGuard{
+            .owner           = owner,
+            .fileSystem      = fileSystem,
+            .pluginId        = pluginId,
+            .instanceContext = instanceContext,
+            .pane            = pane,
+        };
+        if (SUCCEEDED(operationHr) && ! workItems.empty())
+        {
+            hr = PrepareDirectMutationArtifactGuard(workItems, &artifactGuard);
+            if (hr != S_OK)
+            {
+                // Declining, or closing a blocked prompt that already explained the refusal, is a
+                // cancellation of this request, never a reported failure.
+                operationHr = hr == S_FALSE || hr == FolderWindow::kFileOperationRefusedAlreadyReported ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : hr;
+                if (operationHr != HRESULT_FROM_WIN32(ERROR_CANCELLED) && operationHr != E_ABORT)
+                {
+                    RecordChangeAttributesFailure(report, operationHr);
                 }
             }
+        }
 
-            DirectMutationArtifactGuard artifactGuard{
-                .owner           = owner,
-                .fileSystem      = fileSystem,
-                .pluginId        = pluginId,
-                .instanceContext = instanceContext,
-                .pane            = pane,
-            };
-            if (SUCCEEDED(operationHr) && ! workItems.empty())
+        progress.enumerating  = false;
+        progress.applying     = true;
+        progress.plannedItems = static_cast<uint64_t>(workItems.size());
+        progress.MaybePostTaskUpdate();
+
+        if (SUCCEEDED(operationHr))
+        {
+            for (const std::filesystem::path& path : workItems)
             {
-                hr = PrepareDirectMutationArtifactGuard(workItems, &artifactGuard);
+                if (stopToken.stop_requested())
+                {
+                    operationHr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                    break;
+                }
+
+                progress.currentPath = path;
+                const std::array guardedPath{path};
+                hr = RevalidateDirectMutationArtifactGuard(guardedPath, &artifactGuard);
                 if (hr != S_OK)
                 {
-                    // Declining, or closing a blocked prompt that already explained the refusal, is a
-                    // cancellation of this request, never a reported failure.
-                    operationHr = hr == S_FALSE || hr == FolderWindow::kFileOperationRefusedAlreadyReported ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : hr;
+                    operationHr = hr == S_FALSE ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : hr;
                     if (operationHr != HRESULT_FROM_WIN32(ERROR_CANCELLED) && operationHr != E_ABORT)
                     {
                         RecordChangeAttributesFailure(report, operationHr);
                     }
+                    break;
                 }
+                ApplyChangeAttributesToPath(
+                    workerFileIo.get(), workerStreamOps.get(), pluginId == L"builtin/file-system", path, options, report, refreshNeeded);
+                ++progress.completedItems;
+                progress.MaybePostTaskUpdate();
             }
-
-            progress.enumerating  = false;
-            progress.applying     = true;
-            progress.plannedItems = static_cast<uint64_t>(workItems.size());
-            progress.MaybePostTaskUpdate();
-
-            if (SUCCEEDED(operationHr))
-            {
-                for (const std::filesystem::path& path : workItems)
-                {
-                    if (stopToken.stop_requested())
-                    {
-                        operationHr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
-                        break;
-                    }
-
-                    progress.currentPath = path;
-                    const std::array guardedPath{path};
-                    hr = RevalidateDirectMutationArtifactGuard(guardedPath, &artifactGuard);
-                    if (hr != S_OK)
-                    {
-                        operationHr = hr == S_FALSE ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : hr;
-                        if (operationHr != HRESULT_FROM_WIN32(ERROR_CANCELLED) && operationHr != E_ABORT)
-                        {
-                            RecordChangeAttributesFailure(report, operationHr);
-                        }
-                        break;
-                    }
-                    ApplyChangeAttributesToPath(workerFileIo.get(), workerStreamOps.get(), path, options, report, refreshNeeded);
-                    ++progress.completedItems;
-                    progress.MaybePostTaskUpdate();
-                }
-            }
-
-            report.summary = BuildChangeAttributesReportSummary(report);
-            progress.PostTaskUpdate(true, operationHr, report.summary);
-
-            if (ownerHwnd && IsWindow(ownerHwnd) != FALSE)
-            {
-                auto completed           = std::make_unique<ChangeAttributesCompletedPayload>();
-                completed->pane          = pane;
-                completed->hr            = operationHr;
-                completed->report        = std::move(report);
-                completed->refreshNeeded = refreshNeeded;
-                static_cast<void>(PostMessagePayload(ownerHwnd, WndMsg::kChangeAttributesCompleted, 0, std::move(completed)));
-            }
-
-            Debug::Perf::Emit(
-                L"fileattrs.change_attributes_us", L"recursive", Debug::Perf::ElapsedUs(operationStartedAt), progress.completedItems, 0u, operationHr);
-        });
-        return;
-    }
-
-    ChangeAttributesReport report{};
-    bool refreshNeeded = false;
-    DirectMutationArtifactGuard artifactGuard{
-        .owner           = this,
-        .fileSystem      = state.fileSystem,
-        .pluginId        = state.pluginId,
-        .instanceContext = state.instanceContext,
-        .pane            = pane,
-        .receipt         = std::move(artifactTouchReceipt),
-    };
-    for (const std::filesystem::path& path : paths)
-    {
-        const std::array guardedPath{path};
-        const HRESULT artifactTouchHr = RevalidateDirectMutationArtifactGuard(guardedPath, &artifactGuard);
-        if (artifactTouchHr != S_OK)
-        {
-            RecordChangeAttributesFailure(report, artifactTouchHr);
-            break;
         }
-        ApplyChangeAttributesToPath(fileIo.get(), streamOps.get(), path, options, report, refreshNeeded);
-    }
-    report.summary = BuildChangeAttributesReportSummary(report);
-#ifdef ENABLE_TESTS
-    _debugLastChangeAttributesReport = report;
-#endif
 
-    if (refreshNeeded)
-    {
-        state.folderView.ForceRefresh();
-    }
+        if (report.failures != 0u)
+            operationHr = report.firstFailure;
+        report.summary = BuildChangeAttributesReportSummary(report);
+        progress.PostTaskUpdate(true, operationHr, report.summary);
 
-    ShowChangeAttributesReportOverlay(*this, pane, report);
-    Debug::Perf::Emit(L"fileattrs.change_attributes_us",
-                      L"",
-                      Debug::Perf::ElapsedUs(startedAt),
-                      report.itemsProcessed,
-                      report.streamsRemoved,
-                      report.failures == 0u ? S_OK : report.firstFailure);
+        if (ownerHwnd && IsWindow(ownerHwnd) != FALSE)
+        {
+            auto completed           = std::make_unique<ChangeAttributesCompletedPayload>();
+            completed->pane          = pane;
+            completed->hr            = operationHr;
+            completed->report        = std::move(report);
+            completed->refreshNeeded = refreshNeeded;
+            static_cast<void>(PostMessagePayload(ownerHwnd, WndMsg::kChangeAttributesCompleted, 0, std::move(completed)));
+        }
+
+        Debug::Perf::Emit(L"fileattrs.change_attributes_us",
+                          recursive ? L"recursive" : L"selection",
+                          Debug::Perf::ElapsedUs(operationStartedAt),
+                          progress.completedItems,
+                          0u,
+                          operationHr);
+    });
 }
 
 void FolderWindow::CommandSelectionGoToPreviousSelectedName(Pane pane)

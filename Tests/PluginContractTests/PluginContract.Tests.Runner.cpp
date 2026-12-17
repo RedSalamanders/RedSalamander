@@ -31,6 +31,7 @@
 #include "FileSystemRouteProviderBase.h"
 #include "GuardedSaveDialog.h"
 #include "Helpers.h"
+#include "LocalExtendedAttributes.h"
 #include "LocalFileTransaction.h"
 #include "LocalizationManager.h"
 #include "PackedFileInfoBuffer.h"
@@ -1322,6 +1323,58 @@ void TestGuardedSaveDialogAndExportStreamContracts(bool& success) noexcept
             }
         }
     }
+}
+
+void TestNtfsBackupAttributeFiltering(bool& success)
+{
+    using Common::LocalExtendedAttributes::FilterNtfsBackup;
+    const auto records = [](std::initializer_list<std::string_view> names)
+    {
+        std::vector<std::byte> bytes;
+        size_t index = 0u;
+        for (const auto name : names)
+        {
+            const size_t start = bytes.size();
+            const auto stride  = static_cast<uint32_t>((8u + name.size() + 1u + 2u + 3u) & ~size_t{3u});
+            bytes.resize(start + stride);
+            if (++index != names.size())
+                std::memcpy(bytes.data() + start, &stride, sizeof(stride));
+            bytes[start + 5u] = static_cast<std::byte>(name.size());
+            bytes[start + 6u] = std::byte{2u};
+            std::memcpy(bytes.data() + start + 8u, name.data(), name.size());
+            bytes[start + 9u + name.size()]  = std::byte{0xAB};
+            bytes[start + 10u + name.size()] = std::byte{0xCD};
+        }
+        return bytes;
+    };
+
+    auto cache           = records({"$KERNEL.PURGE.CSOOA0000"});
+    const auto cacheOnly = FilterNtfsBackup(cache);
+    Check(cacheOnly && cacheOnly->bytes == 0u && ! cacheOnly->containsKernelRecords, L"an NTFS purge cache alone requires no loss prompt", success);
+    auto mixed          = records({"$Kernel.Purge.First", "USER.A", "$KERNEL.PURGE.B", "USER.B", "$KERNEL.PURGE.LAST"});
+    const auto expected = records({"USER.A", "USER.B"});
+    const auto kept     = FilterNtfsBackup(mixed);
+    Check(kept && ! kept->containsKernelRecords && kept->bytes == expected.size() && std::ranges::equal(expected, std::span(mixed).first(kept->bytes)),
+          L"mixed NTFS attributes retain user names, values and valid offsets",
+          success);
+    auto ordinary       = records({"USER.$KERNEL.PURGE.NAME", "$KERNEL.PURGED.X", "$KERNEL.OTHER"});
+    const auto original = ordinary;
+    const auto other    = FilterNtfsBackup(ordinary);
+    Check(other && other->bytes == original.size() && other->containsKernelRecords && ordinary == original,
+          L"other kernel records stay visible and unverified",
+          success);
+    auto unpadded = records({"USER.A"});
+    unpadded.resize(17u);
+    const auto single = FilterNtfsBackup(unpadded);
+    Check(single && single->bytes == unpadded.size() && ! single->containsKernelRecords && unpadded.back() == std::byte{0xCD},
+          L"the last application record needs no trailing alignment",
+          success);
+    auto truncated = records({"$KERNEL.PURGE.X", "USER.A", "USER.B"});
+    truncated.resize(truncated.size() - 4u);
+    Check(! FilterNtfsBackup(truncated), L"a truncated user record prevents a false cache-only result", success);
+    auto badOffset = records({"USER.A", "USER.B"});
+    badOffset[0]   = std::byte{1u};
+    Check(! FilterNtfsBackup(badOffset), L"a misaligned attribute offset is invalid", success);
 }
 
 void TestDeleteOnCloseTemporaryFileContracts(bool& success) noexcept
@@ -4742,7 +4795,7 @@ int wmain(int argc, wchar_t** argv)
     if (s3R0fContainmentSelfTests)
     {
         bool focusedSuccess = true;
-        std::wcout << L"[ RUN      ] S3 R0f containment selftests (fake S3 endpoint: streaming cancel, stalled request, provider bound)\n";
+        std::wcout << L"[ RUN      ] S3 R0f loopback selftests (cancellation and bounds, replacement identity, lost DELETE recovery)\n";
         TestPluginDebugSelfTests(
             L"Plugins\\FileSystemS3.dll", "RedSalamanderS3R0fContainmentSelfTests", L"FileSystemS3.dll R0f containment", true, focusedSuccess);
         if (pluginsDirCookie != nullptr)
@@ -4775,7 +4828,7 @@ int wmain(int argc, wchar_t** argv)
     if (googleDriveR0fContainmentSelfTests)
     {
         bool focusedSuccess = true;
-        std::wcout << L"[ RUN      ] Google Drive R0f containment selftests (fake Drive endpoint: streaming cancel, stalled request, provider bound)\n";
+        std::wcout << L"[ RUN      ] Google Drive R0f loopback selftests (cancellation and bounds, merge, rename, replacement identity)\n";
         TestPluginDebugSelfTests(L"Plugins\\FileSystemGoogleDrive.dll",
                                  "RedSalamanderGoogleDriveR0fContainmentSelfTests",
                                  L"FileSystemGoogleDrive.dll R0f containment",
@@ -4897,6 +4950,7 @@ int wmain(int argc, wchar_t** argv)
     TestRegistryAndWslCatalogContracts(success);
 
     std::wcout << L"[ RUN      ] Step1d: Owned local output transaction contracts\n";
+    TestNtfsBackupAttributeFiltering(success);
     TestLocalFileTransactionOwnedPublicationContracts(success);
 
     std::wcout << L"[ RUN      ] Step1e: Guarded save dialog and export stream contracts\n";
@@ -4990,6 +5044,25 @@ int wmain(int argc, wchar_t** argv)
                                      true,
                                      directoryTransferSuccess);
             success = directoryTransferSuccess && success;
+        }
+
+        // Debug already runs the replacement tests through its broader provider exports.
+        // Test-enabled Release uses the same loopback endpoints without customer accounts.
+        if constexpr (! kDebugSelfTestExportsRequired)
+        {
+            std::wcout << L"[ RUN      ] Step5d: S3 and Google Drive loopback transfer and replacement contracts\n";
+            bool containmentSuccess = true;
+            TestPluginDebugSelfTests(L"Plugins\\FileSystemS3.dll",
+                                     "RedSalamanderS3R0fContainmentSelfTests",
+                                     L"FileSystemS3.dll replacement identity and lost DELETE recovery",
+                                     true,
+                                     containmentSuccess);
+            TestPluginDebugSelfTests(L"Plugins\\FileSystemGoogleDrive.dll",
+                                     "RedSalamanderGoogleDriveR0fContainmentSelfTests",
+                                     L"FileSystemGoogleDrive.dll merge, rename and replacement identity",
+                                     true,
+                                     containmentSuccess);
+            success = containmentSuccess && success;
         }
 #endif
 

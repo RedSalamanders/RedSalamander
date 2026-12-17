@@ -291,6 +291,137 @@ void RequireUsefulIconCachePerfRows(CaseState& state) noexcept
     return state.failure.empty();
 }
 
+[[nodiscard]] bool TestPreferencesConfirmationApplyCancel(HWND mainWindow, CaseState& state) noexcept
+{
+    using namespace std::chrono_literals;
+    using Common::Settings::ConfirmationSettings;
+    using Common::Settings::Settings;
+
+    const Settings baseline = g_settings;
+    const auto restore      = wil::scope_exit([&]() noexcept
+    {
+        g_settings = baseline;
+        g_folderWindow.ApplyFileOperationSettings();
+    });
+    ScopedSettingsArtifactBackup settingsBackup;
+    if (! state.Require(IsWindow(mainWindow) && settingsBackup.Capture(L"RedSalamander"), L"Confirmation requires isolated settings artifacts."))
+        return false;
+
+    const auto closePreferences = [](HWND dialog) noexcept
+    { return ! IsWindow(dialog) || (DebugCancelPreferencesDialog() && WaitForWindowClosed(dialog, SelfTest::Scale(3000ms))); };
+    if (! state.Require(closePreferences(GetPreferencesDialogHandle()), L"A previous Preferences dialog must close before testing Confirmation."))
+        return false;
+    g_settings.confirmations.reset();
+    auto preferences = HWND{};
+    const auto close = wil::scope_exit([&]() noexcept { static_cast<void>(closePreferences(preferences)); });
+    PreferencesDebugSnapshot snapshot;
+    const auto openConfirmation = [&]() noexcept
+    {
+        SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_FILE_PREFERENCES, 0), 0);
+        preferences = WaitForWindow([]() noexcept { return GetPreferencesDialogHandle(); }, SelfTest::Scale(3000ms));
+        return preferences && SelectPreferencesCategoryAndWaitForStableSurface(PrefCategory::Confirmation,
+                                                                               [](const PreferencesDebugSnapshot& current) noexcept
+        {
+            return current.pageTitle == LoadStringResource(nullptr, IDS_PREFS_CAT_CONFIRMATION) &&
+                   current.pageDescription == LoadStringResource(nullptr, IDS_PREFS_CAT_CONFIRMATION_DESC) && current.currentPageDxHostResizeFailureCount == 0u;
+        },
+                                                                               snapshot);
+    };
+    if (! state.Require(openConfirmation(), L"Preferences must open the Confirmation page on its shared DxUi surface."))
+        return false;
+
+    RECT fileOpsRow{};
+    RECT confirmationRow{};
+    RECT compareRow{};
+    if (! state.Require(DebugGetPreferencesCategoryClientRect(PrefCategory::FileOperations, fileOpsRow) &&
+                            DebugGetPreferencesCategoryClientRect(PrefCategory::Confirmation, confirmationRow) &&
+                            DebugGetPreferencesCategoryClientRect(PrefCategory::CompareDirectories, compareRow) && fileOpsRow.top < confirmationRow.top &&
+                            confirmationRow.top < compareRow.top,
+                        L"Confirmation must appear between File Operations and Compare Directories."))
+        return false;
+
+    const std::array names{LoadStringResource(nullptr, IDS_PREFS_CONFIRM_COPY),
+                           LoadStringResource(nullptr, IDS_PREFS_CONFIRM_MOVE),
+                           LoadStringResource(nullptr, IDS_PREFS_CONFIRM_PASTE),
+                           LoadStringResource(nullptr, IDS_PREFS_CONFIRM_DRAG_DROP),
+                           LoadStringResource(nullptr, IDS_PREFS_CONFIRM_RECYCLE)};
+    const auto revealToggle = [](size_t index) noexcept
+    {
+        const HWND activePage = DebugGetPreferencesActivePageHandle();
+        if (activePage)
+        {
+            SendMessageW(activePage, WM_VSCROLL, index < 3u ? SB_TOP : SB_BOTTOM, 0);
+            PumpPendingMessages();
+        }
+        return activePage;
+    };
+    for (size_t index = 0; index < names.size(); ++index)
+    {
+        const auto& name    = names[index];
+        const auto previous = std::span(names).first(index);
+        const auto toggle   = CollectVisibleDescendantTogglePatternStateByNameWithMessagePump(revealToggle(index), name, name);
+        if (! state.Require(! name.empty() && std::ranges::find(previous, name) == previous.end() && toggle && toggle->toggleState == ToggleState_Off,
+                            std::format(L"Confirmation must expose one named, initially Off toggle for {}.", name)))
+            return false;
+    }
+
+    const auto toggle = [&](size_t index) noexcept { return ToggleVisibleDescendantByNameWithMessagePump(revealToggle(index), names[index], names[index]); };
+    const auto dirty  = [&](bool expected) noexcept
+    { return DebugGetPreferencesDialogSnapshot(snapshot) && snapshot.dirty == expected && snapshot.shellApplyButtonEnabled == expected; };
+    const auto press = [](UINT labelId) noexcept
+    {
+        const auto label = LoadStringResource(nullptr, labelId);
+        return InvokeVisibleDescendantByNameWithMessagePump(DebugGetPreferencesShellHostHandle(), UIA_ButtonControlTypeId, label, label);
+    };
+    const auto settingsMatch = [](const Settings& settings, const std::optional<ConfirmationSettings>& expected) noexcept
+    { return settings.confirmations == expected && settings.fileOperations && ! settings.fileOperations->mirrorDecisionsInPane; };
+    const auto waitForCommit = [&](const std::optional<ConfirmationSettings>& expected) noexcept
+    {
+        return RedSalamander::TestSupport::PumpMessagesUntil(
+                   [&]() noexcept
+        {
+            Settings persisted{};
+            return settingsMatch(g_settings, expected) && Common::Settings::TryLoadSettingsNoRecovery(L"RedSalamander", persisted) == S_OK &&
+                   settingsMatch(persisted, expected);
+        },
+                   {.timeout = SelfTest::Scale(3000ms), .operationName = L"Confirmation Preferences persistence"})
+            .conditionMet;
+    };
+
+    if (! state.Require(dirty(false) && toggle(0u) && dirty(true) && ! g_settings.confirmations && toggle(0u) && dirty(false),
+                        L"Copy must establish a draft and restoring the effective Off default must disable Apply."))
+        return false;
+    if (! state.Require(toggle(0u) && toggle(2u) && toggle(3u) && toggle(4u) && dirty(true) && ! g_settings.confirmations,
+                        L"Confirmation toggles must edit only the Preferences draft before Apply."))
+        return false;
+
+    // Simulate newer live settings arriving while this draft is open. An untouched toggle
+    // and the independent File Operations mirror preference must survive the merge.
+    g_settings.confirmations             = ConfirmationSettings{.confirmOn = {.move = true}};
+    auto fileOperations                  = g_settings.fileOperations.value_or(Common::Settings::FileOperationsSettings{});
+    fileOperations.mirrorDecisionsInPane = false;
+    g_settings.fileOperations            = fileOperations;
+    const ConfirmationSettings allEnabled{.confirmOn = {.copy = true, .move = true, .paste = true, .dragDrop = true, .deleteItems = true}};
+    if (! state.Require(press(IDS_BTN_APPLY) && waitForCommit(allEnabled) && dirty(false),
+                        L"Apply must save each edited Confirmation flag and preserve live Move and decision-mirror settings, then clear dirty state."))
+        return false;
+
+    if (! state.Require(toggle(1u) && dirty(true) && press(IDS_BTN_CANCEL) && WaitForWindowClosed(preferences, SelfTest::Scale(3000ms)) &&
+                            waitForCommit(allEnabled),
+                        L"Cancel must discard a later Confirmation draft without changing memory or disk."))
+        return false;
+
+    if (! state.Require(openConfirmation(), L"Preferences must reopen Confirmation with the saved choices."))
+        return false;
+    for (size_t index = 0; index < names.size(); ++index)
+    {
+        if (! state.Require(toggle(index), std::format(L"Cannot restore {} to its default through UI Automation.", names[index])))
+            return false;
+    }
+    return state.Require(dirty(true) && press(IDS_BTN_APPLY) && waitForCommit(std::nullopt) && dirty(false),
+                         L"Applying all Off must prune Confirmation and preserve the decision-mirror setting.");
+}
+
 [[nodiscard]] bool TestPreferencesDialogFileOperationsLiveDxInteraction(HWND mainWindow, CaseState& state, bool copyLinksOnly = false) noexcept
 {
     using namespace std::chrono_literals;

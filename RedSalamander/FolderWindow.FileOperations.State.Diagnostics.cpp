@@ -1,3 +1,4 @@
+#include "FileOperationItemResultReducer.h"
 #include "FolderWindow.FileOperations.State.Private.h"
 #include "WindowActivation.h"
 
@@ -52,7 +53,11 @@ namespace
         case HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND): return IDS_FILEOPS_CONFLICT_MISSING_PATH;
         case HRESULT_FROM_WIN32(ERROR_FILE_EXISTS):
         case HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS): return IDS_FILEOPS_CONFLICT_EXISTS;
-        case E_ACCESSDENIED: return IDS_FILEOPS_CONFLICT_ACCESS_DENIED;
+        case E_ACCESSDENIED:
+        case HRESULT_FROM_WIN32(ERROR_NETWORK_ACCESS_DENIED): return IDS_FILEOPS_CONFLICT_ACCESS_DENIED;
+        case HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE):
+        case HRESULT_FROM_WIN32(ERROR_INVALID_PASSWORD): return IDS_FILEOPS_CREDENTIALS_REFUSED;
+        case MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, 429): return IDS_FILEOPS_SERVICE_THROTTLED;
         case HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION):
         case HRESULT_FROM_WIN32(ERROR_LOCK_VIOLATION): return IDS_FILEOPS_CONFLICT_SHARING;
         case HRESULT_FROM_WIN32(ERROR_DISK_FULL):
@@ -213,6 +218,56 @@ std::wstring FolderWindow::FileOperationState::FormatIssueProblemText(const Task
         return LoadStringResource(nullptr, issue.severity == DiagnosticSeverity::Error ? IDS_FILEOPS_CONFLICT_UNKNOWN : IDS_FILEOPS_ISSUES_PROBLEM_NOTE);
     }
     return LoadStringResource(nullptr, IDS_FILEOPS_ISSUES_PROBLEM_NOTE);
+}
+
+// A walked folder can contain several different outcomes. Keep the independent root
+// counts for recovery, and never turn a selected folder into one successful file.
+std::wstring FolderWindow::FileOperationState::FormatWorkItemSummary(const CompletedTaskFacts& summary) noexcept
+{
+    const bool stopped = summary.resultSummaryResourceId == IDS_FILEOPS_RESULT_STOPPED;
+    const bool move    = summary.operation == FILESYSTEM_MOVE;
+    if ((! move && summary.operation != FILESYSTEM_COPY && summary.operation != FILESYSTEM_DELETE) || summary.indeterminateItemCount != 0u ||
+        summary.indeterminateWorkItemCount != 0u || summary.unknownOwnedStageCount != 0u || summary.retainedOwnedStageCount != 0u ||
+        summary.verificationProblemItemCount != 0u || (! stopped && IsCancellationStatus(summary.resultHr)))
+        return {};
+
+    const uint64_t completed = summary.completedWorkItemCount;
+    const uint64_t skipped   = summary.skippedWorkItemCount;
+    const uint64_t failed    = summary.failedWorkItemCount;
+    const uint64_t kept      = summary.copiedSourceRetainedWorkItemCount;
+    const uint64_t removed   = summary.alreadyThereSourceRemovedCount;
+    // Keep specific one-item captions for verification and source removal. A count of
+    // zero must never imply that the worker observed a successful item.
+    if (! stopped && failed == 0u && completed + skipped + kept + removed <= 1u)
+        return {};
+    if (! stopped && move && summary.retainedSourceCount > summary.canceledRetainedSourceCount && kept == 0u && skipped == 0u && failed == 0u)
+        return {};
+
+    std::wstring result;
+    if (stopped)
+        result = LoadStringResource(nullptr, IDS_FILEOPS_RESULT_STOPPED);
+    const auto append = [&result](UINT resource, uint64_t count)
+    {
+        if (count == 0u)
+            return;
+        std::wstring clause = resource == IDS_FMT_FILEOPS_WORK_REMOVED && count == 1u
+                                  ? LoadStringResource(nullptr, IDS_FILEOPS_RESULT_ALREADY_THERE_SOURCE_REMOVED)
+                                  : FormatStringResource(nullptr, resource, count);
+        result              = result.empty() ? std::move(clause) : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, result, clause);
+    };
+    UINT completedLabel = IDS_FMT_FILEOPS_WORK_DELETED;
+    if (move)
+        completedLabel = IDS_FMT_FILEOPS_WORK_MOVED;
+    else if (summary.operation == FILESYSTEM_COPY)
+        completedLabel = IDS_FMT_FILEOPS_WORK_COPIED;
+    append(completedLabel, completed);
+    append(IDS_FMT_FILEOPS_WORK_KEPT, kept);
+    append(IDS_FMT_FILEOPS_WORK_REMOVED, removed);
+    append(IDS_FMT_FILEOPS_WORK_SKIPPED, skipped);
+    append(IDS_FMT_FILEOPS_WORK_FAILED, failed);
+    if (stopped)
+        append(IDS_FMT_FILEOPS_WORK_REMAINING, summary.resultSummaryArgument1);
+    return result;
 }
 
 std::wstring FolderWindow::FileOperationState::FormatCompletedLastNote(const CompletedTaskSummary& summary) noexcept
@@ -528,8 +583,12 @@ std::wstring FileOperations::FormatConflictProblemText(ConflictClass bucket, HRE
     return problem;
 }
 
-std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, ConflictClass bucket, FileSystemOperation operation) noexcept
+std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, ConflictClass bucket, FileSystemOperation operation, bool removalOnly) noexcept
 {
+    if (removalOnly && action == ConflictAction::Retry)
+        return LoadStringResource(nullptr, IDS_FILEOPS_RETRY_REMOVAL);
+    if (removalOnly && action == ConflictAction::Skip)
+        return LoadStringResource(nullptr, IDS_FILEOPS_KEEP_ORIGINAL);
     switch (action)
     {
         case ConflictAction::Overwrite: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_OVERWRITE);
@@ -554,7 +613,9 @@ std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, Co
                     return LoadStringResource(nullptr,
                                               operation == FILESYSTEM_MOVE ? IDS_FILEOPS_CONSENT_BTN_MOVE_UNENCRYPTED : IDS_FILEOPS_CONSENT_BTN_PLAINTEXT);
                 case ConflictClass::PlaceholderHydration: return LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BTN_DOWNLOAD);
-                case ConflictClass::MetadataLoss: return LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BTN_MOVE_ANYWAY);
+                case ConflictClass::MetadataLoss:
+                    return LoadStringResource(nullptr,
+                                              operation == FILESYSTEM_COPY ? IDS_FILEOPS_CONSENT_BTN_COPY_ANYWAY : IDS_FILEOPS_CONSENT_BTN_MOVE_ANYWAY);
                 case ConflictClass::SameHostOverlap: return LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BTN_QUEUE_AFTER);
                 case ConflictClass::RegularFileExists:
                 case ConflictClass::ReadOnlyRegularFile:
@@ -600,6 +661,7 @@ std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, Co
                 default: return LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BTN_REPLACE_LIVE_OUTPUT);
             }
         case ConflictAction::Retry: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RETRY);
+        case ConflictAction::RetryAllLocked: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RETRY_ALL_LOCKED);
         case ConflictAction::KeepBoth: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_KEEP_BOTH);
         case ConflictAction::DiscardSource: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE);
         case ConflictAction::SkipSameSizeAndDate: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_SKIP_SAME_SIZE_AND_DATE);
@@ -613,6 +675,7 @@ std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, Co
         case ConflictAction::DiscardSourceLarger: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER);
         case ConflictAction::DiscardSourceSameSizeAndDate: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE);
         case ConflictAction::DiscardSourceSameSize: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE);
+        case ConflictAction::DiscardSourceMatchingNames: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_MATCHING_NAMES);
         case ConflictAction::Skip:
             // I63 D-5: on a Move, the Recycle-refusal question is about the source; skipping it keeps the source.
             return LoadStringResource(nullptr,
@@ -1891,19 +1954,30 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
     summary.clipboardMoveAdmission                   = task._clipboardMoveAdmission;
     summary.clipboardMoveConsumed                    = task._clipboardMoveConsumed.load(std::memory_order_acquire);
     summary.clipboardMoveConsumptionStatus           = task._clipboardMoveConsumptionStatus.load(std::memory_order_acquire);
+    summary.confirmedOlderReplacementCount           = task._confirmedOlderReplacementCount.load(std::memory_order_acquire);
     summary.alreadyThereSourceRemovedCount           = static_cast<unsigned long>(
         std::min<uint64_t>(task._alreadyThereSourceRemovedCount.load(std::memory_order_acquire), std::numeric_limits<unsigned long>::max()));
     // I63 B6: the items the bulk policies decided. Skipped ones are also ordinary skips in skippedItemCount.
 
-    bool anySkipped              = false;
-    bool anyCompleted            = false;
-    bool anyCanceled             = false;
-    bool anyFailed               = false;
-    bool anyUnknownOutsideSkip   = false;
-    bool anyRootDispatched       = false;
-    bool anyOwnedStage           = false;
-    unsigned long completedRoots = 0u;
-    unsigned long selectedRoots  = 0u;
+    bool anySkipped                = false;
+    bool anyCompleted              = false;
+    bool anyCanceled               = false;
+    bool canceledWalkHasFailure    = false;
+    bool anyFailed                 = false;
+    bool anyUnknownOutsideSkip     = false;
+    bool anyRootDispatched         = false;
+    bool anyOwnedStage             = false;
+    bool anyUnplannedMoveRetention = false;
+    uint64_t intentionalRetention  = 0u;
+    std::wstring singlePublishedDestination;
+    std::optional<FileOperations::ConflictObservationReference> terminalCollision;
+    std::wstring terminalCollisionSource;
+    std::wstring terminalCollisionDestination;
+    bool terminalCollisionWasSkipped = false;
+    bool hasWalkedItems              = false;
+    unsigned long canceledRoots      = 0u;
+    unsigned long completedRoots     = 0u;
+    unsigned long selectedRoots      = 0u;
     {
         std::scoped_lock lock(task._sourceItemStatusMutex);
         selectedRoots        = static_cast<unsigned long>(std::min<size_t>(task._sourceItemResultBuilders.size(), std::numeric_limits<unsigned long>::max()));
@@ -1924,6 +1998,7 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
                 increment(summary.unknownPublicationItemCount);
                 increment(summary.unknownSourceCount);
                 increment(summary.indeterminateItemCount);
+                ++summary.indeterminateWorkItemCount;
                 if (sourceIndex < task._sourcePaths.size())
                 {
                     summary.unknownSourcePaths.push_back(task._sourcePaths[sourceIndex]);
@@ -1933,11 +2008,51 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
             if (item->publication == FileOperations::PublicationState::Published)
             {
                 increment(summary.publishedItemCount);
+                if (selectedRoots == 1u)
+                    singlePublishedDestination = item->finalDestinationPath;
             }
             else if (item->publication == FileOperations::PublicationState::Unknown)
             {
                 increment(summary.unknownPublicationItemCount);
                 anyUnknownOutsideSkip = anyUnknownOutsideSkip || item->completion != FileOperations::ItemCompletion::Skipped;
+            }
+            if (selectedRoots == 1u && task._sourcePaths.size() == 1u && item->conflictObservation &&
+                (item->completion == FileOperations::ItemCompletion::Skipped ||
+                 (item->completion == FileOperations::ItemCompletion::Failed &&
+                  (summary.operation == FILESYSTEM_COPY || summary.operation == FILESYSTEM_MOVE))) &&
+                (item->publication == FileOperations::PublicationState::NotAttempted || item->publication == FileOperations::PublicationState::NotPublished) &&
+                item->sourceDisposition == FileOperations::SourceDisposition::Retained &&
+                item->ownedStageDisposition != FileOperations::OwnedStageDisposition::Unknown && ! item->finalSourcePath.empty() &&
+                ! item->finalDestinationPath.empty())
+            {
+                terminalCollision            = item->conflictObservation;
+                terminalCollisionSource      = item->finalSourcePath;
+                terminalCollisionDestination = item->finalDestinationPath;
+                terminalCollisionWasSkipped  = item->completion == FileOperations::ItemCompletion::Skipped;
+            }
+            const auto work = FileOperationItemResultReducer::ObserveWork(summary.operation, item.value());
+            hasWalkedItems  = hasWalkedItems || (item->walkedOutcomes && ! work.selectedFile);
+            if (item->completion == FileOperations::ItemCompletion::Canceled)
+            {
+                // A delivered file already shown as copied is not also waiting to be copied.
+                if (! work.selectedFile || (work.completed == 0u && work.copiedSourceRetained == 0u))
+                    increment(canceledRoots);
+                canceledWalkHasFailure = canceledWalkHasFailure || work.failed > 0u;
+            }
+            summary.completedWorkItemCount += work.completed;
+            summary.skippedWorkItemCount += work.skipped;
+            summary.failedWorkItemCount += work.failed;
+            summary.indeterminateWorkItemCount += work.indeterminate;
+            summary.copiedSourceRetainedWorkItemCount += work.copiedSourceRetained;
+            const bool acceptedCopyOnly = item->strategy == FileOperations::OperationStrategy::CopyOnly && task._copyOnlyMoveDisclosed;
+            const uint64_t keptByChoice = acceptedCopyOnly ? work.copiedSourceRetained : work.intentionalSourceRetained;
+            intentionalRetention += keptByChoice;
+            if (summary.operation == FILESYSTEM_MOVE && item->sourceDisposition == FileOperations::SourceDisposition::Retained &&
+                item->completion == FileOperations::ItemCompletion::Completed && item->publication == FileOperations::PublicationState::Published)
+            {
+                const bool onlySkippedDescendants = item->walkedOutcomes && work.skipped > 0u && work.copiedSourceRetained == 0u;
+                anyUnplannedMoveRetention =
+                    anyUnplannedMoveRetention || (! onlySkippedDescendants && (keptByChoice == 0u || keptByChoice != work.copiedSourceRetained));
             }
             // A resolved DirectoryShell publishes a folder and moves no source object: it is a merge
             // instruction, neither a removed nor a kept source.
@@ -2029,6 +2144,8 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
             else if (item->completion == FileOperations::ItemCompletion::Failed)
             {
                 increment(summary.failedItemCount);
+                if (work.failed == 0u)
+                    ++summary.failedWorkItemCount;
             }
             if (item->completion == FileOperations::ItemCompletion::Completed)
             {
@@ -2053,8 +2170,18 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
                 (unknownAxis && item->completion != FileOperations::ItemCompletion::Skipped))
             {
                 increment(summary.indeterminateItemCount);
+                if (work.indeterminate == 0u)
+                    ++summary.indeterminateWorkItemCount;
             }
         }
+    }
+
+    if (terminalCollision)
+    {
+        // A later question can concern a different condition at the same paths.
+        std::scoped_lock lock(task._conflictArbiter.mutex);
+        if (terminalCollision->promptGeneration != task._conflictArbiter.nextPromptGeneration)
+            terminalCollision.reset();
     }
 
     // I35 R9.4 (P3): decided from each root's execution phase and receipt, never from byte or item
@@ -2080,14 +2207,19 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
         summary.resultSummaryArgument1    = argument1;
         summary.resultSummary             = FormatStringResource(nullptr, messageId, argument0, argument1);
     };
+    const bool transfer = summary.operation == FILESYSTEM_COPY || summary.operation == FILESYSTEM_MOVE;
+    const bool stoppedWithObservedFailures =
+        transfer && summary.failedWorkItemCount > 0u && (hasWalkedItems || (summary.flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) != 0u);
 
     if (! summary.startedMutation && IsCancellationStatus(summary.resultHr))
     {
         setResultSummary(IDS_FILEOPS_RESULT_NOT_STARTED);
     }
-    else if (anyUnknownOutsideSkip)
+    else if (anyUnknownOutsideSkip || summary.indeterminateWorkItemCount != 0u)
     {
-        setResultSummary(IDS_FILEOPS_RESULT_UNKNOWN);
+        const bool uncertainRemoval = summary.operation == FILESYSTEM_MOVE && summary.unknownSourceCount > 0u && summary.publishedItemCount > 0u &&
+                                      summary.unknownPublicationItemCount == 0u;
+        setResultSummary(uncertainRemoval ? IDS_FILEOPS_REMOVAL_UNCONFIRMED : IDS_FILEOPS_RESULT_UNKNOWN);
     }
     else if (summary.verificationFailedItemCount > 0u)
     {
@@ -2101,15 +2233,40 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
     {
         setResultSummary(IDS_FILEOPS_RESULT_VERIFICATION_UNAVAILABLE);
     }
-    else if ((summary.operation == FILESYSTEM_COPY || summary.operation == FILESYSTEM_MOVE) && anyCanceled && (anyCompleted || summary.publishedItemCount > 0u))
+    else if (anyCanceled &&
+             (canceledWalkHasFailure || stoppedWithObservedFailures ||
+              (! anyFailed && summary.failedWorkItemCount == 0u && transfer &&
+               (summary.copiedSourceRetainedWorkItemCount || summary.alreadyThereSourceRemovedCount || summary.skippedWorkItemCount))) &&
+             summary.retainedOwnedStageCount == 0u && summary.unknownOwnedStageCount == 0u)
     {
-        // A run that ended before every root finished is never a plain success summary: name why it
-        // ended and how many selected roots actually completed. A root failure also cancels the
-        // roots never reached (the CancelTask policy or the sequential stop); that run was not canceled.
-        const bool copy       = summary.operation == FILESYSTEM_COPY;
-        const UINT stoppedId  = copy ? IDS_FMT_FILEOPS_RESULT_STOPPED_COPIED : IDS_FMT_FILEOPS_RESULT_STOPPED_MOVED;
-        const UINT canceledId = copy ? IDS_FMT_FILEOPS_RESULT_CANCELED_COPIED : IDS_FMT_FILEOPS_RESULT_CANCELED_MOVED;
-        setFormattedResultSummary(anyFailed ? stoppedId : canceledId, completedRoots, selectedRoots);
+        // A stopped walk can have known child outcomes even when its remaining count is unknown.
+        // With Continue on error, an earlier failure alone does not establish why the task stopped.
+        setResultSummary(IDS_FILEOPS_RESULT_STOPPED);
+        summary.resultSummaryArgument1 = hasWalkedItems ? 0u : canceledRoots;
+    }
+    else if (summary.operation == FILESYSTEM_DELETE && anyCanceled && ! anyFailed && summary.completedWorkItemCount > 0u)
+    {
+        // A stopped walk cannot establish how many descendants are left.
+        const auto removed = static_cast<unsigned long>(std::min<uint64_t>(summary.completedWorkItemCount, std::numeric_limits<unsigned long>::max()));
+        setFormattedResultSummary(IDS_FMT_FILEOPS_RESULT_CANCELED_DELETED, removed, 0u);
+    }
+    else if (transfer && anyCanceled && (anyCompleted || summary.publishedItemCount > 0u || summary.completedWorkItemCount > 0u))
+    {
+        const bool copy = summary.operation == FILESYSTEM_COPY;
+        // Fail-fast on a root can leave other roots undispatched. Keep that failure distinct from Cancel.
+        if (anyFailed)
+            setFormattedResultSummary(copy ? IDS_FMT_FILEOPS_RESULT_STOPPED_COPIED : IDS_FMT_FILEOPS_RESULT_STOPPED_MOVED, completedRoots, selectedRoots);
+        else
+        {
+            // A folder walk can end before discovering all children. Root counts
+            // cannot be subtracted from leaf counts to manufacture a remainder.
+            const auto completed = static_cast<unsigned long>(std::min<uint64_t>(summary.completedWorkItemCount, std::numeric_limits<unsigned long>::max()));
+            if (hasWalkedItems)
+                setFormattedResultSummary(
+                    copy ? IDS_FMT_FILEOPS_RESULT_CANCELED_COPIED_UNKNOWN_TOTAL : IDS_FMT_FILEOPS_RESULT_CANCELED_MOVED_UNKNOWN_TOTAL, completed, 0u);
+            else
+                setFormattedResultSummary(copy ? IDS_FMT_FILEOPS_RESULT_CANCELED_COPIED : IDS_FMT_FILEOPS_RESULT_CANCELED_MOVED, completed, canceledRoots);
+        }
     }
     else if (summary.indeterminateItemCount == 0u && summary.retainedOwnedStageCount > 0u)
     {
@@ -2143,6 +2300,12 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
     {
         setResultSummary(IDS_FILEOPS_RESULT_MOVED);
     }
+    if (std::wstring counts = FormatWorkItemSummary(summary);
+        (! anyCanceled || summary.resultSummaryResourceId == IDS_FILEOPS_RESULT_STOPPED) && ! counts.empty())
+    {
+        summary.resultSummary      = std::move(counts);
+        summary.hasWorkItemSummary = true;
+    }
     summary.resultSummaryLanguageRevision = resultSummaryLanguageRevision;
 
     {
@@ -2151,6 +2314,9 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
         summary.sourcePath               = task._progressSourcePath;
         summary.destinationPath          = task._progressDestinationPath;
     }
+
+    if (! singlePublishedDestination.empty())
+        summary.destinationPath = std::move(singlePublishedDestination);
 
     if ((summary.operation == FILESYSTEM_COPY || summary.operation == FILESYSTEM_MOVE) && summary.destinationPane.has_value() &&
         ! summary.destinationFolder.empty() && task._sourcePaths.size() == 1u)
@@ -2192,6 +2358,30 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
         if (issuesIt != _taskIssueDiagnostics.end())
         {
             summary.issueDiagnostics.assign(issuesIt->second.entries.begin(), issuesIt->second.entries.end());
+            if (terminalCollision && terminalCollision->taskId == summary.taskId)
+            {
+                const auto shown = std::ranges::find_if(summary.issueDiagnostics,
+                                                        [&](const TaskDiagnosticEntry& entry) noexcept
+                {
+                    if (entry.taskId != summary.taskId || entry.sourcePath != terminalCollisionSource ||
+                        entry.destinationPath != terminalCollisionDestination || ! entry.conflictPrompt || ! entry.conflictPrompt->itemFacts)
+                        return false;
+                    const auto* decision = QualifyIssueFacts(entry).acceptedDecision;
+                    if (! decision || decision->promptGeneration != terminalCollision->promptGeneration ||
+                        decision->origin != FileOperations::ConflictDecisionOrigin::User)
+                        return false;
+                    return terminalCollisionWasSkipped
+                               ? (decision->action == FileOperations::ConflictAction::Skip || decision->action == FileOperations::ConflictAction::SkipAll)
+                               : (decision->action == FileOperations::ConflictAction::Overwrite ||
+                                  decision->action == FileOperations::ConflictAction::ReplaceReadOnly);
+                });
+                if (shown != summary.issueDiagnostics.end())
+                {
+                    const auto& facts = shown->conflictPrompt->itemFacts.value();
+                    if (facts.source.sizeKnown && facts.source.lastWriteTime > 0 && facts.destination.sizeKnown && facts.destination.lastWriteTime > 0)
+                        summary.terminalCollision = std::make_shared<const FileOperations::ConflictObservedComparison>(facts);
+                }
+            }
             _taskIssueDiagnostics.erase(issuesIt);
         }
 
@@ -2208,18 +2398,23 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
         }
     }
 
-    // I35 R5.6 / D-5.2: every selected root either completed or was skipped, nothing failed, was
-    // canceled or has an unknown outcome, and no Warning/Error was recorded: the user's skips alone
-    // explain the result. The task stays Partial and keeps its card, without a counted warning.
-    // A root is completed, skipped, failed, canceled or indeterminate, so the sum test also excludes
-    // failed and canceled roots; an unknown axis on a completed root is indeterminate on its own.
-    summary.partialExplainedByUserSkips = summary.skippedItemCount > 0u && ! anyFailed && ! anyCanceled && summary.indeterminateItemCount == 0u &&
-                                          completedRoots + summary.skippedItemCount == selectedRoots && summary.warningCount == 0u && summary.errorCount == 0u;
+    const bool settledWithoutProblems = ! anyFailed && ! anyUnplannedMoveRetention && summary.failedWorkItemCount == 0u &&
+                                        summary.indeterminateWorkItemCount == 0u && summary.indeterminateItemCount == 0u && summary.unknownSourceCount == 0u &&
+                                        summary.retainedOwnedStageCount == 0u && summary.unknownOwnedStageCount == 0u &&
+                                        summary.verificationProblemItemCount == 0u && summary.warningCount == 0u && summary.errorCount == 0u;
+    summary.stoppedByUser =
+        anyCanceled && settledWithoutProblems && (IsCancellationStatus(summary.resultHr) || summary.resultHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY));
+    summary.quietUserChoice             = ! anyCanceled && settledWithoutProblems && (summary.skippedWorkItemCount > 0u || intentionalRetention > 0u);
+    summary.partialExplainedByUserSkips = summary.quietUserChoice && intentionalRetention == 0u;
 
     // Q9: the Last note keeps its typed source (the last problem, or one of these localized
     // fallbacks) so it follows the live language; the text is formatted once here.
     const auto hasLastNote = [&summary]() noexcept { return summary.lastProblem.has_value() || summary.lastNoteText.messageId != 0u; };
-    if (summary.clipboardMoveAdmission && (summary.retainedSourceCount > 0u || summary.unknownSourceCount > 0u))
+    // A consumed Cut with deliberately skipped originals keeps its recovery actions.
+    // Unknown or unexpected retention still needs a visible problem.
+    if (summary.clipboardMoveAdmission && (! IsCancellationStatus(summary.resultHr) || summary.clipboardMoveConsumed) &&
+        (summary.retainedSourceCount > 0u || summary.unknownSourceCount > 0u) &&
+        (! summary.quietUserChoice || ! summary.clipboardMoveConsumed || summary.unknownSourceCount > 0u))
     {
         if (summary.warningCount == 0u)
         {
@@ -2244,14 +2439,15 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
         const HRESULT partialHr = HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
         if (summary.resultHr == partialHr)
         {
-            // D-5.2: a partial the user's skips explain is no warning; its Partial status and the
-            // "Skipped N items at your request" note keep the card.
-            if (! summary.partialExplainedByUserSkips)
+            // A raw partial status alone says nothing about who decided to stop.
+            if (! summary.quietUserChoice && ! summary.stoppedByUser)
             {
                 summary.warningCount = 1;
                 if (! hasLastNote())
                 {
-                    summary.lastNoteText = {IDS_FILEOPS_DIAG_SKIPPED_ITEMS};
+                    const UINT messageId =
+                        anyCanceled && summary.indeterminateItemCount > 0u ? IDS_FILEOPS_DIAG_CANCELED_OUTCOME_UNKNOWN : IDS_FILEOPS_DIAG_SKIPPED_ITEMS;
+                    summary.lastNoteText = {messageId};
                 }
             }
         }
@@ -2308,11 +2504,11 @@ FolderWindow::FileOperationState::CompletedTaskSummary FolderWindow::FileOperati
     }
 
     std::wstring completedStatus = L"success";
-    if (summary.resultHr == S_FALSE || summary.resultHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY))
+    if (! summary.stoppedByUser && (summary.resultHr == S_FALSE || summary.resultHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)))
     {
         completedStatus = L"partial";
     }
-    else if (IsCancellationStatus(summary.resultHr))
+    else if (summary.stoppedByUser || IsCancellationStatus(summary.resultHr))
     {
         completedStatus = L"canceled";
     }

@@ -6,6 +6,7 @@
 #include <limits>
 #include <new>
 #include <ranges>
+#include <span>
 #include <thread>
 #include <utility>
 
@@ -1651,6 +1652,8 @@ void FolderWindow::FileOperationState::PublishPreparedMutationInterlock(Task& ta
     if (! admission || ! admission->scopes)
         return;
     std::scoped_lock lock(_queueMutex);
+    if (task.CancelRequestedDurable())
+        return;
     const auto existing = std::ranges::find_if(_preparedMutationInterlocks, [&](const ActiveMutationInterlock& published) noexcept {
         return published.admission && published.admission->key == admission->key;
     });
@@ -1977,6 +1980,15 @@ void FolderWindow::FileOperationState::NoteLiveOutputPublished(Task& task, std::
         std::scoped_lock lock(_queueMutex);
         if (_livePublishedScopeCount >= _livePublishedScopes.size())
         {
+            // Routine queued work is retired by LeaveOperation. Reclaim retired
+            // direct executions before considering the bounded index exhausted.
+            const auto retained = std::remove_if(
+                _livePublishedScopes.begin(), _livePublishedScopes.end(), [](const LivePublishedScope& entry) noexcept { return entry.scopes.expired(); });
+            _livePublishedScopeCount = static_cast<size_t>(std::distance(_livePublishedScopes.begin(), retained));
+            std::fill(retained, _livePublishedScopes.end(), LivePublishedScope{});
+        }
+        if (_livePublishedScopeCount >= _livePublishedScopes.size())
+        {
             task._liveOutputIndexOverflowed.store(true, std::memory_order_release);
             _livePublishedIndexOverflow = true;
             overflow                    = true;
@@ -2015,7 +2027,7 @@ void FolderWindow::FileOperationState::NoteLiveOutputPublished(Task& task, std::
                                                                               end,
                                                                               [&](const LivePublishedScope& entry) noexcept
         {
-            if (entry.taskId != task._taskId || entry.plannedScope != plannedScope)
+            if (entry.taskId != task._taskId || entry.Resolve(*admission) != plannedScope)
             {
                 return false;
             }
@@ -2026,7 +2038,8 @@ void FolderWindow::FileOperationState::NoteLiveOutputPublished(Task& task, std::
             _livePublishedScopes[_livePublishedScopeCount] = LivePublishedScope{
                 .taskId       = task._taskId,
                 .admissionKey = admission->key,
-                .plannedScope = plannedScope,
+                .scopes       = admission->scopes,
+                .scopeIndex   = static_cast<size_t>(plannedScope - admission->scopes->data()),
                 .providerPath = std::wstring(providerPath),
             };
             ++_livePublishedScopeCount;
@@ -2049,6 +2062,36 @@ void FolderWindow::FileOperationState::NoteLiveOutputPublished(Task& task, std::
     {
         Debug::Perf::EmitValue(L"FileOps.LiveOutput.IndexOverflow", 1u, HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER));
     }
+}
+
+FileOperations::PriorTaskOutput FolderWindow::FileOperationState::MatchPublishedDestination(const Task& task, std::wstring_view providerPath) noexcept
+{
+    using Match = FileOperations::PriorTaskOutput;
+    if (providerPath.empty())
+        return Match::Uncertain;
+    if (! task._hasPublishedLiveOutput.load(std::memory_order_acquire))
+        return Match::None;
+
+    const auto admission = task.LoadMutationInterlockAdmission();
+    if (! admission || ! admission->scopes)
+        return Match::Uncertain;
+    std::scoped_lock lock(_queueMutex);
+    bool incomplete = task._liveOutputIndexOverflowed.load(std::memory_order_acquire);
+    bool observed   = false;
+    for (const LivePublishedScope& entry : std::span(_livePublishedScopes).first(_livePublishedScopeCount))
+    {
+        if (entry.taskId != task._taskId)
+            continue;
+        const auto* scope = entry.Resolve(*admission);
+        if (! scope)
+            continue;
+        observed             = true;
+        const auto& endpoint = scope->endpoint;
+        if (endpoint.pathIdentity && EquivalentPath(*endpoint.pathIdentity, entry.providerPath, providerPath))
+            return Match::SameName;
+        incomplete |= scope->conservativeIdentityDomain || ! endpoint.pathIdentity;
+    }
+    return ! observed || incomplete ? Match::Uncertain : Match::None;
 }
 
 FolderWindow::FileOperationState::LiveOutputConflictAdvice FolderWindow::FileOperationState::FindLiveOutputConflict(
@@ -2153,7 +2196,7 @@ FolderWindow::FileOperationState::LiveOutputConflictAdvice FolderWindow::FileOpe
             const LivePublishedScope& published = _livePublishedScopes[index];
             if (const ActiveMutationInterlock* publisher = findActive(published.admissionKey); publisher != nullptr)
             {
-                consider(*publisher, published.plannedScope, published.providerPath);
+                consider(*publisher, published.Resolve(*publisher->admission), published.providerPath);
             }
         }
     }
@@ -3869,6 +3912,25 @@ void FolderWindow::FileOperationState::PostCompleted(Task& task) noexcept
     _debugLastCompletionWorkerTid.store(GetCurrentThreadId(), std::memory_order_release);
 #endif
 
+    if (task._clipboardMoveSequenceNumber.has_value())
+    {
+        const uint32_t sequence = task._clipboardMoveSequenceNumber.value();
+        std::scoped_lock lock(_mutex);
+        const auto reserved = _reservedMoveClipboardSequences.find(sequence);
+        if (reserved != _reservedMoveClipboardSequences.end() && reserved->second == task._taskId)
+        {
+            _reservedMoveClipboardSequences.erase(reserved);
+            if (task._clipboardMovePhase.load(std::memory_order_acquire) == Task::ClipboardMovePhase::Settled)
+            {
+                // Preserve both consumed and ambiguous attempts. An abandoned readiness gate
+                // made no clipboard call, so the same Cut list remains available to Paste.
+                _acceptedMoveClipboardSequences.push_back(sequence);
+                if (_acceptedMoveClipboardSequences.size() > kMaxAcceptedMoveClipboardSequences)
+                    _acceptedMoveClipboardSequences.pop_front();
+            }
+        }
+    }
+
     const CompletedTaskSummary summary = RecordCompletedTask(task);
 
     TaskCompletedPayload completed{};
@@ -3876,9 +3938,10 @@ void FolderWindow::FileOperationState::PostCompleted(Task& task) noexcept
     completed.hr           = task.GetResult();
     completed.warningCount = summary.warningCount;
     completed.errorCount   = summary.errorCount;
-    // I35 D-5.2: skipped roots, or a Move that kept sources, keep the card without a counted warning.
     completed.partialOutcome =
-        summary.skippedItemCount > 0u || (summary.operation == FILESYSTEM_MOVE && summary.retainedSourceCount > summary.canceledRetainedSourceCount);
+        ! summary.quietUserChoice && (summary.failedWorkItemCount > 0u || summary.indeterminateWorkItemCount > 0u || summary.retainedOwnedStageCount > 0u ||
+                                      summary.unknownOwnedStageCount > 0u || summary.verificationProblemItemCount > 0u ||
+                                      (summary.operation == FILESYSTEM_MOVE && summary.retainedSourceCount > summary.canceledRetainedSourceCount));
 
     if (_completionShutdown.load(std::memory_order_acquire))
     {

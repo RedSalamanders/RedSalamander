@@ -33,6 +33,22 @@ bool TryGetUncServerRoot(std::wstring_view path, std::wstring& serverName) noexc
 // True when `path` lies on a network share: a UNC path, or a drive letter Windows reports as remote
 // (a drive-type query, about 3 us).
 [[nodiscard]] bool IsRemoteStoragePath(std::wstring_view path) noexcept;
+inline constexpr uint64_t kFat32FileSizeLimit = uint64_t{1} << 32u;
+[[nodiscard]] HRESULT ClassifyLocalVolumeFileSize(std::wstring_view fileSystemName, uint64_t sizeBytes) noexcept;
+[[nodiscard]] HRESULT ValidateLocalVolumeFileSize(HANDLE destination, uint64_t sizeBytes) noexcept;
+inline constexpr DWORD kLocalNoFollowNoRecallOpenFlags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL;
+// Native Copy binds without recalling remote data until it has resolved the source's recall state.
+[[nodiscard]] HRESULT BindLocalObject(
+    const wchar_t* path, FileSystemBindFlags flags, IFileSystemBoundObject** bound, DWORD* attributesAtOpen, bool noRecall = false) noexcept;
+[[nodiscard]] HRESULT BindNativeMoveSource(const wchar_t* path, IFileSystemBoundObject& expected, IFileSystemBoundObject** bound) noexcept;
+[[nodiscard]] HRESULT ReopenNativeCopySource(const wchar_t* path,
+                                             IFileSystemBoundObject& metadata,
+                                             uint64_t expectedSize,
+                                             IFileSystemBoundObject** bound) noexcept;
+#ifdef ENABLE_TESTS
+[[nodiscard]] DWORD NativeCopyRecallAttributesForSelfTest(const wchar_t* path) noexcept;
+void ObserveLocalDeleteOpenForSelfTest(const wchar_t* path, DWORD access, DWORD openFlags) noexcept;
+#endif
 
 [[nodiscard]] bool IsDotOrDotDot(std::wstring_view name) noexcept;
 

@@ -75,9 +75,10 @@ Root item order is:
 8. Themes
 9. Plugins
 10. File Operations
-11. Compare Directories
-12. Hot Paths
-13. Advanced
+11. Confirmation
+12. Compare Directories
+13. Hot Paths
+14. Advanced
 
 Additional navigation rules:
 
@@ -144,6 +145,13 @@ Per-page rules:
 - The Compare Directories page edits the same persisted defaults described in `Specs/Core/Core_CompareDirectories.md`.
 - The Hot Paths page edits the persisted hot-path definitions and their menu-visibility flag.
 - The Advanced page MUST include a bottom hyperlink-style command that opens the current user's main settings JSON file with the shell default editor, resolved as `Common::Settings::GetSettingsPath(appId)`. If the file is missing, invoking the command MAY create it with the current main settings before opening it. Invoking it MUST NOT mark Preferences dirty.
+
+### Confirmation Page Contract
+
+- The Confirmation page presents Copy, Move, Paste, Drag and drop, and Delete (Recycle Bin) toggle cards in that order. They edit `workingSettings.confirmations.confirmOn` fields `copy`, `move`, `paste`, `dragDrop`, and `delete` in the settings document. Each defaults to Off and has a localized accessible name, help text, and UI Automation Toggle pattern.
+- The page description explains that these settings optionally ask before routine commands, an existing command dialog counts as confirmation, and required safety questions stay active. Delete applies to sending items to the Recycle Bin. Paste and drag and drop each use their own toggle for either transfer kind. The [File Operations contract](../FileSystem/FileSystem_FileOperations.md) owns command coverage and required protections.
+- Changes affect the draft until Apply or OK. Apply preserves the latest values of untouched toggles and unrelated preferences, including the File Operations decision mirror. The effective all-Off section is omitted when saved. Cancel discards unapplied changes.
+- `cmd_preferences_dialog_confirmation_apply_cancel` exercises the visible toggles, applies and reloads the settings, verifies preservation of newer live settings and checks Cancel and default pruning.
 
 ### Viewers And Editors Page Contract
 

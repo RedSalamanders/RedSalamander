@@ -2055,10 +2055,10 @@ public:
         return _message.data();
     }
 
-    [[nodiscard]] bool HasExpectedWarningShape() const noexcept
+    [[nodiscard]] bool HasExpectedRecoveryAlertShape(HostAlertSeverity severity) const noexcept
     {
         std::scoped_lock lock(_mutex);
-        return _scope == HOST_ALERT_SCOPE_APPLICATION && _modality == HOST_ALERT_MODELESS && _severity == HOST_ALERT_WARNING && _closable != FALSE &&
+        return _scope == HOST_ALERT_SCOPE_APPLICATION && _modality == HOST_ALERT_MODELESS && _severity == severity && _closable != FALSE &&
                _message[0] != L'\0';
     }
 
@@ -2939,15 +2939,19 @@ struct CleanupDebtScenarioResult final
 
 [[nodiscard]] CleanupDebtScenarioResult RunCleanupDebtWriterScenario(const std::vector<uint8_t>& bytes,
                                                                      const std::vector<uint8_t>& destinationSentinel,
-                                                                     UploadRetention retention       = UploadRetention::Complete,
-                                                                     bool rejectWriterStagingCleanup = false,
-                                                                     bool retryCommit                = true)
+                                                                     UploadRetention retention                              = UploadRetention::Complete,
+                                                                     bool rejectWriterStagingCleanup                        = false,
+                                                                     bool retryCommit                                       = true,
+                                                                     const std::vector<uint8_t>& lostBackupReplyReplacement = {},
+                                                                     const std::vector<uint8_t>& unidentifiableReplacement  = {})
 {
     CleanupDebtScenarioResult result{};
     CleanupDebtAlertHost host;
     CleanupDebtWatchCallback watchCallback;
     FakeFtpEndpoint destination(retention);
     destination.SeedFile("/owned-writer.bin", destinationSentinel);
+    if (! lostBackupReplyReplacement.empty())
+        destination.SetLostMutationReply("RNTO", "/owned-writer.bin", lostBackupReplyReplacement);
     destination.SetDeleteFailureForMarker(std::string(kRollbackSiblingMarker));
     if (rejectWriterStagingCleanup)
     {
@@ -2989,13 +2993,32 @@ struct CleanupDebtScenarioResult final
         }
     }
 
+    if (SUCCEEDED(hr) && ! unidentifiableReplacement.empty())
+    {
+        FileSystemBasicInformation expected{};
+        expected.sizeBytes = sizeof(expected);
+        hr                 = io->GetFileBasicInformation(destinationPath.c_str(), &expected);
+        wil::com_ptr<IFileWriterExpectedReplacement> conditional;
+        if (SUCCEEDED(hr))
+            hr = writer->QueryInterface(__uuidof(IFileWriterExpectedReplacement), conditional.put_void());
+        if (SUCCEEDED(hr))
+        {
+            // The fake listing always returns the same write time. Keep the fixture byte count
+            // unchanged too, so checking basic facts would accept the wrong object.
+            destination.SeedFile("/owned-writer.bin", unidentifiableReplacement);
+            result.operationHr              = conditional->SetExpectedReplacement(&expected);
+            result.commandsAfterFirstCommit = destination.Snapshot().commands.size();
+            result.secondCommitHr           = writer->Commit();
+        }
+    }
+
     unsigned long written = 0u;
     const auto started    = std::chrono::steady_clock::now();
     if (SUCCEEDED(hr))
     {
         hr = writer->Write(bytes.data(), static_cast<unsigned long>(bytes.size()), &written);
     }
-    if (SUCCEEDED(hr))
+    if (SUCCEEDED(hr) && unidentifiableReplacement.empty())
     {
         result.operationHr                   = writer->Commit();
         result.commandsAfterFirstCommit      = destination.Snapshot().commands.size();
@@ -3018,7 +3041,7 @@ struct CleanupDebtScenarioResult final
     result.setupHr            = hr;
     result.alertCount         = host.AlertCount();
     result.notificationCount  = watchCallback.NotificationCount();
-    result.alertShapeValid    = host.HasExpectedWarningShape();
+    result.alertShapeValid    = host.HasExpectedRecoveryAlertShape(SUCCEEDED(result.operationHr) ? HOST_ALERT_INFO : HOST_ALERT_WARNING);
     result.alertMessage       = host.Message();
     result.callbacksSucceeded = written == bytes.size();
     result.destination        = destination.Snapshot();
@@ -3154,7 +3177,7 @@ enum class CleanupDebtTransferShape
     const size_t expectedCallbacks = shape == CleanupDebtTransferShape::Batch ? 2u : 1u;
     result.alertCount              = host.AlertCount();
     result.notificationCount       = watchCallback.NotificationCount();
-    result.alertShapeValid         = host.HasExpectedWarningShape();
+    result.alertShapeValid         = host.HasExpectedRecoveryAlertShape(SUCCEEDED(result.operationHr) ? HOST_ALERT_INFO : HOST_ALERT_WARNING);
     result.alertMessage            = host.Message();
     result.callbacksSucceeded      = operationCallback.CompletedSuccessfully(expectedCallbacks);
     result.source                  = source.Snapshot();
@@ -3234,6 +3257,21 @@ enum class CleanupDebtTransferShape
     return ! result.alertMessage.empty() && result.alertMessage.find(expectedCountText) != std::wstring::npos &&
            std::ranges::none_of(kForbiddenFragments,
                                 [&result](std::wstring_view fragment) { return result.alertMessage.find(fragment) != std::wstring::npos; });
+}
+
+[[nodiscard]] bool CleanupDebtAlertIdentifiesBackups(const CleanupDebtScenarioResult& result, size_t expectedCount)
+{
+    size_t listedBackups = 0u;
+    for (const auto& entry : result.destination.files)
+    {
+        if (entry.first.find(kRollbackSiblingMarker) == std::string::npos)
+            continue;
+        const std::wstring path = Utf16FromUtf8(entry.first);
+        if (! path.empty() && result.alertMessage.find(path) != std::wstring::npos)
+            ++listedBackups;
+    }
+    return listedBackups == expectedCount && result.alertMessage.find(L"127.0.0.1") == std::wstring::npos &&
+           result.alertMessage.find(L"anonymous@") == std::wstring::npos;
 }
 
 void CheckShortScenario(const ScenarioResult& result,
@@ -4119,9 +4157,30 @@ void RunCurlShortSuccessfulUploadSelfTests(unsigned int& passed, unsigned int& f
                 CountCommands(cleanupDebtWriter.destination, "SIZE", kWriterSiblingMarker) == 1u &&
                 cleanupDebtWriter.commandsAfterFirstCommit == cleanupDebtWriter.destination.commands.size() && cleanupDebtWriter.alertsAfterFirstCommit == 1u &&
                 cleanupDebtWriter.alertCount == 1u && cleanupDebtWriter.notificationsAfterFirstCommit == 1u && cleanupDebtWriter.notificationCount == 1u &&
-                cleanupDebtWriter.alertShapeValid && CleanupDebtAlertIsContentFree(cleanupDebtWriter, 1u) &&
+                cleanupDebtWriter.alertShapeValid && CleanupDebtAlertIdentifiesBackups(cleanupDebtWriter, 1u) &&
                 SUCCEEDED(cleanupDebtWriter.destination.serverHr) && cleanupDebtWriter.elapsedMs <= 15000u,
-            L"committed writer overwrite should expose one content-free cleanup debt exactly once and keep second Commit idempotent");
+            L"committed writer overwrite should disclose its real backup once and keep second Commit idempotent");
+
+        const auto lostBackup = RunCleanupDebtWriterScenario(sourceBytes, destinationSentinel, UploadRetention::Complete, false, true, concurrentBytes);
+        packageDCheck(lostBackup.setupHr == S_OK && lostBackup.operationHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) &&
+                          lostBackup.secondCommitHr == lostBackup.operationHr &&
+                          lostBackup.commandsAfterFirstCommit == lostBackup.destination.commands.size() &&
+                          lostBackup.destination.lostMutationReplyCount == 1u && FileEquals(lostBackup.destination, "/owned-writer.bin", concurrentBytes) &&
+                          TransactionSiblingEquals(lostBackup.destination, kRollbackSiblingMarker, destinationSentinel) &&
+                          TransactionSiblingEquals(lostBackup.destination, kWriterSiblingMarker, sourceBytes) &&
+                          ! DeletedTransactionSibling(lostBackup.destination, kWriterSiblingMarker) && lostBackup.alertCount == 1u &&
+                          lostBackup.alertShapeValid && CleanupDebtAlertIsContentFree(lostBackup, 2u),
+                      L"a lost backup reply must preserve the new final, the old backup and the upload without rerunning Commit");
+
+        const std::vector<uint8_t> sameSizeReplacement(destinationSentinel.size(), 0x7Fu);
+        const auto unsupportedReplace =
+            RunCleanupDebtWriterScenario(sourceBytes, destinationSentinel, UploadRetention::Complete, false, true, {}, sameSizeReplacement);
+        packageDCheck(unsupportedReplace.setupHr == S_OK && unsupportedReplace.operationHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) &&
+                          unsupportedReplace.secondCommitHr == unsupportedReplace.operationHr &&
+                          unsupportedReplace.commandsAfterFirstCommit == unsupportedReplace.destination.commands.size() &&
+                          FileEquals(unsupportedReplace.destination, "/owned-writer.bin", sameSizeReplacement) &&
+                          CountCommands(unsupportedReplace.destination, "STOR") == 0u && CountCommands(unsupportedReplace.destination, "RNTO") == 0u,
+                      L"equal size and write time do not authorize a transfer over a different remote occupant");
 
         const CleanupDebtScenarioResult failedWriterCleanup =
             RunCleanupDebtWriterScenario(sourceBytes, destinationSentinel, UploadRetention::StrictPrefix, true, false);
@@ -4172,7 +4231,7 @@ void RunCurlShortSuccessfulUploadSelfTests(unsigned int& passed, unsigned int& f
                           cleanupDebtSingleCopy.destination.rejectedDeleteCount == 0u &&
                           CountCommands(cleanupDebtSingleCopy.source, "DELE", "source.bin") == 0u && cleanupDebtSingleCopy.notificationCount == 1u &&
                           cleanupDebtSingleCopy.alertCount == 1u && cleanupDebtSingleCopy.alertShapeValid &&
-                          CleanupDebtAlertIsContentFree(cleanupDebtSingleCopy, 1u) && SUCCEEDED(cleanupDebtSingleCopy.source.serverHr) &&
+                          CleanupDebtAlertIdentifiesBackups(cleanupDebtSingleCopy, 1u) && SUCCEEDED(cleanupDebtSingleCopy.source.serverHr) &&
                           SUCCEEDED(cleanupDebtSingleCopy.destination.serverHr) && cleanupDebtSingleCopy.elapsedMs <= 15000u,
                       L"single COPY overwrite should commit bytes and expose one retained rollback debt without deleting it");
 
@@ -4188,7 +4247,7 @@ void RunCurlShortSuccessfulUploadSelfTests(unsigned int& passed, unsigned int& f
                           CountCommands(cleanupDebtRecursiveCopy.destination, "DELE", kRollbackSiblingMarker) == 0u &&
                           cleanupDebtRecursiveCopy.destination.rejectedDeleteCount == 0u && cleanupDebtRecursiveCopy.notificationCount == 1u &&
                           cleanupDebtRecursiveCopy.alertCount == 1u && cleanupDebtRecursiveCopy.alertShapeValid &&
-                          CleanupDebtAlertIsContentFree(cleanupDebtRecursiveCopy, 2u) && SUCCEEDED(cleanupDebtRecursiveCopy.source.serverHr) &&
+                          CleanupDebtAlertIdentifiesBackups(cleanupDebtRecursiveCopy, 2u) && SUCCEEDED(cleanupDebtRecursiveCopy.source.serverHr) &&
                           SUCCEEDED(cleanupDebtRecursiveCopy.destination.serverHr) && cleanupDebtRecursiveCopy.elapsedMs <= 15000u,
                       L"recursive COPY overwrite should aggregate two retained rollback debts into one observable outcome");
 
@@ -4204,7 +4263,7 @@ void RunCurlShortSuccessfulUploadSelfTests(unsigned int& passed, unsigned int& f
                           CountCommands(cleanupDebtBatchCopy.destination, "DELE", kRollbackSiblingMarker) == 0u &&
                           cleanupDebtBatchCopy.destination.rejectedDeleteCount == 0u && cleanupDebtBatchCopy.notificationCount == 2u &&
                           cleanupDebtBatchCopy.alertCount == 1u && cleanupDebtBatchCopy.alertShapeValid &&
-                          CleanupDebtAlertIsContentFree(cleanupDebtBatchCopy, 2u) && SUCCEEDED(cleanupDebtBatchCopy.source.serverHr) &&
+                          CleanupDebtAlertIdentifiesBackups(cleanupDebtBatchCopy, 2u) && SUCCEEDED(cleanupDebtBatchCopy.source.serverHr) &&
                           SUCCEEDED(cleanupDebtBatchCopy.destination.serverHr) && cleanupDebtBatchCopy.elapsedMs <= 15000u,
                       L"batch COPY overwrite should aggregate two retained rollback debts while keeping both item callbacks successful");
 
@@ -4219,7 +4278,7 @@ void RunCurlShortSuccessfulUploadSelfTests(unsigned int& passed, unsigned int& f
                 CountCommands(cleanupDebtSingleMove.destination, "DELE", kRollbackSiblingMarker) == 0u &&
                 cleanupDebtSingleMove.destination.rejectedDeleteCount == 0u && CountCommands(cleanupDebtSingleMove.source, "DELE", "source.bin") == 1u &&
                 cleanupDebtSingleMove.notificationCount == 1u && cleanupDebtSingleMove.alertCount == 1u && cleanupDebtSingleMove.alertShapeValid &&
-                CleanupDebtAlertIsContentFree(cleanupDebtSingleMove, 1u) && SUCCEEDED(cleanupDebtSingleMove.source.serverHr) &&
+                CleanupDebtAlertIdentifiesBackups(cleanupDebtSingleMove, 1u) && SUCCEEDED(cleanupDebtSingleMove.source.serverHr) &&
                 SUCCEEDED(cleanupDebtSingleMove.destination.serverHr) && cleanupDebtSingleMove.elapsedMs <= 15000u,
             L"single MOVE overwrite should delete its source after publication and expose one retained rollback debt");
 
@@ -4234,7 +4293,7 @@ void RunCurlShortSuccessfulUploadSelfTests(unsigned int& passed, unsigned int& f
                           CountCommands(cleanupDebtBatchMove.destination, "DELE", kRollbackSiblingMarker) == 0u &&
                           cleanupDebtBatchMove.destination.rejectedDeleteCount == 0u && CountCommands(cleanupDebtBatchMove.source, "DELE", ".bin") == 2u &&
                           cleanupDebtBatchMove.notificationCount == 2u && cleanupDebtBatchMove.alertCount == 1u && cleanupDebtBatchMove.alertShapeValid &&
-                          CleanupDebtAlertIsContentFree(cleanupDebtBatchMove, 2u) && SUCCEEDED(cleanupDebtBatchMove.source.serverHr) &&
+                          CleanupDebtAlertIdentifiesBackups(cleanupDebtBatchMove, 2u) && SUCCEEDED(cleanupDebtBatchMove.source.serverHr) &&
                           SUCCEEDED(cleanupDebtBatchMove.destination.serverHr) && cleanupDebtBatchMove.elapsedMs <= 15000u,
                       L"batch MOVE overwrite should delete both sources and aggregate two retained rollback debts into one outcome");
 
@@ -4979,6 +5038,27 @@ public:
 
 void RunCurlStalledControlCommandCancelSelfTests(unsigned int& passed, unsigned int& failed) noexcept
 {
+    // The same early control and submission boundary applies to FTP's RNFR/RNTO
+    // and both SSH-backed command routes. This case opens no connection.
+    for (const Protocol protocol : {Protocol::Ftp, Protocol::Sftp, Protocol::Scp})
+    {
+        CancelControl alreadyCanceled;
+        alreadyCanceled.abortRequested.store(true, std::memory_order_release);
+        FileSystemOptions canceledOptions{};
+        canceledOptions.sizeBytes        = sizeof(canceledOptions);
+        canceledOptions.operationControl = &alreadyCanceled;
+        const CurlOperationOptionsScope optionsScope(&canceledOptions);
+        ConnectionInfo connection{};
+        connection.protocol  = protocol;
+        bool requestStarted  = true;
+        const HRESULT upload = CurlUploadFromFile(connection, L"/contract-stage.bin", INVALID_HANDLE_VALUE, 1u, nullptr, nullptr);
+        const HRESULT rename = RemoteRename(connection, L"/contract-stage.bin", L"/contract-final.bin", &requestStarted);
+        DebugCheck(upload == HRESULT_FROM_WIN32(ERROR_CANCELLED) && rename == HRESULT_FROM_WIN32(ERROR_CANCELLED) && ! requestStarted,
+                   L"FTP, SFTP and SCP reject already-canceled upload and rename before any command is sent",
+                   passed,
+                   failed);
+    }
+
     WSADATA winsockData{};
     if (! DebugCheck(WSAStartup(MAKEWORD(2, 2), &winsockData) == 0, L"WSAStartup should initialize the stalled-command proof", passed, failed))
     {

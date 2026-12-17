@@ -544,8 +544,8 @@ enum class ShellFileOperationWitness
                   L"alpha.txt stream should exist before change-attributes command.");
     state.Require(FindAlternateStreamSizeForItemPropertiesTest(betaPath, L"Zone.Identifier").has_value(),
                   L"beta.txt stream should exist before change-attributes command.");
-    state.Require(::SetFileAttributesW(alphaPath.c_str(), FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN) != FALSE,
-                  L"Failed to set initial hidden attribute on alpha.txt.");
+    state.Require(::SetFileAttributesW(alphaPath.c_str(), FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY) != FALSE,
+                  L"Failed to set initial hidden and read-only attributes on alpha.txt.");
     state.Require(::SetFileAttributesW(betaPath.c_str(), FILE_ATTRIBUTE_ARCHIVE) != FALSE, L"Failed to set initial attributes on beta.txt.");
     state.Require(::SetFileAttributesW(gammaPath.c_str(), FILE_ATTRIBUTE_ARCHIVE) != FALSE, L"Failed to set initial attributes on gamma.txt.");
     if (! state.failure.empty())
@@ -588,12 +588,17 @@ enum class ShellFileOperationWitness
 
     FocusFolderViewPane(FolderWindow::Pane::Left);
     SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_CHANGE_ATTRIBUTES, 0), 0);
-    PumpPendingMessages();
+    const auto attributesDone = RedSalamander::TestSupport::PumpMessagesUntil([]() noexcept {
+        return g_folderWindow.DebugGetLastChangeAttributesReport().has_value();
+    }, {.timeout = SelfTest::Scale(7000ms), .operationName = L"Change Attributes worker completion"});
+    if (! state.Require(attributesDone.conditionMet, L"Change Attributes did not settle on the worker."))
+        return false;
 
     const DWORD alphaAttrs = ::GetFileAttributesW(alphaPath.c_str());
     const DWORD betaAttrs  = ::GetFileAttributesW(betaPath.c_str());
     const DWORD gammaAttrs = ::GetFileAttributesW(gammaPath.c_str());
-    state.Require(alphaAttrs != INVALID_FILE_ATTRIBUTES && (alphaAttrs & FILE_ATTRIBUTE_READONLY) != 0, L"alpha.txt should become read-only.");
+    state.Require(alphaAttrs != INVALID_FILE_ATTRIBUTES && (alphaAttrs & FILE_ATTRIBUTE_READONLY) != 0,
+                  L"Removing the stream should preserve the original read-only bit on alpha.txt.");
     state.Require(betaAttrs != INVALID_FILE_ATTRIBUTES && (betaAttrs & FILE_ATTRIBUTE_READONLY) != 0, L"beta.txt should become read-only.");
     state.Require(alphaAttrs != INVALID_FILE_ATTRIBUTES && (alphaAttrs & FILE_ATTRIBUTE_HIDDEN) == 0, L"alpha.txt hidden bit should be cleared.");
     state.Require(gammaAttrs != INVALID_FILE_ATTRIBUTES && (gammaAttrs & FILE_ATTRIBUTE_READONLY) == 0,
@@ -607,6 +612,7 @@ enum class ShellFileOperationWitness
     state.Require(report.has_value(), L"Change Attributes command should record an operation report.");
     if (report.has_value())
     {
+        state.Require(report->progressTaskId != 0u, L"A selection must have its own cancellable worker task.");
         state.Require(report->itemsProcessed == 2u, std::format(L"Expected 2 processed items; saw {}.", report->itemsProcessed));
         state.Require(report->attributesChanged == 2u, std::format(L"Expected 2 changed attribute records; saw {}.", report->attributesChanged));
         state.Require(report->timesChanged == 0u, std::format(L"Expected no changed date/time records; saw {}.", report->timesChanged));
@@ -2835,6 +2841,37 @@ struct ClipboardDropEffectReadStatus
         return false;
     }
 
+    const auto savedConfirmations   = g_settings.confirmations;
+    const auto restoreConfirmations = wil::scope_exit([&]() noexcept { g_settings.confirmations = savedConfirmations; });
+    auto& confirmOn                 = g_settings.confirmations.emplace().confirmOn;
+    confirmOn.move                  = true;
+    confirmOn.paste                 = true;
+    {
+        HostResetTestPromptRequestCount();
+        HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
+        const auto clearPrompt = wil::scope_exit([]() noexcept
+        {
+            HostClearTestPromptResultOverride();
+            HostResetTestPromptRequestCount();
+        });
+        const DWORD sequence   = GetClipboardSequenceNumber();
+        SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_CLIPBOARD_PASTE, 0), 0);
+        HostPromptDebugSnapshot prompt{};
+        state.Require(HostGetTestPromptRequestCount() == 1u && HostGetTestLastPromptDebugSnapshot(prompt) && prompt.hasFileOperationOptions &&
+                          prompt.presentation == HOST_PROMPT_PRESENTATION_MOVE && prompt.message.find(destRoot.native()) != std::wstring::npos,
+                      L"Paste with both confirmations enabled must show the exact Move destination once.");
+        state.Require(GetClipboardSequenceNumber() == sequence &&
+                          ReadClipboardDropPathsForShellCommandTest(mainWindow) == std::vector<std::filesystem::path>{alphaPath, betaPath} &&
+                          std::filesystem::exists(alphaPath, ec) && std::filesystem::exists(betaPath, ec) && ! std::filesystem::exists(movedAlpha, ec) &&
+                          ! std::filesystem::exists(movedBeta, ec),
+                      L"Cancel at the Paste prompt must leave the same Cut list and all original bytes available for a later Paste.");
+        if (! state.failure.empty())
+        {
+            return false;
+        }
+    }
+    // Move alone does not ask when the operation came from Paste.
+    confirmOn.paste = false;
     HostResetTestPromptRequestCount();
 
     SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_CLIPBOARD_PASTE, 0), 0);
@@ -3643,8 +3680,41 @@ struct ClipboardDropEffectReadStatus
         return state.Require(settled.conditionMet, std::format(L"{} should leave the drop destination enumerated.", context));
     };
 
-    DWORD performed = DROPEFFECT_NONE;
-    HRESULT dropHr  = folderView->DebugPerformFileDropForSelfTest({alpha}, DROPEFFECT_COPY, &performed, archivePoint.value());
+    const auto savedConfirmations   = g_settings.confirmations;
+    const auto restoreConfirmations = wil::scope_exit([&]() noexcept { g_settings.confirmations = savedConfirmations; });
+    auto& confirmOn                 = g_settings.confirmations.emplace().confirmOn;
+    confirmOn.copy                  = true;
+    confirmOn.move                  = true;
+    confirmOn.dragDrop              = true;
+    {
+        HostResetTestPromptRequestCount();
+        HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
+        const auto clearPrompt = wil::scope_exit([]() noexcept
+        {
+            HostClearTestPromptResultOverride();
+            HostResetTestPromptRequestCount();
+        });
+        for (const bool external : {false, true})
+        {
+            HostResetTestPromptRequestCount();
+            DWORD canceledEffect   = DROPEFFECT_NONE;
+            const HRESULT canceled = folderView->DebugPerformFileDropForSelfTest({beta}, DROPEFFECT_COPY, &canceledEffect, POINT{-1, -1}, external);
+            HostPromptDebugSnapshot prompt{};
+            state.Require(canceled == DRAGDROP_S_CANCEL && canceledEffect == DROPEFFECT_NONE && HostGetTestPromptRequestCount() == 1u &&
+                              HostGetTestLastPromptDebugSnapshot(prompt) && prompt.presentation == HOST_PROMPT_PRESENTATION_COPY &&
+                              prompt.hasFileOperationOptions && prompt.message.find(destRoot.native()) != std::wstring::npos &&
+                              std::filesystem::exists(beta, ec) && ! std::filesystem::exists(destRoot / beta.filename(), ec),
+                          L"Cancel at the drop prompt must return no effect and preserve both locations for internal and external sources.");
+            if (! state.failure.empty())
+            {
+                return false;
+            }
+        }
+    }
+    // With only Copy and Move enabled, drops continue without a prompt.
+    confirmOn.dragDrop = false;
+    DWORD performed    = DROPEFFECT_NONE;
+    HRESULT dropHr     = folderView->DebugPerformFileDropForSelfTest({alpha}, DROPEFFECT_COPY, &performed, archivePoint.value());
     state.Require(SUCCEEDED(dropHr) && performed == DROPEFFECT_COPY,
                   std::format(L"Hovered subfolder drop should report COPY; hr=0x{:08X}, effect={}.",
                               static_cast<unsigned long>(dropHr),

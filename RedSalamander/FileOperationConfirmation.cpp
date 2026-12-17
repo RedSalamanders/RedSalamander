@@ -2,6 +2,7 @@
 
 #include "Helpers.h"
 #include "HostServices.h"
+#include "NavigationLocation.h"
 #include "resource.h"
 
 std::wstring FormatFileOperationCountNoun(const FileOperationCountNoun noun, const unsigned long long count) noexcept
@@ -65,15 +66,37 @@ std::wstring FormatFileOperationConfirmationSource(const std::vector<std::filesy
     return LoadStringResource(nullptr, IDS_FILEOPS_LOCATION_MULTIPLE);
 }
 
+std::wstring FileOperationConfirmationDestination::Format() const noexcept
+{
+    // Match navigation's provider and mount prefix. Its path normalization would
+    // change literal backslashes in a remote key, so keep the provider spelling.
+    std::wstring text;
+    if (! NavigationLocation::IsFilePluginShortId(pluginShortId))
+    {
+        text.append(pluginShortId);
+        text.push_back(L':');
+        if (! instanceContext.empty())
+        {
+            text.append(instanceContext);
+            text.push_back(L'|');
+        }
+    }
+
+    if (identity)
+        text.append(JoinFileSystemPath(*identity, folder, {}));
+    else
+        text.append(folder);
+    return text;
+}
+
 bool ConfirmNonRevertableFileOperation(HWND owner,
                                        FileSystemOperation operation,
                                        const std::vector<std::filesystem::path>& sourcePaths,
-                                       const std::filesystem::path& destinationFolder,
+                                       const FileOperationConfirmationDestination& destination,
                                        const NonRevertableFileOperationPromptCounts& counts,
                                        HostFileOperationPromptOptions* options,
                                        std::wstring_view confirmationMessage,
                                        const FileSystemPathIdentity* sourceIdentity,
-                                       const FileSystemPathIdentity* destinationIdentity,
                                        std::wstring_view appendedNotice) noexcept
 {
     if (operation != FILESYSTEM_COPY && operation != FILESYSTEM_MOVE)
@@ -109,8 +132,7 @@ bool ConfirmNonRevertableFileOperation(HWND owner,
     }
 
     const std::wstring fromText = FormatFileOperationConfirmationSource(sourcePaths, counts, sourceIdentity);
-    const std::wstring toText =
-        destinationIdentity != nullptr ? JoinFileSystemPath(*destinationIdentity, destinationFolder.native(), {}) : destinationFolder.native();
+    const std::wstring toText   = destination.Format();
 
     const UINT messageId = operation == FILESYSTEM_COPY ? static_cast<UINT>(IDS_FMT_FILEOPS_CONFIRM_COPY) : static_cast<UINT>(IDS_FMT_FILEOPS_CONFIRM_MOVE);
     std::wstring message = confirmationMessage.empty() ? FormatStringResource(nullptr, messageId, what, fromText, toText) : std::wstring(confirmationMessage);
@@ -157,5 +179,5 @@ bool ConfirmNonRevertableFileOperation(HWND owner,
     // preserve raw display rather than infer Windows rules or query new facts.
     NonRevertableFileOperationPromptCounts counts{};
     counts.unknownCount = static_cast<unsigned long long>(sourcePaths.size());
-    return ConfirmNonRevertableFileOperation(owner, operation, sourcePaths, destinationFolder, counts);
+    return ConfirmNonRevertableFileOperation(owner, operation, sourcePaths, {.folder = destinationFolder.native()}, counts);
 }

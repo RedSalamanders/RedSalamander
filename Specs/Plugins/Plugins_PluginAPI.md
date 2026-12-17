@@ -99,6 +99,7 @@ smaller reviewed prefix.
 - Callback shutdown/order validation and an old-plugin/new-host compatibility fixture are required before treating an interface evolution as complete.
 - Extensible in-process request/result records use one leading `uint32_t sizeBytes`; they do not duplicate that information with `version`, `apiVersion`, or `structSize` fields. The caller reports the bytes it actually provides. A consumer rejects a value shorter than the prefix it needs, accepts a larger value, and ignores unknown tail bytes. Compatible growth is optional and append-only; incompatible ownership or semantic changes require a new method or COM IID. Serialized files, settings, clipboard formats, and evidence retain their independent schema/format versions.
 - Runtime boundary tests, not frozen `sizeof` assertions, prove rejection of undersized records and acceptance of current/oversized records. Source-tree host, viewer, and terminal plugins are changed together when the current required prefix changes.
+- Conditional destination observations use the [optional replacement extension](../../Common/PlugInterfaces/FileSystemWriterReplacement.h) of `FileSystemBasicInformation` on Get and writer approval only. The [VFS contract](Plugins_VirtualFileSystem.md#4a-ifilewriter-interface-optional) defines the byte limit, prefix fallback and lifetime. Ordinary metadata and SetFileBasicInformation callers use the original record.
 - File-system operation options and the optional logical-file observer report retain their explicitly reviewed exact-current-size boundary in `FileSystem.h`; all source-tree consumers rebuild together when their suffix changes. No historical options prefixes are accepted. This does not alter the separate reviewed extensible route or mutation-result records.
 - A future release that supports mixed-generation or third-party binary plugins must first add an explicit, testable generation negotiation/rejection boundary before interface invocation. Supporting an older generation also requires new IIDs/adapters where layouts or semantics changed, frozen old-header fixtures in both host/plugin directions, and x64/ARM64 prefix/layout coverage. Until that stronger contract is approved and implemented, no loader or retained IID may infer an older layout from pointer, HWND, version, or shifted field bytes.
 
@@ -273,11 +274,12 @@ those declarations.
   - Unknown presentation values fall back to `HOST_PROMPT_PRESENTATION_DEFAULT`.
   - Copy/Move confirmation may attach caller-owned `HostFileOperationPromptOptions` through
     `HostPromptRequest::fileOperationOptions`. The call is synchronous, including host UI-thread
-    marshaling, so the pointer stays valid for the complete call. The host validates the exact
-    structure version and enum/boolean values, displays the finite Links/Verify/Start/Bandwidth
-    choices, and writes values back only after OK/Yes. Cancel leaves the structure unchanged. The
-    host and all in-tree plugins compile against this breaking request layout together; there is no
-    legacy-size adapter.
+    marshaling, so the pointer stays valid for the complete call. Validate the minimum structure
+    size and known enum and boolean values. Show Links on Copy, Verify, the task collision policy
+    when supplied, Start and Bandwidth. Write back only after OK/Yes. Cancel leaves the snapshot
+    unchanged. The first former reserved word of the 56-byte options holds `collisionPolicy`.
+    Zero means unspecified and omits the row for callers that do not support it. Explicit values
+    are Ask, Skip, Keep both and Replace older destination. No field or method moved.
   - destroying the prompt's target window (or its owner), closing the prompt via window close (if allowed by the host)
     or pressing Escape ends the prompt with the button set's Escape result:
     - `HOST_PROMPT_RESULT_OK` for `HOST_PROMPT_BUTTONS_OK`

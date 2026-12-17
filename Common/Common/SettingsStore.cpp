@@ -4142,6 +4142,39 @@ HRESULT ParseConnections(yyjson_val* root,
     return migratedIds ? S_FALSE : S_OK;
 }
 
+template <typename Targets, typename Visit> bool VisitConfirmationFields(Targets& targets, Visit visit) noexcept
+{
+    return visit("copy", targets.copy) && visit("move", targets.move) && visit("paste", targets.paste) && visit("dragDrop", targets.dragDrop) &&
+           visit("delete", targets.deleteItems);
+}
+
+void ParseConfirmations(yyjson_val* root, Common::Settings::Settings& out) noexcept
+{
+    yyjson_val* confirmations = yyjson_obj_get(root, "confirmations");
+    if (! yyjson_is_obj(confirmations))
+    {
+        return;
+    }
+    yyjson_val* confirmOn = yyjson_obj_get(confirmations, "confirmOn");
+    if (! yyjson_is_obj(confirmOn))
+    {
+        return;
+    }
+
+    Common::Settings::ConfirmationSettings settings;
+    VisitConfirmationFields(settings.confirmOn,
+                            [confirmOn](const char* key, bool& target) noexcept
+    {
+        if (yyjson_val* value = yyjson_obj_get(confirmOn, key); yyjson_is_bool(value))
+            target = yyjson_get_bool(value);
+        return true;
+    });
+    if (Common::Settings::HasNonDefaultConfirmationSettings(settings))
+    {
+        out.confirmations = settings;
+    }
+}
+
 void ParseFileOperations(yyjson_val* root, Common::Settings::Settings& out)
 {
     yyjson_val* fileOperations = yyjson_obj_get(root, "fileOperations");
@@ -5916,6 +5949,11 @@ bool HasNonDefaultFileOperationsSettings(const FileOperationsSettings& fileOpera
            ! fileOperations.issuesPaneGridLayout.empty() || ! fileOperations.verifiedSmbDeleteSourceRoots.empty();
 }
 
+bool HasNonDefaultConfirmationSettings(const ConfirmationSettings& confirmations) noexcept
+{
+    return confirmations != ConfirmationSettings{};
+}
+
 namespace
 {
 #ifdef ENABLE_TESTS
@@ -6161,11 +6199,11 @@ void ResetSettingsLoadRecoveryInfo(SettingsLoadRecoveryInfo* recovery) noexcept
 
 [[nodiscard]] bool IsKnownSettingsTopLevelMember(std::string_view key) noexcept
 {
-    static constexpr std::array<std::string_view, 25> kKnownMembers{{
-        "$schema",  "schemaVersion",  "windows",   "theme",       "plugins",     "extensions",     "fileActions",
-        "userMenu", "makeFileList",   "shortcuts", "terminal",    "cache",       "folders",        "monitor",
-        "mainMenu", "startup",        "ui",        "mouse",       "connections", "fileOperations", "compareDirectories",
-        "hotPaths", "selectionMasks", "search",    "batchRename",
+    static constexpr std::array<std::string_view, 26> kKnownMembers{{
+        "$schema",  "schemaVersion",  "windows",   "theme",       "plugins",       "extensions",     "fileActions",
+        "userMenu", "makeFileList",   "shortcuts", "terminal",    "cache",         "folders",        "monitor",
+        "mainMenu", "startup",        "ui",        "mouse",       "connections",   "fileOperations", "compareDirectories",
+        "hotPaths", "selectionMasks", "search",    "batchRename", "confirmations",
     }};
     return std::ranges::find(kKnownMembers, key) != kKnownMembers.end();
 }
@@ -6525,6 +6563,7 @@ void RecordSectionRecovery(SettingsLoadRecoveryInfo* recovery, SettingsLoadRecov
         RecordSectionRecovery(recovery, SettingsLoadRecoveryReason::ConnectionProfileIdsMigrated, S_FALSE);
     }
     ParseFileOperations(root, parsed);
+    ParseConfirmations(root, parsed);
     ParseCompareDirectories(root, parsed);
     ParseHotPaths(root, parsed);
     ParseSelectionMasks(root, parsed);
@@ -8455,6 +8494,20 @@ HRESULT SaveSettingsImpl(std::wstring_view appId, Settings& settings, bool write
                 }
             }
         }
+    }
+
+    if (settings.confirmations && HasNonDefaultConfirmationSettings(*settings.confirmations))
+    {
+        yyjson_mut_val* confirmations = yyjson_mut_obj_add_obj(doc, root, "confirmations");
+        yyjson_mut_val* confirmOn     = confirmations ? yyjson_mut_obj_add_obj(doc, confirmations, "confirmOn") : nullptr;
+        if (! confirmOn)
+        {
+            return E_OUTOFMEMORY;
+        }
+        if (! VisitConfirmationFields(settings.confirmations->confirmOn, [doc, confirmOn](const char* key, bool enabled) noexcept {
+            return ! enabled || yyjson_mut_obj_add_bool(doc, confirmOn, key, true);
+        }))
+            return E_OUTOFMEMORY;
     }
 
     if (settings.fileOperations)

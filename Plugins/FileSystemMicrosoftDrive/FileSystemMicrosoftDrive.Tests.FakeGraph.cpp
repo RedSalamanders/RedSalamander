@@ -867,15 +867,16 @@ public:
 
 // R0f-Graph witness. (1) Bytes still flowing: a Recycle of a folder whose children listing the
 // fixture drips returns ERROR_CANCELLED within a few read chunks of Cancel and deletes nothing. (2) A
-// server that stopped answering: Cancel is reported as the host's verdict as soon as the provider-
-// owned bound (WinHTTP connect/send/receive timeouts) returns the request, and (3) without Cancel
-// the same bound returns it on its own as a transport failure; the item survives.
+// DELETE that reached a silent server is indeterminate after Cancel. (3) Another DELETE that
+// times out without Cancel is also indeterminate. Each request is sent only once, returns
+// within the provider bound, and leaves its independent fixture item intact.
 void RunGraphStalledRequestCancelSelfTests(unsigned int& passed, unsigned int& failed) noexcept
 {
     try
     {
         FakeGraphEndpoint endpoint;
         endpoint.Drive().SeedFile("/stall.txt", std::vector<uint8_t>(64u, 0x5Au));
+        endpoint.Drive().SeedFile("/timeout.txt", std::vector<uint8_t>(64u, 0xA5u));
         for (unsigned int index = 0u; index < 60u; ++index)
         {
             endpoint.Drive().SeedFile(std::format("/drip/object-{:03}.bin", index), std::vector<uint8_t>(16u, static_cast<uint8_t>(index)));
@@ -957,7 +958,7 @@ void RunGraphStalledRequestCancelSelfTests(unsigned int& passed, unsigned int& f
         }
         endpoint.Server().SetDrip(0u, 0u);
 
-        // 2) Silent server + Cancel: the provider-owned bound returns the request; the verdict is the host's.
+        // 2) Cancel after dispatch cannot prove that the server left the file alone.
         endpoint.Server().SetStallMethod("DELETE", 60'000u);
         {
             CancelControl control;
@@ -980,9 +981,13 @@ void RunGraphStalledRequestCancelSelfTests(unsigned int& passed, unsigned int& f
             }
             deleter.join();
             DebugCheck(deleteReached, L"the stalled DELETE must reach the fixture", passed, failed);
+            DebugCheck(endpoint.Server().RequestCount("DELETE") == 1u && endpoint.Drive().Exists("/stall.txt"),
+                       L"the unanswered DELETE is never repeated and the fixture original survives",
+                       passed,
+                       failed);
             DebugCheck(returned, L"a request the server never answers must return after Cancel", passed, failed);
-            DebugCheck(deleteHr.load(std::memory_order_acquire) == HRESULT_FROM_WIN32(ERROR_CANCELLED),
-                       L"a canceled stalled request must report ERROR_CANCELLED",
+            DebugCheck(deleteHr.load(std::memory_order_acquire) == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE),
+                       L"Cancel after DELETE reached a silent server must report unconfirmed removal",
                        passed,
                        failed);
             std::fwprintf(stderr,
@@ -996,15 +1001,16 @@ void RunGraphStalledRequestCancelSelfTests(unsigned int& passed, unsigned int& f
             }
         }
 
-        // 3) Silent server, no Cancel: the bound returns it on its own as a transport failure.
+        // 3) Independent item, no Cancel. A timeout also leaves the mutation unresolved.
         {
             std::atomic<HRESULT> deleteHr{E_PENDING};
             const ULONGLONG boundStart = GetTickCount64();
-            recycleWithControl(L"/@conn:microsoft-drive-selftest/stall.txt", nullptr, deleteHr);
+            recycleWithControl(L"/@conn:microsoft-drive-selftest/timeout.txt", nullptr, deleteHr);
             const ULONGLONG elapsedMs = GetTickCount64() - boundStart;
             const HRESULT boundHr     = deleteHr.load(std::memory_order_acquire);
-            DebugCheck(FAILED(boundHr) && boundHr != HRESULT_FROM_WIN32(ERROR_CANCELLED),
-                       L"an un-canceled stalled request must fail through the transport bound, not as a cancel",
+            DebugCheck(boundHr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && endpoint.Server().RequestCount("DELETE") == 2u &&
+                           endpoint.Drive().Exists("/timeout.txt"),
+                       L"a second silent DELETE times out unconfirmed with exactly one request for that item",
                        passed,
                        failed);
             std::fwprintf(stderr,

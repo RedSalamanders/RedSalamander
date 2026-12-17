@@ -217,6 +217,9 @@ Behavior:
 - owns navigation changes caused by impacts
 - preserves focus where possible during refresh and relocation
 - exits or retargets mounts when backing paths change
+- invalidates the archive parent after Pack, and the extraction folder and its parent after
+  Unpack publishes entries. Use the Local context captured when the command started, even if
+  neither pane is still showing that folder. A later visit must see the published files without a manual refresh.
 
 All posted impacts use the standard payload helpers:
 

@@ -216,7 +216,8 @@ The global footer MUST include:
 
 Cancel all asks whether to cancel running and waiting file operations. It defaults to Cancel.
 Declining leaves live work, pending decisions, completed
-records and informational tasks unchanged. Accepting requests cancellation of the operation
+records and informational tasks unchanged. Accepting also stops active Change Attributes workers.
+Other informational cards are unaffected. Request cancellation of the operation
 tasks present when the engine snapshots its task list after confirmation. A task admitted
 while the confirmation is open is included if present in that snapshot; a later admission
 is not retroactively cancelled. Completed records and informational tasks are not dismissed.
@@ -227,7 +228,7 @@ By task state (I35 R9.7):
 | State when Cancel all is accepted | Result |
 |---|---|
 | Preparing, Waiting (queue or overlap edge), or waiting on an unanswered question | Ends Canceled with zero warnings. When no selected root crossed the mutation gate its result line is `Not started; nothing was changed` and it lists no Source facts; with auto-dismiss on it leaves no history card. A question it was waiting on keeps its unrecorded decision. |
-| Running | Ends with its typed item outcomes (`Canceled: {0} of {1} copied`, kept or unknown axes); an Unknown axis keeps the card Indeterminate. |
+| Running | Ends with its typed item outcomes (`Stopped · {0} copied · {1} remaining`, kept or unknown axes); an Unknown axis keeps the card Indeterminate. |
 | Stopping | Not asked again; it finishes on its own. |
 | Informational task, completed record | Never touched. |
 
@@ -526,9 +527,19 @@ explicit Show command always restores it.
 
 Routine accepted-default Copy/Move starts without a generic confirmation. This includes F5/F6,
 destination-picker transfers, clipboard paste, and internal drag/drop when their ingress does not request a separate material
-decision. The existing confirmation surface is shown only for an explicit `requireConfirmation`, a
+decision. When the selected Preview tab covers the other folder, F5/F6 request the same
+options dialog as Shift+F5/F6 once, showing the captured destination before work starts.
+Returning to the folder tab restores direct admission by default. **Preferences → Confirmation**
+can request the dialog for Copy, Move, Paste or drag and drop, or a question for ordinary
+Recycle. Apply only the switch for the command used. For example, a pasted Move uses Paste.
+Reuse any options dialog already required for that transfer, including when Preview is open.
+Show the dialog for an explicit `requireConfirmation`, a
 known Copy-only Move, or an existing exact artifact/risk gate. Permanent Delete and command-owned
 preview/editor/drop decisions retain their separate contracts.
+
+For large routine Local pane transfers, show the captured destination and selection
+during Preparing, including before the worker has built a plan. Cancel remains available.
+Opening another folder in either pane does not redirect the task.
 
 When shown, Copy/Move confirmation captures the complete immutable task intent before task
 publication. In addition to the operation summary and destination it exposes:
@@ -550,10 +561,14 @@ unknown contracts preserve raw text. Display formatting neither queries a provid
 operation's endpoints or consent policy.
 
 `HostPromptRequest::fileOperationOptions` points to a caller-owned, synchronous
-`HostFileOperationPromptOptions` in/out snapshot. The host renders its finite choices as four
-option rows, with available choices invokable by keyboard, mouse, and UIA, and writes accepted values back only for the
-affirmative action. Links exposes Preserve/Skip, Verify exposes Off/On, Start exposes Queue/Parallel,
-and Bandwidth cycles the [shared presets](#speed-and-stalls) and includes the captured non-preset value when present.
+`HostFileOperationPromptOptions` in/out snapshot. Available choices are invokable by keyboard,
+mouse and UIA. Only the affirmative action writes them back. Copy offers Preserve/Skip for
+links. Move preserves links without that row. Both offer Verify Off/On, **If a file exists**,
+Start Queue/Parallel and Bandwidth with the [shared presets](#speed-and-stalls) and captured custom value.
+The collision row starts at **Ask** and cycles through **Skip**, **Keep both** and
+**Replace older destination** for this one task. It is hidden for callers that supply
+`HOST_FILE_OPERATION_COLLISION_UNSPECIFIED`. The [regular-file rules](../FileSystem/FileSystem_FileOperations.md#product-invariants)
+still apply to each pair.
 Flattening the choices into an unstructured message string or rereading Preferences/provider
 configuration after acceptance is forbidden. Cancel leaves the caller snapshot unchanged, admits no
 task, and consumes no clipboard sequence.
@@ -790,7 +805,7 @@ with the card: `FolderWindow.FileOperations.PromptText.{h,cpp}`.
   reads its details); until then the segment keeps its text, so it never blinks between two questions.
 - **Ingress prompts (R8.10).** Pre-task prompts (Copy/Move confirmation, Recycle Bin Delete confirmation,
   possible-artifact touch, including the touch guard of an external open or launch from a pane and the one
-  a recursive Change attributes asks from its worker) stay blocking prompts, since no task exists yet, but
+  Change Attributes asks from its worker) stay blocking prompts, since no task exists yet, but
   anchor on the pane the request came from (its folder view, `HOST_ALERT_SCOPE_WINDOW` with that
   `targetWindow`), or on the Folder window when that view is hidden or the caller does not know the pane
   (Properties, a guard without a pane). A blocking prompt whose focus-return target is no longer visible (a
@@ -947,7 +962,10 @@ from its own card.
 Every task has a stable engine-owned queue-order key. The popup orders all active cards by that one
 key, then by task ID, so a card does not change position when its task starts; only a reorder or a
 queue-after decision moves it. Queued tasks start in the order of their cards (the exceptions are
-listed with the queue rules in `FileSystem_FileOperations.md`). A waiting card states its place:
+listed with the queue rules in `FileSystem_FileOperations.md`). A decision on an admitted task shows
+how many unpaused serial tasks are currently waiting for an active operation to finish. Omit
+zero, canceled tasks and parallel capacity waits. While waiting for the user, suppress live
+throughput, progress estimates and ETA. A waiting card states its place:
 `Next in the queue`, then `Position N in the queue`; a card queued behind a named task by an overlap
 decision keeps that reason instead. The popup exposes Move Up/Move Down only for a move the engine
 will perform: an adjacent queued task exists in the requested direction, and neither card is queued
@@ -1268,16 +1286,28 @@ keyboard traversal and the UIA sibling chain MUST consume that same list, so reb
 cards, footer controls, or conflict actions cannot make semantic order disagree with the
 painted surface.
 
-Conflict appearance and transitions to Stopping, Done, Partial, Outcome unknown (Indeterminate), Failed,
+Conflict appearance and transitions to Stopping, Partial, Outcome unknown (Indeterminate), Failed,
 Canceled, or Conflict raise a bounded WindowHost accessibility notification, with the card's localized
 status text, when the OS provider accepts it. A task whose card first appears already Failed, Partial
 or Outcome unknown (it ended before its reveal delay) is announced once when that card appears,
 including on the first synchronization of a popup created for it; an interrupted-Move restart
-notice and a first-seen Done or Canceled card are not announced. An actionable Conflict is announced
+notice, a first-seen Canceled card and all Done transitions are quiet. An actionable Conflict is announced
 with the shared prompt text (`Waiting for your decision. <name>. <question>`) only when the
 [decision mirror](#decision-mirror) did not take the focus for that prompt (it announced it then, and the
 card stays silent); until the mirror's reconcile decided, the card keeps the transition and announces at
 a later synchronization (I35 R8.12).
+
+Queue preference alone does not reveal a fast task. Reveal its waiting card when the
+scheduler actually blocks admission, even before the usual reveal deadline. Keep the
+displayed wait reason and the queue count tied to that same state.
+
+An actionable question's State row includes the number of runnable serial tasks waiting in the queue
+when that count is positive. When the card announces the question, it includes a positive count. When the mirror
+announces the question, the card may announce the count separately after the mirror's claim settles.
+Later count changes, including a return to zero, raise a queue-only notification for the same task and
+prompt generation. The card announces the count observed at synchronization, preserves focus, and does
+not repeat the question or an unchanged count.
+
 Notifications supplement,
 and do not replace, the stable Name/AutomationId/pattern state exposed by the control tree.
 The per-task notification generation/history map MUST be pruned whenever a task is no
@@ -1594,13 +1624,15 @@ Card, footer and prompt wording follow these rules (I35, 2026-10-11);
   failed attempt (a deferred consent, or a first typed collision such as `Destination already exists`),
   the decision and result joined to it, a skip the user chose (`Skipped at your request.`, and the
   task-level `Skipped N item(s) at your request.`), a link skipped by the link policy, permissions
-  inherited from the destination, a destination that keeps no timestamps or permissions, a Copy-only
+  inherited from the destination, unsupported metadata, a count of folders whose dates and
+  attributes could not be restored, a Copy-only
   Move the confirmation disclosed, a Recycle Bin escalation the user accepted and a cleanup the
   location committed with an error are Information notes with typed localized text. Notes are always
   recorded (task reservoir, log, export), also when `diagnosticsInfoEnabled` is off; they never
   increment the counters, never block auto-dismiss and never replace a Warning/Error as the Last note.
-  A question asked after a failed attempt or with an unknown class stays a Warning, and a failed item
-  is an Error even when continue-on-error keeps the task going.
+  A sharing or access question records the reason as an Information note. A deliberate Skip
+  after a proven refusal stays quiet. A question with an unknown class or another failed
+  retry stays a Warning. A failed item stays an Error when continue-on-error keeps work going.
 - **Notes display (P2, R5.3).** `fileOperations.showInformationalNotes` (default off) changes only what is
   shown. Off: cards show no `Notes:` count and no note as Last note, the Issues pane projects only
   Warning/Error rows, the decision and result rows joined to them and the cached apply-to-all row of a
@@ -1608,14 +1640,34 @@ Card, footer and prompt wording follow these rules (I35, 2026-10-11);
   cards add `Notes: N` after the counters (only when N > 0), the Last note falls back to the last note
   when no Warning/Error exists, and the Issues pane shows note rows with the `Information` caption, a
   neutral tone and the information glyph; the direct `Issues` action is offered for a note-only task.
-- **Status (P3, R5.7, D-5.2).** A successful task with warnings reads `Completed with warnings` (chip
-  `Warnings`); `Completed with skipped items` (chip `Partial`) is used only when items were skipped or
-  the result is `ERROR_PARTIAL_COPY`. A partial result fully explained by user skips (every root that
-  did not complete was skipped, nothing failed, was canceled or is unknown) records the skip note
-  instead of a synthesized warning and keeps its card; any failed or unknown item keeps the counted
-  problem. A Move that kept sources without any counted problem reads `Copied; source kept`. A failed
-  card's caption is `Failed`. The counters line is drawn only when `warningCount`, `errorCount` or,
-  with notes shown, `noteCount` is nonzero (R5.8).
+- **Status (P3, R5.7, D-5.2).** A fulfilled choice such as Skip or an agreed Copy-only Move
+  belongs in Completed. It causes no warning, attention badge or accessibility alert. An observed
+  mixed result reads `9 moved · 1 skipped` or `8 moved · 1 skipped · 1 failed`. Count observed
+  children of walked folders and count an atomic folder rename once. A failure followed by
+  automatic continuation stays failed. Never infer a skip from a status code. An unknown
+  effect takes priority over counts. Show `Couldn’t confirm whether the original was removed`
+  when publication is known and source removal is uncertain. Keep unplanned retention,
+  verification problems and cleanup failures visible. Only nonzero counters appear. The
+  notes preference controls the notes line independently of the result.
+- **Collected conflicts.** For an eligible folder Copy, selected-file Copy or managed Move, show one
+  collected conflict at a time after the independent files finish. Independent selected files can
+  finish through the native provider. An ordinary question can interrupt earlier at the collection
+  limit or for a pair that cannot be deferred. At the limit, explain the first early question
+  in both the card and the pane mirror, independently of Notes. Include the current file in the collected replay
+  count. Sizes and dates must describe the same revisions used to check the answer.
+  At the limit, **Skip** with **Apply to all** on a native folder Copy or serial bridge Copy
+  rechecks and counts matching pairs before another question can appear. A native folder Copy
+  waits for its workers to finish before replaying the remaining conflicts. Keep read-only
+  conflicts separate. Show the number of tasks waiting behind this question separately.
+- **Unconfirmed original after Move.** Keep the result outside Clear completed. Offer
+  **Check original location** first in the recovery menu when a source path is available.
+  Prefer an uncertain original over one known to have been kept. **Details** opens the
+  existing issue list. **Mark checked and dismiss** removes the card without changing files,
+  retrying removal or reclassifying the outcome. Interrupted Move notices keep their own acknowledgement.
+- **Removal after a successful copy.** After a known refusal, explain that the copy is saved.
+  Show **Retry removal** only when a safe retry is available, **Keep original** and **Cancel**.
+  Both surfaces and their accessible names use the same labels. Do not offer Apply to all,
+  inherit a previous Skip or offer to skip the rest of the disk.
 - **Never started (P3, R9.4).** A task that ends Canceled before any selected root crossed the
   mutation gate (no root dispatched, no owned stage created, no cut list used up, no item with an
   unknown outcome) is a plain Canceled card: no counters line, the single result line `Not started;
@@ -1641,13 +1693,14 @@ Card, footer and prompt wording follow these rules (I35, 2026-10-11);
   prepared fails the task, with the open and the identity results in its details, and the user starts the
   delete again (no Retry before the card: an accepted gap of I35 S4, departure 2).
 - **Completion (P7).** `autoDismissSuccess` keeps its default (off) and its combined success/canceled
-  meaning (owner decision D-5.3); a separate canceled option is an optional follow-up after I18 §7.5.
+  meaning. A consumed Cut with originals left keeps its recovery entry in Completed until
+  dismissed, including after a deliberate Skip. Never silently restore the clipboard.
 
 ## Typed results, clipboard consumption, and Issues
 
 Cards and completed-group badges derive from the typed per-item axes rather than one HRESULT:
-destination publication, verification, source disposition, and item completion. `Copied; source
-kept` and `Moved; source folder kept` are Partial/warning results, never successful Move. Expanded
+destination publication, verification, source disposition, and item completion. A retained
+original is never counted as moved. Unexpected retention needs attention. Expanded
 terminal cards expose independent, labelled Result, Source and Verification facts below the exact
 result summary. Show only positive recorded counts: published/unknown publication; removed/retained/unknown
 sources; verified/failed/unavailable/canceled verification. Mixed outcomes retain every applicable count;
@@ -1718,16 +1771,28 @@ The canonical result line is localized as `Copied`, `Moved`, `Copied; source kep
 folder kept` (a rename merge whose emptied source directory could not be removed because a child was
 skipped, conflicted, or appeared late), `Skipped`, or `Outcome unknown`; it is carried from the engine result reducer and is not reconstructed from the
 aggregate HRESULT. Unknown publication/source uses its distinct indeterminate warning state and
-completed-group badge, while a
-planned Copy-only or exact retained-source downgrade uses the warning/partial state.
+completed-group badge. A disclosed and accepted Copy-only result is quiet. Unexpected
+retention uses the warning or partial state.
 A Copy or Move that ended with a Canceled root after any selected root completed or published never
 shows a plain success line. When no root failed, the user or host canceled the run and its result line
-is localized `Canceled: {0} of {1} copied` or `Canceled: {0} of {1} moved`. When a root failed, that
-failure stopped the run (the per-item CancelTask policy or the sequential stop cancels the roots never
-reached) and nobody canceled it: the line is `Stopped after an error: {0} of {1} copied` or `Stopped
-after an error: {0} of {1} moved`, beside the failure's own Issues entry. `{0}` counts selected roots
-that completed and `{1}` all selected roots, so a Canceled root that had already published (for
-example a folder created before the cancel) is not in `{0}`. These lines rank ahead of the
+uses the completed item count and the number canceled, for example **Stopped · 3 copied · 7 remaining**.
+For Move count only confirmed deliveries with removal as moved. Keep a known remaining
+count for selected files, including those reported by a native provider. A delivered
+copy whose source removal was canceled appears as copied with the original kept.
+Exclude that file and deliberate skips from the remaining count.
+When some selected roots finished before Cancel, the aggregate can be `ERROR_PARTIAL_COPY`.
+Use the recorded outcomes to show Canceled without a warning when everything is accounted for.
+An earlier failure, uncertain result or leftover still needs attention. A walk can stop
+before discovering the rest of the folder. Omit the remaining count in that case, as in
+**Stopped · 3 moved**. Include confirmed copies with originals kept, deliberate skips and
+source-only removals. Omit a zero moved count. If the user stopped a folder after a
+child failed, include the confirmed failure count alongside completed work.
+For a walk or a task allowed to continue on error, keep the known results together,
+for example **Stopped · 4 copied · 1 skipped · 1 failed**. A skipped ordinary folder
+counts once, including when a file blocks its name. Keep the count of copied siblings.
+For a selection of individual items that stops on the first failure, use **Stopped after an error**
+and the count of completed selections out of all selections. Keep the error in Issues. A partly created folder
+does not count as a completed selection. These lines rank ahead of the
 cleanup-retained, `Verified`, `Copied; source kept`/`Moved; source folder kept`, `Skipped` and
 `Copied`/`Moved` lines. That is a deliberate trade-off: the result line of such a run does not name a
 retained owned stage of a completed root (`Completed; cleanup item retained.`); the item's own typed
@@ -1738,8 +1803,7 @@ precedence. A source kept because the cancel or stop reached its root before pub
 never copied: it still counts as a retained source in the Source facts and stays in the retained-source
 actions, but it is not a Move downgrade, so neither the result line nor the `Copied; source
 kept`/`Moved; source folder kept` terminal badge counts it.
-The engine ends a task `ERROR_CANCELLED` when its only unknown-axis items were canceled. Such a
-task is not a clean cancel: when any item keeps an Unknown publication or source axis, the card
+When cancellation leaves the publication or source of a canceled item unknown, the card
 renders Indeterminate (warning tone, chip, completed-group badge, caption) with `Outcome unknown`,
 never the neutral Canceled state. Its completed summary carries one warning, `Task canceled; the
 outcome of some items is unknown.`, so the card has an Issues entry and auto-dismiss
@@ -1763,8 +1827,10 @@ For a clipboard Move, accepted admission publishes a non-running card and a gate
 clipboard barrier. Successful consumption records `Move started; the cut list was used up.` immediately.
 If selected-root readiness or sequence-matched clearing fails, the accepted task terminates before
 discovery/mutation. The card says that the Move did not start and the source remains unchanged; it
-must not claim that the cut list was consumed. The host's bounded accepted-sequence ledger still
-rejects another admission of that exact sequence. The terminal item rows are dense Failed/Canceled
+must not claim that the cut list was consumed. Cancellation before the clipboard call releases
+the reservation once the task settles and leaves the original selection available for Paste.
+Once the clipboard call is claimed, settle its receipt before honoring a late cancel. Reject
+repeat admission after a consumed or uncertain attempt. The terminal item rows are dense Failed/Canceled
 `NotAttempted + Retained` truth rather than Unknown. After successful clear, the card and Issues view
 retain the consumption fact after cancel, failure, Copy-only
 downgrade, or `Copied; source kept`; neither Dismiss nor Retry recreates the old clipboard sequence.
@@ -1879,12 +1945,11 @@ launches, and user-menu programs use the same warning and immediately revalidate
 set before process launch; internal viewer/VFS inspection remains prompt-free. Browsing the
 current-directory Shell context menu is inspection. After a verb is chosen, the warning appears
 before invocation. Opening the Shell Security page also warns first because that page can change
-ACLs. Non-recursive Change Attributes and Change Case use this same Cancel-default warning after
-their options are accepted and before mutation/worker admission. Change Case must additionally
-retain the accepted receipt on its worker and revalidate immediately before each rename batch; that
-worker-side step is not implied by its admission prompt. Their recursive forms must pause their
-existing discovery/apply worker before the first guarded mutation and marshal the exact-set warning
-to the UI thread. The popup does not invent a global artifact inventory.
+ACLs. Change Case and Change Attributes use the same Cancel-default warning before mutation.
+Both selected and recursive Change Attributes marshal this decision from their worker after
+the set is known, retain the receipt and revalidate each object before changing it. The
+Change Attributes card offers Cancel while the worker is active. Change Case revalidates
+the accepted receipt before each rename batch. The popup does not invent a global artifact inventory.
 
 Displayed speed and ETA values are display estimates and MUST be safe for extreme values. Before
 converting floating-point rates or ETA seconds to integer display values, the popup MUST clamp
@@ -2256,7 +2321,8 @@ there; the popup keeps one set per card and removes it with the card (I63 slice 
   figures. The shared text formats are unchanged, and the hosted graph's own labels keep their
   figures.
 - **Work summary.** The skipped-counting work summary is measured once per text, width, line
-  height and text format; the painter draws the measured layout. A failed measurement keeps one
+  height and text format. Measurement reserves the scrollbar gutter. Painting and accessible text
+  use the same layout and bounds even when the scrollbar disappears. A failed measurement keeps one
   line height until one of these changes.
 - **Note rows.** The parallel-transfers note and the waiting reason keep their row, blank, for two
   seconds after their text went away.
@@ -2331,45 +2397,57 @@ enabled:
 
 ### Delete source (I68 D-3)
 
-An eligible Managed or same-root Native Move collision of two regular files offers Delete source
-directly after Skip. Cancel stays the default and Escape action. The checkbox's localized tooltip
-and accessible help describe the same-size-and-date repeat limit for Delete source. The contextual
-rule has its own explicit wording.
+An eligible Managed or same-root Native Move offers **Delete this source file** immediately
+after Skip. It keeps the destination and affects only this pair, even with **Apply to all**
+checked. State this in the checkbox help and accessible text. Cancel is the default and Escape
+action. **Delete source files with matching names…** is a separate task-wide rule. Its
+confirmation defaults to Cancel and warns that dates, sizes and contents can differ. Check the
+full name under destination rules for each eligible pair of regular files. Merge ordinary
+folders. All task-wide source-removal rules require stable identities and revisions on both sides.
+Exclude links, mixed kinds and earlier task outputs. Permanent removal requires its
+own consent. The popup and pane mirror use the same rule and confirmation.
+For a large Local Move, keep the matching-name choice for collected pairs that still
+identify the original destination files held since admission. Withhold it if a later
+file has taken the destination's place and earlier output cannot be excluded.
 
-A finished Move in which every item ended this way reads `Already there; source removed`, never
-`Moved`. The facts block adds `N already there, source removed` on the Result line.
+An individual removal reads `Source removed · destination kept`. For several, report the count
+of removed sources and that the destinations were kept. Count none of these as moves.
 
-When Recycle is known unavailable, the card and mirror explain that the destination already holds
-the files and ask about eligible sources from this location for the rest of the task
+When Recycle is known unavailable, the card and mirror warn that the destination files
+may have different contents. Ask about eligible sources from this location for the rest of the task
 (`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`). The two actions are `Permanently delete` and
-`Cancel`. A generic refusal or an item-specific size or path-length refusal uses an item question
-with `Permanently delete`, `Keep source` and `Cancel`. Cancel is rightmost, takes initial focus
-and stays the default and Escape action. Both questions use direct actions. A source deleted
-permanently counts as `already there, source removed` and has an Information note. `Keep source`
-records a skipped item with an Information note that Recycle could not remove it. A source kept
-after `Permanently delete` is a skipped item with a Warning when either file could not be verified or the provider refused removal.
+`Cancel`. An item-specific Recycle size or path-length refusal, or unsupported Recycle without a
+verified location-wide refusal, can use `Permanently delete`, `Keep source` and `Cancel` when the
+source is proved retained and the pair revalidates. Other Recycle failures use the ordinary problem
+path. Cancel is rightmost, takes initial focus and stays the default and Escape action. Both questions
+use direct actions. A source deleted permanently counts as `Source removed · destination kept` and has
+an Information note. `Keep source` records a skipped item with an Information note. Failure to
+revalidate or a proved refusal after affirmative permanent consent is a retained-source failure.
+An uncertain removal is reported as an unknown outcome.
 
 ### Contextual collision rules (I68 D-2)
 
 Delete source follows Skip when offered. Additional task-wide rules follow the ordinary
-actions in a regular-file collision. One extra action appears directly before Cancel.
-Two or more go under **Collision rules...**, grouped in this order.
+actions in a regular-file collision. A sole comparison rule appears directly before Cancel.
+The matching-name removal rule always goes under **Collision rules…** when offered, even by itself.
+Put multiple rules under **Collision rules…** in this order.
 
 1. Replace destinations that are older, newer, smaller or larger than their sources.
 2. Skip all with the same size and date.
 3. Delete sources that are older, newer, smaller or larger than their destinations,
-   or that match their destination's size or both size and date, on an eligible Move.
+   that match size or both size and date, or that match the full name on an eligible Move.
 
-The engine offers a rule when the displayed pair matches its comparison and the matching
-ordinary action is available. The rule has task scope independent of the checkbox. Cancel
+The engine offers a new bulk rule only for a selection or folder that can contain more
+than one file, when the displayed pair matches and the ordinary action is available. The rule has task scope independent of the checkbox. Cancel
 remains rightmost, the default and the Escape action. The decision mirror uses the same
 actions, group order, generation and confirmation rules as the popup. Both surfaces
-show the checkbox's same-size scope in the question when Delete source can repeat.
+state that the checkbox never repeats Delete this source file.
 
 Agreeing rules apply once. A disagreement opens a fresh question even when a direct
 checkbox choice is remembered. The Issues pane counts accepted applications by their
 originating rule. The finished card counts completed or skipped work and confirmed source
-removal from terminal outcomes.
+removal from terminal outcomes. **Replaced older files** is a subset of published files.
+Show it only on a confirmed overwrite under that rule, including a preset.
 
 A task can start with Skip, Replace older or Keep both preset. The File Operations
 domain specification defines preset and contextual eligibility.
@@ -2385,6 +2463,10 @@ comparison through the shared prompt text and derive nothing themselves.
 - Each role line shows the item's size and date and then its own relation words, in the line's
   separator style: `Newer`, `Older` or `Same date`, then `Larger`, `Smaller` or `Same size`. The
   existing item's words are the inverse of the incoming item's. An unknown fact has no word.
+- Keep the comparison lines compact. The file card exposes exact byte counts and full
+  localized dates and times in the tooltips and UI Automation HelpText for the same rows.
+  A remote size comes from the same basic metadata read when supported. An unknown
+  size stays unknown. The question never opens the file to measure it.
 - When size and date are both the same, the relation words are omitted from the role lines and one
   line under the question says `Same size and date`. No text says the items are identical: equal
   size and date are not a content comparison.
@@ -2397,8 +2479,12 @@ comparison through the shared prompt text and derive nothing themselves.
 - The Issues pane keeps both role lines and the summary line on the row of an item whose decision
   showed them (B3.3): the summary line closes the Problem section, and each role line follows its
   path in the Source and Destination sections, in the same words. Only a decision the card showed
-  carries them; an item decided by a remembered answer, a bulk policy or a preset has none. The
-  finished card does not show them yet.
+  carries them. Items decided by a remembered answer, bulk policy or preset have none.
+- A finished card for one regular file can repeat the comparison the user saw when they
+  skipped it or an approved replacement failed. The task, paths and latest prompt must
+  match the recorded decision, with both sizes and dates known. Omit it for a later
+  question, a changed target, a batch or missing evidence. Never reopen the files to
+  reconstruct the comparison.
 
 `FileOps_ReviewRemediationContracts` covers the comparison at compile time (tolerance, one-hour
 class, unknown facts), the words of both roles, the two summary lines, and the comparison published
@@ -2428,10 +2514,30 @@ a reusable choice and storage must be verified under the arbiter lock. Existing 
 updateable at capacity. A new key that cannot be remembered disables repeated choices and adds a
 localized explanation; never silently accept an unrecorded promise or evict an earlier promise.
 
-Disk-full decisions expose Retry, Skip remaining at this destination and Cancel directly in that
+When this task already saved the same destination name, say so on both surfaces. Offer
+**Keep both** where supported, **Skip item** and **Cancel**. Suppress **Apply to all** and
+the collision rules for that pair. If several selections share a target and publication
+cannot be established, explain the protection without claiming the file was saved.
+Apply the same protection if a short filename may resolve to another output still being published.
+
+For deferred Copy and Move questions, include the current item in the remaining question count.
+For two or more source locks collected before reading content during a native or bridge folder Copy, offer
+**Retry**, **Retry all locked**, **Skip item** and **Cancel**. The destination name must have been
+proved absent. Retry all applies once to the outstanding lock set. It never enters the repeat cache.
+The checkbox can repeat Skip only. Keep the same question and action order on the card and the
+pane mirror. A single lock offers ordinary Retry.
+
+For access denied, show the selected items still pending when known. Include the current
+item. The count excludes settled selections and never estimates the contents of a folder.
+The card and the decision mirror use the same permission guidance and count.
+
+Disk-full decisions expose Retry, Skip when full and Cancel directly in that
 order. The middle action applies to later items in this task that encounter the same error in the
 qualified destination scope. When that grant is unavailable, Retry and Cancel remain alongside
-the explanation. Retry always performs one attempt. An early insufficient-
+the explanation. A collected replacement whose private write ran out of space and whose
+stage was removed offers only **Retry / Cancel**. Explain that replacement still requires
+both files to be unchanged. No checkbox, cached answer or missing-scope warning applies.
+Retry always performs one attempt. An early insufficient-
 space estimate remains a distinct consent, since it is not proof of an actual disk-full write.
 
 For an exact retained permanent-delete source tree, a provider-proven read-only refusal may offer
@@ -2617,10 +2723,16 @@ count and/or bytes; unknown facts are omitted rather than estimated. The publish
 | Insufficient space / space unknown / sparse inflation | Continue | Cancel |
 | Placeholder hydration | Download and continue | Cancel |
 | EFS encryption cannot be preserved, including when sparse allocation is also lost | Copy without encryption (Copy), Move without encryption (Move), or Copy and keep source on Move | Cancel |
-| Metadata loss on Move | Move anyway / Copy and keep source | Cancel |
+| Known metadata loss on bound Bridge Copy or native Local Copy | Copy anyway / Skip item. Name each lost class once. Apply to all covers only the same loss classes, profiles and destination root in this task. | Cancel |
+| Metadata loss on a staged Move | Move anyway / Copy and keep source / Skip item | Cancel |
 | Recycle unavailable at a qualified source | Permanently delete / Cancel. The question names the location and explains the scope for the rest of the task. | Cancel |
 | Item-specific or unknown Recycle failure | Permanently delete / Skip (Keep source on Move) / Delete all remaining permanently (eligible multi-item Delete) / Cancel | Cancel |
 | Item-specific or unknown Recycle failure on a location without file identities (I35 R7.3) | Delete by name / Skip / Delete all remaining by name (multi-item task) / Cancel. The question is "Recycle Bin delete failed. This location can only delete by name." with the by-name consent note. | Cancel |
+
+A confirmed Shell path-length refusal affects only that name. With an unchanged original
+offer **Permanently delete / Skip / Cancel**, defaulting to **Cancel**. Do not offer a
+task-wide action or consume a previous permanent-delete choice. A path length alone
+is never enough to show this question.
 
 Eligible non-Recycle risks may expose `Apply to all` only for the exact task/risk/destination-root
 scope. Recycle never exposes it; its only broader scope is the explicit task-scoped primary action above. The prompt snapshot includes the deferred-consent marker, known
@@ -2931,6 +3043,9 @@ The bounded reveal must verify a nonzero UIA rectangle before returning that
 disclosure for the real input routes. For pointer coverage, repeat the exact reveal
 after the focus repaint and verify the same retained focus in the painted viewport.
 Send the click only to the measured point inside the owned popup.
+When the user expands or collapses a focused card, keep its disclosure visible through
+the height change. A new focus move or explicit scroll supersedes that reveal. Background
+updates to other cards do not request it.
 
 A hosted focus transaction MUST update the published task/generation's default
 and Escape bindings before that focus is observable to the caller, including UIA
@@ -3121,8 +3236,9 @@ task card's `Last note` show localized text derived from typed facts, never the 
    (`IDS_FILEOPS_NOTE_SKIPPED_AT_REQUEST`), `task.skippedAtRequest` (`IDS_FMT_FILEOPS_NOTE_SKIPPED_AT_REQUEST`),
    `bridge.reparse.skip` (`IDS_FILEOPS_NOTE_LINK_SKIPPED`), `delete.recycle.escalated`,
    `bridge.move.cleanupCommittedWithError`, a disclosed `move.copyOnly.sourceKept`,
-   `metadata.security.inherited` (`IDS_FMT_FILEOPS_NOTE_PERMISSIONS_INHERITED`, with the item count) and
+   `metadata.security.inherited` (`IDS_FMT_FILEOPS_NOTE_PERMISSIONS_INHERITED`, with the item count),
    `metadata.basic.unsupported` (`IDS_FMT_FILEOPS_NOTE_METADATA_NOT_KEPT`, naming the destination),
+   `metadata.directory.unsupported` (`IDS_FMT_FILEOPS_NOTE_FOLDER_METADATA_NOT_RESTORED`, once per task with the folder count),
    `bridge.integrity.sourceSizeUnknown.server` (`IDS_FILEOPS_NOTE_SOURCE_SIZES_UNAVAILABLE`, once per task
    for a source that reports no file sizes, I35 XP-10), `discovery.silence`
    (`IDS_FMT_FILEOPS_NOTE_DISCOVERY_SILENCE`, with the silent seconds, once per task, I35 R6.10), and
@@ -3149,7 +3265,7 @@ task card's `Last note` show localized text derived from typed facts, never the 
 4. for the synthetic `task.summary` row, the completed summary's own localized fallback (typed as in 0,
    so it also follows the live language);
 5. for the engine's sentinel statuses, never their system message: `ERROR_IO_INCOMPLETE` or `E_PENDING`
-   reads `Résultat inconnu`; `ERROR_PARTIAL_COPY` on `task.result` reads `Terminé avec des éléments ignorés`;
+   reads `Résultat inconnu`; `ERROR_PARTIAL_COPY` on `task.result` reads `Certains éléments n’ont pas pu être traités`;
    `ERROR_PARTIAL_COPY` or `E_UNEXPECTED` otherwise reads
    the neutral failure resource `IDS_FILEOPS_CONFLICT_UNKNOWN` on an Error row and the neutral note below on any other row;
 6. a localized resource for the common failures listed above. `ERROR_REVISION_MISMATCH` explains that

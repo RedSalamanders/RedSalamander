@@ -8192,6 +8192,11 @@ void AutomateChangeCasePrompt(
         return false;
     }
 
+    const auto attributesDone = RedSalamander::TestSupport::PumpMessagesUntil([]() noexcept {
+        return g_folderWindow.DebugGetLastChangeAttributesReport().has_value();
+    }, {.timeout = SelfTest::Scale(7000ms), .operationName = L"Change Attributes worker completion"});
+    if (! state.Require(attributesDone.conditionMet, L"Change Attributes did not settle on the worker."))
+        return false;
     const DWORD alphaAttrs = ::GetFileAttributesW(alphaPath.c_str());
     state.Require(alphaAttrs != INVALID_FILE_ATTRIBUTES && (alphaAttrs & FILE_ATTRIBUTE_READONLY) != 0,
                   L"Confirmed Change Attributes prompt should set the read-only bit.");
@@ -8680,6 +8685,7 @@ void AutomateChangeCasePrompt(
     const auto restoreState                                   = wil::scope_exit([&]
     {
         g_folderWindow.DebugClearArchiveCommandOptionsForTest();
+        HostClearTestPromptResultOverride();
         static_cast<void>(g_folderWindow.SetFileSystemPluginForPane(FolderWindow::Pane::Left, leftPluginBefore));
         if (leftPathBefore.has_value())
         {
@@ -8744,6 +8750,8 @@ void AutomateChangeCasePrompt(
         std::optional<UiaDescendantPatternStats> uiaPatternStats;
     } probe{};
 
+    HostResetTestPromptRequestCount();
+    HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_OK);
     RunArchiveUnpackPromptModalCycle(mainWindow,
                                      [&](const HWND prompt) noexcept
     {
@@ -8764,6 +8772,8 @@ void AutomateChangeCasePrompt(
         probe.actionTriggered   = DebugConfirmArchiveUnpackPrompt();
         probe.closed            = WaitForWindowClosed(prompt, SelfTest::Scale(3000ms));
     });
+    HostClearTestPromptResultOverride();
+    state.Require(HostGetTestPromptRequestCount() == 1u, L"Delete after Unpack should ask for separate permanent-delete consent.");
 
     state.Require(probe.sawPrompt, L"Unpack prompt did not open.");
     state.Require(probe.ownedByMainWindow, L"Unpack prompt should be owned by the main window.");
@@ -8817,34 +8827,39 @@ void AutomateChangeCasePrompt(
         return false;
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + SelfTest::Scale(5000ms);
-    while (std::chrono::steady_clock::now() < deadline)
-    {
-        PumpPendingMessages();
-        if (SelfTest::PathExists(extractRoot / L"alpha.txt") && ! SelfTest::PathExists(archivePath))
-        {
-            break;
-        }
-        std::this_thread::sleep_for(20ms);
-    }
-
     const auto unpackResult = WaitForArchiveDialogCommandResult();
     state.Require(unpackResult.has_value(), L"Unpack prompt should record an unpack debug result.");
     if (unpackResult.has_value())
     {
-        state.Require(SUCCEEDED(unpackResult->hr),
-                      std::format(L"Unpack prompt extraction should succeed; hr=0x{:08X}.", static_cast<unsigned long>(unpackResult->hr)));
+        state.Require(unpackResult->hr == S_FALSE,
+                      std::format(L"Filtered Unpack should report retained archives; hr=0x{:08X}.", static_cast<unsigned long>(unpackResult->hr)));
         state.Require(unpackResult->destinationPath == extractRoot, L"Unpack prompt extraction should use the confirmed destination.");
         state.Require(unpackResult->entryCount == 1u, L"Unpack prompt mask should extract only the matching file.");
     }
     state.Require(ReadUtf8TextFileForCommandSelfTest(extractRoot / L"alpha.txt") == L"alpha", L"Unpack prompt should extract the masked file.");
     state.Require(! SelfTest::PathExists(extractRoot / L"gamma.log"), L"Unpack prompt mask should skip unmatched root files.");
     state.Require(! SelfTest::PathExists(extractRoot / L"nested" / L"beta.txt"), L"Unpack prompt mask should skip unmatched nested files.");
-    state.Require(! SelfTest::PathExists(archivePath), L"Delete-after-unpacking should remove the archive after successful extraction.");
+    state.Require(SelfTest::PathExists(archivePath), L"Delete after Unpack must keep an archive with excluded payloads.");
     if (! state.failure.empty())
     {
         return false;
     }
+
+    const auto emptyExtractRoot = root / L"empty-mask";
+    bool submittedEmptyMask     = false;
+    HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_OK);
+    RunArchiveUnpackPromptModalCycle(mainWindow,
+                                     [&](const HWND prompt) noexcept
+    {
+        submittedEmptyMask = prompt && DebugSetArchiveUnpackPromptDestinationPath(emptyExtractRoot.native()) &&
+                             DebugSetArchiveUnpackPromptMask(L"missing.dat") && DebugSetArchiveUnpackPromptDeleteAfter(true) &&
+                             DebugConfirmArchiveUnpackPrompt();
+    });
+    HostClearTestPromptResultOverride();
+    const auto emptyUnpackResult = WaitForArchiveDialogCommandResult();
+    state.Require(submittedEmptyMask && emptyUnpackResult && emptyUnpackResult->hr == S_FALSE && emptyUnpackResult->entryCount == 0u &&
+                      SelfTest::PathExists(archivePath),
+                  L"Delete after Unpack must keep an archive when the mask matches no payload.");
 
     const std::filesystem::path compressedArchivePath = outputRoot / L"compressed.zip";
     state.Require(WriteDeflatedZipFixtureForUnpackSelfTest(compressedArchivePath), L"Failed to create compressed ZIP unpack fixture.");
@@ -8864,16 +8879,19 @@ void AutomateChangeCasePrompt(
     FolderWindow::ArchiveCommandDebugOptions unpackOptions{};
     unpackOptions.destinationPath = compressedExtractRoot;
     unpackOptions.overwrite       = true;
+    unpackOptions.deleteAfter     = true;
     g_folderWindow.DebugSetNextArchiveCommandOptionsForTest(unpackOptions);
     FocusFolderViewPane(FolderWindow::Pane::Left);
+    HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_OK);
     state.Require(DebugDispatchShortcutCommand(mainWindow, L"cmd/pane/unpack"), L"cmd/pane/unpack should run for a compressed ZIP fixture.");
+    HostClearTestPromptResultOverride();
     PumpPendingMessages();
 
     const auto compressedDeadline = std::chrono::steady_clock::now() + SelfTest::Scale(5000ms);
     while (std::chrono::steady_clock::now() < compressedDeadline)
     {
         PumpPendingMessages();
-        if (SelfTest::PathExists(compressedExtractRoot / L"alpha.txt"))
+        if (SelfTest::PathExists(compressedExtractRoot / L"alpha.txt") && ! SelfTest::PathExists(compressedArchivePath))
         {
             break;
         }
@@ -8884,13 +8902,68 @@ void AutomateChangeCasePrompt(
     state.Require(compressedUnpackResult.has_value(), L"Compressed ZIP unpack should record an unpack debug result.");
     if (compressedUnpackResult.has_value())
     {
-        state.Require(SUCCEEDED(compressedUnpackResult->hr),
+        state.Require(compressedUnpackResult->hr == S_OK,
                       std::format(L"Compressed ZIP extraction should succeed; hr=0x{:08X}.", static_cast<unsigned long>(compressedUnpackResult->hr)));
         state.Require(compressedUnpackResult->destinationPath == compressedExtractRoot, L"Compressed ZIP extraction should use the requested destination.");
         state.Require(compressedUnpackResult->entryCount == 1u, L"Compressed ZIP extraction should extract the fixture file.");
     }
     state.Require(ReadUtf8TextFileForCommandSelfTest(compressedExtractRoot / L"alpha.txt") == L"alpha from a compressed zip fixture",
                   L"Compressed ZIP extraction should preserve the fixture payload.");
+    state.Require(! SelfTest::PathExists(compressedArchivePath), L"A fully extracted archive with verified surviving output should be cleaned up.");
+    if (! state.failure.empty())
+        return false;
+
+    const auto firstOverlap  = outputRoot / L"overlap-first.zip";
+    const auto secondOverlap = outputRoot / L"overlap-second.zip";
+    const auto packOverlap   = [&](const std::filesystem::path& input, const std::filesystem::path& output, std::string_view bytes) noexcept
+    {
+        if (! SelfTest::EnsureDirectory(input) || ! SelfTest::WriteTextFile(input / L"a.txt", bytes))
+            return false;
+        g_folderWindow.SetFolderPath(FolderWindow::Pane::Left, input);
+        if (! WaitForPanePath(FolderWindow::Pane::Left, input, SelfTest::Scale(3000ms)) ||
+            ! WaitForPaneItems(FolderWindow::Pane::Left, {L"a.txt"}, SelfTest::Scale(3000ms)))
+            return false;
+        g_folderWindow.SetPaneSelectionByDisplayNamePredicate(FolderWindow::Pane::Left, [](std::wstring_view name) noexcept { return name == L"a.txt"; });
+        FolderWindow::ArchiveCommandDebugOptions options{};
+        options.archivePath = output;
+        g_folderWindow.DebugSetNextArchiveCommandOptionsForTest(options);
+        FocusFolderViewPane(FolderWindow::Pane::Left);
+        if (! DebugDispatchShortcutCommand(mainWindow, L"cmd/pane/pack"))
+            return false;
+        const auto packed = WaitForArchiveDialogCommandResult();
+        return packed && packed->hr == S_OK && SelfTest::PathExists(output);
+    };
+    state.Require(packOverlap(root / L"first-overlap-source", firstOverlap, "first archive payload") &&
+                      packOverlap(root / L"second-overlap-source", secondOverlap, "second archive payload"),
+                  L"Could not pack the two a.txt collision fixtures.");
+    if (! state.failure.empty())
+        return false;
+
+    g_folderWindow.SetFolderPath(FolderWindow::Pane::Left, outputRoot);
+    state.Require(WaitForPanePath(FolderWindow::Pane::Left, outputRoot, SelfTest::Scale(3000ms)) &&
+                      WaitForPaneItems(FolderWindow::Pane::Left, {L"overlap-first.zip", L"overlap-second.zip"}, SelfTest::Scale(3000ms)),
+                  L"The two collision archives must be available in the pane.");
+    if (! state.failure.empty())
+        return false;
+    g_folderWindow.SetPaneSelectionByDisplayNamePredicate(
+        FolderWindow::Pane::Left, [](std::wstring_view name) noexcept { return name == L"overlap-first.zip" || name == L"overlap-second.zip"; });
+    state.Require(g_folderWindow.DebugGetSelectedCount(FolderWindow::Pane::Left) == 2u, L"Unpack should select both collision archives.");
+    unpackOptions.destinationPath = root / L"overlap-extract";
+    g_folderWindow.DebugSetNextArchiveCommandOptionsForTest(unpackOptions);
+    FocusFolderViewPane(FolderWindow::Pane::Left);
+    HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_OK);
+    state.Require(DebugDispatchShortcutCommand(mainWindow, L"cmd/pane/unpack"), L"Unpack should start for both collision archives.");
+    HostClearTestPromptResultOverride();
+    const auto overlap = WaitForArchiveDialogCommandResult();
+    state.Require(overlap && overlap->hr == S_FALSE && overlap->entryCount == 2u && overlap->skippedConflictCount == 0u,
+                  L"Replacing the first a.txt should retain archives even when both extractions otherwise succeed.");
+    if (overlap)
+    {
+        const std::wstring_view finalBytes = overlap->archivePath == firstOverlap ? L"second archive payload" : L"first archive payload";
+        state.Require(ReadUtf8TextFileForCommandSelfTest(unpackOptions.destinationPath / L"a.txt") == finalBytes,
+                      L"The last archive's exact a.txt bytes should survive Replace.");
+    }
+    state.Require(SelfTest::PathExists(firstOverlap) && SelfTest::PathExists(secondOverlap), L"Delete after Unpack must keep the selection after a collision.");
 
     return state.failure.empty();
 }

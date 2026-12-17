@@ -162,23 +162,30 @@ The transfer buffer size is resolved by `ResolveAdaptiveCrossFsBridgeBufferBytes
 
 The resolved value is cached in `task._resolvedCrossFsBridgeBufferBytes` for diagnostics.
 
-### Per-file transfer: temp + atomic commit
+### Per-file transfer and publication
 
-For each file, the bridge does **not** write directly to the final destination. Instead:
+The bridge selects a writer for the admitted destination and the exact grants for this attempt.
+An identity-owned stage uses an exclusively created sibling and retains its exact object authority
+through the copy and publication. `MakeTempDestinationPath` generates a candidate of the form
+`<destination>.<128-bit-hex>_<streamId>.rs-tmp` using `BCryptGenRandom`. The name reduces collisions.
+Exclusive creation and the retained object establish ownership.
 
-1. `MakeTempDestinationPath` builds a sibling temp name `<destination>.<128-bit-hex>_<streamId>.rs-tmp`. The 128 bits come from `BCryptGenRandom` (CSPRNG) so a local attacker cannot pre-create or race the staging file; the stream id is for diagnostic correlation only. (If the generator fails, the item fails before any stage exists; there is no predictable-name fallback.)
-2. It opens an `IFileReader` on the source (capturing `GetSize` and `GetFileBasicInformation` first), and an `IFileWriter` on the temp path. The temp writer is opened with the overwrite/replace-readonly flags **stripped** (`tempFlags`), because the random name should never collide.
-3. It pumps source bytes into the writer (serial or pipelined; see below).
-4. After the last write, it checks the integrity invariant: when the source size was known, `fileCompletedBytes` must equal `fileTotalBytes`, otherwise the file fails with `ERROR_PARTIAL_COPY` (`bridge.integrity.sizeMismatch`).
-5. `IFileWriter::Commit()` flushes the temp file; a failed commit is logged as `bridge.commit` and aborts the file.
-6. `PromoteTempToFinalPath` renames the temp into the final destination via `destinationFs.MoveItem(temp, destination, promoteFlags, ...)`. The conflict resolution that was already answered for the destination (per-file or apply-to-all) is carried into `promoteFlags` as one-shot `FILESYSTEM_FLAG_ALLOW_OVERWRITE` / `FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY` grants.
+The bridge pumps bytes through the reader and writer, checks any known source size against the
+copied bytes, and commits the writer. It applies supported metadata to the owned stage and
+resolves any required loss consent before publishing. The stage publishes through `PublishAs`
+using the applicable exact destination authority. A qualified provider can instead condition
+publication on the observed occupant facts through `IFileSystemExpectedOccupantPublication`.
 
-A `wil::scope_exit` (`cleanupTemp`) calls `BestEffortDeleteTempFile` if the file was staged but not promoted, so a failed or cancelled transfer does not leave the staging file behind. `BestEffortDeleteTempFile` tolerates "file/path not found" and "invalid name" results silently.
+A provider can also qualify an atomic-final writer for the exact path and grants. Its writes are
+private until `Commit()`. A replacement grant applies only while the provider can enforce it at
+publication. The bridge withholds replacement on routes that lack that proof.
 
-After a successful promote:
-
-- For `FILESYSTEM_MOVE` with a known source size, the bridge re-opens the destination, re-`GetSize`s it, and fails with `ERROR_PARTIAL_COPY` (preserving the source) if it cannot confirm the destination matches the source size — the move only deletes the source once the destination is verified.
-- Source basic information (timestamps/attributes) is applied with `SetFileBasicInformation`; `E_NOTIMPL`/`ERROR_NOT_SUPPORTED` are tolerated.
+If the attempt stops before publishing an owned stage, the bridge uses `AbortOwnedObject` with
+its retained authority and a separate bounded cleanup budget. A refused or uncertain abort is
+reported as retained or unknown cleanup, alongside the independent publication result. Retrying
+the copy requires a proved non-commit and a clean stage. For a managed Move, source cleanup can run
+only after the delivered destination and any required verification are proved and the source still
+matches its accepted facts.
 
 ### Serial vs producer/consumer pipeline
 

@@ -491,6 +491,9 @@ void RunPreferencesCommandsSelfTestCases(HWND mainWindow, const SelfTest::SelfTe
     SelfTest::RunCase(options, suite, L"cmd_preferences_dialog_file_operations_roundtrip_restores_dxui_surface", [=](CaseState& state) noexcept {
         return TestPreferencesDialogFileOperationsRoundTripRestoresDxUiSurface(mainWindow, state);
     });
+    SelfTest::RunCase(options, suite, L"cmd_preferences_dialog_confirmation_apply_cancel", [=](CaseState& state) noexcept {
+        return TestPreferencesConfirmationApplyCancel(mainWindow, state);
+    });
     SelfTest::RunCase(options, suite, L"cmd_preferences_dialog_compare_directories_page_uses_dxui_statics", [=](CaseState& state) noexcept {
         return TestPreferencesDialogCompareDirectoriesPageUsesDxUiStatics(mainWindow, state);
     });

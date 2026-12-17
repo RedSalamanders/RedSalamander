@@ -18,11 +18,15 @@
 #include <aws/s3-crt/model/PutObjectRequest.h>
 #include <aws/s3-crt/model/UploadPartCopyRequest.h>
 #include <aws/s3-crt/model/UploadPartRequest.h>
+#include <aws/s3/S3Client.h>
+#include <aws/s3/model/CopyObjectRequest.h>
+#include <aws/s3/model/PutObjectRequest.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <limits>
+#include <type_traits>
 #include <unordered_set>
 
 std::optional<std::string> LookupS3BucketRegion(FileSystemS3& fs, std::wstring_view bucketName) noexcept
@@ -57,7 +61,26 @@ namespace
                                             HANDLE file,
                                             uint64_t sizeBytes,
                                             bool destinationMustNotExist,
-                                            S3ObjectRevision* destinationRevision) noexcept;
+                                            S3ObjectRevision* destinationRevision,
+                                            const S3DestinationReplacement* replacement) noexcept;
+
+template <typename AwsErrors>
+[[nodiscard]] HRESULT HresultFromConditionalWriteError(const Aws::Client::AWSError<AwsErrors>& error, bool destinationMustNotExist) noexcept
+{
+    using Aws::Http::HttpResponseCode;
+    const HttpResponseCode code = error.GetResponseCode();
+    if (! destinationMustNotExist &&
+        (code == HttpResponseCode::CONFLICT || code == HttpResponseCode::PRECONDITION_FAILED || code == HttpResponseCode::NOT_FOUND))
+        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    // A lost response or server failure may have happened after publication. This includes
+    // an error from parsing the body of a nominally successful copy or completion.
+    const int status = static_cast<int>(code);
+    if (status < 400 || status == 408 || (status >= 500 && status != 501))
+    {
+        return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+    }
+    return HresultFromS3ConditionalPublicationError(error, destinationMustNotExist);
+}
 
 [[nodiscard]] std::string NormalizeBucketLocationRegion(const Aws::S3Crt::Model::BucketLocationConstraint value) noexcept
 {
@@ -215,6 +238,13 @@ void RunCopySourceSerializationContractSelfTest(unsigned int& passed, unsigned i
         const auto copyHeader                              = copyHeaders.find("x-amz-copy-source");
         check(copyHeader != copyHeaders.end() && AwsStringEquals(testCase.expectedHeader, copyHeader->second),
               std::format(L"CopyObject should serialize the logical {} source exactly once", caseName));
+
+        Aws::S3::Model::CopyObjectRequest guardedRequest;
+        guardedRequest.SetCopySource(Aws::String(logical.data(), logical.size()));
+        const auto guardedHeaders = guardedRequest.GetRequestSpecificHeaders();
+        const auto guardedHeader  = guardedHeaders.find("x-amz-copy-source");
+        check(guardedHeader != guardedHeaders.end() && AwsStringEquals(testCase.expectedHeader, guardedHeader->second),
+              std::format(L"Guarded CopyObject should serialize the logical {} source exactly once", caseName));
 
         Aws::S3Crt::Model::UploadPartCopyRequest partRequest;
         partRequest.SetCopySource(Aws::String(logical.data(), logical.size()));
@@ -910,53 +940,58 @@ private:
         return HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
     }
 
-    const std::shared_ptr<Aws::S3Crt::S3CrtClient> client = GetS3Client(fs, ctx);
-    Aws::S3Crt::Model::PutObjectRequest req;
-    req.SetBucket(ToAwsString(bucket));
-    req.SetKey(ToAwsString(key));
-    req.SetContentLength(static_cast<long long>(sizeBytes));
-    if (destinationMustNotExist)
+    const bool conditional = destinationMustNotExist || ! ifMatchEtag.empty();
+    const auto publish     = [&](const auto& client, auto&& req) noexcept -> HRESULT
     {
-        req.SetIfNoneMatch("*");
-    }
-    if (! ifMatchEtag.empty())
-    {
-        req.SetIfMatch(ToAwsString(ifMatchEtag)); // R3-1: replace only the occupant the user saw
-    }
-
-    // R3-2: S3 validates the CRC-64/NVME the client sends and returns the digest of the stored object.
-    req.SetChecksumAlgorithm(Aws::S3Crt::Model::ChecksumAlgorithm::CRC64NVME);
-    auto body = Aws::MakeShared<Aws::StringStream>("rs3-put-memory");
-    if (sizeBytes > 0)
-    {
-        body->write(static_cast<const char*>(data), static_cast<std::streamsize>(sizeBytes));
-        body->seekg(0, std::ios::beg);
-    }
-    req.SetBody(body);
-
-    ArmS3RequestControl(req);
-    const auto outcome = client->PutObject(req);
-    if (! outcome.IsSuccess())
-    {
-        const auto& err  = outcome.GetError();
-        const HRESULT hr = HresultFromS3ConditionalPublicationError(err, destinationMustNotExist);
-        if (hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
+        req.SetBucket(ToAwsString(bucket));
+        req.SetKey(ToAwsString(key));
+        req.SetContentLength(static_cast<long long>(sizeBytes));
+        if (destinationMustNotExist)
         {
+            req.SetIfNoneMatch("*");
+        }
+        if (! ifMatchEtag.empty())
+        {
+            req.SetIfMatch(ToAwsString(ifMatchEtag)); // R3-1: replace only the occupant the user saw
+        }
+
+        // R3-2: S3 validates the CRC-64/NVME the client sends and returns the digest of the stored object.
+        req.SetChecksumAlgorithm(std::remove_cvref_t<decltype(req.GetChecksumAlgorithm())>::CRC64NVME);
+        auto body = Aws::MakeShared<Aws::StringStream>("rs3-put-memory");
+        if (sizeBytes > 0)
+        {
+            body->write(static_cast<const char*>(data), static_cast<std::streamsize>(sizeBytes));
+            body->seekg(0, std::ios::beg);
+        }
+        req.SetBody(body);
+
+        ArmS3RequestControl(req);
+        const auto outcome = client->PutObject(req);
+        if (! outcome.IsSuccess())
+        {
+            const auto& err  = outcome.GetError();
+            const HRESULT hr = conditional ? HresultFromConditionalWriteError(err, destinationMustNotExist) : HresultFromAwsError(err);
+            if (hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
+            {
+                return hr;
+            }
+            const std::wstring details = std::format(L"bucket='{}' key='{}'", Utf16FromUtf8(bucket), Utf16FromUtf8(key));
+            LogAwsFailure(L"S3", L"PutObject", ctx, err, details);
             return hr;
         }
-        const std::wstring details = std::format(L"bucket='{}' key='{}'", Utf16FromUtf8(bucket), Utf16FromUtf8(key));
-        LogAwsFailure(L"S3", L"PutObject", ctx, err, details);
-        return hr;
-    }
 
-    if (destinationRevision != nullptr)
-    {
-        const auto& result = outcome.GetResult();
-        destinationRevision->etag.assign(result.GetETag().c_str(), result.GetETag().size());
-        destinationRevision->versionId.assign(result.GetVersionId().c_str(), result.GetVersionId().size());
-        destinationRevision->crc64NvmeBase64.assign(result.GetChecksumCRC64NVME().c_str(), result.GetChecksumCRC64NVME().size());
-    }
-    return S_OK;
+        if (destinationRevision != nullptr)
+        {
+            const auto& result = outcome.GetResult();
+            destinationRevision->etag.assign(result.GetETag().c_str(), result.GetETag().size());
+            destinationRevision->versionId.assign(result.GetVersionId().c_str(), result.GetVersionId().size());
+            destinationRevision->crc64NvmeBase64.assign(result.GetChecksumCRC64NVME().c_str(), result.GetChecksumCRC64NVME().size());
+        }
+        return S_OK;
+    };
+    if (conditional)
+        return publish(GetS3PublicationClient(fs, ctx), Aws::S3::Model::PutObjectRequest{});
+    return publish(GetS3Client(fs, ctx), Aws::S3Crt::Model::PutObjectRequest{});
 }
 
 [[nodiscard]] HRESULT BeginS3MultipartUpload(
@@ -1054,7 +1089,8 @@ private:
                                                 const std::vector<S3MultipartUploadedPart>& parts,
                                                 bool destinationMustNotExist,
                                                 S3ObjectRevision* destinationRevision,
-                                                std::string_view ifMatchEtag) noexcept
+                                                std::string_view ifMatchEtag,
+                                                const S3DestinationReplacement* replacement) noexcept
 {
     if (destinationRevision != nullptr)
     {
@@ -1064,8 +1100,6 @@ private:
     {
         return E_INVALIDARG;
     }
-
-    const auto client = GetS3Client(fs, session.ctx);
 
     Aws::S3Crt::Model::CompletedMultipartUpload completed;
     for (const auto& part : parts)
@@ -1086,17 +1120,29 @@ private:
     {
         req.SetIfNoneMatch("*");
     }
-    if (! ifMatchEtag.empty())
+    if (replacement != nullptr)
+    {
+        req.SetIfMatch(ToAwsString(replacement->etag));
+    }
+    else if (! ifMatchEtag.empty())
     {
         req.SetIfMatch(ToAwsString(ifMatchEtag)); // R3-1: replace only the occupant the user saw
     }
 
+    const bool conditional = destinationMustNotExist || replacement != nullptr || ! ifMatchEtag.empty();
+    const auto client      = GetS3Client(fs, session.ctx, conditional ? S3RequestRetries::Disabled : S3RequestRetries::Bounded);
+    if (replacement != nullptr)
+    {
+        const HRESULT hr = replacement->revalidate();
+        if (FAILED(hr))
+            return hr;
+    }
     ArmS3RequestControl(req);
     const auto outcome = client->CompleteMultipartUpload(req);
     if (! outcome.IsSuccess())
     {
         const auto& err  = outcome.GetError();
-        const HRESULT hr = HresultFromS3ConditionalPublicationError(err, destinationMustNotExist);
+        const HRESULT hr = conditional ? HresultFromConditionalWriteError(err, destinationMustNotExist) : HresultFromAwsError(err);
         if (hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
         {
             return hr;
@@ -1158,7 +1204,8 @@ private:
                                              uint64_t* sourceIdentityProbeCount,
                                              uint64_t* sourceIdentityProbeUs,
                                              uint64_t* sourceConditionalReadCount,
-                                             S3ObjectRevision* destinationRevision) noexcept
+                                             S3ObjectRevision* destinationRevision,
+                                             const S3DestinationReplacement* replacement) noexcept
 {
     if (destinationRevision != nullptr)
     {
@@ -1169,81 +1216,101 @@ private:
         return E_INVALIDARG;
     }
 
-    const auto client            = GetS3Client(fs, destinationCtx);
     const std::string copySource = BuildS3CopySource(sourceBucket, sourceKey, sourceRevision.versionId);
 
     if (sourceSizeBytes < kMultipartMinPartSizeBytes)
     {
-        Aws::S3Crt::Model::CopyObjectRequest req;
-        req.SetBucket(ToAwsString(destinationBucket));
-        req.SetKey(ToAwsString(destinationKey));
-        req.SetCopySource(ToAwsString(copySource));
-        if (! sourceRevision.etag.empty())
+        const bool conditional = destinationMustNotExist || replacement != nullptr;
+        const auto publish     = [&](const auto& client, auto&& req) noexcept -> HRESULT
         {
-            req.SetCopySourceIfMatch(ToAwsString(sourceRevision.etag));
-        }
-        if (destinationMustNotExist)
-        {
-            req.SetIfNoneMatch("*");
-        }
-
-        if (sourceConditionalReadCount != nullptr && sourceRevision.HasIdentity())
-        {
-            ++*sourceConditionalReadCount;
-        }
-        ArmS3RequestControl(req);
-        const auto outcome = client->CopyObject(req);
-        if (! outcome.IsSuccess())
-        {
-            const auto& err = outcome.GetError();
-            HRESULT hr      = err.GetResponseCode() == Aws::Http::HttpResponseCode::PRECONDITION_FAILED
-                                  ? HresultFromAwsError(err)
-                                  : HresultFromS3ConditionalPublicationError(err, destinationMustNotExist);
-            if (hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && destinationMustNotExist && sourceRevision.HasIdentity())
+            req.SetBucket(ToAwsString(destinationBucket));
+            req.SetKey(ToAwsString(destinationKey));
+            req.SetCopySource(ToAwsString(copySource));
+            if (! sourceRevision.etag.empty())
             {
-                const auto probeStartedAt = std::chrono::steady_clock::now();
-                const HRESULT sourceHr    = ValidateS3SourceRevisionStillExists(*client, sourceBucket, sourceKey, sourceRevision);
-                if (sourceIdentityProbeCount != nullptr)
-                {
-                    ++*sourceIdentityProbeCount;
-                }
-                if (sourceIdentityProbeUs != nullptr)
-                {
-                    *sourceIdentityProbeUs += Debug::Perf::ElapsedUs(probeStartedAt);
-                }
-                hr = SUCCEEDED(sourceHr) ? HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) : sourceHr;
+                req.SetCopySourceIfMatch(ToAwsString(sourceRevision.etag));
             }
-            if (hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
+            if (replacement != nullptr)
             {
+                req.SetIfMatch(ToAwsString(replacement->etag));
+            }
+            else if (destinationMustNotExist)
+            {
+                req.SetIfNoneMatch("*");
+            }
+
+            if (replacement != nullptr)
+            {
+                const HRESULT hr = replacement->revalidate();
+                if (FAILED(hr))
+                    return hr;
+            }
+            if (sourceConditionalReadCount != nullptr && sourceRevision.HasIdentity())
+            {
+                ++*sourceConditionalReadCount;
+            }
+            ArmS3RequestControl(req);
+            const auto outcome = client->CopyObject(req);
+            if (! outcome.IsSuccess())
+            {
+                const auto& err = outcome.GetError();
+                const bool sourceMayHaveChanged =
+                    destinationMustNotExist && sourceRevision.HasIdentity() && err.GetResponseCode() == Aws::Http::HttpResponseCode::PRECONDITION_FAILED;
+                HRESULT hr = sourceMayHaveChanged ? HresultFromAwsError(err)
+                             : conditional        ? HresultFromConditionalWriteError(err, destinationMustNotExist)
+                                                  : HresultFromAwsError(err);
+                if (hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && destinationMustNotExist && sourceRevision.HasIdentity())
+                {
+                    const auto probeStartedAt = std::chrono::steady_clock::now();
+                    const HRESULT sourceHr    = ValidateS3SourceRevisionStillExists(*GetS3Client(fs, destinationCtx), sourceBucket, sourceKey, sourceRevision);
+                    if (sourceIdentityProbeCount != nullptr)
+                    {
+                        ++*sourceIdentityProbeCount;
+                    }
+                    if (sourceIdentityProbeUs != nullptr)
+                    {
+                        *sourceIdentityProbeUs += Debug::Perf::ElapsedUs(probeStartedAt);
+                    }
+                    hr = SUCCEEDED(sourceHr) ? HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) : sourceHr;
+                }
+                if (hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
+                {
+                    return hr;
+                }
+                const std::wstring details = std::format(L"src='{}:{}' dst='{}:{}'",
+                                                         Utf16FromUtf8(sourceBucket),
+                                                         Utf16FromUtf8(sourceKey),
+                                                         Utf16FromUtf8(destinationBucket),
+                                                         Utf16FromUtf8(destinationKey));
+                LogAwsFailure(L"S3", L"CopyObject", destinationCtx, err, details);
                 return hr;
             }
-            const std::wstring details = std::format(L"src='{}:{}' dst='{}:{}'",
-                                                     Utf16FromUtf8(sourceBucket),
-                                                     Utf16FromUtf8(sourceKey),
-                                                     Utf16FromUtf8(destinationBucket),
-                                                     Utf16FromUtf8(destinationKey));
-            LogAwsFailure(L"S3", L"CopyObject", destinationCtx, err, details);
-            return hr;
-        }
 
-        if (! sourceRevision.versionId.empty())
-        {
-            const Aws::String& returnedVersionId = outcome.GetResult().GetCopySourceVersionId();
-            if (returnedVersionId.empty() || ! AwsStringEquals(sourceRevision.versionId, returnedVersionId))
+            if (! sourceRevision.versionId.empty())
             {
-                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                const Aws::String& returnedVersionId = outcome.GetResult().GetCopySourceVersionId();
+                if (returnedVersionId.empty() || ! AwsStringEquals(sourceRevision.versionId, returnedVersionId))
+                {
+                    return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+                }
             }
-        }
 
-        if (destinationRevision != nullptr)
-        {
-            const auto& result  = outcome.GetResult();
-            const auto& details = result.GetCopyObjectResultDetails();
-            destinationRevision->etag.assign(details.GetETag().c_str(), details.GetETag().size());
-            destinationRevision->versionId.assign(result.GetVersionId().c_str(), result.GetVersionId().size());
-        }
+            if (destinationRevision != nullptr)
+            {
+                const auto& result  = outcome.GetResult();
+                const auto& details = result.GetCopyObjectResultDetails();
+                destinationRevision->etag.assign(details.GetETag().c_str(), details.GetETag().size());
+                const auto& modified = details.GetLastModified();
+                if (modified.WasParseSuccessful() && modified.Millis() > 0)
+                    destinationRevision->publishedLastWriteTime = AwsDateTimeToFileTime64(modified);
+                destinationRevision->versionId.assign(result.GetVersionId().c_str(), result.GetVersionId().size());
+            }
 
-        return S_OK;
+            return S_OK;
+        };
+        if (conditional)
+            return publish(GetS3PublicationClient(fs, destinationCtx), Aws::S3::Model::CopyObjectRequest{});
+        return publish(GetS3Client(fs, destinationCtx), Aws::S3Crt::Model::CopyObjectRequest{});
     }
 
     S3MultipartUploadSession session{};
@@ -1290,7 +1357,7 @@ private:
         parts.push_back(std::move(uploaded));
     }
 
-    hr = CompleteS3MultipartUpload(fs, session, parts, destinationMustNotExist, destinationRevision);
+    hr = CompleteS3MultipartUpload(fs, session, parts, destinationMustNotExist, destinationRevision, {}, replacement);
     if (FAILED(hr))
     {
         return hr;
@@ -1307,7 +1374,8 @@ private:
                                              HANDLE file,
                                              uint64_t sizeBytes,
                                              bool destinationMustNotExist,
-                                             S3ObjectRevision* destinationRevision) noexcept
+                                             S3ObjectRevision* destinationRevision,
+                                             const S3DestinationReplacement* replacement) noexcept
 {
     if (destinationRevision != nullptr)
     {
@@ -1395,7 +1463,7 @@ private:
             ++partNumber;
         }
 
-        hr = CompleteS3MultipartUpload(fs, session, parts, destinationMustNotExist, destinationRevision);
+        hr = CompleteS3MultipartUpload(fs, session, parts, destinationMustNotExist, destinationRevision, {}, replacement);
         if (FAILED(hr))
         {
             return hr;
@@ -1405,7 +1473,7 @@ private:
         return S_OK;
     }
 
-    return PutS3ObjectFromHandle(fs, ctx, bucket, key, file, sizeBytes, destinationMustNotExist, destinationRevision);
+    return PutS3ObjectFromHandle(fs, ctx, bucket, key, file, sizeBytes, destinationMustNotExist, destinationRevision, replacement);
 }
 
 namespace
@@ -1417,52 +1485,89 @@ namespace
                                             HANDLE file,
                                             uint64_t sizeBytes,
                                             bool destinationMustNotExist,
-                                            S3ObjectRevision* destinationRevision) noexcept
+                                            S3ObjectRevision* destinationRevision,
+                                            const S3DestinationReplacement* replacement) noexcept
 {
-    const std::shared_ptr<Aws::S3Crt::S3CrtClient> client = GetS3Client(fs, ctx);
-    Aws::S3Crt::Model::PutObjectRequest req;
-    req.SetBucket(Aws::String(bucket.data(), bucket.size()));
-    req.SetKey(Aws::String(key.data(), key.size()));
-    req.SetContentLength(static_cast<long long>(sizeBytes));
-    if (destinationMustNotExist)
+    const bool conditional = destinationMustNotExist || replacement != nullptr;
+    const auto publish     = [&](const auto& client, auto&& req) noexcept -> HRESULT
     {
-        req.SetIfNoneMatch("*");
-    }
-
-    auto body = Aws::MakeShared<HandleReadIStream>("rs3-put", file, sizeBytes);
-    req.SetBody(body);
-
-    ArmS3RequestControl(req);
-    const auto outcome = client->PutObject(req);
-
-    const HRESULT readHr = ValidateS3UploadReadResult(sizeBytes, body->GetConsumedBytes(), body->GetReadError());
-    if (FAILED(readHr))
-    {
-        return readHr;
-    }
-
-    if (! outcome.IsSuccess())
-    {
-        const auto& err  = outcome.GetError();
-        const HRESULT hr = HresultFromS3ConditionalPublicationError(err, destinationMustNotExist);
-        if (hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
+        req.SetBucket(Aws::String(bucket.data(), bucket.size()));
+        req.SetKey(Aws::String(key.data(), key.size()));
+        req.SetContentLength(static_cast<long long>(sizeBytes));
+        if (replacement != nullptr)
         {
+            req.SetIfMatch(ToAwsString(replacement->etag));
+        }
+        else if (destinationMustNotExist)
+        {
+            req.SetIfNoneMatch("*");
+        }
+
+        // The XML client can seek to hash a request before dispatch. Only a
+        // sub-part-sized relay uses this buffer. Finish reading before the final HEAD.
+        std::shared_ptr<HandleReadIStream> body;
+        if (conditional)
+        {
+            if (sizeBytes >= kMultipartMinPartSizeBytes)
+                return E_INVALIDARG;
+            Aws::String bytes(static_cast<size_t>(sizeBytes), '\0');
+            const HRESULT read = ReadExactBytesFromFile(file, bytes.data(), bytes.size());
+            if (FAILED(read))
+                return read;
+            req.SetBody(Aws::MakeShared<Aws::StringStream>("rs3-put-once", std::move(bytes)));
+        }
+        else
+        {
+            body = Aws::MakeShared<HandleReadIStream>("rs3-put", file, sizeBytes);
+            req.SetBody(body);
+        }
+
+        if (replacement != nullptr)
+        {
+            const HRESULT hr = replacement->revalidate();
+            if (FAILED(hr))
+                return hr;
+        }
+        ArmS3RequestControl(req);
+        const auto outcome = client->PutObject(req);
+
+        const HRESULT readHr = body ? ValidateS3UploadReadResult(sizeBytes, body->GetConsumedBytes(), body->GetReadError()) : S_OK;
+        if (FAILED(readHr) && ! conditional)
+        {
+            return readHr;
+        }
+
+        if (! outcome.IsSuccess())
+        {
+            const auto& err  = outcome.GetError();
+            const HRESULT hr = conditional ? HresultFromConditionalWriteError(err, destinationMustNotExist) : HresultFromAwsError(err);
+            if (hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
+            {
+                return hr;
+            }
+            const std::wstring details = std::format(L"bucket='{}' key='{}'", Utf16FromUtf8(bucket), Utf16FromUtf8(key));
+            LogAwsFailure(L"S3", L"PutObject", ctx, err, details);
             return hr;
         }
-        const std::wstring details = std::format(L"bucket='{}' key='{}'", Utf16FromUtf8(bucket), Utf16FromUtf8(key));
-        LogAwsFailure(L"S3", L"PutObject", ctx, err, details);
-        return hr;
-    }
 
-    if (destinationRevision != nullptr)
-    {
-        const auto& result = outcome.GetResult();
-        destinationRevision->etag.assign(result.GetETag().c_str(), result.GetETag().size());
-        destinationRevision->versionId.assign(result.GetVersionId().c_str(), result.GetVersionId().size());
-        destinationRevision->crc64NvmeBase64.assign(result.GetChecksumCRC64NVME().c_str(), result.GetChecksumCRC64NVME().size());
-    }
+        if (FAILED(readHr))
+        {
+            return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+        }
 
-    return S_OK;
+        if (destinationRevision != nullptr)
+        {
+            const auto& result = outcome.GetResult();
+            destinationRevision->etag.assign(result.GetETag().c_str(), result.GetETag().size());
+            destinationRevision->versionId.assign(result.GetVersionId().c_str(), result.GetVersionId().size());
+            destinationRevision->crc64NvmeBase64.assign(result.GetChecksumCRC64NVME().c_str(), result.GetChecksumCRC64NVME().size());
+        }
+
+        return S_OK;
+    };
+    if (conditional)
+        return publish(GetS3PublicationClient(fs, ctx), Aws::S3::Model::PutObjectRequest{});
+    return publish(GetS3Client(fs, ctx), Aws::S3Crt::Model::PutObjectRequest{});
 }
 } // namespace
 } // namespace FileSystemS3Internal

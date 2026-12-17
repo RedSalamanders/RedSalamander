@@ -46,6 +46,46 @@
         return reject(L"Recycle certified unobserved removal counts or crossed its canceled operation control");
     constexpr FileSystemBindFlags deleteBinding =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_DELETE);
+    {
+        using Env                               = RedSalamander::TestSupport::ScopedEnvironmentVariable;
+        constexpr std::wstring_view observedKey = L"REDSALAMANDER_FILEOPS_DELETE_NO_RECALL_OBSERVED";
+        constexpr std::wstring_view unsafeKey   = L"REDSALAMANDER_FILEOPS_DELETE_RECALL_CAPABLE_OPEN";
+        constexpr std::string_view payload      = "owned delete probe";
+        constexpr std::string_view survivor     = "independent retained file";
+        const auto source                       = fixture / L"no-recall-delete.bin";
+        const auto sibling                      = fixture / L"no-recall-retained.bin";
+        wil::com_ptr<IFileSystemIO> io;
+        if (! state.fsLocal.try_query_to(io.put()) || ! SelfTest::WriteTextFile(source, payload) || ! SelfTest::WriteTextFile(sibling, survivor))
+            return reject(L"no-recall Delete fixture unavailable");
+
+        const Env probe(L"REDSALAMANDER_FILEOPS_DELETE_NO_RECALL_PROBE", source.native());
+        const Env unsafe(unsafeKey, std::nullopt);
+        const auto sawNoRecall         = [&]() noexcept { return GetEnvVarTrimmed(observedKey) == L"1" && GetEnvVarTrimmed(unsafeKey).empty(); };
+        constexpr auto metadataBinding = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
+        for (const auto flags : {metadataBinding, deleteBinding})
+        {
+            const Env observed(observedKey, std::nullopt);
+            wil::com_ptr<IFileSystemBoundObject> exact;
+            if (binding->BindObject(source.c_str(), flags, exact.put()) != S_OK || ! exact || ! sawNoRecall())
+                return reject(L"the ordinary Delete metadata or authority bind did not ask for a no-recall open without data access");
+        }
+
+        const Env observed(observedKey, std::nullopt);
+        auto task = newTask(source);
+        FileSystemOptions options{};
+        task->InitializeFileSystemOptions(options, nullptr);
+        const HRESULT status = [&]() noexcept
+        {
+            task->_dbgCallbackActiveScopeCount.fetch_add(1u, std::memory_order_relaxed);
+            const auto callbacks = wil::scope_exit([&]() noexcept { task->_dbgCallbackActiveScopeCount.fetch_sub(1u, std::memory_order_relaxed); });
+            return state.fsLocal->DeleteItem(source.c_str(), FILESYSTEM_FLAG_NONE, &options, nullptr, nullptr);
+        }();
+        const bool sourceGone = GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+        std::string siblingBytes;
+        if (status != S_OK || ! sawNoRecall() || ! sourceGone || task->_completedWorkFileCount.load(std::memory_order_acquire) != 1u ||
+            ! ReadFileTextFsIo(io, sibling, siblingBytes) || siblingBytes != survivor)
+            return reject(L"ordinary Delete failed its no-recall open, exact removal, or neighboring file check");
+    }
     const auto partialRoot = fixture / L"readonly-subtree";
     const auto ordinary    = partialRoot / L"ordinary.bin";
     const auto readonly    = partialRoot / L"readonly.bin";
@@ -383,6 +423,23 @@
         ! PromptHasAction(prompt.value(), Task::ConflictAction::DeleteReadOnly) || ! prompt.value().applyToAllEligible ||
         beforeConsent == INVALID_FILE_ATTRIBUTES || (beforeConsent & FILE_ATTRIBUTE_READONLY) == 0u)
         return reject(L"actual readonly-child evidence did not produce an explicit exact-root task-scoped repeatable DeleteReadOnly action");
+    // Directory enumeration order is not guaranteed. Compare the in-question count
+    // with disk while the worker is stopped, before granting the subtree retry.
+    const DWORD sibling = GetFileAttributesW((source / L"ordinary.bin").c_str());
+    if (sibling == INVALID_FILE_ATTRIBUTES && GetLastError() != ERROR_FILE_NOT_FOUND)
+        return reject(L"could not establish how many siblings were deleted before the question");
+    const auto alreadyRemoved = FormatStringResource(nullptr, IDS_FMT_FILEOPS_ALREADY_REMOVED_IN_FOLDER, sibling == INVALID_FILE_ATTRIBUTES ? 1ull : 0ull);
+    FileOperations::ConflictPromptTextFacts visible{};
+    visible.operation             = FILESYSTEM_DELETE;
+    visible.bucket                = static_cast<uint8_t>(prompt->bucket);
+    visible.sourceIsDirectory     = prompt->sourceMetadata.isDirectory;
+    visible.sourcePath            = prompt->sourcePath;
+    visible.readOnlyDeleteOffered = true;
+    visible.consentDetail         = prompt->consentDetail;
+    const auto question           = FileOperations::BuildConflictPromptQuestion(visible);
+    if (! question.contains(readonly.native()) || ! question.contains(alreadyRemoved) ||
+        ! question.contains(LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_READONLY_DELETE_FOLDER)))
+        return reject(L"the retained folder question must identify the read-only file and exact sibling progress");
     task->SkipDiscovery();
     if (! task->SubmitConflictDecision(prompt.value().generation, Task::ConflictAction::DeleteReadOnly, false))
         return reject(L"explicit DeleteReadOnly answer was rejected");
@@ -400,8 +457,116 @@
         ! summary->completedWorkCountsKnown || summary->completedWorkFileCount != 2u || summary->completedWorkFolderCount != 1u ||
         summary->completedWorkBytes != 46u || ! summary->discoverySkipped)
         return reject(L"completed task lost successful exact 2-file/1-folder/46-byte removal accounting");
-    AppendLog(L"Readonly Delete user consent: normal parent/readonly child; separate initial permanent and explicit readonly confirmations; retained before "
-              L"answer; exact completed2 files/1 folder/46 B; foreground preserved.");
+    for (const auto answer : {Task::ConflictAction::Skip, Task::ConflictAction::Cancel})
+    {
+        operations->DismissCompletedTask(taskId);
+        operations->DebugRemoveDiagnosticsForTask(taskId);
+        state.completedTasks.erase(taskId);
+        taskId = 0u;
+
+        const bool skip          = answer == Task::ConflictAction::Skip;
+        const auto stopRoot      = root / (skip ? L"skip-parent" : L"cancel-parent");
+        const auto blockedFolder = stopRoot / L"readonly-folder";
+        const auto deletedChild  = blockedFolder / L"ordinary.bin";
+        // The only child of the blocking directory must be removed before its disposition
+        // is possible. This witness cannot depend on the ordering of directory entries.
+        if (! WriteFilledTestFile(deletedChild, 17u, 0x37u) || ! SetFileAttributesW(blockedFolder.c_str(), FILE_ATTRIBUTE_READONLY))
+            return reject(L"owned partial-stop subtree unavailable");
+        const auto started = StartFileOperationAndGetId(
+            operations, FILESYSTEM_DELETE, FolderWindow::Pane::Left, std::nullopt, state.fsLocal, {stopRoot}, {}, FILESYSTEM_FLAG_RECURSIVE, false);
+        if (! started)
+            return reject(L"partial-stop permanent Delete admission failed");
+        taskId = started.value();
+        std::optional<Task::ConflictPromptState> stopPrompt;
+        const auto waitForPrompt = [&](uint64_t prior) noexcept
+        {
+            return RedSalamander::TestSupport::PumpMessagesUntil(
+                       [&]() noexcept
+            {
+                stopPrompt = TryGetConflictPromptCopy(operations->FindTask(taskId));
+                return stopPrompt && stopPrompt->generation != prior && stopPrompt->buttonsPublishable && ! stopPrompt->metadataLoading;
+            },
+                       {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"partial Delete stop question"})
+                .conditionMet;
+        };
+        if (! waitForPrompt(0u) || stopPrompt->bucket != Task::ConflictBucket::PermanentDeleteConfirmation)
+            return reject(L"partial-stop case did not ask for initial permanent Delete consent");
+        auto* stopTask                   = operations->FindTask(taskId);
+        const uint64_t consentGeneration = stopPrompt->generation;
+        if (! stopTask || ! stopTask->SubmitConflictDecision(consentGeneration, Task::ConflictAction::PermanentDelete, false) ||
+            ! waitForPrompt(consentGeneration))
+            return reject(L"partial-stop case did not reach the read-only question");
+        stopTask               = operations->FindTask(taskId);
+        const auto removedText = FormatStringResource(nullptr, IDS_FMT_FILEOPS_ALREADY_REMOVED_IN_FOLDER, 1ull);
+        if (! stopTask || stopPrompt->sourcePath != stopRoot.native() || ! PromptHasAction(stopPrompt.value(), Task::ConflictAction::DeleteReadOnly) ||
+            ! PromptHasAction(stopPrompt.value(), answer) || ! stopPrompt->consentDetail.contains(blockedFolder.native()) ||
+            ! stopPrompt->consentDetail.contains(removedText) || GetFileAttributesW(deletedChild.c_str()) != INVALID_FILE_ATTRIBUTES ||
+            GetLastError() != ERROR_FILE_NOT_FOUND)
+            return reject(L"the question must prove one already-deleted file before Skip or Cancel");
+        stopTask->SkipDiscovery();
+        if (! stopTask->SubmitConflictDecision(stopPrompt->generation, answer, false))
+            return reject(L"partial-stop decision was rejected");
+        const auto stopped          = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+            return state.completedTasks.contains(taskId) && ! operations->FindTask(taskId);
+        }, {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"partial Delete stop completion"});
+        const DWORD retainedRoot    = GetFileAttributesW(stopRoot.c_str());
+        const DWORD retainedBlocker = GetFileAttributesW(blockedFolder.c_str());
+        if (! stopped.conditionMet || GetForegroundWindow() != foreground || retainedRoot == INVALID_FILE_ATTRIBUTES ||
+            (retainedRoot & FILE_ATTRIBUTE_DIRECTORY) == 0u || retainedBlocker == INVALID_FILE_ATTRIBUTES ||
+            (retainedBlocker & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) != (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY) ||
+            GetFileAttributesW(deletedChild.c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND)
+            return reject(L"the partial stop must retain both folders and read-only protection with the previously deleted file still absent");
+
+        const HRESULT expectedHr  = skip ? S_FALSE : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        const auto stopCompletion = state.completedTasks.find(taskId);
+        std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> stopSummaries;
+        operations->CollectCompletedTasks(stopSummaries);
+        const auto stopSummary = std::ranges::find_if(stopSummaries, [taskId](const auto& value) noexcept { return value.taskId == taskId; });
+        if (stopCompletion == state.completedTasks.end() || stopCompletion->second.hr != expectedHr || stopSummary == stopSummaries.end() ||
+            stopSummary->resultHr != expectedHr || ! stopSummary->completedWorkCountsKnown || stopSummary->completedWorkFileCount != 1u ||
+            stopSummary->completedWorkFolderCount != 0u || stopSummary->completedWorkBytes != 17u || stopSummary->completedWorkItemCount != 1u ||
+            stopSummary->skippedWorkItemCount != (skip ? 1u : 0u) || stopSummary->failedWorkItemCount != 0u || stopSummary->warningCount != 0u ||
+            stopSummary->errorCount != 0u || stopSummary->indeterminateItemCount != 0u || stopSummary->unknownSourceCount != 0u ||
+            stopSummary->retainedSourceCount != 1u || stopSummary->quietUserChoice != skip)
+            return reject(std::format(L"partial Stop lost known Delete and decision accounting (Skip={}, actual HRESULT=0x{:08X})",
+                                      skip,
+                                      stopCompletion == state.completedTasks.end() ? static_cast<unsigned long>(E_PENDING)
+                                                                                   : static_cast<unsigned long>(stopCompletion->second.hr)));
+        const auto deleted  = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_DELETED, 1ull);
+        const auto skipped  = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_SKIPPED, 1ull);
+        const auto canceled = FormatStringResource(nullptr, IDS_FMT_FILEOPS_RESULT_CANCELED_DELETED, 1u);
+        const HWND popup    = operations->GetPopupHwndForSelfTest();
+        using namespace FileOperationsPopupInternal;
+        TaskSnapshot terminal{};
+        if (deleted.empty() || skipped.empty() || canceled.empty() ||
+            (skip && (! stopSummary->resultSummary.contains(deleted) || ! stopSummary->resultSummary.contains(skipped))) ||
+            (! skip && stopSummary->resultSummary != canceled) || ! DebugGetFileOperationsPopupTaskSnapshot(popup, taskId, terminal) || ! terminal.finished ||
+            terminal.statusKind != (skip ? TaskSnapshot::StatusKind::Done : TaskSnapshot::StatusKind::Canceled) ||
+            terminal.resultSummary != stopSummary->resultSummary)
+            return reject(L"the terminal card must project the committed deletion with the correct Skip or Cancel caption");
+
+        PopupLayoutDebugSnapshot layout{};
+        layout.taskId = taskId;
+        if (IsWindowVisible(popup) && DebugGetFileOperationsPopupLayoutSnapshot(popup, layout) && layout.usesDxUiHost && ! layout.failureSurfaceActive &&
+            ! layout.footerOnly)
+        {
+            if (layout.completedGroupToggleVisible && ! layout.completedGroupExpanded &&
+                ! DebugInvokeFileOperationsPopup(popup, {PopupHitTest::Kind::CompletedGroupToggle}))
+                return reject(L"could not expand the completed group for the partial-stop result");
+            if (! DebugGetFileOperationsPopupLayoutSnapshot(popup, layout) ||
+                (layout.taskCollapsed && ! DebugInvokeFileOperationsPopup(popup, {PopupHitTest::Kind::TaskToggleCollapse, taskId})))
+                return reject(L"could not expand the completed partial-stop card");
+            const auto painted = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+                return DebugGetFileOperationsPopupLayoutSnapshot(popup, layout) && layout.taskTerminalSummaryVisible && layout.taskTerminalSummaryFits;
+            }, {.timeout = SelfTest::Scale(std::chrono::seconds(3)), .operationName = L"partial Delete stop rendered summary"});
+            if (! painted.conditionMet || GetForegroundWindow() != foreground)
+                return reject(L"the visible retained card must paint the full partial-stop summary without taking focus");
+        }
+        if (! SetFileAttributesW(blockedFolder.c_str(), FILE_ATTRIBUTE_NORMAL))
+            return reject(L"could not clear the owned fixture folder's read-only attribute for cleanup");
+    }
+    AppendLog(L"Readonly Delete user consent: confirmed 2 files/1 folder/46 B; both Skip and Cancel preserved the exact prior deletion and retained "
+              L"folders with the corresponding result caption. Foreground preserved.");
     return true;
 }
 
@@ -450,6 +615,19 @@
     std::filesystem::create_directories(source / L"empty", ec);
     if (ec)
         return reject(L"owned empty source folder unavailable");
+    constexpr DWORD directoryOpenFlags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+    constexpr DWORD shareAll           = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    constexpr uint64_t creationTicks   = 132'223'104'000'000'000ull;
+    constexpr uint64_t writeTicks      = creationTicks + 864'000'000'000ull;
+    constexpr FILETIME expectedCreation{static_cast<DWORD>(creationTicks), static_cast<DWORD>(creationTicks >> 32u)};
+    constexpr FILETIME expectedWrite{static_cast<DWORD>(writeTicks), static_cast<DWORD>(writeTicks >> 32u)};
+    {
+        const auto nestedSource = MakeExtendedPathForSelfTest(source / L"nested");
+        const wil::unique_hfile sourceTimes(
+            CreateFileW(nestedSource.c_str(), FILE_WRITE_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, directoryOpenFlags, nullptr));
+        if (! sourceTimes || ! SetFileTime(sourceTimes.get(), &expectedCreation, nullptr, &expectedWrite))
+            return reject(L"could not seed known source-folder creation and modification times");
+    }
     for (const bool sequential : {false, true})
     {
         const auto destination = root / (sequential ? L"sequential" : L"parallel");
@@ -478,10 +656,32 @@
         }, {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"bridge folder completion hold"});
         if (! held.conditionMet || ! HasFileOpsBridgeDirectoryRestorePauseEnteredForSelfTest())
             return reject(L"forced bridge did not reach its real post-child folder boundary");
+        const auto nestedDestination = MakeExtendedPathForSelfTest(destination / L"tree" / L"nested");
+        const wil::unique_hfile heldDirectory(CreateFileW(nestedDestination.c_str(),
+                                                          FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                                                          FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                          nullptr,
+                                                          OPEN_EXISTING,
+                                                          directoryOpenFlags,
+                                                          nullptr));
+        if (! heldDirectory)
+            return reject(L"could not hold the published folder without delete sharing");
+        const wil::unique_hfile oldPublicationAccess(CreateFileW(
+            nestedDestination.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE, shareAll, nullptr, OPEN_EXISTING, directoryOpenFlags, nullptr));
+        if (oldPublicationAccess || GetLastError() != ERROR_SHARING_VIOLATION)
+            return reject(L"the held folder must refuse the former publication bind's DELETE access");
+        FILETIME creation{};
+        FILETIME write{};
+        if (! GetFileTime(heldDirectory.get(), &creation, nullptr, &write) || CompareFileTime(&creation, &expectedCreation) == 0 ||
+            CompareFileTime(&write, &expectedWrite) == 0)
+            return reject(L"the published folder must still have different times before restoration");
         ReleaseFileOpsBridgeDirectoryRestorePauseForSelfTest();
         const auto completed = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
             return state.completedTasks.contains(taskId) && ! operations->FindTask(taskId);
         }, {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"bridge completed folder counters"});
+        if (! completed.conditionMet || ! GetFileTime(heldDirectory.get(), &creation, nullptr, &write) || CompareFileTime(&creation, &expectedCreation) != 0 ||
+            CompareFileTime(&write, &expectedWrite) != 0)
+            return reject(L"Bridge Copy did not restore both times on the published folder while DELETE access was unavailable");
         std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> summaries;
         operations->CollectCompletedTasks(summaries);
         const auto summary            = std::ranges::find_if(summaries, [taskId](const auto& value) noexcept { return value.taskId == taskId; });
@@ -515,8 +715,196 @@
         taskId = 0u;
         SetFileOpsBridgeDirectoryRestorePauseForSelfTest({});
     }
-    AppendLog(L"Bridge completed folders: actual parallel and verified sequential routes each completed2 files/3 folders, retained summary counts, exact "
-              L"payloads and foreground preserved.");
+    AppendLog(L"Bridge completed folders: parallel and verified sequential Copy each copied two files and three folders, restored folder times while DELETE "
+              L"access was unavailable, and preserved exact payloads and foreground.");
+    return true;
+}
+
+[[nodiscard]] bool RunFileOpsPaneReadonlyRecycleChecks(SelfTestState& state) noexcept
+{
+    using Task          = FolderWindow::FileOperationState::Task;
+    using Action        = Task::ConflictAction;
+    constexpr auto pane = FolderWindow::Pane::Left;
+    const auto reject   = [](std::wstring_view reason) noexcept
+    {
+        AppendLog(std::format(L"F8 read-only Recycle: {}", reason));
+        return false;
+    };
+    auto* folder     = TryGetFolderWindow(state.mainWindow);
+    auto* operations = state.fileOps;
+    if (! folder || ! operations || ! state.fsLocal || folder->GetFileSystemPluginId(pane) != kPluginIdLocal ||
+        ! CancelOutstandingSelfTestOperations(operations))
+        return reject(L"idle Local pane unavailable");
+    RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
+    if (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! blocker.Start())
+        return reject(L"no-activation guard unavailable");
+
+    const auto root               = state.tempRoot / L"f8-readonly-recycle";
+    const auto recycled           = root / L"readonly-recycled.bin";
+    const auto retained           = root / L"readonly-refused.bin";
+    const auto refusedA           = root / L"ordinary-a.bin";
+    const auto refusedB           = root / L"ordinary-b.bin";
+    const auto witness            = std::filesystem::path(recycled.native() + L".selftest-recycled");
+    const std::string sourceBytes = "original read-only payload";
+    constexpr DWORD readOnly      = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE;
+    wil::com_ptr<IFileSystemIO> io;
+    if (! state.fsLocal.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
+        return reject(L"owned fixture or Local readback unavailable");
+
+    try
+    {
+        // Every selected path is intercepted before the Local provider calls the Shell.
+        const auto refused = std::format(L"{}|{}|{}", retained.native(), refusedA.native(), refusedB.native());
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable renameRecycle(L"REDSALAMANDER_FILEOPS_RECYCLE_RENAME_WITNESS_PATH", recycled.native());
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable refuseRecycle(L"REDSALAMANDER_FILEOPS_RECYCLE_LONG_PATH", refused);
+        const auto originalPath          = folder->GetCurrentPath(pane);
+        const auto originalPane          = folder->GetActivePane();
+        const auto originalConfirmations = g_settings.confirmations;
+        const auto originalAutoDismiss   = operations->GetAutoDismissSuccess();
+        const auto originalAutoAccept    = HostGetAutoAcceptPrompts();
+        const auto originalOverride      = HostGetTestPromptResultOverride();
+        const HWND originalPopup         = operations->GetPopupHwndForSelfTest();
+        uint64_t taskId                  = 0u;
+        const auto cleanup               = wil::scope_exit([&]() noexcept
+        {
+            if (CancelOutstandingSelfTestOperations(operations))
+            {
+                if (taskId != 0u)
+                {
+                    operations->DismissCompletedTask(taskId);
+                    operations->DebugRemoveDiagnosticsForTask(taskId);
+                    state.completedTasks.erase(taskId);
+                }
+                if (! originalPopup && operations->GetPopupHwndForSelfTest())
+                    operations->DebugResetPopupForSelfTest();
+                for (const auto* path : {&recycled, &retained, &witness})
+                {
+                    if (GetFileAttributesW(path->c_str()) != INVALID_FILE_ATTRIBUTES)
+                        static_cast<void>(SetFileAttributesW(path->c_str(), FILE_ATTRIBUTE_NORMAL));
+                }
+                static_cast<void>(SelfTest::RemoveAll(root));
+            }
+            else
+                state.retainTempRootOnFailure = true;
+            if (originalPath)
+                folder->SetFolderPath(pane, *originalPath);
+            folder->SetActivePane(originalPane);
+            g_settings.confirmations = originalConfirmations;
+            operations->SetAutoDismissSuccess(originalAutoDismiss);
+            HostSetAutoAcceptPrompts(originalAutoAccept);
+            HostSetTestPromptResultOverride(originalOverride);
+            static_cast<void>(operations->DebugFlushPendingSettingsSaveForSelfTest(5'000u));
+        });
+        for (const auto* path : {&recycled, &retained, &refusedA, &refusedB})
+        {
+            if (! WriteFileTextFsIo(io, *path, sourceBytes))
+                return reject(L"could not write fixture payload");
+        }
+        if (! SetFileAttributesW(recycled.c_str(), readOnly) || ! SetFileAttributesW(retained.c_str(), readOnly))
+            return reject(L"could not set read-only attributes");
+        const DWORD recycledAttributes = GetFileAttributesW(recycled.c_str());
+        const DWORD retainedAttributes = GetFileAttributesW(retained.c_str());
+        if (recycledAttributes == INVALID_FILE_ATTRIBUTES || retainedAttributes == INVALID_FILE_ATTRIBUTES ||
+            (recycledAttributes & retainedAttributes & FILE_ATTRIBUTE_READONLY) == 0u)
+            return reject(L"could not verify both read-only fixtures before admission");
+
+        if (! g_settings.confirmations)
+            g_settings.confirmations.emplace();
+        g_settings.confirmations->confirmOn.deleteItems = false;
+        operations->SetAutoDismissSuccess(false);
+        HostSetAutoAcceptPrompts(false);
+        HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
+        folder->SetFolderPath(pane, root);
+        const auto listed = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            return CurrentPanePathEquals(folder, pane, root) && folder->DebugHasItemDisplayName(pane, recycled.filename().native()) &&
+                   folder->DebugHasItemDisplayName(pane, retained.filename().native()) && folder->DebugHasItemDisplayName(pane, refusedA.filename().native()) &&
+                   folder->DebugHasItemDisplayName(pane, refusedB.filename().native());
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"read-only Recycle pane listing"});
+        if (! listed.conditionMet)
+            return reject(L"the pane did not list the owned files");
+        folder->SetActivePane(pane);
+        SendMessageW(state.mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_SELECTION_SELECT_ALL, 0), 0);
+        const auto selection = folder->DebugGetFocusSelectionStateSnapshot(pane);
+        if (selection.selectedCount != 4u || selection.selectedFileCount != 4u)
+            return reject(L"the pane did not select the four exact fixture files");
+
+        const uint64_t promptsBefore = HostGetTestPromptRequestCount();
+        SendMessageW(state.mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_DELETE, 0), 0);
+        std::vector<Task*> tasks;
+        operations->CollectTasks(tasks);
+        if (tasks.size() != 1u || tasks.front()->GetOperation() != FILESYSTEM_DELETE)
+            return reject(L"the pane Delete command did not admit its Recycle task");
+        taskId = tasks.front()->GetId();
+        std::wstring permanentlyDeletedPath;
+        std::vector<std::wstring> promptedPaths;
+        uint64_t generation = 0u;
+        bool expected       = true;
+        const auto finished = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            auto* task = operations->FindTask(taskId);
+            if (const auto prompt = TryGetConflictPromptCopy(task); prompt && prompt->buttonsPublishable && prompt->generation != generation)
+            {
+                generation          = prompt->generation;
+                const bool ordinary = prompt->sourcePath == refusedA.native() || prompt->sourcePath == refusedB.native();
+                expected = expected && (ordinary || prompt->sourcePath == retained.native()) && prompt->deferredConsent &&
+                           prompt->bucket == Task::ConflictBucket::RecycleFailed && prompt->status == COPYENGINE_E_RECYCLE_PATH_TOO_LONG &&
+                           prompt->sourceIdentity && prompt->defaultAction == Action::Cancel && prompt->escapeAction == Action::Cancel &&
+                           ! prompt->applyToAllEligible && PromptHasAction(*prompt, Action::PermanentDelete) && PromptHasAction(*prompt, Action::Skip) &&
+                           ! PromptHasAction(*prompt, Action::PermanentDeleteAll) && ! PromptHasAction(*prompt, Action::DeleteReadOnly) &&
+                           std::ranges::find(promptedPaths, prompt->sourcePath) == promptedPaths.end() &&
+                           GetFileAttributesW(prompt->sourcePath.c_str()) != INVALID_FILE_ATTRIBUTES;
+                promptedPaths.push_back(prompt->sourcePath);
+                Action answer = Action::Cancel;
+                if (expected)
+                {
+                    answer = ordinary && permanentlyDeletedPath.empty() ? Action::PermanentDelete : Action::Skip;
+                    if (answer == Action::PermanentDelete)
+                        permanentlyDeletedPath = prompt->sourcePath;
+                }
+                if (! task || ! task->SubmitConflictDecision(generation, answer, false))
+                {
+                    expected = false;
+                    if (task)
+                        task->RequestCancel();
+                }
+            }
+            return state.completedTasks.contains(taskId) && ! operations->HasActiveOperations();
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(15)), .operationName = L"per-item F8 Recycle refusal and completion"});
+        const uint64_t ingressPrompts = HostGetTestPromptRequestCount() - promptsBefore;
+        if (! finished.conditionMet || ! expected || ingressPrompts != 0u || promptedPaths.size() != 3u || permanentlyDeletedPath.empty())
+            return reject(std::format(L"expected no ingress prompt and separate consent for all three refused paths. Saw {} ingress and {} item questions",
+                                      ingressPrompts,
+                                      promptedPaths.size()));
+
+        const auto ordinaryKept = permanentlyDeletedPath == refusedA.native() ? refusedB : refusedA;
+        const auto holds        = [&](const std::filesystem::path& path) noexcept
+        {
+            std::string actual;
+            return ReadFileTextFsIo(io, path, actual) && actual == sourceBytes;
+        };
+        std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> summaries;
+        operations->CollectCompletedTasks(summaries);
+        const auto summary = std::ranges::find(summaries, taskId, &FolderWindow::FileOperationState::CompletedTaskSummary::taskId);
+        if (state.completedTasks.at(taskId).hr != S_FALSE || summary == summaries.end() || summary->removedSourceCount != 2u ||
+            summary->skippedItemCount != 2u || summary->unknownSourceCount != 0u || summary->failedItemCount != 0u ||
+            GetFileAttributesW(recycled.c_str()) != INVALID_FILE_ATTRIBUTES || GetFileAttributesW(permanentlyDeletedPath.c_str()) != INVALID_FILE_ATTRIBUTES ||
+            GetFileAttributesW(witness.c_str()) != recycledAttributes || GetFileAttributesW(retained.c_str()) != retainedAttributes || ! holds(witness) ||
+            ! holds(retained) || ! holds(ordinaryKept))
+            return reject(L"expected a read-only Recycle witness, one explicitly removed file and two unchanged retained originals");
+        if (const auto purge = PurgeExpectedRecycledTestItems(0u); ! purge.empty())
+            return reject(purge);
+    }
+    catch (const std::system_error& error)
+    {
+        return reject(std::format(L"could not arm the sandbox Recycle controls. Error {}", error.code().value()));
+    }
+    AppendLog(
+        L"F8 read-only Recycle: no ingress or read-only prompt for the successful item, attributes intact, per-item permanent consent did not carry over.");
     return true;
 }
 

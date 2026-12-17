@@ -185,6 +185,14 @@ Organised into 12 families spanning phases 5–16.
 
 ---
 
+In a test-enabled x64 Release build, run
+`./test.ps1 -Platform x64 -Configuration Release -SkipBuild -Suites standalone.plugin-contract`
+to check cloud writers against local test endpoints. S3 and Google Drive reject a replacement
+that changed identity at the same timestamp. The S3 case also drops a successful removal reply
+and checks that a newer source version, the delivered copy and its backup survive. Microsoft
+Drive checks that a timestamp cannot authorize an upload over an existing file. These fixtures
+use no live cloud account.
+
 Nested archive Copy regressions are in `FileOpsFamily_CrossProviderRoutes`:
 `FileOps_ArchiveNestedCopyLocal` and `FileOps_ArchiveNestedCopyUnc` copy entries from ZIP,
 7z and multipart RAR through the real File Operations bridge. They verify exact bytes and

@@ -1052,6 +1052,7 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
 
 [[nodiscard]] HRESULT MoveOverwriteTargetToRollbackSibling(const ConnectionInfo& conn,
                                                            std::wstring_view targetPath,
+                                                           const FilesInformationCurl::Entry& observed,
                                                            std::wstring& backupPathOut,
                                                            bool* sourceObservedWithoutMutation) noexcept
 {
@@ -1061,18 +1062,25 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
         return hr;
     }
 
-    if (sourceObservedWithoutMutation)
-    {
-        *sourceObservedWithoutMutation = false;
-    }
-    hr = RemoteRename(conn, targetPath, backupPathOut);
-    if (FAILED(hr))
+    FilesInformationCurl::Entry current{};
+    const HRESULT recheckHr = GetEntryInfo(conn, targetPath, current);
+    if (FAILED(recheckHr) || current.name != observed.name || current.attributes != observed.attributes || current.sizeKnown != observed.sizeKnown ||
+        (current.sizeKnown && current.sizeBytes != observed.sizeBytes) || current.lastWriteTime != observed.lastWriteTime)
     {
         backupPathOut.clear();
-        return hr;
+        return FAILED(recheckHr) && recheckHr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) && recheckHr != HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)
+                   ? recheckHr
+                   : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     }
-
-    return S_OK;
+    bool requestStarted = false;
+    hr                  = RemoteRename(conn, targetPath, backupPathOut, &requestStarted);
+    if (requestStarted && sourceObservedWithoutMutation)
+        *sourceObservedWithoutMutation = false;
+    if (FAILED(hr) && ! requestStarted)
+    {
+        backupPathOut.clear();
+    }
+    return hr;
 }
 
 struct RenameTargetScan final
@@ -1151,7 +1159,7 @@ struct RenameTargetScan final
             return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
         }
 
-        return MoveOverwriteTargetToRollbackSibling(conn, dest, backupPathOut, observed);
+        return MoveOverwriteTargetToRollbackSibling(conn, dest, scan.exact.value(), backupPathOut, observed);
     }
 
     if (scan.folded.empty())
@@ -1176,7 +1184,7 @@ struct RenameTargetScan final
         {
             return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
         }
-        return MoveOverwriteTargetToRollbackSibling(conn, foldedPath, backupPathOut, observed);
+        return MoveOverwriteTargetToRollbackSibling(conn, foldedPath, scan.folded.front(), backupPathOut, observed);
     }
 
     if (probeHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || probeHr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
@@ -1229,9 +1237,9 @@ struct RenameTargetScan final
     }
 
     // The transport exposes no conditional delete by immutable identity. The
-    // backup may have been replaced after publication; retain it as cleanup debt
-    // instead of deleting a path that may now belong to another actor.
-    result.RecordCleanupDebt(CurlCleanupDebtKind::RetainedRollbackSibling, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+    // backup may have been replaced after publication. Report the sibling created
+    // by the approved overwrite without claiming its current contents or ownership.
+    result.RecordApprovedBackup(backupPath);
     return result;
 }
 
@@ -1258,15 +1266,14 @@ struct RenameTargetScan final
     HRESULT hr = PrepareOverwriteTargetForRename(conn, sourcePath, destinationPath, allowOverwrite, backupPath, &sourceObservedWithoutMutation);
     if (FAILED(hr))
     {
-        CurlPublicationResult result{};
-        result.RecordPrimaryFailure(hr);
-        return result;
+        return PreserveOverwriteArtifactsAfterFailure(hr, backupPath);
     }
 
-    hr = RemoteRename(conn, sourcePath, destinationPath);
+    bool requestStarted = false;
+    hr                  = RemoteRename(conn, sourcePath, destinationPath, &requestStarted);
     if (FAILED(hr))
     {
-        if (backupPath.empty() && IsPreSubmissionCurlFailureHr(hr))
+        if (backupPath.empty() && ! requestStarted)
         {
             sourceObservedWithoutMutation = wasObserved;
             CurlPublicationResult result{};
@@ -1288,7 +1295,7 @@ struct RenameTargetScan final
     result.RecordSourceDeletionFailure(sourceDeleteHr);
     if (! backupPath.empty())
     {
-        result.RecordCleanupDebt(CurlCleanupDebtKind::RetainedRollbackSibling, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+        result.RecordApprovedBackup(backupPath);
     }
     return result;
 }
@@ -1335,8 +1342,12 @@ struct RenameTargetScan final
     HRESULT hr = PrepareOverwriteTargetForRename(destinationConn, stagedRemotePath, destinationRemotePath, allowOverwrite, backupPath);
     if (FAILED(hr))
     {
-        CurlPublicationResult result{};
-        result.RecordPrimaryFailure(hr);
+        CurlPublicationResult result = PreserveOverwriteArtifactsAfterFailure(hr, backupPath);
+        if (! backupPath.empty())
+        {
+            result.RecordCleanupDebt(CurlCleanupDebtKind::RetainedStagingSibling, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+            return result;
+        }
         const HRESULT cleanupHr = RemoteDeleteFile(destinationConn, stagedRemotePath);
         if (FAILED(cleanupHr))
         {
@@ -1345,11 +1356,19 @@ struct RenameTargetScan final
         return result;
     }
 
-    hr = RemoteRename(destinationConn, stagedRemotePath, destinationRemotePath);
+    bool requestStarted = false;
+    hr                  = RemoteRename(destinationConn, stagedRemotePath, destinationRemotePath, &requestStarted);
     if (FAILED(hr))
     {
         CurlPublicationResult result = PreserveOverwriteArtifactsAfterFailure(hr, backupPath);
-        const HRESULT cleanupHr      = RemoteDeleteFile(destinationConn, stagedRemotePath);
+        if (requestStarted || ! backupPath.empty())
+        {
+            // A lost reply can follow promotion, and the staging name may already belong
+            // to a new owner. Recovery keeps both names until their ownership is known.
+            result.RecordCleanupDebt(CurlCleanupDebtKind::UnconfirmedStagingSibling, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE));
+            return result;
+        }
+        const HRESULT cleanupHr = RemoteDeleteFile(destinationConn, stagedRemotePath);
         if (FAILED(cleanupHr))
         {
             result.RecordCleanupDebt(CurlCleanupDebtKind::RetainedStagingSibling, cleanupHr);
@@ -1381,6 +1400,8 @@ struct RenameTargetScan final
     {
         return stagedProbeSize == expectedSizeBytes ? S_OK : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
     }
+    if (probeHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || probeHr == E_ABORT || probeHr == HRESULT_FROM_WIN32(ERROR_TIMEOUT))
+        return probeHr;
 
     FilesInformationCurl::Entry stagedInfo{};
     ++requestCount;
@@ -2569,50 +2590,11 @@ struct DeleteTreeWorkItem final
 }
 } // namespace
 
-namespace
-{
-// R3-1: a replacement was granted for one occupant; it must still be there, be a file, and be
-// unchanged since the user saw it (same listing dialect). Nothing is uploaded otherwise.
-[[nodiscard]] HRESULT ValidateCurlReplaceOccupant(const ConnectionInfo& conn,
-                                                  std::wstring_view destinationPath,
-                                                  const CurlReplaceExpectation& expectation,
-                                                  uint64_t& requestCount) noexcept
-{
-    FilesInformationCurl::Entry occupant{};
-    const HRESULT occupantHr = GetEntryInfo(conn, destinationPath, occupant);
-    ++requestCount;
-    if (occupantHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
-    {
-        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
-    }
-    if (FAILED(occupantHr))
-    {
-        return occupantHr;
-    }
-    if ((occupant.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u)
-    {
-        return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
-    }
-    if (expectation.lastWriteTime == 0 || occupant.lastWriteTime == 0)
-    {
-        // R0-RC3: the last-write time is the only token this transport has; without it the
-        // occupant cannot be revalidated and the replacement is refused rather than fail-open.
-        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-    }
-    if (occupant.lastWriteTime != expectation.lastWriteTime)
-    {
-        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
-    }
-    return S_OK;
-}
-} // namespace
-
 CurlPublicationResult FileSystemCurlInternal::PublishCurlWriterTransaction(const ConnectionInfo& conn,
                                                                            std::wstring_view destinationPath,
                                                                            HANDLE file,
                                                                            uint64_t sizeBytes,
                                                                            bool allowOverwrite,
-                                                                           const CurlReplaceExpectation* replaceExpectation,
                                                                            CurlWriterPublicationMetrics& metrics) noexcept
 {
     metrics                   = {};
@@ -2625,17 +2607,6 @@ CurlPublicationResult FileSystemCurlInternal::PublishCurlWriterTransaction(const
         CurlPublicationResult result{};
         result.RecordPrimaryFailure(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
         return result;
-    }
-
-    if (replaceExpectation != nullptr)
-    {
-        const HRESULT occupantHr = ValidateCurlReplaceOccupant(conn, destinationPath, *replaceExpectation, metrics.requestCount);
-        if (FAILED(occupantHr))
-        {
-            CurlPublicationResult result{};
-            result.RecordPrimaryFailure(occupantHr);
-            return result;
-        }
     }
 
     std::wstring stagedRemotePath;
@@ -3368,17 +3339,14 @@ public:
             return cancelHr;
         }
 
-        _mutationDispatched       = true;
-        result->mutationAttempted = TRUE;
-        const HRESULT renamed     = RemoteRename(connection, current.remotePath, destination);
+        bool requestStarted       = false;
+        const HRESULT renamed     = RemoteRename(connection, current.remotePath, destination, &requestStarted);
+        _mutationDispatched       = requestStarted;
+        result->mutationAttempted = requestStarted ? TRUE : FALSE;
         CurlPublicationResult publication{};
         publication.primaryCommitted = renamed == S_OK;
-        const bool preSubmitFailure  = FAILED(renamed) && IsPreSubmissionCurlFailureHr(renamed);
-        if (preSubmitFailure)
-        {
-            result->mutationAttempted = FALSE;
-        }
-        result->mutation = BuildExplicitRenameReceipt(publication, preSubmitFailure);
+        const bool preSubmitFailure  = FAILED(renamed) && ! requestStarted;
+        result->mutation             = BuildExplicitRenameReceipt(publication, preSubmitFailure);
         if (publication.primaryCommitted)
             _owner->NotifySyntheticPathMoved(_path, JoinPluginPath(parent, leaf));
         Debug::Perf::Emit(L"fileops.curl.probed_rename_us", _scheduled ? L"scheduled" : L"inline", Debug::Perf::ElapsedUs(started), 3u, 1u, renamed);

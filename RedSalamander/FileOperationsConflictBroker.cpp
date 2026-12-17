@@ -57,14 +57,13 @@ bool TryAcceptLocked(
     arbiter.decisionAction        = skipAll ? Task::ConflictAction::Skip : (permanentDeleteAll ? Task::ConflictAction::PermanentDelete : action);
     // Skip consumes the same explicit checkbox scope as other reusable choices. Retry
     // remains one attempt even when checked, so a persistent error cannot auto-retry.
-    // The checkbox repeats Delete source only for pairs with a known matching size.
-    const bool discardSourceMayRepeat = action != Task::ConflictAction::DiscardSource || prompt.comparison.size == ConflictSizeRelation::Same;
+    // Delete this source file always answers this one collision.
     // The bulk policies (I63 B6) are task-wide by their own caption; the Apply to all box never applies to them.
-    const bool bulkPolicy = ContextualAnswer(action) != Task::ConflictAction::None;
-    arbiter.decisionApplyToAll =
-        permanentDeleteAll || (skipAll && prompt.skipAllEligible) ||
-        (prompt.applyToAllEligible && action != Task::ConflictAction::Retry && action != Task::ConflictAction::Cancel &&
-         action != Task::ConflictAction::SkipAll && ! bulkPolicy && discardSourceMayRepeat && applyToAll.value_or(prompt.applyToAllChecked));
+    const bool bulkPolicy      = ContextualAnswer(action) != Task::ConflictAction::None;
+    arbiter.decisionApplyToAll = permanentDeleteAll || (skipAll && prompt.skipAllEligible) ||
+                                 (prompt.applyToAllEligible && action != Task::ConflictAction::Retry && action != Task::ConflictAction::Cancel &&
+                                  action != Task::ConflictAction::SkipAll && action != Task::ConflictAction::DiscardSource && ! bulkPolicy &&
+                                  applyToAll.value_or(prompt.applyToAllChecked));
     arbiter.decisionWasOffered = true;
     arbiter.decisionGeneration = generation;
     // Signal before unlocking: no old submission can signal a successor prompt.

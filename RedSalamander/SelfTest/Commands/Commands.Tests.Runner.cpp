@@ -218,12 +218,14 @@ constexpr PrefCategory kPrefCategoryAdvanced           = static_cast<PrefCategor
         return 8;
     if (category == kPrefCategoryFileOperations)
         return 9;
-    if (category == kPrefCategoryCompareDirectories)
+    if (category == PrefCategory::Confirmation)
         return 10;
-    if (category == kPrefCategoryHotPaths)
+    if (category == kPrefCategoryCompareDirectories)
         return 11;
-    if (category == kPrefCategoryAdvanced)
+    if (category == kPrefCategoryHotPaths)
         return 12;
+    if (category == kPrefCategoryAdvanced)
+        return 13;
     return -1;
 }
 

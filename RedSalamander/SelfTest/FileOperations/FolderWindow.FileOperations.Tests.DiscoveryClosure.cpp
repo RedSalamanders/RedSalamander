@@ -2562,6 +2562,14 @@ private:
                 task.completedWorkFolderCount = 4u;
                 task.completedWorkBytes       = 1024u * 1024u * 1024u;
                 task.completedWorkCountsKnown = scene == 3u;
+                // Force the narrow Copy summary onto a second line. The same row at the
+                // wider size then has to shrink again, with the original accessible text.
+                const bool wrapSummary = scene == 0u && widthDip == 480;
+                if (wrapSummary)
+                {
+                    task.copiedFileCount   = 987'654'321'012'345'678ull;
+                    task.copiedFolderCount = 123'456'789'012'345'678ull;
+                }
                 if (scene == 0u && widthDip == 760)
                 {
                     task.discoveryClosed      = true;
@@ -2570,7 +2578,11 @@ private:
                 }
                 std::wstring expected;
                 if (scene == 0u)
-                    expected = FormatStringResource(nullptr, IDS_FMT_FILEOPS_COPIED_FILES_FOLDERS_WRITTEN, 7u, 2u, FormatBytesCompact(task.completedBytes));
+                    expected = FormatStringResource(nullptr,
+                                                    IDS_FMT_FILEOPS_COPIED_FILES_FOLDERS_WRITTEN,
+                                                    wrapSummary ? 987'654'321'012'345'678ull : 7ull,
+                                                    wrapSummary ? 123'456'789'012'345'678ull : 2ull,
+                                                    FormatBytesCompact(task.completedBytes));
                 else if (scene == 1u)
                     expected = FormatStringResource(nullptr, IDS_FMT_FILEOPS_COPIED_FILES_SO_FAR, 7u, FormatBytesCompact(task.completedBytes));
                 else if (scene == 2u)
@@ -2644,6 +2656,9 @@ private:
                         painted.taskPaintedBodyBottomPx + 10.0f > painted.taskPaintedActionRowRect.top ||
                         painted.taskPaintedTransferRect.bottom > painted.taskPaintedBodyBottomPx)
                         return reject(std::format(L"{} {} at {} DIP retained duplicate counts or clipped its work summary", culture, names[scene], widthDip));
+                    const auto& workRect = painted.taskPaintedTransferRect;
+                    if (scene == 0u && ((workRect.bottom - workRect.top > static_cast<float>(MulDiv(27, static_cast<int>(dpi), 96))) != wrapSummary))
+                        return reject(std::format(L"{} Copy summary used the wrong number of lines at {} DIP", culture, widthDip));
                     if (scene == 3u && (painted.hostedGraphControlCount != 1u || ! painted.graphCurrentBandwidthLabelVisible ||
                                         painted.graphCurrentBandwidthBytesPerSecond != 24.0 || painted.graphPlotRect.bottom <= painted.graphPlotRect.top ||
                                         painted.graphPlotRect.bottom > painted.taskPaintedActionRowRect.top))

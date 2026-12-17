@@ -46,6 +46,7 @@
     "extensions": { "$ref": "#/$defs/extensionsSettings" },
     "connections": { "$ref": "#/$defs/connectionsSettings" },
     "fileOperations": { "$ref": "#/$defs/fileOperationsSettings" },
+    "confirmations": { "$ref": "#/$defs/confirmationSettings" },
     "compareDirectories": { "$ref": "#/$defs/compareDirectoriesSettings" },
     "hotPaths": { "$ref": "#/$defs/hotPathsSettings" },
     "selectionMasks": { "$ref": "#/$defs/selectionMasksSettings" },
@@ -1179,6 +1180,67 @@
         "directoryInfo": { "$ref": "#/$defs/directoryInfoCacheSettings" }
       },
       "additionalProperties": false
+    },
+    "confirmationSettings": {
+      "type": "object",
+      "default": {},
+      "title": "Confirmation",
+      "description": "Optional confirmations for routine file operations.",
+      "additionalProperties": false,
+      "properties": {
+        "confirmOn": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": false,
+          "properties": {
+            "copy": {
+              "type": "boolean",
+              "default": false,
+              "title": "Copy",
+              "description": "Ask before a routine Copy.",
+              "x-ui-pane": "Confirmation",
+              "x-ui-order": 10,
+              "x-ui-control": "custom"
+            },
+            "move": {
+              "type": "boolean",
+              "default": false,
+              "title": "Move",
+              "description": "Ask before a routine Move.",
+              "x-ui-pane": "Confirmation",
+              "x-ui-order": 20,
+              "x-ui-control": "custom"
+            },
+            "paste": {
+              "type": "boolean",
+              "default": false,
+              "title": "Paste",
+              "description": "Ask before pasting files or folders.",
+              "x-ui-pane": "Confirmation",
+              "x-ui-order": 30,
+              "x-ui-control": "custom"
+            },
+            "dragDrop": {
+              "type": "boolean",
+              "default": false,
+              "title": "Drag and drop",
+              "description": "Ask before a file transfer started by drag and drop.",
+              "x-ui-pane": "Confirmation",
+              "x-ui-order": 40,
+              "x-ui-control": "custom"
+            },
+            "delete": {
+              "type": "boolean",
+              "default": false,
+              "title": "Move to Recycle Bin",
+              "description": "Ask before an ordinary Recycle Bin operation. Permanent deletion still requires its own consent.",
+              "x-ui-pane": "Confirmation",
+              "x-ui-order": 50,
+              "x-ui-control": "custom"
+            }
+          }
+        }
+      }
     },
     "fileOperationsSettings": {
       "type": "object",

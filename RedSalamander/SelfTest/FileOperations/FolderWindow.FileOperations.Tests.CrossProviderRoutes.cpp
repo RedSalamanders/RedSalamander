@@ -1122,8 +1122,272 @@ private:
     return true;
 }
 
+[[nodiscard]] bool RunFileOpsCopyMetadataConsentChecks(SelfTestState& state)
+{
+    using State       = FolderWindow::FileOperationState;
+    using Task        = State::Task;
+    using Action      = Task::ConflictAction;
+    using Bucket      = Task::ConflictBucket;
+    const auto reject = [](std::wstring_view reason) noexcept
+    {
+        AppendLog(std::format(L"Copy security metadata consent: {}", reason));
+        return false;
+    };
+
+    auto* operations = state.fileOps;
+    if (! operations || ! state.fsLocal || ! state.fsDummy || ! CancelOutstandingSelfTestOperations(operations))
+        return reject(L"the Local and Dummy test providers or task engine are unavailable");
+    RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
+    if (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! blocker.Start())
+        return reject(L"the no-activation guard is unavailable");
+
+    constexpr size_t markedFileCount = 50u;
+    constexpr std::string_view body  = "Copy body with a Mark of the Web.";
+    constexpr std::string_view mark  = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    constexpr std::string_view notes = "A separate named stream.";
+    const auto root                  = state.tempRoot / L"copy-security-metadata-consent";
+    const auto sourceFolder          = root / L"source";
+    const auto markedFile            = sourceFolder / L"marked-00.bin";
+    const auto localIo               = state.fsLocal.query<IFileSystemIO>();
+    const auto dummyIo               = state.fsDummy.query<IFileSystemIO>();
+    if (! RecreateEmptyDirectory(sourceFolder) || ! WriteFileTextFsIo(localIo, markedFile, body))
+        return reject(L"the owned Local source fixture could not be created");
+    const auto removeRoot = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const auto streams    = OwnedFixtureSupportsNamedStreams(markedFile);
+    if (! streams)
+        return reject(L"named-stream support could not be determined for the owned volume");
+    if (! *streams)
+    {
+        AppendLog(L"Copy security metadata consent skipped on an owned volume without named streams.");
+        return true;
+    }
+
+    std::vector<std::filesystem::path> sources;
+    sources.reserve(markedFileCount + 1u);
+    for (size_t index = 0u; index < markedFileCount; ++index)
+    {
+        const auto source = sourceFolder / std::format(L"marked-{:02}.bin", index);
+        const auto zone   = std::filesystem::path(source.native() + L":Zone.Identifier");
+        if ((index != 0u && ! WriteFileTextFsIo(localIo, source, body)) || ! WriteFileTextFsIo(localIo, zone, mark))
+            return reject(L"could not seed a marked file");
+        sources.push_back(source);
+    }
+    const auto extraSource = sourceFolder / L"marked-and-named-stream.bin";
+    const auto extraZone   = std::filesystem::path(extraSource.native() + L":Zone.Identifier");
+    const auto extraStream = std::filesystem::path(extraSource.native() + L":notes");
+    if (! WriteFileTextFsIo(localIo, extraSource, body) || ! WriteFileTextFsIo(localIo, extraZone, mark) || ! WriteFileTextFsIo(localIo, extraStream, notes))
+        return reject(L"could not seed the file with a second security metadata class");
+    sources.push_back(extraSource);
+
+    const auto hasBytes = [](const wil::com_ptr<IFileSystemIO>& io, const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string actual;
+        return ReadFileTextFsIo(io, path, actual) && actual == expected;
+    };
+    const auto isAbsent = [](const wil::com_ptr<IFileSystemIO>& io, const std::filesystem::path& path) noexcept
+    {
+        unsigned long attributes = 0u;
+        const HRESULT hr         = io->GetAttributes(path.c_str(), &attributes);
+        return hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+    };
+    const auto isCopyConsent = [](const Task::ConflictPromptState& prompt) noexcept
+    {
+        return prompt.bucket == Bucket::MetadataLoss && prompt.deferredConsent && prompt.defaultAction == Action::Cancel && prompt.actionCount == 3u &&
+               PromptHasAction(prompt, Action::Proceed) && PromptHasAction(prompt, Action::Skip) && PromptHasAction(prompt, Action::Cancel);
+    };
+    struct Answer
+    {
+        Action action   = Action::Cancel;
+        bool applyToAll = false;
+    };
+    const auto runCopy = [&](CrossProviderCaseScope& scope,
+                             const wil::com_ptr<IFileSystem>& destination,
+                             const std::filesystem::path& destinationFolder,
+                             std::vector<std::filesystem::path> inputs,
+                             auto&& decide) -> std::optional<State::CompletedTaskSummary>
+    {
+        const auto admitted = StartFileOperationAndGetId(operations,
+                                                         FILESYSTEM_COPY,
+                                                         FolderWindow::Pane::Left,
+                                                         FolderWindow::Pane::Right,
+                                                         state.fsLocal,
+                                                         std::move(inputs),
+                                                         destinationFolder,
+                                                         FILESYSTEM_FLAG_RECURSIVE,
+                                                         false,
+                                                         0u,
+                                                         State::ExecutionMode::PerItem,
+                                                         false,
+                                                         destination);
+        if (! admitted)
+            return std::nullopt;
+        const uint64_t taskId = *admitted;
+        scope.tasks.push_back(taskId);
+        size_t answeredCount        = 0u;
+        uint64_t answeredGeneration = 0u;
+        bool unexpectedPrompt       = false;
+        const auto settled          = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            auto* task        = operations->FindTask(taskId);
+            const auto prompt = TryGetConflictPromptCopy(task);
+            if (task && prompt && prompt->buttonsPublishable && ! prompt->metadataLoading && prompt->generation != answeredGeneration)
+            {
+                const auto answer = decide(*task, *prompt, answeredCount);
+                if (! answer || ! task->SubmitConflictDecision(prompt->generation, answer->action, answer->applyToAll))
+                {
+                    AppendLog(std::format(L"Copy security metadata consent: unexpected question {} for '{}' after {} answers.",
+                                          static_cast<unsigned int>(prompt->bucket),
+                                          prompt->sourcePath,
+                                          answeredCount));
+                    unexpectedPrompt = true;
+                    return true;
+                }
+                answeredGeneration = prompt->generation;
+                ++answeredCount;
+            }
+            return task == nullptr && state.completedTasks.contains(taskId);
+        },
+            {.timeout = SelfTest::Scale(kCrossProviderWait), .operationName = L"Copy security metadata consent"});
+        return settled.conditionMet && ! unexpectedPrompt && answeredCount == 2u ? FindCrossProviderSummary(operations, taskId) : std::nullopt;
+    };
+
+    {
+        const std::filesystem::path virtualFolder = L"/copy-security-metadata-consent";
+        if (! EnsureDummyFolderExists(state.fsDummy.get(), virtualFolder.native()))
+            return reject(L"the Dummy destination could not be created");
+        const auto removeDestination = wil::scope_exit([&]() noexcept
+        { static_cast<void>(state.fsDummy->DeleteItem(virtualFolder.c_str(), FILESYSTEM_FLAG_RECURSIVE, nullptr, nullptr, nullptr)); });
+        CrossProviderCaseScope scope(state, operations);
+        // Verify dispatches the selected files in order, and Dummy verifies through its final writer.
+        EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy = true;
+        const auto summary = runCopy(scope,
+                                     state.fsDummy,
+                                     virtualFolder,
+                                     sources,
+                                     [&](Task& task, const Task::ConflictPromptState& prompt, size_t count) noexcept -> std::optional<Answer>
+        {
+            const auto leaf = std::filesystem::path(prompt.sourcePath).filename();
+            if (! isCopyConsent(prompt) || ! isAbsent(dummyIo, virtualFolder / leaf) || task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) != 0u)
+                return std::nullopt;
+            if (count == 0u && leaf == markedFile.filename() && prompt.applyToAllEligible &&
+                ListCrossProviderChildNames(state.fsDummy.get(), virtualFolder.native()).empty())
+                return Answer{.action = Action::Proceed, .applyToAll = true};
+            if (count == 1u && leaf == extraSource.filename() &&
+                ListCrossProviderChildNames(state.fsDummy.get(), virtualFolder.native()).size() == markedFileCount)
+                return Answer{.action = Action::Skip};
+            return std::nullopt;
+        });
+        if (! summary)
+            return reject(L"the final writer must ask once for the 50 matching files and again for the wider loss mask");
+        if (summary->resultHr != S_FALSE || summary->completedWorkItemCount != markedFileCount || summary->publishedItemCount != markedFileCount ||
+            summary->verifiedItemCount != markedFileCount || summary->skippedWorkItemCount != 1u || summary->copiedSourceRetainedWorkItemCount != 0u ||
+            summary->errorCount != 0u || summary->warningCount != 0u)
+            return reject(std::format(L"the final writer reported unexpected results or warnings [{}]", DescribeCrossProviderDiagnostics(*summary)));
+        for (const auto& source : sources)
+        {
+            const auto destination = virtualFolder / source.filename();
+            const auto zone        = std::filesystem::path(source.native() + L":Zone.Identifier");
+            if (! hasBytes(localIo, source, body) || ! hasBytes(localIo, zone, mark) ||
+                (source == extraSource ? ! isAbsent(dummyIo, destination) : ! hasBytes(dummyIo, destination, body)))
+                return reject(L"the final writer changed source content or published an unexpected destination");
+        }
+        if (! hasBytes(localIo, extraStream, notes) || ListCrossProviderChildNames(state.fsDummy.get(), virtualFolder.native()).size() != markedFileCount)
+            return reject(L"the final writer changed the extra stream or left an unexpected entry");
+
+        const auto changingSource      = sourceFolder / L"changed-during-consent.bin";
+        const auto changingZone        = std::filesystem::path(changingSource.native() + L":Zone.Identifier");
+        const auto addedStream         = std::filesystem::path(changingSource.native() + L":added-during-consent");
+        const auto changingDestination = virtualFolder / changingSource.filename();
+        if (! WriteFileTextFsIo(localIo, changingSource, body) || ! WriteFileTextFsIo(localIo, changingZone, mark))
+            return reject(L"the initially Mark-only race fixture could not be seeded");
+        const auto changedSummary = runCopy(scope,
+                                            state.fsDummy,
+                                            virtualFolder,
+                                            {changingSource},
+                                            [&](Task& task, const Task::ConflictPromptState& prompt, size_t count) noexcept -> std::optional<Answer>
+        {
+            if (! isCopyConsent(prompt) || std::filesystem::path(prompt.sourcePath).filename() != changingSource.filename() ||
+                ! isAbsent(dummyIo, changingDestination) || task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) != 0u)
+                return std::nullopt;
+            if (count == 0u && prompt.decisionScope.metadataLossMask == FILESYSTEM_METADATA_MOTW && WriteFileTextFsIo(localIo, addedStream, notes))
+                return Answer{.action = Action::Proceed};
+            if (count == 1u && prompt.decisionScope.metadataLossMask == (FILESYSTEM_METADATA_MOTW | FILESYSTEM_METADATA_ALTERNATE_STREAMS))
+                return Answer{.action = Action::Skip};
+            return std::nullopt;
+        });
+        if (! changedSummary)
+            return reject(L"the final writer did not ask a second time after another stream was added during consent");
+        const auto& changedResults = state.completedTasks.at(scope.tasks.back()).sourceItemResults;
+        if (changedSummary->resultHr != S_FALSE || changedSummary->publishedItemCount != 0u || changedSummary->completedWorkItemCount != 0u ||
+            changedSummary->skippedWorkItemCount != 1u || ! changedSummary->quietUserChoice || changedSummary->warningCount != 0u ||
+            changedSummary->errorCount != 0u || changedResults.size() != 1u || ! changedResults.front() ||
+            changedResults.front()->completion != FileOperations::ItemCompletion::Skipped ||
+            changedResults.front()->publication != FileOperations::PublicationState::NotPublished || ! isAbsent(dummyIo, changingDestination) ||
+            ! hasBytes(localIo, changingSource, body) || ! hasBytes(localIo, changingZone, mark) || ! hasBytes(localIo, addedStream, notes))
+            return reject(L"refusing the widened loss did not keep all source streams and leave the destination untouched");
+    }
+
+    const auto shareStatus = ProbeLoopbackShare(state.tempRoot);
+    if (shareStatus == LoopbackShareStatus::Refused)
+        return reject(L"the owned loopback share alias was refused");
+    if (shareStatus == LoopbackShareStatus::Unreachable)
+    {
+        AppendLog(L"Copy security metadata consent passed the final writer batch. The owned staging share is unreachable.");
+        return true;
+    }
+
+    constexpr std::string_view oldBody = "The destination data retained after declining metadata loss.";
+    const auto destinationFolder       = root / L"destination";
+    const auto oldDestination          = destinationFolder / extraSource.filename();
+    if (! RecreateEmptyDirectory(destinationFolder) || ! WriteFileTextFsIo(localIo, oldDestination, oldBody))
+        return reject(L"the occupied stage destination could not be seeded");
+    constexpr uint32_t mask = FILESYSTEM_METADATA_MOTW | FILESYSTEM_METADATA_ALTERNATE_STREAMS;
+    const auto maskText     = std::to_wstring(mask);
+    const RedSalamander::TestSupport::ScopedEnvironmentVariable failMetadata(L"REDSALAMANDER_FILEOPS_METADATA_FAIL_MASK", maskText);
+    CrossProviderCaseScope stagedScope(state, operations);
+    EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy = false;
+
+    for (const Action refusal : {Action::Skip, Action::Cancel})
+    {
+        const auto summary = runCopy(stagedScope,
+                                     state.fsLocal,
+                                     LoopbackShareAlias(destinationFolder),
+                                     {extraSource},
+                                     [&](Task& task, const Task::ConflictPromptState& prompt, size_t count) noexcept -> std::optional<Answer>
+        {
+            if (count == 0u && prompt.bucket == Bucket::RegularFileExists && PromptHasAction(prompt, Action::Overwrite))
+                return Answer{.action = Action::Overwrite};
+            if (count == 1u && isCopyConsent(prompt) && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u &&
+                hasBytes(localIo, oldDestination, oldBody))
+                return Answer{.action = refusal};
+            return std::nullopt;
+        });
+        if (! summary)
+            return reject(L"the staged writer must ask after a private stage proves loss and before replacing the old destination");
+        const auto expectedStatus = refusal == Action::Skip ? S_FALSE : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        const auto& results       = state.completedTasks.at(stagedScope.tasks.back()).sourceItemResults;
+        if (summary->resultHr != expectedStatus || summary->publishedItemCount != 0u || summary->completedWorkItemCount != 0u ||
+            summary->skippedWorkItemCount != (refusal == Action::Skip ? 1u : 0u) || summary->errorCount != 0u || summary->warningCount != 0u ||
+            results.size() != 1u || ! results.front() || results.front()->publication != FileOperations::PublicationState::NotPublished ||
+            results.front()->ownedStageDisposition != FileOperations::OwnedStageDisposition::Removed)
+            return reject(
+                std::format(L"declining staged metadata loss returned unexpected results or warnings [{}]", DescribeCrossProviderDiagnostics(*summary)));
+        if (! hasBytes(localIo, oldDestination, oldBody) || ! hasBytes(localIo, extraSource, body) || ! hasBytes(localIo, extraZone, mark) ||
+            ! hasBytes(localIo, extraStream, notes) ||
+            ListCrossProviderChildNames(state.fsLocal.get(), destinationFolder.native()) != std::vector<std::wstring>{extraSource.filename().native()})
+            return reject(L"declining staged metadata loss changed an original or left a stage behind");
+    }
+
+    AppendLog(L"Copy security metadata consent verified 50 matching copies, one wider-mask Skip and both staged refusals.");
+    return true;
+}
+
 [[nodiscard]] bool RunFileOpsStagedMoveMetadataSkipChecks(SelfTestState& state)
 {
+    if (! RunFileOpsCopyMetadataConsentChecks(state))
+        return false;
+
     using Action      = FolderWindow::FileOperationState::Task::ConflictAction;
     const auto reject = [](std::wstring_view reason)
     {

@@ -53,6 +53,7 @@
 #include <TlHelp32.h>
 #include <UIAutomation.h>
 #include <cfapi.h>
+#include <sddl.h>
 #include <sherrors.h>
 #include <winhttp.h>
 #include <winioctl.h>
@@ -717,6 +718,7 @@ struct SelfTestState
         FileOps_ReviewRemediationContracts,
         FileOps_IdentityInterlockWaiting,
         FileOps_RepeatDecisionContracts,
+        FileOps_CollectedCollisions,
         FileOps_SkipCountingPresentation,
         FileOps_PermanentDeleteCompletionProgress,
         FileOps_AdmissionBaseline,
@@ -1369,6 +1371,7 @@ std::wstring_view StepToString(SelfTestState::Step step) noexcept
         case SelfTestState::Step::FileOps_ReviewRemediationContracts: return L"FileOps_ReviewRemediationContracts";
         case SelfTestState::Step::FileOps_IdentityInterlockWaiting: return L"FileOps_IdentityInterlockWaiting";
         case SelfTestState::Step::FileOps_RepeatDecisionContracts: return L"FileOps_RepeatDecisionContracts";
+        case SelfTestState::Step::FileOps_CollectedCollisions: return L"FileOps_CollectedCollisions";
         case SelfTestState::Step::FileOps_SkipCountingPresentation: return L"FileOps_SkipCountingPresentation";
         case SelfTestState::Step::FileOps_PermanentDeleteCompletionProgress: return L"FileOps_PermanentDeleteCompletionProgress";
         case SelfTestState::Step::FileOps_AdmissionBaseline: return L"FileOps_AdmissionBaseline";
@@ -1715,6 +1718,7 @@ constexpr auto kFileOpsPhaseOrder = std::to_array<SelfTestState::Step>({
     SelfTestState::Step::FileOps_ReviewRemediationContracts,
     SelfTestState::Step::FileOps_IdentityInterlockWaiting,
     SelfTestState::Step::FileOps_RepeatDecisionContracts,
+    SelfTestState::Step::FileOps_CollectedCollisions,
     SelfTestState::Step::FileOps_SkipCountingPresentation,
     SelfTestState::Step::FileOps_PermanentDeleteCompletionProgress,
     SelfTestState::Step::FileOps_AdmissionBaseline,
@@ -2424,6 +2428,9 @@ constexpr std::array<SelfTestState::Step, 8> kFileOpsFamilySafetyRemediationCont
     SelfTestState::Step::FileOps_SkipCountingPresentation,
     SelfTestState::Step::FileOps_PermanentDeleteCompletionProgress,
 }};
+constexpr std::array<SelfTestState::Step, 1> kFileOpsFamilyCollectedCollisions{{
+    SelfTestState::Step::FileOps_CollectedCollisions,
+}};
 constexpr std::array<SelfTestState::Step, 1> kFileOpsFamilyOwnedProductionShutdown{{
     SelfTestState::Step::FileOps_OwnedProductionShutdown,
 }};
@@ -2548,6 +2555,7 @@ constexpr std::array<SelfTestState::Step, 21> kFileOpsFamilyIdentityLess{{
 constexpr auto kFileOpsFamilyDefinitions = std::to_array<FileOpsFamilyDefinition>({
     FileOpsFamilyDefinition{L"FileOpsFamily_QueuedAdmissionContracts", {kFileOpsFamilyQueuedAdmissionContracts}},
     FileOpsFamilyDefinition{L"FileOpsFamily_SafetyRemediationContracts", {kFileOpsFamilySafetyRemediationContracts}},
+    FileOpsFamilyDefinition{L"FileOpsFamily_CollectedCollisions", {kFileOpsFamilyCollectedCollisions}},
     FileOpsFamilyDefinition{L"FileOpsFamily_AdmissionBaseline", {kFileOpsFamilyAdmissionBaseline}},
     FileOpsFamilyDefinition{L"FileOpsFamily_OwnedProductionShutdown", {kFileOpsFamilyOwnedProductionShutdown}},
     FileOpsFamilyDefinition{L"FileOpsFamily_CrossVolumeMovePartialStorage", {kFileOpsFamilyCrossVolumeMovePartialStorage}},
@@ -3261,6 +3269,7 @@ std::optional<std::string> TryGetPropertyFieldValue(IFileSystemIO* io, const wch
     static_cast<void>(TakeFileOpsManagedCleanupKnownNonCommitAttemptsForSelfTest());
     SetFileOpsPermanentDeleteKnownNonCommitForSelfTest(HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION), 0u);
     static_cast<void>(TakeFileOpsPermanentDeleteKnownNonCommitAttemptsForSelfTest());
+    FolderWindowFileOperationsStateInternal::g_fileOpsLostRemovalReplyPausePoint.Release();
     SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(0u);
     static_cast<void>(TakeFileOpsManagedCleanupUnknownOutcomeAttemptsForSelfTest());
     ReleaseFileOpsBridgePublishedDestinationRetryPauseForSelfTest();
@@ -7846,6 +7855,7 @@ void FileOperationsSelfTest::Start(HWND mainWindow, const SelfTest::SelfTestOpti
     static_cast<void>(TakeFileOpsManagedCleanupKnownNonCommitAttemptsForSelfTest());
     SetFileOpsPermanentDeleteKnownNonCommitForSelfTest(HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION), 0u);
     static_cast<void>(TakeFileOpsPermanentDeleteKnownNonCommitAttemptsForSelfTest());
+    FolderWindowFileOperationsStateInternal::g_fileOpsLostRemovalReplyPausePoint.Release();
     SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(0u);
     static_cast<void>(TakeFileOpsManagedCleanupUnknownOutcomeAttemptsForSelfTest());
     SetFileOpsBridgeFailNextFileCopiesForSelfTest(0);
@@ -14571,11 +14581,26 @@ enum class SmbRecycleWitness : uint8_t
         const auto expectedCompletion  = removed ? FileOperations::ItemCompletion::Completed : FileOperations::ItemCompletion::Skipped;
         const auto expectedDisposition = removed ? FileOperations::SourceDisposition::Removed : FileOperations::SourceDisposition::Retained;
         const auto& path               = selection[index];
-        const bool pathMatches =
-            removed ? GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND : sourceRetained(path);
+        const DWORD attributes         = removed ? GetFileAttributesW(path.c_str()) : 0u;
+        const DWORD lookupError        = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+        const bool pathMatches         = removed ? lookupError == ERROR_FILE_NOT_FOUND : sourceRetained(path);
         if (! items[index].has_value() || items[index]->completion != expectedCompletion || items[index]->sourceDisposition != expectedDisposition ||
             ! pathMatches)
-            return reject(L"the final item result or on-disk state did not match consent");
+        {
+            const auto& item = items[index];
+            return reject(std::format(L"witness {} item {}: expected removal={}, receipt={}, completion={}, disposition={}, "
+                                      L"status=0x{:08X}, disk matches={}, attributes=0x{:08X}, lookup error={}",
+                                      static_cast<unsigned int>(witness),
+                                      index,
+                                      removed,
+                                      item.has_value(),
+                                      item ? static_cast<int>(item->completion) : -1,
+                                      item ? static_cast<int>(item->sourceDisposition) : -1,
+                                      static_cast<uint32_t>(item ? item->status : E_PENDING),
+                                      pathMatches,
+                                      attributes,
+                                      lookupError));
+        }
     }
 
     // Only retire this fresh file and its now-empty parent, after rechecking the
@@ -14668,6 +14693,9 @@ enum class SmbRecycleWitness : uint8_t
         if (! removed)
             AppendLog(std::format(L"SMB mixed Move retained fixture {}", remoteFixture.filename().native()));
     });
+
+    if (! RunLostNativeRenameReplyChecks(*state.fsLocal.get(), io, remoteFixture))
+        return reject(L"lost rename reply after an actual SMB rename did not retain the exact landed bytes and an unknown receipt");
 
     constexpr std::string_view nativeBytes  = "Same-endpoint workshop inventory.";
     constexpr std::string_view managedBytes = "Cross-endpoint workshop inventory to verify before removing.";
@@ -14936,6 +14964,8 @@ enum class SmbRecycleWitness : uint8_t
         auto& registrations      = EnsureFileOperationsSettingsForSelfTest().verifiedSmbDeleteSourceRoots;
         registrations.clear();
 
+        constexpr std::string_view replacementBytes = "Same-endpoint workshop successor.";
+        static_assert(replacementBytes.size() == nativeBytes.size());
         const auto reusableSource = localRoot / L"verified-source.txt";
         const auto existingTarget = remoteDestination / reusableSource.filename();
         const auto previousTarget = remoteDestination / L"previous-target.txt";
@@ -14992,7 +15022,7 @@ enum class SmbRecycleWitness : uint8_t
                         // Replace the exact object while keeping its name, size and displayed last-write time.
                         WIN32_FILE_ATTRIBUTE_DATA original{};
                         matched = GetFileAttributesExW(existingTarget.c_str(), GetFileExInfoStandard, &original) &&
-                                  MoveFileW(existingTarget.c_str(), previousTarget.c_str()) && SelfTest::WriteTextFile(existingTarget, nativeBytes);
+                                  MoveFileW(existingTarget.c_str(), previousTarget.c_str()) && SelfTest::WriteTextFile(existingTarget, replacementBytes);
                         if (matched)
                         {
                             const wil::unique_hfile replacement(CreateFileW(
@@ -15024,15 +15054,23 @@ enum class SmbRecycleWitness : uint8_t
                 outcome.sourceItemResults.size() == 1u && outcome.sourceItemResults.front() ? &outcome.sourceItemResults.front().value() : nullptr;
             const auto disposition = shouldRecycle ? FileOperations::SourceDisposition::Removed : FileOperations::SourceDisposition::Retained;
             const bool sourceOk    = shouldRecycle ? isAbsent(reusableSource) : hasExpectedFile(reusableSource, managedBytes);
-            if (! matched || questions != 1u || ! purge.empty() || outcome.hr != (shouldRecycle ? S_OK : S_FALSE) || ! item ||
-                item->strategy != FileOperations::OperationStrategy::Managed || item->publication != FileOperations::PublicationState::NotPublished ||
-                item->sourceDisposition != disposition || outcome.alreadyThereSourceRemovedCount != (shouldRecycle ? 1u : 0u) ||
-                outcome.bridgeStageCreateCount != 0u || ! sourceOk || ! hasExpectedFile(destination / reusableSource.filename(), expectedTarget))
-                return reject(std::format(L"{} unexpected prompt or outcome (matching={}, questions={}, hr=0x{:08X}, source={}, purge={})",
+            // A changed target invalidates the answer before Recycle. This is a proved
+            // refusal, unlike the explicit Skip chosen for an unregistered destination.
+            const HRESULT expectedStatus = replaceBeforeAnswer ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) : (shouldRecycle ? S_OK : S_FALSE);
+            const auto completion        = replaceBeforeAnswer ? FileOperations::ItemCompletion::Failed
+                                           : shouldRecycle     ? FileOperations::ItemCompletion::Completed
+                                                               : FileOperations::ItemCompletion::Skipped;
+            if (! matched || questions != 1u || ! purge.empty() || outcome.hr != expectedStatus || ! item || item->status != expectedStatus ||
+                item->completion != completion || item->strategy != FileOperations::OperationStrategy::Managed ||
+                item->publication != FileOperations::PublicationState::NotPublished || item->sourceDisposition != disposition ||
+                outcome.alreadyThereSourceRemovedCount != (shouldRecycle ? 1u : 0u) || outcome.bridgeStageCreateCount != 0u || ! sourceOk ||
+                ! hasExpectedFile(destination / reusableSource.filename(), expectedTarget))
+                return reject(std::format(L"{} unexpected prompt or outcome (matching={}, questions={}, hr=0x{:08X}, item=0x{:08X}, source={}, purge={})",
                                           label,
                                           matched,
                                           questions,
                                           static_cast<uint32_t>(outcome.hr),
+                                          static_cast<uint32_t>(item ? item->status : E_PENDING),
                                           sourceOk,
                                           purge));
             Debug::Perf::Emit(
@@ -15049,7 +15087,7 @@ enum class SmbRecycleWitness : uint8_t
         if (! answerCollision(L"stale NAS registration", remoteDestination, nativeBytes, false, false))
             return false;
         registrations = {qualified.value()};
-        if (! answerCollision(L"NAS occupant replaced after answer was offered", remoteDestination, nativeBytes, true, false, true) ||
+        if (! answerCollision(L"NAS occupant replaced after answer was offered", remoteDestination, replacementBytes, true, false, true) ||
             ! hasExpectedFile(previousTarget, nativeBytes) || ! DeleteFileW(previousTarget.c_str()))
             return false;
 
@@ -15075,7 +15113,7 @@ enum class SmbRecycleWitness : uint8_t
         }
 
         registrations = {qualified.value()};
-        if (! answerCollision(L"verified C to NAS source removal", remoteDestination, nativeBytes, true, true) || ! DeleteFileW(existingTarget.c_str()) ||
+        if (! answerCollision(L"verified C to NAS source removal", remoteDestination, replacementBytes, true, true) || ! DeleteFileW(existingTarget.c_str()) ||
             ! isAbsent(existingTarget))
             return reject(L"the verified NAS collision or its fixture retirement failed");
     }
@@ -15243,6 +15281,24 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
 {
     return std::ranges::any_of(entries,
                                [category](const FolderWindow::FileOperationState::TaskDiagnosticEntry& entry) noexcept { return entry.category == category; });
+}
+
+[[nodiscard]] bool FolderMetadataNoteMatchesForSelfTest(const std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry>& diagnostics,
+                                                        size_t expected) noexcept
+{
+    bool seen = false;
+    for (const auto& entry : diagnostics)
+    {
+        if (entry.category != L"metadata.directory.unsupported")
+            continue;
+        const auto* count = std::get_if<unsigned long>(&entry.userText.argument);
+        if (seen || expected == 0u || ! count || *count != expected || entry.severity != FolderWindow::FileOperationState::DiagnosticSeverity::Info ||
+            entry.status != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || entry.userText.messageId != IDS_FMT_FILEOPS_NOTE_FOLDER_METADATA_NOT_RESTORED ||
+            entry.userText.Render().empty())
+            return false;
+        seen = true;
+    }
+    return seen == (expected != 0u);
 }
 
 [[nodiscard]] std::wstring DescribeTaskDiagnosticsForSelfTest(const std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry>& entries) noexcept
@@ -15578,17 +15634,16 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
             return reject(std::format(L"the Move left its source '{}' behind{}", leaf, DescribeTaskDiagnosticsForSelfTest(diagnostics)));
         }
     }
-    // Folder times come back, or the one note that the destination keeps no timestamps names their loss.
+    // Compare the task's one folder note with independently read dates, even if a file also produced a note.
     const size_t folders = kSmbTreeFixtureDirectories.size() + 1u;
     size_t untimed       = LastWriteTimeNearForSelfTest(destination / L"flat", kSmbFlatFixtureTime) ? 0u : 1u;
     for (size_t index = 0u; index < kSmbTreeFixtureDirectories.size(); ++index)
     {
         untimed += LastWriteTimeNearForSelfTest(SmbTreeFixturePath(destination / L"tree", index), SmbTreeFixtureTime(index)) ? 0u : 1u;
     }
-    const bool noted = HasDiagnosticCategoryForSelfTest(diagnostics, L"metadata.basic.unsupported");
-    if (untimed != 0u && ! noted)
+    if (! FolderMetadataNoteMatchesForSelfTest(diagnostics, untimed))
     {
-        return reject(std::format(L"{} of {} folders lost their source's last-write time without the note that the destination keeps no timestamps{}",
+        return reject(std::format(L"Expected one note counting exactly {} unrestored folders out of {} (none if zero){}",
                                   untimed,
                                   folders,
                                   DescribeTaskDiagnosticsForSelfTest(diagnostics)));
@@ -15602,7 +15657,7 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
                           info.bridgeSourceDirectoryEnumerationCount,
                           folders - untimed,
                           folders,
-                          noted ? L", the destination-keeps-no-timestamps note recorded" : L""));
+                          untimed != 0u ? L", folder metadata note count verified" : L""));
     return true;
 }
 
@@ -15871,30 +15926,30 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
         return false;
     const auto copied = destination / L"nested";
     std::error_code sourceError;
-    bool timestamps = true;
+    size_t unrestored = 0u;
     for (size_t index = 0u; index < directories.size(); ++index)
-        timestamps = LastWriteTimeNearForSelfTest(copied / directories[index], ManyDirectoriesFolderTimeForSelfTest(index)) && timestamps;
+        if (! LastWriteTimeNearForSelfTest(copied / directories[index], ManyDirectoriesFolderTimeForSelfTest(index)))
+            ++unrestored;
+    const bool timestamps    = unrestored == 0u;
     const auto contentDefect = DescribeTreeDifferenceForSelfTest(expected, copied);
     // Match the existing SMB metadata contract: an identity-less NAS may refuse an exact
     // directory rebind. Its explicit unsupported-metadata note must disclose unpreserved times.
-    const bool unsupportedMetadataNoted =
-        HasDiagnosticCategoryForSelfTest(CollectTaskDiagnosticsForSelfTest(operations, scope.LastTaskId()), L"metadata.basic.unsupported");
-    const bool passed  = info->hr == S_OK && info->bridgeMaxActiveFileTransfers == 4u && info->discoveryClosed && info->discoveredFiles == 13u &&
-                         info->discoveredDirectories == directories.size() && info->discoveredTotalBytes == totalBytes &&
-                         info->bridgeSourceDirectoryEnumerationCount == directories.size() && info->discoveryGrowthAfterCloseCount == 0u &&
-                         contentDefect.empty() && (timestamps || unsupportedMetadataNoted) && ! std::filesystem::exists(source, sourceError) && ! sourceError;
-    const auto elapsed = Debug::Perf::ElapsedUs(start);
-    const auto facts =
-        std::format(L"files={};directories={};enumerations={};activeMax={};bytes={};timestamps={};unsupportedMetadataNoted={};content={};hr=0x{:08X}",
-                    info->discoveredFiles,
-                    info->discoveredDirectories,
-                    info->bridgeSourceDirectoryEnumerationCount,
-                    info->bridgeMaxActiveFileTransfers,
-                    info->discoveredTotalBytes,
-                    timestamps,
-                    unsupportedMetadataNoted,
-                    contentDefect,
-                    static_cast<unsigned long>(info->hr));
+    const bool noteMatches = FolderMetadataNoteMatchesForSelfTest(CollectTaskDiagnosticsForSelfTest(operations, scope.LastTaskId()), unrestored);
+    const bool passed      = info->hr == S_OK && info->bridgeMaxActiveFileTransfers == 4u && info->discoveryClosed && info->discoveredFiles == 13u &&
+                             info->discoveredDirectories == directories.size() && info->discoveredTotalBytes == totalBytes &&
+                             info->bridgeSourceDirectoryEnumerationCount == directories.size() && info->discoveryGrowthAfterCloseCount == 0u &&
+                             contentDefect.empty() && noteMatches && ! std::filesystem::exists(source, sourceError) && ! sourceError;
+    const auto elapsed     = Debug::Perf::ElapsedUs(start);
+    const auto facts = std::format(L"files={};directories={};enumerations={};activeMax={};bytes={};timestamps={};folderNoteMatches={};content={};hr=0x{:08X}",
+                                   info->discoveredFiles,
+                                   info->discoveredDirectories,
+                                   info->bridgeSourceDirectoryEnumerationCount,
+                                   info->bridgeMaxActiveFileTransfers,
+                                   info->discoveredTotalBytes,
+                                   timestamps,
+                                   noteMatches,
+                                   contentDefect,
+                                   static_cast<unsigned long>(info->hr));
     AppendLog(std::format(L"Nested parallel Move: {} {}", passed ? L"passed" : L"FAILED", facts));
     Debug::Perf::Emit(L"FileOps.SelfTest.NestedParallelMove", facts, elapsed, info->bridgeMaxActiveFileTransfers, 4u, passed ? S_OK : E_FAIL);
     return passed;
@@ -18221,7 +18276,7 @@ private:
 // one recorded at publication. tree\folder\last.bin is copied through the bridge with the restore of tree\folder held.
 // Runs: unchanged (restored); the folder renamed away and another folder created at its path (the replacement keeps its
 // time and stays empty, the renamed folder keeps last.bin, and the task warns that the folder's metadata was lost); the
-// folder replaced by a junction (refused, its target untouched); and, with FileIdInfo unsupported on the destination
+// folder replaced by a junction or a regular file (refused, the target or replacement left intact); and, with FileIdInfo unsupported on the destination
 // (injection, as on the NAS), unchanged: the folder cannot be bound again, so nothing is written to it and the task
 // carries the one note that the destination keeps no timestamps. Every run goes through both walkers (Verify Off:
 // parallel; Verify On: sequential), and every failing run is reported.
@@ -18248,6 +18303,7 @@ private:
         None,
         Directory,
         Junction,
+        RegularFile,
     };
     struct Run final
     {
@@ -18255,19 +18311,21 @@ private:
         bool withoutFileId;
         Replacement replacement;
     };
-    constexpr std::array<Run, 4> kRuns{{
+    constexpr std::array<Run, 5> kRuns{{
         {L"unchanged", false, Replacement::None},
         {L"replaced", false, Replacement::Directory},
         {L"junction", false, Replacement::Junction},
+        {L"regular-file", false, Replacement::RegularFile},
         {L"identity-less", true, Replacement::None},
     }};
-    constexpr int64_t kTreeTime        = kSelfTestYear2001Ticks;
-    constexpr int64_t kFolderTime      = kSelfTestYear2001Ticks + kSelfTestDayTicks;
-    constexpr int64_t kReplacementTime = kSelfTestYear2001Ticks + 791 * kSelfTestDayTicks;
-    constexpr int64_t kTargetTime      = kSelfTestYear2001Ticks + 1000 * kSelfTestDayTicks;
-    const std::filesystem::path root   = state.tempRoot / L"bridge-restore-identity";
-    const bool verify                  = EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy;
-    const auto restore                 = wil::scope_exit([&]() noexcept
+    constexpr int64_t kTreeTime                  = kSelfTestYear2001Ticks;
+    constexpr int64_t kFolderTime                = kSelfTestYear2001Ticks + kSelfTestDayTicks;
+    constexpr int64_t kReplacementTime           = kSelfTestYear2001Ticks + 791 * kSelfTestDayTicks;
+    constexpr int64_t kTargetTime                = kSelfTestYear2001Ticks + 1000 * kSelfTestDayTicks;
+    constexpr std::string_view kReplacementBytes = "the replacement must keep its own contents and time";
+    const std::filesystem::path root             = state.tempRoot / L"bridge-restore-identity";
+    const bool verify                            = EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy;
+    const auto restore                           = wil::scope_exit([&]() noexcept
     {
         EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy = verify;
         static_cast<void>(SetEnvironmentVariableW(kSelfTestEnvBindIdentityUnsupportedPath.data(), nullptr));
@@ -18321,10 +18379,22 @@ private:
                     }
                     Sleep(50u); // a scanner may hold last.bin for a moment
                 }
-                const bool replaced = moveError == ERROR_SUCCESS && (run.replacement == Replacement::Directory
-                                                                         ? CreateDirectoryW(MakeExtendedPathForSelfTest(folder).c_str(), nullptr) != FALSE &&
-                                                                               SetDirectoryLastWriteTimeForSelfTest(folder, kReplacementTime)
-                                                                         : TryCreateJunction(folder, target));
+                bool replaced = false;
+                if (moveError == ERROR_SUCCESS)
+                {
+                    switch (run.replacement)
+                    {
+                        case Replacement::Directory:
+                            replaced = CreateDirectoryW(MakeExtendedPathForSelfTest(folder).c_str(), nullptr) != FALSE &&
+                                       SetDirectoryLastWriteTimeForSelfTest(folder, kReplacementTime);
+                            break;
+                        case Replacement::Junction: replaced = TryCreateJunction(folder, target); break;
+                        case Replacement::RegularFile:
+                            replaced = SelfTest::WriteTextFile(folder, kReplacementBytes) && SetDirectoryLastWriteTimeForSelfTest(folder, kReplacementTime);
+                            break;
+                        case Replacement::None: break;
+                    }
+                }
                 if (! replaced)
                 {
                     replaceFailure = std::format(L"the published folder could not be renamed away and replaced (error {})", moveError);
@@ -18353,16 +18423,16 @@ private:
                 continue;
             }
             const bool lost             = HasDiagnosticCategoryForSelfTest(diagnostics, L"metadata.basic.lost");
-            const bool notKept          = HasDiagnosticCategoryForSelfTest(diagnostics, L"metadata.basic.unsupported");
+            const bool notKept          = HasDiagnosticCategoryForSelfTest(diagnostics, L"metadata.directory.unsupported");
             const int64_t folderTimeNow = DirectoryLastWriteTimeForSelfTest(folder);
             const int64_t treeTimeNow   = DirectoryLastWriteTimeForSelfTest(copied);
             if (run.withoutFileId)
             {
                 // Not bound again: nothing written, and the one note names it.
-                if (! notKept || lost || folderTimeNow == kFolderTime || treeTimeNow == kTreeTime)
+                if (! FolderMetadataNoteMatchesForSelfTest(diagnostics, 2u) || lost || folderTimeNow == kFolderTime || treeTimeNow == kTreeTime)
                 {
                     failures += std::format(L" [{}: a folder the bridge cannot bind again must keep the copy's time and carry the "
-                                            L"destination-keeps-no-timestamps note (note={}, warning={}, folder time {}, tree time {}){}]",
+                                            L"note counting two folders (note={}, warning={}, folder time {}, tree time {}){}]",
                                             name,
                                             notKept,
                                             lost,
@@ -18372,10 +18442,10 @@ private:
                 }
                 continue;
             }
-            if (treeTimeNow != kTreeTime)
+            if (notKept || treeTimeNow != kTreeTime)
             {
-                failures += std::format(
-                    L" [{}: the copied tree did not get its source's last-write time back{}]", name, DescribeTaskDiagnosticsForSelfTest(diagnostics));
+                failures +=
+                    std::format(L" [{}: expected a restored parent and no unsupported folder note{}]", name, DescribeTaskDiagnosticsForSelfTest(diagnostics));
                 continue;
             }
             if (run.replacement == Replacement::None)
@@ -18405,13 +18475,35 @@ private:
                     continue;
                 }
             }
-            else
+            else if (run.replacement == Replacement::Junction)
             {
                 const DWORD attributes = GetFileAttributesW(MakeExtendedPathForSelfTest(folder).c_str());
                 if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u ||
                     DirectoryLastWriteTimeForSelfTest(target) != kTargetTime)
                 {
                     failures += std::format(L" [{}: the restore touched the junction that replaced the folder, or its target]", name);
+                    continue;
+                }
+            }
+            else if (run.replacement == Replacement::RegularFile)
+            {
+                const DWORD attributes = GetFileAttributesW(MakeExtendedPathForSelfTest(folder).c_str());
+                if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u ||
+                    folderTimeNow != kReplacementTime || ! SelfTest::FileContentsEqual(folder, kReplacementBytes))
+                {
+                    failures += std::format(L" [{}: the replacement file did not keep its kind, exact bytes and last-write time]", name);
+                    continue;
+                }
+                const bool wrongKindWarned = std::ranges::any_of(diagnostics,
+                                                                 [&](const auto& issue) noexcept
+                {
+                    return issue.category == L"metadata.basic.lost" && issue.severity == FolderWindow::FileOperationState::DiagnosticSeverity::Warning &&
+                           issue.status == HRESULT_FROM_WIN32(ERROR_DIRECTORY) && issue.destinationPath == folder.native();
+                });
+                if (! wrongKindWarned || notKept)
+                {
+                    failures += std::format(
+                        L" [{}: the replacement file did not report a directory mismatch{}]", name, DescribeTaskDiagnosticsForSelfTest(diagnostics));
                     continue;
                 }
             }
@@ -18957,7 +19049,7 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                   [&] { return RunFileOperationNativeMoveMissingSourceTaskSelfTest(*operations, state.fsLocal, state.tempRoot); });
             check(L"Local empty-directory Copy no-op and publication",
                   [&] { return RunFileOperationLocalEmptyDirectoryCopyNoOpSelfTest(*operations, state.fsLocal, state.infoLocal.get(), state.tempRoot); });
-            check(L"actual ordinary-child DACL denied serial recursive Copy, restored security and exact source/destination trees",
+            check(L"real child DACL denial before and after destination shell publication, with exact restored security and trees",
                   [&] { return RunFileOpsAclDeniedChildCopyChecks(state); });
             check(L"Issues projection and lifecycle", [&] { return RunFileOpsIssuesProjectionChecks(state); });
             check(L"cached apply-to-all keeps one Issues row and one JSONL record per originating prompt with its count, and never evicts a real error",
@@ -19181,7 +19273,8 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                 ! RunFileOperationDiscardSourceWithoutRecycleBinSelfTest(*state.fileOps, state.fsLocal, state.tempRoot) ||
                 ! RunFileOperationPresetCollisionPolicySelfTest(*state.fileOps, state.fsLocal, state.tempRoot) ||
                 ! RunFileOperationConflictObservedFactsSelfTest() || ! RunFileOperationStreamSlotSelfTest(*state.fileOps) ||
-                ! RunFileOperationConflictComparisonTextSelfTest() || ! RunFileOpsCompletedCardAutoCollapseChecks(state))
+                ! RunFileOperationPermissionFactsSelfTest(*state.fileOps) || ! RunFileOperationConflictComparisonTextSelfTest() ||
+                ! RunFileOpsCompletedCardAutoCollapseChecks(state))
             {
                 Fail(L"File Operations review regression failed; see the trace.");
                 return true;
@@ -19253,6 +19346,22 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                 ! check(L"Keep Both nested repeat", [&] { return RunFileOpsKeepBothNestedRepeatChecks(state); }))
                 return true;
             RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::passed);
+            NextStep(state, SelfTestState::Step::FileOps_CollectedCollisions);
+            return false;
+        }
+        case SelfTestState::Step::FileOps_CollectedCollisions:
+        {
+            static bool inProgress = false;
+            if (inProgress)
+                return false;
+            inProgress       = true;
+            const auto reset = wil::scope_exit([]() noexcept { inProgress = false; });
+            if (! state.fileOps || ! RunCollectedBridgeCopySelfTest(*state.fileOps, state.fsLocal, state.tempRoot))
+            {
+                Fail(L"Collected Bridge Copy failed; see the individual collision witnesses in the trace.");
+                return true;
+            }
+            RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::passed);
             NextStep(state, SelfTestState::Step::FileOps_SkipCountingPresentation);
             return false;
         }
@@ -19279,8 +19388,9 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                 return false;
             inProgress       = true;
             const auto reset = wil::scope_exit([]() noexcept { inProgress = false; });
-            if (! RunFileOpsPermanentDeleteProgressChecks(state) || ! RunFileOpsReadonlyDeleteUserConsentChecks(state) ||
-                ! RunFileOpsSelectedReadonlyDeleteUserConsentChecks(state) || ! RunFileOpsBridgeCompletedFolderChecks(state))
+            if (! RunFileOpsPaneReadonlyRecycleChecks(state) || ! RunFileOpsPermanentDeleteProgressChecks(state) ||
+                ! RunFileOpsReadonlyDeleteUserConsentChecks(state) || ! RunFileOpsSelectedReadonlyDeleteUserConsentChecks(state) ||
+                ! RunFileOpsBridgeCompletedFolderChecks(state))
             {
                 Fail(L"File Operations permanent delete progress failed; see committed-work and readonly witnesses in the trace.");
                 return true;

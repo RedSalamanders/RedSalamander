@@ -290,13 +290,22 @@ template <typename VerifyProvider>
     task.verificationRequested = true;
     task.verificationState     = static_cast<uint8_t>(FileOperations::VerificationState::Verified);
     add(L"19-completed-verified", task);
-    task                       = done;
-    task.resultHr              = HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
-    task.warningCount          = 3u;
-    task.resultSummary         = L"125 fichiers copiés ; 3 ignorés. Les fichiers ignorés sont conservés à leur emplacement source.";
-    task.lastDiagnosticMessage = L"Trois fichiers ont été ignorés après un conflit de noms.";
+    task                             = done;
+    task.resultHr                    = HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+    task.skippedItemCount            = 3u;
+    task.partialExplainedByUserSkips = true;
+    task.quietUserChoice             = true;
+    task.warningCount                = 0u;
+    task.noteCount                   = 1u;
+    task.hasRetainedDiagnostics      = true;
+    task.resultSummary               = L"125 fichiers copiés · 3 ignorés";
+    task.lastInfoNoteMessage         = L"Trois fichiers ont été ignorés à votre demande.";
     add(L"20-partial-skipped", task);
     auto partial                            = task;
+    task                                    = done;
+    task.resultHr                           = HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+    task.warningCount                       = 3u;
+    task.lastDiagnosticMessage              = L"Trois fichiers ont été copiés, mais les originaux n’ont pas pu être supprimés.";
     task.operation                          = FILESYSTEM_MOVE;
     task.retainedSourceCount                = 3u;
     task.hasSourceActionPaths               = true;
@@ -543,12 +552,13 @@ template <typename VerifyProvider>
     task.discoveredFileCount  = task.totalItems;
     task.copiedFileCount      = task.completedItems;
     addVariant(L"zero-byte-items", task);
-    task                = partial;
-    task.taskId         = 1u;
-    task.completedBytes = 0u;
-    task.completedItems = 0u;
-    task.warningCount   = 128u;
-    task.resultSummary  = L"Les 128 fichiers ont été ignorés. Aucun fichier n’a été copié.";
+    task                     = partial;
+    task.taskId              = 1u;
+    task.completedBytes      = 0u;
+    task.completedItems      = 0u;
+    task.skippedItemCount    = 128u;
+    task.lastInfoNoteMessage = L"Les 128 fichiers ont été ignorés à votre demande.";
+    task.resultSummary       = L"128 fichiers ignorés";
     addVariant(L"all-items-skipped", task);
     task             = base;
     task.taskId      = 1u;
@@ -1852,7 +1862,7 @@ void CALLBACK CaptureFileOpsGalleryPrompt(HWND, UINT, UINT_PTR timerId, DWORD) n
     for (const auto& [suffix, label] :
          std::array<std::pair<std::wstring_view, UINT>, 2u>{{{L"Source.0", IDS_FILEOPS_LABEL_FROM}, {L"Destination", IDS_FILEOPS_LABEL_TO}}})
     {
-        const auto expected = std::format(L"{}: {}", LoadStringResource(nullptr, label), suffix == L"Source.0" ? sourcePath : destinationFolder);
+        const auto expected = std::format(L"{} {}", LoadStringResource(nullptr, label), suffix == L"Source.0" ? sourcePath : destinationFolder);
         const bool read = renderer->DebugHostedRegionAccessibleTextForSelfTest(std::format(L"FileOperations.Task.{}.Path.{}", task.taskId, suffix), name, help);
         const bool pathValid = read && name == expected && help == expected;
         if (! pathValid)

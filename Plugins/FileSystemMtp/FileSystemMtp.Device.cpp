@@ -1909,6 +1909,7 @@ public:
             }
         }
 
+        RETURN_IF_FAILED(CheckMtpBackendSession());
         const HRESULT deleteHr = DeleteObjectById(resolved.content, resolved.objectId, recursive);
         if (SUCCEEDED(deleteHr))
         {
@@ -1939,6 +1940,7 @@ public:
             Debug::Perf::EmitValue(L"mtp.overwrite.delete_identity_mismatch", 1u, HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         }
+        RETURN_IF_FAILED(CheckMtpBackendSession());
 
         ScopedActiveWpdContent activeContent(_cancelState.get(), resolved.content);
         if (! recursive && (resolved.item.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
@@ -1963,7 +1965,10 @@ public:
         return FAILED(deleteHr) ? FailAndMaybeInvalidateCaches(deleteHr, resolved.pnpId) : S_OK;
     }
 
-    HRESULT RenameItem(std::wstring_view sourcePath, std::wstring_view destinationPath, bool allowOverwrite) noexcept override
+    HRESULT RenameItem(std::wstring_view sourcePath,
+                       std::wstring_view destinationPath,
+                       bool allowOverwrite,
+                       std::wstring_view expectedSourcePersistentId) noexcept override
     {
         static_cast<void>(allowOverwrite);
 
@@ -1973,12 +1978,19 @@ public:
             return com.hr;
         }
 
+        if (! expectedSourcePersistentId.empty())
+        {
+            InvalidatePathCacheSubtree(sourcePath);
+            InvalidatePathCacheSubtree(destinationPath);
+        }
         ResolvedObject source;
         RETURN_IF_FAILED(ResolvePathCached(sourcePath, source, kWriteAccess));
         if (source.root || source.deviceRoot)
         {
             return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
         }
+        if (! expectedSourcePersistentId.empty() && source.item.persistentId != expectedSourcePersistentId)
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
 
         ResolvedDestination destination;
         RETURN_IF_FAILED(ResolveDestinationPathCached(destinationPath, destination, kWriteAccess));
@@ -1995,6 +2007,7 @@ public:
 
         const bool folder = (source.item.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         ScopedActiveWpdContent activeSource(_cancelState.get(), source.content);
+        RETURN_IF_FAILED(CheckMtpBackendSession());
         const HRESULT renameHr = RenameObjectById(source.content, source.objectId, destination.leafName, folder);
         if (SUCCEEDED(renameHr))
         {
@@ -2004,7 +2017,10 @@ public:
         return FAILED(renameHr) ? FailAndMaybeInvalidateCaches(renameHr, source.pnpId) : S_OK;
     }
 
-    HRESULT CopyItem(std::wstring_view sourcePath, std::wstring_view destinationPath, bool allowOverwrite) noexcept override
+    HRESULT CopyItem(std::wstring_view sourcePath,
+                     std::wstring_view destinationPath,
+                     bool allowOverwrite,
+                     std::wstring_view expectedSourcePersistentId) noexcept override
     {
         static_cast<void>(allowOverwrite);
 
@@ -2014,11 +2030,19 @@ public:
             return com.hr;
         }
 
+        if (! expectedSourcePersistentId.empty())
+        {
+            InvalidatePathCacheSubtree(sourcePath);
+        }
         ResolvedObject source;
         RETURN_IF_FAILED(ResolvePathCached(sourcePath, source, kWriteAccess));
         if (source.root || source.deviceRoot)
         {
             return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+        }
+        if (! expectedSourcePersistentId.empty() && source.item.persistentId != expectedSourcePersistentId)
+        {
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         }
 
         ResolvedDestination destination;

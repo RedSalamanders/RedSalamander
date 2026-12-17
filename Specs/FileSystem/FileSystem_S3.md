@@ -15,7 +15,7 @@ read-back only when algorithm, byte scope, and revision binding are all declared
 - **S3** (`s3:`)
 - **S3 Table** (`s3table:`)
 
-Both are implemented using the AWS SDK for C++ (`aws-sdk-cpp`), with the S3 CRT client for S3 operations and the S3 Tables client for S3 Table operations.
+Both plugins use the pinned AWS SDK for C++. S3 uses the CRT client for transfers and the regular S3 client for conditional single-request publication. S3 Table uses the S3 Tables client.
 
 ## Plugin Identities
 
@@ -137,10 +137,11 @@ Host-level extra keys:
 
 - **Read** is supported. File reads download the remote object to a local delete-on-close temporary file before streaming it to the host. S3 handle-backed staging uses the Common reservation helper with the `rs3` prefix; reservation ownership remains RAII-held until a valid delete-on-close WIL handle exists, including reopen-failure paths.
 - **Write** is supported (uploads/overwrites objects). A handle-backed upload is successful only when the SDK consumes exactly the declared `ContentLength`; a short source is `ERROR_PARTIAL_COPY`, even if the SDK reports success.
-- **Delete** is supported for objects and for recursive prefixes when the host passes `FILESYSTEM_FLAG_RECURSIVE`. Ordinary object Delete consumes the ETag returned by its current-object probe, sends `DeleteObject` with that ETag as `If-Match`, and omits `VersionId`. Recursive flat-prefix Delete retains one canonical account/profile/bucket/trailing-`/` prefix, lists current members with their ETags, issues one serialized ETag-conditioned `DeleteObject` per observation, and re-lists until one complete listing is empty. The active SDK's multi-delete request cannot express a distinct `If-Match` for every member, so unconditioned `DeleteObjects` batching is not an ordinary-delete authority. A known condition mismatch mutates nothing and may be rebound only from a later bounded listing; any other request failure, unsupported/missing ETag, cancellation, or deadline stops immediately without retrying an unknown request result. At most 64 mutation passes run before one final residual listing returns success only if empty, otherwise `ERROR_RETRY`. Non-recursive delete of a prefix is denied unless the path resolves to a concrete object key.
+- **Delete** is supported for objects and for recursive prefixes when the host passes `FILESYSTEM_FLAG_RECURSIVE`. Ordinary object Delete captures the ETag, size, last-modified time, and available `VersionId` of the selected current object. It checks those facts again immediately before sending `DeleteObject` with `If-Match` and no `VersionId`. Recursive flat-prefix Delete completes one paginated inventory of the selected account/profile/bucket/trailing-`/` prefix and captures the current version of each still-matching member before dispatching any deletion. It rechecks each captured member immediately before its serialized conditional request. A mismatch preserves that member. Other failures, insufficient identity evidence, cancellation, or a deadline stop new removals and retain the progress already proven. The final listing checks for residual keys and returns `ERROR_DIR_NOT_EMPTY` when replacements or new arrivals remain. It grants no further Delete authority. Non-recursive Delete of a prefix needs a concrete key.
 - **Copy/Move and internal Rename paths** are implemented within S3 using provider-side object operations. The implementation uses single-object copy for small objects, multipart copy for large objects, conflict prompts, `.rs-bak` backup objects, and rollback/cleanup paths before deleting move sources. Once the requested destination mutation commits, backup-cleanup failure is recorded and logged as cleanup debt; it does not turn the committed primary operation into an ordinary failure. Capability v2 keeps `operations.rename: false` until the central Rename route can bind and consume the required exact authority and typed receipt. This does not disable the R0b-conditioned provider-owned ordinary object/prefix Delete route, which remains `operations.delete: true`; Recycle remains false.
 - **Cross-filesystem copy/move** uses the host bridge via `read`/`write`.
 - **S3 Table** is read-only: it supports enumeration/properties/read and advertises no write/import capability.
+- S3 reports a recognized SDK key or signature failure as `ERROR_LOGON_FAILURE`, including when the HTTP status is 403. An explicit `AccessDenied` or a bare 403 reports `ERROR_ACCESS_DENIED`. SDK `Throttling` and `SlowDown` errors and HTTP 429 report the HTTP facility HRESULT for 429 (`0x801901AD`). This classification grants no new retry or rollback authority for a dispatched `DeleteObject` request.
 - Cancellation containment (R0f-S3). S3 advertises `routeClass:"providerWatchdog"`,
   `deadline:true`, `abort:false`, and `providerWatchdogTimeoutMs` =
   `S3ProviderWatchdogTimeoutMs(connectTimeoutMs, requestTimeoutMs)`: per attempt the TCP connect
@@ -178,12 +179,13 @@ Host-level extra keys:
   once the host has handed the reader its control (scenario 4, C8),
   with the host's verdict after Cancel and as a transport failure without it; FileOps
   `R0fS3_FakeS3ReadWriteCreateDelete` proves cross-provider Copy both ways (byte-exact), provider
-  CreateDirectory and Rename, and Delete through a task on the same fixture. One limit of that
-  fixture is recorded rather than assumed away: the CRT client turns a small-object `CopyObject`
-  into a meta-request whose source-size `HEAD` is built virtual-hosted, so against a path-style
-  endpoint that `HEAD` names the wrong bucket, the server-side copy never reaches the fake's
-  `CopyObject` handler, and every same-bucket object transfer the fake witnesses runs through the
-  bounded relay. Server-side copy of small objects is therefore proven only by the live profile.
+  CreateDirectory and Rename, and Delete through a task on the same fixture. The CRT client probes
+  an unguarded short copy with a virtual-hosted source-size HEAD. On the path-style fixture that
+  request lacks the bucket, so those copies exercise the relay. The guarded short copy uses the
+  regular S3 client. Require the exact source version and ETag, the destination condition, one
+  CopyObject request and no relay GET on success. Drop a successful CopyObject reply, a successful
+  relay PUT reply after a definitive CopyObject refusal, and a successful source DELETE reply
+  separately. Check the exact bytes, requests, retained originals or successors and recovery backup.
   The gated `REDSALAMANDER_SELFTEST_CONN_S3` profile remains the live proof. S3 is a full file-manager
   destination. Residual: `operations.rename` stays `false` until the central Rename route consumes
   S3's typed receipt; the provider `RenameItem` works and is exercised by the fixture case.
@@ -232,8 +234,10 @@ For `flatPrefix`:
 - An existing marker means directory-on-directory merge. A non-marker object at the would-be
   directory key or an object/directory ancestor mismatch is a typed conflict; it is never silently
   overwritten to manufacture a folder.
-- Deleting a non-empty prefix remains recursive and bounded. Deleting an empty directory removes
-  the exact bound marker; failure or unknown outcome preserves it and reports the typed result.
+- Deleting a non-empty prefix remains recursive and bounded. The initial and residual lists share
+  the operation deadline. The paging guard checks the retained entries, keys, and ETags before
+  adding a page to the plan. Deleting an empty directory removes the exact bound marker. The typed
+  result distinguishes a refusal from an unresolved removal.
 - Ordinary current-key Delete never supplies `VersionId`. In a versioned bucket its matching
   ETag-conditioned request creates a current delete marker and preserves historical versions.
   Supplying an exact historical `VersionId` remains a separate fixed-set cleanup/rollback operation;
@@ -260,14 +264,15 @@ publication boundaries; the earlier destination probe is conflict-discovery only
 `FILESYSTEM_FLAG_ALLOW_OVERWRITE` was not granted, both the small-object `PutObject` request and
 `CompleteMultipartUpload` MUST carry `If-None-Match: *`. A conditional `412 Precondition Failed` or the relevant
 concurrent-write `409 Conflict` maps to `HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)`, leaves the object that won the race
-untouched, and prevents MOVE source cleanup. A replacement granted through the host bridge (R3-1) is conditional
-too: the writer records the occupant's ETag, size, and last-write time when it is created with the overwrite flag,
-validates the host's expectation (`IFileWriterExpectedReplacement`) against that occupant, and carries
-`If-Match: <ETag>` on `PutObject` or `CompleteMultipartUpload`, so a changed object is `412` ->
-`ERROR_REVISION_MISMATCH` and nothing is replaced. A host expectation or an occupant without a last-write time
-carries no identity to validate, so `SetExpectedReplacement` refuses it with `ERROR_REVISION_MISMATCH` before
-any upload (R0-RC4). Only a provider-native overwrite without a host expectation stays
-unconditional. An S3-compatible endpoint that rejects or cannot honor conditional publication therefore fails the
+untouched, and prevents MOVE source cleanup. For a host-approved replacement (R3-1), the destination metadata read
+captures the current ETag and available VersionId with the last-write time in the optional replacement observation.
+`IFileWriterExpectedReplacement` compares that observation with the writer-open occupant before any upload. A mismatch,
+including a same-time replacement, returns `ERROR_REVISION_MISMATCH`. The extended writer checks the current version,
+ETag, size, and last-write time again immediately before publication. `PutObject` and `CompleteMultipartUpload` send
+`If-Match: <ETag>` and map `412` to `ERROR_REVISION_MISMATCH`. The final condition tests only the ETag, so a same-ETag
+replacement after the final HEAD remains possible. Basic-only callers retain timestamp validation and a zero timestamp
+is refused before upload (R0-RC4). Direct writer calls that supply no host expectation can still request unconditional overwrite.
+An S3-compatible endpoint that rejects or cannot honor conditional publication therefore fails the
 no-overwrite operation closed; the implementation MUST NOT substitute another racy `HEAD` request.
 
 Content proof (R3-2). The writer declares the full-object CRC-64/NVME on `CreateMultipartUpload` (`ChecksumType
@@ -282,17 +287,30 @@ advertises `FILESYSTEM_ROUTE_PROOF_NONE` and diagnostic `verification.providerPr
 it exposes no writer that could provide a publication digest. Provider contract tests assert these
 two expectations independently as well as checking typed/diagnostic parity.
 
-Within-provider directory COPY/MOVE uses the same publication boundary. After a just-in-time refresh observes a
-destination missing, a no-overwrite small-object `CopyObject` and multipart `CompleteMultipartUpload` MUST carry
-`If-None-Match: *`. If server-side copy falls back to a download/upload relay, the relay's `PutObject` or multipart
-completion MUST retain the same condition. A late `409`/`412` maps to `ERROR_FILE_EXISTS`: an interactive transfer
-refreshes and re-enters the ordinary conflict decision path, while a transfer without a conflict callback fails
-closed. MOVE source deletion occurs only after conditional destination publication succeeds. A compatible relay is
-allowed when the server-side copy form rejects the condition; if the relay also rejects it, the operation fails
-closed without replacing the destination or deleting the source.
+For a native S3 COPY or MOVE, protect each destination according to the last authorized observation.
 
-The conditional header adds no provider round trip: small writers retain one `PutObject`, small direct copies retain
-one `CopyObject`, and multipart writers/copies retain one completion request after their ordered part uploads.
+- For an absent key use `If-None-Match: *`, even when the task allows replacements. Create hidden
+  backups with the same condition. A late name conflict must return to the ordinary decision path
+  or fail if no decision is possible.
+- For an approved replacement, recheck the version, size, last-modified time and ETag after backup
+  and just before publication. Require the destination ETag in `If-Match`. A changed occupant cannot
+  inherit approval. Preserve both the changed key and the original source. The same-ETag race
+  after the last check also applies here.
+- Enforce the destination condition on `CopyObject`, relay `PutObject` and every final
+  `CompleteMultipartUpload`. Keep source conditions independent. Never retry without the condition.
+  If neither the server-side copy nor a compatible relay can enforce it, stop before replacing
+  anything or removing the source.
+
+New keys, hidden backups and replacements each use a single publication attempt. A lost reply
+cannot be retried as a fresh conflict. The regular S3 client sends guarded short
+CopyObject and PutObject requests. The CRT transfer policy can refuse even the first attempt when
+retries are disabled. The XML request path uses the same no-retry policy for guarded multipart
+completion and current-key removal. After an ambiguous publication, keep the delivered object,
+source and backup. Do not start a relay or repeat the mutation. A definitive refusal before
+publication can use the relay after a fresh check with the same destination condition.
+
+The conditional header alone adds no round trip. A replacement needs the separate last check
+of the current revision. A Move also rechecks delivery before removing its source.
 Deterministic provider coverage injects a destination after the preflight boundary for every publication form,
 exercises the `412` and `409` mappings, verifies the injected bytes are preserved, keeps MOVE sources on failure,
 and retains separate overwrite-authorized replacement controls.
@@ -309,11 +327,11 @@ listing became stale. A single-object transfer uses the identity returned by its
 
 `CopyObject` and `UploadPartCopy` pass the logical UTF-8 `bucket/key[?versionId=value]` value to the AWS SDK. The
 provider MUST NOT percent-encode that value first. The pinned aws-sdk-cpp 1.11.880 request serializers own the sole
-wire boundary: both `GetRequestSpecificHeaders()` implementations apply `URI::URLEncodePath` while creating the
+wire boundary: the regular and CRT `GetRequestSpecificHeaders()` implementations apply `URI::URLEncodePath` while creating the
 `x-amz-copy-source` header. Pre-encoding in the provider would therefore encode `%` a second time, corrupt reserved,
 Unicode, nested, and versioned keys, and can turn a valid direct copy into an avoidable relay fallback.
 
-An SDK version change requires re-auditing both generated serializers before changing this ownership rule. Direct
+An SDK version change requires re-auditing the regular and CRT request serializers before changing this ownership rule. Direct
 tests MUST inspect the SDK-produced header bytes for ordinary, space, `%`, `+`, `/`, Unicode, and VersionId inputs;
 request-object getters alone are insufficient. The deterministic transfer graph must additionally prove reserved and
 versioned keys preserve bytes and select direct single-request and multipart routes with no relay.
@@ -340,23 +358,54 @@ count route but makes no live endpoint latency claim because reviewed credential
 - Relay `GetObject` uses the captured VersionId when available and otherwise `If-Match`. The response identity,
   advertised length, and actual downloaded byte count MUST all match the plan before upload begins.
 - Final publication MUST return the created destination ETag and, when versioning is enabled, its VersionId. The
-  transfer journal stores that immutable publication identity together with each exact backup revision. Rollback
-  reads only the recorded publication/backup revision and removes only an operation-owned revision. A concurrent
-  destination version is never restored from, overwritten, or deleted. If a successful endpoint response does not
-  provide a usable publication identity, the operation preserves every potentially authoritative object and returns
-  partial failure.
+  journal records each publication and backup. For a mutable key, record its modification time from
+  CopyObject or corroborate the returned identity and size with an immediate HEAD. If neither proves
+  the publication, report an indeterminate result and retain the original, delivery and recovery objects.
+  Before reading a mutable recovery copy or deleting a mutable publication or backup, check its recorded
+  size, ETag, version and modification time against a fresh HEAD. Stop recovery on a mismatch. The same
+  current-key race described below applies to cleanup. Immutable versions remain individually addressable.
+- After rolling back an overwrite or a blocking ancestor removal, the provider checks the current destination before
+  deleting the backup. A suspended bucket can replace the mutable `null` version. If rollback vacates such a key,
+  the provider restores the backup only with conditional create and checks the resulting revision and size. A competing
+  occupant or inconclusive check leaves the backup available for recovery and yields a partial result. Only an immutable
+  delete marker can be removed by its recorded version. A lost ancestor DELETE reply leaves the backup in place and the
+  operation reports `ERROR_IO_INCOMPLETE` without publishing the blocked descendant.
+- For a native MOVE, verify the current destination against each recorded delivery immediately before
+  checking its original for removal. A previously delivered file can change while a later sibling waits.
+  If that proof fails, leave its original in place. Never overwrite or remove a competing delivery during
+  rollback. Verification of the two keys and source removal are separate requests. Another writer can
+  still change either key after its last check. For a merged empty root marker, recheck the existing
+  destination marker and remove its source last. Never treat a merged marker as an owned publication.
 - Versioned MOVE hides the source key with `DeleteObject` **without** a VersionId and with `If-Match` set to the
-  captured current ETag. The created delete-marker VersionId is recorded so rollback can remove that exact marker
-  and reveal the unchanged captured source version without copying or deleting any historical version. Unversioned
-  MOVE uses the same conditional current-key deletion and restores only from the exact recorded destination
-  publication when rollback is required. A missing/mismatched condition preserves the source and rolls back only
-  operation-owned destination revisions; deletion never falls back to a check-then-unconditional request.
+  captured current ETag. Immediately before a source deletion, the host's provider checks the captured source size,
+  ETag, available current VersionId, and last-modified time. Historical versions remain intact. Rollback removes only the operation's immutable marker
+  version and verifies that the exact captured source version is current before removing any publication. A null
+  version does not prove a stable marker or a stable source. Unversioned MOVE uses the same conditional current-key
+  deletion and restores only from the exact recorded destination publication when rollback is required.
+  Restore only into an absent source key. Recheck the new revision at the source before removing any
+  delivery. A failed or inconclusive restore leaves deliveries and backups in place. Report the incomplete
+  rollback even if the transfer needed no backup.
+- The journal marks source removal pending before dispatch. The separate Delete client disables
+  retries in the SDK request layer and CRT, redirects and connection reuse. A one-shot Delete signs
+  the global pseudo-region as `us-east-1` to avoid a second request for region correction. A dropped reply must
+  produce one DELETE on the wire, even if a new version immediately reuses the ETag. A definitive
+  refusal permits rollback of exact owned revisions. An ambiguous reply leaves removal pending because the request
+  may still commit after an observation of the original version. The operation returns `ERROR_IO_INCOMPLETE` and
+  preserves all delivered objects and backups. Cancellation observed after the final HEAD prevents dispatch.
+- Keep object and finite-prefix Delete and Move available under this contract. For an unresolved Move,
+  keep the recovery receipt indeterminate and flag retained backups. Preserve the delivered keys,
+  recovery objects and any unproved delete marker. Do not retry removal or discard a recovery object
+  on the basis of a pathname or matching ETag. The operation journal is in memory. The receipt is
+  evidence for the task, with no authority to retry after restart.
+- S3 evaluates current-key Delete against the ETag atomically. The version and timestamp checks use a separate HEAD.
+  A same-ETag replacement after that HEAD can still be affected. An unversioned replacement within the server's
+  timestamp resolution can also share every observed fact. Explicit `VersionId` deletes a historical revision and
+  is reserved for cleanup of exact operation-owned revisions. [Amazon S3 DeleteObject API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html)
 
-A newer source version therefore makes MOVE fail closed instead of deleting the older captured VersionId and
-exposing history. COPY may still read the explicitly captured immutable version while a newer version remains
-current. Endpoints that cannot honor the required source copy/read/delete condition or cannot identify the created
-publication/delete marker are incompatible with this operation and MUST also fail closed or return partial failure
-while preserving ambiguous objects.
+MOVE refuses source removal when the current version differs at the pre-delete HEAD. COPY may still read the
+explicitly captured immutable version while a newer version remains current. Endpoints that cannot honor the
+required source copy/read/delete condition or cannot identify the created publication/delete marker MUST fail
+closed or return partial failure while preserving ambiguous objects.
 Destination no-overwrite conditions remain independently mandatory. When a small direct copy returns the ambiguous
 `412` while both source and destination conditions were present, one conditioned source `HeadObject` distinguishes a
 still-valid source plus destination race from a source mismatch; that exceptional probe is included in source
@@ -370,7 +419,7 @@ The whole-plan preflight is retained only when overwrite is not authorized and n
 
 When performance capture is enabled, a completed transfer emits aggregate rows rather than per-request JSONL traffic:
 
-- `FileOps.S3.DirectoryTransfer.DestinationProbeCount`: underlying destination/ancestor summary probes; `value0` is probe count and `value1` is planned object count.
+- `FileOps.S3.DirectoryTransfer.DestinationProbeCount`: count destination and ancestor summary requests, including the fresh check of each delivery before MOVE removes its source. `value0` is the request count and `value1` is the planned object count.
 - `FileOps.S3.DirectoryTransfer.DestinationProbeUs`: accumulated summary-probe time with the same count/object values.
 - `FileOps.S3.DirectoryTransfer.DestinationRefreshCount`: destination-state refresh count in `value0` and planned object count in `value1`.
 - `FileOps.S3.DirectoryTransfer.PublicationRequestCount`: direct plus relay publication requests in `value0`; `value1` is the conditional subset.
@@ -393,7 +442,7 @@ Ordinary recursive virtual-folder Delete emits one aggregate terminal set per se
 - `FileOps.S3.VirtualFolderDelete.PassCount`: complete listing passes, including the final empty/residual verification; `value1` is total observed members.
 - `FileOps.S3.VirtualFolderDelete.ObservedObjectCount`: observations across all listings; `value1` is pass count.
 - `FileOps.S3.VirtualFolderDelete.ConditionalRequestCount`: ETag-conditioned current-key delete requests; `value1` is total observed members.
-- `FileOps.S3.VirtualFolderDelete.RevisionMismatchCount`: condition mismatches left for fresh re-list/rebind; `value1` is total observed members.
+- `FileOps.S3.VirtualFolderDelete.RevisionMismatchCount`: recheck or conditional-request mismatches left in place; `value1` is total observed members.
 - `FileOps.S3.VirtualFolderDelete.ResidualObjectCount`: members in the last complete listing or still unconsumed from a failed pass; `value1` is pass count.
 
 The test-enabled Release contract `PluginContractTests.exe --s3-r0b-delete-selftests` deletes 4,096

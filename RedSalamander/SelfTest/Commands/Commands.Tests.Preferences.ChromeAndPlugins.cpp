@@ -40,7 +40,7 @@ namespace
     const DWORD ownerThread            = GetCurrentThreadId();
     const size_t baselineHosts         = DxUi::DebugGetAttachedWindowHostCount();
     const uint32_t baselineAttachments = DxUi::DebugGetSharedWindowHostAttachmentCountForThread(ownerThread);
-    constexpr std::array<PrefCategory, 13> categories{{kPrefCategoryGeneral,
+    constexpr std::array<PrefCategory, 14> categories{{kPrefCategoryGeneral,
                                                        kPrefCategoryPanes,
                                                        kPrefCategoryViewers,
                                                        kPrefCategoryEditors,
@@ -50,6 +50,7 @@ namespace
                                                        kPrefCategoryThemes,
                                                        kPrefCategoryPlugins,
                                                        kPrefCategoryFileOperations,
+                                                       PrefCategory::Confirmation,
                                                        kPrefCategoryCompareDirectories,
                                                        kPrefCategoryHotPaths,
                                                        kPrefCategoryAdvanced}};

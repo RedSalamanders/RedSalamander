@@ -40,8 +40,8 @@ File systems are selected by a **short prefix** in the address bar:
 | `ftp:` | `builtin/file-system-ftp` | FTP | Browse/read/write/delete through the curl-based remote file-system plugin; server capability and credentials may limit operations. |
 | `sftp:` | `builtin/file-system-sftp` | SFTP | SSH file transfer with password or key-based authentication via settings or Connection Manager. |
 | `scp:` | `builtin/file-system-scp` | SCP | SSH copy access; directory operations depend on server SFTP support. |
-| `imap:` | `builtin/file-system-imap` | IMAP mailboxes | Browse mailbox hierarchy and expose messages as `.eml` files; deleting an `.eml` deletes the message when allowed. |
-| `gdrive:` | `builtin/file-system-gdrive` | Google Drive | Browse folders and inspect drive metadata; current user-facing milestone is read-only metadata and requires an existing OAuth refresh token. |
+| `imap:` | `builtin/file-system-imap` | IMAP mailboxes | Browse mailboxes, open messages as `.eml` files and inspect properties. |
+| `gdrive:` | `builtin/file-system-gdrive` | Google Drive | Browse, read and transfer files. Writable profiles also support creating folders, renaming, moving and trashing items. A stored refresh token is required. |
 | `onedrivep:` | `builtin/file-system-onedrive-personal` | OneDrive Personal | Browser sign-in, browse/read/write/rename/move/delete, and directory size. |
 | `onedriveb:` | `builtin/file-system-onedrive-business` | OneDrive Business | Browser sign-in, browse/read/write/rename/move/delete, and directory size. |
 | `sharepoint:` | `builtin/file-system-sharepoint` | SharePoint | Browser sign-in, document library browsing, read/write/rename/move/delete, and directory size. |
@@ -84,14 +84,19 @@ File-system plugins share the same pane commands unless a plugin is read-only or
 
 ## Copying between different file systems
 
-When you copy or move between two panes that use **different** file-system plugins — for example dragging a file from an `s3:` pane onto a `sftp:` pane, or copying from inside a `7z:` archive to `file:` — neither plugin can do the transfer on its own. The host runs a built-in **cross-file-system bridge** that streams the bytes out of the source plugin and into the destination plugin, staging each file through a temporary file and then renaming it into place once the whole file has been written.
+For transfers between plugins, RedSalamander checks both endpoints before starting.
+Supported copies stream from the source to a staged destination. A Move requires a
+safe way to remove the original after delivery. If only Copy is available, the dialog
+asks whether to copy and keep the originals.
 
 Some cross-file-system copies are intentionally blocked:
 
-- **Read-only or write-disabled providers.** A copy needs the source to support reading and the destination to support writing; a move additionally needs the source to support delete (so the original can be removed after a verified transfer). Read-only providers such as S3 Table (`s3table:`), the current Google Drive milestone (`gdrive:`), or a mounted archive cannot be a copy/move destination, so those commands are disabled or rejected.
+- **Read-only or write-disabled providers.** Mounted archives and S3 Table cannot receive files. IMAP supports browsing, viewing and properties only. A Google Drive profile can be set to read-only.
 - **Capability allow-lists.** Each plugin declares which other plugins it will exchange data with, in both directions. A transfer is only allowed when the source plugin lists the destination as an allowed export target **and** the destination plugin lists the source as an allowed import source. If either side does not opt in, the copy/move is blocked even when both providers can otherwise read and write.
 
-If a cross-file-system transfer is interrupted — cancelled, an error, or the destination running out of space — the file is left at the source and the partially written temporary staging file is cleaned up on a best-effort basis. In rare cases (for example a crash before cleanup runs) a leftover staging file may remain next to the destination; it keeps the destination name, followed by a long random token and the `.rs-tmp` extension, and is safe to delete.
+If a transfer stops, completed files stay in place. Check the task details for any
+remaining original, incomplete file or recovery copy. Keep recovery files until you
+have checked both locations.
 
 For the developer-level details of the bridge, capability gating, and the temp-then-rename commit, see [Plugin Host Model & Cross-FS Bridge](dev/PluginHostModel.md) and the capability contract in `Specs/Plugins/Plugins_VirtualFileSystem.md`.
 
@@ -120,7 +125,7 @@ Behavior:
 - Usually starts by pressing `Enter` on a supported archive from a `file:` pane.
 - Supports browsing and reading/copying items out of archives.
 - Treats archives as mounted contexts, for example `7z:C:\Downloads\archive.zip|/`.
-- Current archive browsing is read-oriented; destructive operations inside mounted archives should be treated as unsupported unless the UI explicitly enables them. Local ZIP creation/extraction is available separately through **Files -> Pack** and **Files -> Unpack**.
+- A mounted archive supports export only. Use **Files → Pack** and **Files → Unpack** to create or extract local archives.
 
 Shortcuts:
 
@@ -175,14 +180,13 @@ Behavior:
 - Browses IMAP mailbox hierarchy as folders.
 - Exposes messages as `.eml` files using names based on subject, sender, and UID.
 - Opening or viewing a message uses the normal viewer flow.
-- Deleting an `.eml` deletes the server-side message when the account/server permits it.
+- File Operations does not offer transfer or deletion of mailbox items.
 - TLS behavior follows the configured port and server capabilities.
 
 Shortcuts:
 
 - `Enter` opens mailbox folders.
 - `F3` views `.eml` messages.
-- `F8` / `Del` deletes messages when allowed.
 - Typing `imap:` with no target opens Connection Manager filtered to IMAP.
 
 ### Google Drive (`gdrive:`)
@@ -190,7 +194,7 @@ Shortcuts:
 Behavior:
 
 - Browses Google Drive folders and metadata.
-- The current user-facing milestone is read-only metadata browsing.
+- On writable profiles you can download and upload files, create folders, rename, move and trash items. Check permissions and the drive you are using.
 - First-time browser sign-in is not launched by the current plugin UI; a usable profile requires an existing refresh token from host OAuth plumbing or test tooling.
 - Google Drive shortcut entries are surfaced, but shortcut dereference/open semantics are not implemented yet.
 
@@ -198,7 +202,7 @@ Shortcuts:
 
 - `Enter` opens folders.
 - `F3` views readable generated/metadata files when available.
-- Write, rename, move, and delete shortcuts are expected to be disabled or rejected in this read-only milestone.
+- Copy between different drives or connections depends on the transfer route. If a direct copy is refused, use a local folder as an intermediate destination.
 - Typing `gdrive:` with no target opens Connection Manager filtered to Google Drive.
 
 ### OneDrive Personal (`onedrivep:`)
@@ -247,7 +251,7 @@ Behavior:
 - Browses buckets, prefixes, and objects.
 - Supports opening/downloading objects, uploading new objects, overwriting existing objects, deleting objects, and host-bridged copy/move with other file systems.
 - Folders are virtual prefixes, not normal directory objects.
-- Current limitations include no server-side rename/move and no recursive delete of virtual folder prefixes.
+- Move and Rename may copy objects and then remove the originals. Recursive prefix deletion acts on the objects listed for the operation. Check both locations after an interruption.
 
 Shortcuts:
 

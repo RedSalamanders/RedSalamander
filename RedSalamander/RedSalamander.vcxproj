@@ -316,6 +316,7 @@
     <ClInclude Include="Preferences.Dialog.h" />
     <ClInclude Include="Preferences.Advanced.h" />
     <ClInclude Include="Preferences.CompareDirectories.h" />
+    <ClInclude Include="Preferences.Confirmation.h" />
     <ClInclude Include="Preferences.FileOperations.h" />
     <ClInclude Include="Preferences.FileActions.h" />
     <ClInclude Include="Preferences.HotPaths.h" />
@@ -355,6 +356,7 @@
     <ClInclude Include="ConnectionProfileUtils.h" />
     <ClInclude Include="..\Common\FileSystemPathIdentity.h" />
     <ClInclude Include="..\Common\FileSystemRouteContract.h" />
+    <ClInclude Include="..\Common\LocalFileIdentity.h" />
     <ClInclude Include="..\Common\LocalSearchIndexCore.h" />
     <ClInclude Include="..\Common\SearchServiceBroker.h" />
     <ClInclude Include="..\Common\SqliteIndexStore.h" />
@@ -460,6 +462,7 @@
     <ClCompile Include="Preferences.Internal.cpp" />
     <ClCompile Include="Preferences.Advanced.cpp" />
     <ClCompile Include="Preferences.CompareDirectories.cpp" />
+    <ClCompile Include="Preferences.Confirmation.cpp" />
     <ClCompile Include="Preferences.FileOperations.cpp" />
     <ClCompile Include="Preferences.FileActions.cpp" />
     <ClCompile Include="Preferences.HotPaths.cpp" />

@@ -720,19 +720,48 @@
 
     // Detail closes itself when its region vanishes (a stream slot ends, a terminal card).
     // Its return focus keeps A's identity through A's disclosure, never global Options.
+    const auto waitForHostedSync = [&](uint64_t previous, std::wstring_view phase) noexcept
+    {
+        // RedrawWindow can return without a WM_PAINT. Wait for the new descriptors
+        // to be synchronized, then check the outcome after that synchronization.
+        const auto redraw = [&]() noexcept
+        {
+            if (popupState->DebugHostedTreeCountersForSelfTest().syncs == previous && IsWindowVisible(popup.get()))
+                RedrawWindow(popup.get(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+            return popupState->DebugHostedTreeCountersForSelfTest().syncs > previous || ! IsWindowVisible(popup.get());
+        };
+        if (! redraw())
+        {
+            const auto settled =
+                RedSalamander::TestSupport::PumpMessagesUntil(redraw, {.timeout = SelfTest::Scale(std::chrono::seconds(5)), .operationName = phase});
+            if (! settled.conditionMet)
+                return reject(settled.timeoutDiagnostic);
+        }
+        return IsWindowVisible(popup.get()) != FALSE || reject(std::format(L"popup hid while waiting to {}", phase));
+    };
+    const uint64_t beforeRestore = popupState->DebugHostedTreeCountersForSelfTest().syncs;
     popupState->DebugSetVisualScenario({taskA, taskB}, false, true);
     if (! reshow() || ! popupState->DebugSetHostedButtonFocusForSelfTest(popup.get(), {}))
         return reject(L"re-showing the synthetic popup for the vanished-detail case failed or changed native ownership");
+    if (! waitForHostedSync(beforeRestore, L"restore A's path row"))
+        return false;
+    const uint64_t beforeOpen = popupState->DebugHostedTreeCountersForSelfTest().syncs;
     popupState->DebugOpenPathDetail(pathIdA);
-    RedrawWindow(popup.get(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-    if (! popupState->DebugPathDetailField())
-        return reject(L"fixture precondition: A's path detail did not open");
+    if (! waitForHostedSync(beforeOpen, L"open A's exact path detail"))
+        return false;
+    if (const auto* field = popupState->DebugPathDetailField(); ! field || field->GetText() != taskA.currentSourcePath)
+        return reject(L"fixture precondition: path detail did not present A's exact source path");
+    const uint64_t beforeVanish = popupState->DebugHostedTreeCountersForSelfTest().syncs;
     popupState->DebugSetVisualScenario({taskAWithoutSource, taskB}, false, true);
-    RedrawWindow(popup.get(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-    if (popupState->DebugPathDetailField() || ! IsWindowVisible(popup.get()))
-        return reject(L"A's path detail did not close when its region vanished");
+    if (! waitForHostedSync(beforeVanish, L"publish A's cleared source path"))
+        return false;
+    if (popupState->DebugHostedRegionBoundsForSelfTest(pathIdA).has_value() || popupState->DebugHostedControlIdentityForSelfTest(pathIdA) != 0u)
+        return reject(L"A's empty source path still published a hosted path region after synchronization");
+    if (popupState->DebugPathDetailField())
+        return reject(L"A's path detail stayed open after synchronization removed its hosted region");
     // The next synchronization re-derives Enter/Escape from the restored focus.
-    RedrawWindow(popup.get(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    if (! waitForHostedSync(popupState->DebugHostedTreeCountersForSelfTest().syncs, L"rebind keys to A's restored focus"))
+        return false;
     PopupLayoutDebugSnapshot detailVanishedBinding{};
     detailVanishedBinding.taskId = taskBId;
     if (! DebugGetFileOperationsPopupLayoutSnapshot(popup.get(), detailVanishedBinding) || detailVanishedBinding.hostedFocusedAutomationId != toggleIdA)
@@ -790,6 +819,26 @@
     if (! popupState)
         return reject(L"synthetic popup state is unavailable");
 
+    popupState->debugFixedGeometry = true;
+    const UINT dpi                 = GetDpiForWindow(popup.get());
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    RECT desired{0, 0, MulDiv(640, static_cast<int>(dpi), 96), MulDiv(760, static_cast<int>(dpi), 96)};
+    if (! GetMonitorInfoW(MonitorFromWindow(popup.get(), MONITOR_DEFAULTTONEAREST), &monitor) ||
+        ! AdjustWindowRectExForDpi(&desired,
+                                   static_cast<DWORD>(GetWindowLongPtrW(popup.get(), GWL_STYLE)),
+                                   FALSE,
+                                   static_cast<DWORD>(GetWindowLongPtrW(popup.get(), GWL_EXSTYLE)),
+                                   dpi) ||
+        ! SetWindowPos(popup.get(),
+                       nullptr,
+                       monitor.rcWork.left,
+                       monitor.rcWork.top,
+                       std::min(desired.right - desired.left, monitor.rcWork.right - monitor.rcWork.left),
+                       std::min(desired.bottom - desired.top, monitor.rcWork.bottom - monitor.rcWork.top),
+                       SWP_NOZORDER | SWP_NOACTIVATE))
+        return reject(L"could not size the synthetic popup inside the monitor work area");
+
     using Status                = TaskSnapshot::StatusKind;
     using Phase                 = FileOperations::TaskLifecyclePhase;
     constexpr uint64_t runId    = 0xF26A202610100041ull;
@@ -808,6 +857,7 @@
     running.statusKind               = Status::Running;
     running.started                  = true;
     running.discoveryClosed          = true;
+    running.discoveredBytesKnown     = true;
     running.hasProgressCallbacks     = true;
     running.lastProgressCallbackTick = GetTickCount64();
     running.operationStartTick       = running.lastProgressCallbackTick > 250u ? running.lastProgressCallbackTick - 250u : 0u;
@@ -847,6 +897,17 @@
         layout.taskId = taskId;
         return DebugGetFileOperationsPopupLayoutSnapshot(popup.get(), layout);
     };
+    const auto waitForPaint = [&](auto&& ready, std::wstring_view description) noexcept
+    {
+        const auto settled = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            RedrawWindow(popup.get(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+            return ready();
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(5)), .operationName = description});
+        return settled.conditionMet;
+    };
     const auto notifications = [&]() noexcept -> std::optional<uint64_t>
     {
         // The snapshot needs a present task; the fast failure stays in every announcement step.
@@ -868,17 +929,6 @@
         notice.interruptedOperationId         = 41u;
         std::vector<TaskSnapshot> tasks{finishedAs(failId, Status::Failed, E_ACCESSDENIED), notice, finishedAs(doneId, Status::Done, S_OK)};
         present(tasks);
-        const UINT dpi = GetDpiForWindow(popup.get());
-        RECT desired{0, 0, MulDiv(560, static_cast<int>(dpi), 96), MulDiv(900, static_cast<int>(dpi), 96)};
-        if (AdjustWindowRectExForDpi(&desired,
-                                     static_cast<DWORD>(GetWindowLongPtrW(popup.get(), GWL_STYLE)),
-                                     FALSE,
-                                     static_cast<DWORD>(GetWindowLongPtrW(popup.get(), GWL_EXSTYLE)),
-                                     dpi) == FALSE ||
-            SetWindowPos(popup.get(), nullptr, 0, 0, desired.right - desired.left, desired.bottom - desired.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) ==
-                FALSE)
-            return reject(L"no-activation resize of the synthetic popup failed");
-        RedrawWindow(popup.get(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
         std::optional<uint64_t> previous = notifications();
         bool passed                      = true;
         const auto expect                = [&](std::wstring_view step, uint64_t expected) noexcept
@@ -961,8 +1011,14 @@
     const auto pathRows = [&]() noexcept
     {
         present({running});
-        RedrawWindow(popup.get(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-        const std::wstring rowId = std::format(L"FileOperations.Task.{}.Path.Source.0", runId);
+        const std::wstring rowId        = std::format(L"FileOperations.Task.{}.Path.Source.0", runId);
+        const std::wstring expectedName = LoadStringResource(nullptr, IDS_FILEOPS_LABEL_FROM) + L" " + running.currentSourcePath;
+        std::wstring hostedName;
+        std::wstring hostedHelp;
+        if (! waitForPaint([&]() noexcept {
+            return popupState->DebugHostedRegionAccessibleTextForSelfTest(rowId, hostedName, hostedHelp) && hostedName.ends_with(running.currentSourcePath);
+        }, L"running path row presentation"))
+            return reject(std::format(L"popup-a#2: the current path did not publish to the hosted row. Saw '{}'", hostedName));
         wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> root;
         root.attach(DxUi::CreateWindowHostAccessibilityProvider(popup.get()));
         wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
@@ -990,14 +1046,24 @@
                                               SUCCEEDED(simple->GetPropertyValue(UIA_NamePropertyId, &name)) && name.vt == VT_BSTR && name.bstrVal;
                 const std::wstring nameText = read ? std::wstring(name.bstrVal, SysStringLen(name.bstrVal)) : std::wstring{};
                 const bool invokable        = SUCCEEDED(simple->GetPatternProvider(UIA_InvokePatternId, invoke.put())) && invoke;
-                AppendLog(std::format(L"FileOps popup status accessibility: path row control type {} focusable {} invokable {} name '{}'",
+                UiaRect bounds{};
+                POINT origin{};
+                PopupLayoutDebugSnapshot layout{};
+                const bool onScreen = SUCCEEDED(current->get_BoundingRectangle(&bounds)) && ClientToScreen(popup.get(), &origin) && layoutFor(runId, layout) &&
+                                      bounds.width > 0.0 && bounds.height > 0.0 &&
+                                      bounds.left >= static_cast<double>(origin.x) + layout.listViewportRect.left - 1.0 &&
+                                      bounds.top >= static_cast<double>(origin.y) + layout.listViewportRect.top - 1.0 &&
+                                      bounds.left + bounds.width <= static_cast<double>(origin.x) + layout.listViewportRect.right + 1.0 &&
+                                      bounds.top + bounds.height <= static_cast<double>(origin.y) + layout.listViewportRect.bottom + 1.0;
+                AppendLog(std::format(L"FileOps popup status accessibility: path row control type {} focusable {} invokable {} visible bounds {} name '{}'",
                                       read ? controlType.lVal : 0,
                                       read && focusable.boolVal == VARIANT_TRUE,
                                       invokable,
+                                      onScreen,
                                       nameText));
-                if (! read || controlType.lVal != UIA_ButtonControlTypeId || focusable.boolVal != VARIANT_TRUE || ! invokable ||
-                    ! nameText.ends_with(running.currentSourcePath) || nameText.size() <= running.currentSourcePath.size() + 1u)
-                    return reject(L"popup-a#2: the source path row is not a focusable, invokable Button named by its label and path");
+                if (! read || controlType.lVal != UIA_ButtonControlTypeId || focusable.boolVal != VARIANT_TRUE || ! invokable || ! onScreen ||
+                    nameText != expectedName || hostedHelp != expectedName)
+                    return reject(L"popup-a#2: expected a visible, focusable and invokable Button with the exact labelled path as its name and help text");
                 return true;
             }
             wil::com_ptr_nothrow<IRawElementProviderFragment> child;
@@ -1062,11 +1128,11 @@
         discovering.taskId                 = skipId;
         discovering.discoveryAheadActive   = true;
         discovering.discoveryClosed        = false;
+        discovering.discoveredBytesKnown   = false;
         discovering.currentSourcePath      = L"C:\\Status\\Discovering\\source.raw";
         discovering.discoveredFileCount    = 12u;
         discovering.discoveredTotalBytes   = 8192u;
         discovering.currentDestinationPath = L"D:\\Status\\Discovering\\source.raw";
-        present({running, discovering});
         const auto actionId = [](Kind kind, uint64_t taskId) { return std::format(L"FileOperations.Action.{}.{}.0", static_cast<uint32_t>(kind), taskId); };
         const auto press    = [&](std::wstring_view id, UINT message, LPARAM keyData, UINT modifierKey) noexcept -> std::optional<uint64_t>
         {
@@ -1099,11 +1165,25 @@
         };
         constexpr LPARAM altContext = LPARAM{1} | (LPARAM{1} << 29);
         const std::wstring cancelId = actionId(Kind::TaskCancel, runId);
+        present({discovering});
         PopupLayoutDebugSnapshot discoveryLayout{};
-        if (! layoutFor(skipId, discoveryLayout) || ! discoveryLayout.taskSkipVisible)
-            passed = reject(L"popup-b#4: fixture precondition: the discovering task shows no Skip button");
+        if (! waitForPaint(
+                [&]() noexcept
+        {
+            return layoutFor(skipId, discoveryLayout) && discoveryLayout.taskDiscoveryAheadActive && discoveryLayout.taskSkipVisible &&
+                   discoveryLayout.taskSkipHitTargetActive && popupState->DebugHostedHitCountForSelfTest(Kind::TaskSkip, skipId) == 1u;
+        },
+                L"discovery Skip button presentation"))
+            passed = reject(L"popup-b#4: the discovering task has no visible hosted Skip hit target");
         else
             expectPress(L"Space on a focused Skip", actionId(Kind::TaskSkip, skipId), WM_KEYDOWN, 1, 0u, 1u);
+        present({running});
+        PopupLayoutDebugSnapshot liveLayout{};
+        if (! waitForPaint([&]() noexcept {
+            return layoutFor(runId, liveLayout) && liveLayout.taskCancelHitTargetActive &&
+                   popupState->DebugHostedHitCountForSelfTest(Kind::TaskCancel, runId) == 1u;
+        }, L"running Cancel button presentation"))
+            return reject(L"popup-b#4: the running task has no visible hosted Cancel hit target");
         expectPress(L"Space on a focused Cancel", cancelId, WM_KEYDOWN, 1, 0u, 1u);
         expectPress(L"Ctrl+Space on a focused Cancel", cancelId, WM_KEYDOWN, 1, VK_CONTROL, 0u);
         expectPress(L"Routed Alt+Space on a focused Cancel", cancelId, WM_KEYDOWN, 1, VK_MENU, 0u);
@@ -1120,10 +1200,14 @@
     PopupLayoutDebugSnapshot runningLayout{};
     runningLayout.taskId = runId;
     std::wstring runningAccessibleName;
-    const std::wstring runningText  = LoadStringResource(nullptr, IDS_FILEOPS_STATUS_RUNNING);
-    const bool runningNamePublished = popupState->DebugHostedProgressAccessibleNameForSelfTest(runId, runningAccessibleName);
-    if (! layoutFor(runId, runningLayout) || ! runningNamePublished || runningAccessibleName != runningText ||
-        runningLayout.taskStatusChipPaintedText != runningText || ! runningLayout.taskStatusChipActuallyPainted)
+    const std::wstring runningText = LoadStringResource(nullptr, IDS_FILEOPS_STATUS_RUNNING);
+    if (! waitForPaint(
+            [&]() noexcept
+    {
+        return layoutFor(runId, runningLayout) && popupState->DebugHostedProgressAccessibleNameForSelfTest(runId, runningAccessibleName) &&
+               runningAccessibleName == runningText && runningLayout.taskStatusChipPaintedText == runningText && runningLayout.taskStatusChipActuallyPainted;
+    },
+            L"running accessible progress and status chip"))
         return reject(L"a running task lost its localized UIA status name or concise visual chip");
     RedrawWindow(popup.get(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
     if (! DebugEnterFileOperationsPopupFailureSurface(popup.get()))

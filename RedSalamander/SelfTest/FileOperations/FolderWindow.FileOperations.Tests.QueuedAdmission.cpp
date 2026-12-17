@@ -118,10 +118,12 @@
         return false;
 
     const ULONGLONG readyDeadline = GetTickCount64() + static_cast<ULONGLONG>(SelfTest::Scale(std::chrono::milliseconds{5'000}).count());
+    using ClipboardMovePhase      = FolderWindow::FileOperationState::Task::ClipboardMovePhase;
     while (! task->_debugWorkerStartGateWaiting.load(std::memory_order_acquire) && GetTickCount64() < readyDeadline)
         Sleep(1u);
     if (! state.Require(task->_debugWorkerStartGateWaiting.load(std::memory_order_acquire) &&
-                            ! task->_clipboardMoveBarrierCompleted.load(std::memory_order_acquire) && ! task->_workerReleased.load(std::memory_order_acquire),
+                            task->_clipboardMovePhase.load(std::memory_order_acquire) == ClipboardMovePhase::Waiting &&
+                            ! task->_workerReleased.load(std::memory_order_acquire),
                         L"The clipboard Move worker must have posted its correlated ready payload and remain blocked on admission."))
     {
         task->RequestCancel();
@@ -157,7 +159,7 @@
 
     const HWND folderHwnd       = privateOwner.GetHwnd();
     const LRESULT staleDispatch = SendMessageW(folderHwnd, WndMsg::kFileOperationClipboardMoveReady, static_cast<WPARAM>(taskId.value()), staleMessage.lParam);
-    const bool staleIgnored     = staleDispatch == 0 && ! task->_clipboardMoveBarrierCompleted.load(std::memory_order_acquire) &&
+    const bool staleIgnored     = staleDispatch == 0 && task->_clipboardMovePhase.load(std::memory_order_acquire) == ClipboardMovePhase::Waiting &&
                                   ! task->_workerReleased.load(std::memory_order_acquire) && barrierCalls->load(std::memory_order_acquire) == 0u &&
                                   static_cast<bool>(task->_preWorkerReleaseBarrier);
     if (! state.Require(staleIgnored, L"An invalid nonzero token must not complete or cancel the matching pending clipboard admission."))
@@ -179,7 +181,7 @@
         Sleep(1u);
     const bool validReadyCompleted = readyQueued && task->_taskFinished.load(std::memory_order_acquire) &&
                                      barrierCalls->load(std::memory_order_acquire) == 1u &&
-                                     task->_clipboardMoveBarrierCompleted.load(std::memory_order_acquire) &&
+                                     task->_clipboardMovePhase.load(std::memory_order_acquire) == ClipboardMovePhase::Settled &&
                                      task->_clipboardMoveConsumptionStatus.load(std::memory_order_acquire) == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) &&
                                      ! task->_clipboardMoveConsumed.load(std::memory_order_acquire) &&
                                      task->_resultHr.load(std::memory_order_acquire) == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
@@ -552,6 +554,646 @@ struct DirectoryWitnessBorrowControl final : IFileSystemOperationControl
         return false;
     Debug::Perf::EmitCounter(L"FileOps.SelfTest.DeferredDirectoryDeleteIdentity");
     return true;
+}
+
+[[nodiscard]] bool ValidateQueueDecisionWaiters(SelfTestState& fixture, const std::filesystem::path& sandboxRoot, SelfTest::CaseState& state) noexcept
+{
+    using namespace std::chrono_literals;
+    using State      = FolderWindow::FileOperationState;
+    using Action     = State::Task::ConflictAction;
+    using Snapshot   = FileOperationsPopupInternal::TaskSnapshot;
+    auto* operations = fixture.fileOps;
+    if (! state.Require(CancelOutstandingSelfTestOperations(operations), L"Queue decision: the owned task engine must be idle."))
+        return false;
+    RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
+    if (! state.Require(RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() || blocker.Start(),
+                        L"Queue decision: the popup must stay non-activating."))
+        return false;
+
+    const auto localIo = fixture.fsLocal.try_query<IFileSystemIO>();
+    if (! state.Require(static_cast<bool>(localIo), L"Queue decision: the Local provider must expose file IO."))
+        return false;
+    const auto restorePresentation =
+        wil::scope_exit([operations, originalDismissal = operations->GetAutoDismissSuccess(), originalPopup = operations->GetPopupHwndForSelfTest()]() noexcept
+    {
+        operations->DebugSetTaskPresentationNowTickForSelfTest(std::nullopt);
+        operations->SetAutoDismissSuccess(originalDismissal);
+        if (! originalPopup && ! operations->HasActiveOperations() && operations->GetPopupHwndForSelfTest())
+            operations->DebugResetPopupForSelfTest();
+    });
+    // A real queue wait must reveal the card even when no display-delay time has elapsed.
+    operations->DebugSetTaskPresentationNowTickForSelfTest(GetTickCount64());
+    operations->SetAutoDismissSuccess(false);
+    const auto hasBytes = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string actual;
+        return ReadFileTextFsIo(localIo, path, actual) && actual == expected;
+    };
+    const auto wait = [](auto&& predicate, const wchar_t* description) noexcept
+    { return RedSalamander::TestSupport::PumpMessagesUntil(predicate, {.timeout = SelfTest::Scale(10s), .operationName = description}).conditionMet; };
+
+    constexpr std::string_view incoming = "the new queued file data";
+    constexpr std::string_view original = "the existing conflict target";
+    for (const Action decision : {Action::Skip, Action::Cancel})
+    {
+        struct Transfer
+        {
+            std::filesystem::path source;
+            std::filesystem::path destination;
+            uint64_t taskId = 0u;
+        };
+        std::array<Transfer, 5u> copies{};
+        auto& [head, first, second, paused, parallel] = copies;
+        const auto caseRoot                           = sandboxRoot / (decision == Action::Skip ? L"queue-answer" : L"queue-cancel");
+        for (size_t index = 0u; index < copies.size(); ++index)
+        {
+            const auto directory = caseRoot / std::to_wstring(index);
+            auto& copy           = copies[index];
+            copy.source          = directory / L"source" / L"item.bin";
+            copy.destination     = directory / L"destination" / L"item.bin";
+            if (! state.Require(RecreateEmptyDirectory(copy.source.parent_path()) && RecreateEmptyDirectory(copy.destination.parent_path()) &&
+                                    WriteFileTextFsIo(localIo, copy.source, incoming) &&
+                                    (&copy == &parallel || WriteFileTextFsIo(localIo, copy.destination, original)),
+                                L"Queue decision: seed separate sources and occupancies under the owned fixture."))
+                return false;
+        }
+        const auto cleanup = wil::scope_exit([&]() noexcept
+        {
+            if (CancelOutstandingSelfTestOperations(operations))
+            {
+                for (const auto& copy : copies)
+                {
+                    if (copy.taskId == 0u)
+                        continue;
+                    operations->DismissCompletedTask(copy.taskId);
+                    operations->DebugRemoveDiagnosticsForTask(copy.taskId);
+                    fixture.completedTasks.erase(copy.taskId);
+                }
+            }
+        });
+        const auto start   = [&](Transfer& move, bool queued) noexcept
+        {
+            move.taskId = StartFileOperationAndGetId(operations,
+                                                     FILESYSTEM_COPY,
+                                                     FolderWindow::Pane::Left,
+                                                     FolderWindow::Pane::Right,
+                                                     fixture.fsLocal,
+                                                     {move.source},
+                                                     move.destination.parent_path(),
+                                                     FILESYSTEM_FLAG_NONE,
+                                                     queued,
+                                                     0u,
+                                                     State::ExecutionMode::PerItem,
+                                                     false,
+                                                     fixture.fsLocal)
+                              .value_or(0u);
+            return move.taskId != 0u;
+        };
+        const auto waiting = [&](const Transfer& move, bool queued) noexcept
+        {
+            const auto* task = operations->FindTask(move.taskId);
+            return task && task->IsWaitingInQueue() && task->IsWaitingForOthers() == queued && ! task->HasReservedOperation() && task->IsPresentationVisible();
+        };
+        const auto waitingForDecision = [&](const Transfer& move) noexcept
+        {
+            auto* task        = operations->FindTask(move.taskId);
+            const auto prompt = TryGetConflictPromptCopy(task);
+            return task && task->HasReservedOperation() && prompt && prompt->buttonsPublishable && ! prompt->metadataLoading &&
+                   prompt->bucket == State::Task::ConflictBucket::RegularFileExists;
+        };
+        const auto answer = [&](const Transfer& move, Action action) noexcept
+        {
+            auto* task        = operations->FindTask(move.taskId);
+            const auto prompt = TryGetConflictPromptCopy(task);
+            return task && prompt && PromptHasAction(*prompt, action) && task->SubmitConflictDecision(prompt->generation, action, false);
+        };
+        const auto completedAs = [&](const Transfer& move, HRESULT expected) noexcept
+        {
+            const auto done = fixture.completedTasks.find(move.taskId);
+            return done != fixture.completedTasks.end() && done->second.hr == expected && operations->FindTask(move.taskId) == nullptr;
+        };
+        if (! state.Require(start(head, true) && wait([&]() noexcept { return waitingForDecision(head); }, L"queue decision head prompt"),
+                            L"Queue decision: the first Copy must hold its slot while its collision is unresolved.") ||
+            ! state.Require(start(first, true) && start(second, true) && start(paused, true) && start(parallel, false),
+                            L"Queue decision: all four successors must be admitted.") ||
+            ! state.Require(wait([&]() noexcept { return waiting(first, true) && waiting(second, true) && waiting(paused, true) && waiting(parallel, false); },
+                                 L"queue decision successors waiting"),
+                            L"Queue decision: the serial and parallel successors must have reached actual waits."))
+            return false;
+
+        operations->FindTask(paused.taskId)->SetPaused(true);
+        Snapshot headCard{}, pausedCard{}, parallelCard{};
+        // The parallel waiter periodically clears and recomputes its capacity reason.
+        // Observe a settled reason before taking the serial count and pause snapshots.
+        if (! state.Require(wait(
+                                [&]() noexcept
+        {
+            return TryGetPopupTaskSnapshot(operations, parallel.taskId, parallelCard) && parallelCard.waitingInQueue &&
+                   parallelCard.waitingForExclusiveTransfer;
+        },
+                                L"queue decision parallel capacity reason"),
+                            L"Queue decision: the parallel waiter must report its separate capacity wait."))
+            return false;
+        const bool gotHead   = TryGetPopupTaskSnapshot(operations, head.taskId, headCard);
+        const bool gotPaused = TryGetPopupTaskSnapshot(operations, paused.taskId, pausedCard);
+        if (! state.Require(
+                gotHead && gotPaused && headCard.conflict.active && pausedCard.paused && pausedCard.waitingInQueue && headCard.queuedBehindDecision == 2u,
+                std::format(L"Queue decision: expected two runnable waiters. Got {}, head visible/asking={}/{}, paused visible/paused/waiting={}/{}/{}.",
+                            headCard.queuedBehindDecision,
+                            gotHead,
+                            headCard.conflict.active,
+                            gotPaused,
+                            pausedCard.paused,
+                            pausedCard.waitingInQueue)))
+            return false;
+
+        using namespace FileOperationsPopupInternal;
+        const HWND foreground = GetForegroundWindow();
+        operations->DebugEnsurePopupVisibleForSelfTest();
+        const HWND popup = operations->GetPopupHwndForSelfTest();
+        PopupLayoutDebugSnapshot accessibility{};
+        accessibility.taskId         = head.taskId;
+        const auto queueAnnouncement = [&](size_t waiters, uint64_t attemptsAfter) noexcept
+        {
+            const auto stateName = waiters > 0u ? FormatStringResource(nullptr, IDS_FMT_FILEOPS_QUEUE_BEHIND_QUESTION, waiters)
+                                                : LoadStringResource(nullptr, IDS_FILEOPS_STATUS_WAITING_FOR_DECISION);
+            return wait(
+                [&]() noexcept
+            {
+                return DebugGetFileOperationsPopupLayoutSnapshot(popup, accessibility) && accessibility.usesDxUiHost &&
+                       accessibility.taskConflictQueueAnnouncementGeneration == headCard.conflict.generation &&
+                       accessibility.taskConflictQueueAnnouncementWaiters == waiters && accessibility.taskConflictQueueAnnouncementAttempts > attemptsAfter &&
+                       accessibility.taskConflictStateAccessibleName == stateName;
+            },
+                L"queue decision accessible waiter count");
+        };
+        if (! state.Require(queueAnnouncement(2u, 0u), L"Queue decision: the active question must expose and announce its two blocked tasks."))
+            return false;
+        const uint64_t beforePause = accessibility.taskConflictQueueAnnouncementAttempts;
+        operations->FindTask(first.taskId)->SetPaused(true);
+        operations->FindTask(second.taskId)->SetPaused(true);
+        if (! state.Require(queueAnnouncement(0u, beforePause), L"Queue decision: the same question must announce when its runnable queue becomes empty."))
+            return false;
+        const uint64_t beforeResume = accessibility.taskConflictQueueAnnouncementAttempts;
+        operations->FindTask(first.taskId)->SetPaused(false);
+        operations->FindTask(second.taskId)->SetPaused(false);
+        if (! state.Require(queueAnnouncement(2u, beforeResume) && GetForegroundWindow() == foreground,
+                            L"Queue decision: restoring the waiters must announce the updated count without taking focus."))
+            return false;
+        const uint64_t afterResume = accessibility.taskConflictQueueAnnouncementAttempts;
+        static_cast<void>(InvalidateRect(popup, nullptr, FALSE));
+        static_cast<void>(UpdateWindow(popup));
+        if (! state.Require(DebugGetFileOperationsPopupLayoutSnapshot(popup, accessibility) &&
+                                accessibility.taskConflictQueueAnnouncementAttempts == afterResume,
+                            L"Queue decision: repainting an unchanged count must not repeat its accessibility notification."))
+            return false;
+
+        // A parallel transfer has a separate capacity wait. Remove it before using the two
+        // subsequent collisions as checkpoints for which serial waiter actually acquired the slot.
+        operations->FindTask(parallel.taskId)->RequestCancel();
+        if (! state.Require(answer(head, decision), L"Queue decision: the real head prompt must accept Skip or Cancel.") ||
+            ! state.Require(wait([&]() noexcept { return waitingForDecision(first); }, L"queue decision first successor prompt"),
+                            L"Queue decision: resolving the head must release the first serial successor.") ||
+            ! state.Require(waiting(second, true) && waiting(paused, true) && hasBytes(head.destination, original) && hasBytes(first.destination, original) &&
+                                hasBytes(second.destination, original),
+                            L"Queue decision: the earlier successor must get the slot while later paths remain untouched."))
+            return false;
+
+        Snapshot firstCard{};
+        if (! state.Require(TryGetPopupTaskSnapshot(operations, first.taskId, firstCard) && firstCard.queuedBehindDecision == 1u,
+                            L"Queue decision: the next question must count only one runnable serial successor.") ||
+            ! state.Require(answer(first, Action::Overwrite) &&
+                                wait([&]() noexcept { return waitingForDecision(second); }, L"queue decision second successor prompt"),
+                            L"Queue decision: completing the first successor must release the second.") ||
+            ! state.Require(hasBytes(first.destination, incoming) && hasBytes(second.destination, original) && waiting(paused, true),
+                            L"Queue decision: only the first successor may have written before the second answers."))
+            return false;
+
+        Snapshot secondCard{};
+        if (! state.Require(TryGetPopupTaskSnapshot(operations, second.taskId, secondCard) && secondCard.queuedBehindDecision == 0u,
+                            L"Queue decision: a paused-only remainder does not count."))
+            return false;
+        operations->FindTask(paused.taskId)->RequestCancel();
+        const HRESULT headStatus = decision == Action::Skip ? S_FALSE : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (! state.Require(answer(second, Action::Overwrite) && wait(
+                                                                     [&]() noexcept
+        {
+            return completedAs(head, headStatus) && completedAs(first, S_OK) && completedAs(second, S_OK) &&
+                   completedAs(paused, HRESULT_FROM_WIN32(ERROR_CANCELLED)) && completedAs(parallel, HRESULT_FROM_WIN32(ERROR_CANCELLED));
+        },
+                                                                     L"queue decision terminal statuses"),
+                            L"Queue decision: both ordered transfers and all canceled or skipped tasks must retire with their expected status.") ||
+            ! state.Require(hasBytes(first.destination, incoming) && hasBytes(second.destination, incoming) && hasBytes(paused.destination, original) &&
+                                GetFileAttributesW(parallel.destination.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
+                            L"Queue decision: only the two approved successor Copies may publish."))
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool ValidateRepeatedMoveDestination(SelfTestState& fixture, const std::filesystem::path& sandboxRoot, SelfTest::CaseState& state) noexcept
+{
+    using namespace std::chrono_literals;
+    using State      = FolderWindow::FileOperationState;
+    using Task       = State::Task;
+    using Action     = Task::ConflictAction;
+    auto* operations = fixture.fileOps;
+    if (! state.Require(CancelOutstandingSelfTestOperations(operations), L"Repeated Move destination requires an idle task engine."))
+        return false;
+    RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
+    if (! state.Require(RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() || blocker.Start(),
+                        L"Repeated Move destination requires the no-activation guard."))
+        return false;
+
+    std::string originalLocalConfig;
+    const auto localIo = fixture.fsLocal.try_query<IFileSystemIO>();
+    if (! state.Require(localIo && BackupPluginConfiguration(fixture.infoLocal.get(), originalLocalConfig),
+                        L"Repeated Move destination requires Local file I/O and a backed-up provider configuration."))
+        return false;
+    auto& settings     = EnsureFileOperationsSettingsForSelfTest();
+    const auto restore = wil::scope_exit([&,
+                                          originalVerify    = settings.verifyAfterCopy,
+                                          originalLimit     = FileOperations::GetSharedParallelTransferLimit(),
+                                          originalDismissal = operations->GetAutoDismissSuccess(),
+                                          originalPopup     = operations->GetPopupHwndForSelfTest()]() noexcept
+    {
+        const HRESULT restored = fixture.infoLocal->SetConfiguration(originalLocalConfig.c_str());
+        if (FAILED(restored))
+            state.Require(false, L"Repeated Move destination could not restore the Local provider configuration.");
+        settings.verifyAfterCopy = originalVerify;
+        SetSelfTestSharedTransferLimit(originalLimit);
+        operations->SetAutoDismissSuccess(originalDismissal);
+        if (! originalPopup && ! operations->HasActiveOperations() && operations->GetPopupHwndForSelfTest())
+            operations->DebugResetPopupForSelfTest();
+    });
+    SetSelfTestSharedTransferLimit((std::max)(FileOperations::GetSharedParallelTransferLimit(), 2u));
+    settings.verifyAfterCopy = false;
+    operations->SetAutoDismissSuccess(false);
+
+    constexpr std::array<std::string_view, 2u> payloads{"the new report from A", "the different incoming report from B"};
+    constexpr std::string_view oldContents = "the preexisting report before this task";
+    const auto alreadySaved                = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_ALREADY_SAVED);
+    const auto hasBytes                    = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string actual;
+        return ReadFileTextFsIo(localIo, path, actual) && actual == expected;
+    };
+    const auto absent = [](const std::filesystem::path& path) noexcept
+    { return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND; };
+    if (! state.Require(! alreadySaved.empty(), L"Repeated Move destination requires the localized already-published explanation."))
+        return false;
+
+    for (const unsigned int concurrency : {1u, 2u})
+    {
+        const auto config = std::format(R"json({{"concurrencyMode":"manual","copyMoveMaxConcurrency":{}}})json", concurrency);
+        if (! state.Require(SUCCEEDED(fixture.infoLocal->SetConfiguration(config.c_str())),
+                            L"Repeated Move destination must install an explicit serial or parallel provider budget."))
+            return false;
+        for (const Action secondAnswer : {Action::KeepBoth, Action::Skip})
+        {
+            const bool keepBoth          = secondAnswer == Action::KeepBoth;
+            const auto caseRoot          = sandboxRoot / std::format(L"same-target-{}-{}", concurrency, keepBoth ? L"keep-both" : L"skip");
+            const auto destinationFolder = caseRoot / L"destination";
+            const auto destination       = destinationFolder / L"report.pdf";
+            const auto sibling           = destinationFolder / L"report (2).pdf";
+            const std::array sources{caseRoot / L"A" / L"report.pdf", caseRoot / L"B" / L"report.pdf"};
+            if (! state.Require(RecreateEmptyDirectory(sources[0].parent_path()) && RecreateEmptyDirectory(sources[1].parent_path()) &&
+                                    RecreateEmptyDirectory(destinationFolder) && WriteFileTextFsIo(localIo, sources[0], payloads[0]) &&
+                                    WriteFileTextFsIo(localIo, sources[1], payloads[1]) && WriteFileTextFsIo(localIo, destination, oldContents),
+                                L"Repeated Move destination must begin with three different real payloads."))
+                return false;
+            const auto route = FileSystemRouteContract::Query(fixture.fsLocal.get(), sources[0].native(), FILESYSTEM_MOVE, kPluginIdLocal);
+            if (! state.Require(route.state == FileSystemRouteContract::QueryState::Available && route.snapshot.copyMoveMaxConcurrency == concurrency,
+                                L"Repeated Move destination must prove the requested per-item provider budget."))
+                return false;
+
+            const auto id = StartFileOperationAndGetId(operations,
+                                                       FILESYSTEM_MOVE,
+                                                       FolderWindow::Pane::Left,
+                                                       FolderWindow::Pane::Right,
+                                                       fixture.fsLocal,
+                                                       {sources[0], sources[1]},
+                                                       destinationFolder,
+                                                       FILESYSTEM_FLAG_NONE,
+                                                       concurrency == 1u,
+                                                       0u,
+                                                       State::ExecutionMode::PerItem);
+            if (! state.Require(id.has_value(), L"Repeated Move destination must go through ordinary two-item Move admission."))
+                return false;
+            const uint64_t taskId = *id;
+            const auto cleanup    = wil::scope_exit([&]() noexcept
+            {
+                if (CancelOutstandingSelfTestOperations(operations))
+                {
+                    operations->DismissCompletedTask(taskId);
+                    operations->DebugRemoveDiagnosticsForTask(taskId);
+                    fixture.completedTasks.erase(taskId);
+                }
+            });
+            std::optional<size_t> first;
+            uint64_t answeredGeneration = 0u;
+            bool secondAccepted         = false;
+            bool unexpected             = false;
+            const auto finished         = RedSalamander::TestSupport::PumpMessagesUntil(
+                [&]() noexcept
+            {
+                auto* task        = operations->FindTask(taskId);
+                const auto prompt = TryGetConflictPromptCopy(task);
+                if (! task || ! prompt || ! prompt->buttonsPublishable || prompt->metadataLoading || prompt->generation == answeredGeneration)
+                    return task == nullptr && fixture.completedTasks.contains(taskId);
+
+                const bool onTarget = NavigationLocation::EqualsNoCase(prompt->destinationPath, destination.native());
+                const auto selected = std::ranges::find_if(
+                    sources, [&](const auto& source) noexcept { return NavigationLocation::EqualsNoCase(prompt->sourcePath, source.native()); });
+                const size_t index = static_cast<size_t>(selected - sources.begin());
+                if (onTarget && index < sources.size() && ! first && prompt->bucket == Task::ConflictBucket::RegularFileExists && prompt->applyToAllEligible &&
+                    PromptHasAction(*prompt, Action::Overwrite) && hasBytes(destination, oldContents) && hasBytes(sources[0], payloads[0]) &&
+                    hasBytes(sources[1], payloads[1]) && task->SubmitConflictDecision(prompt->generation, Action::Overwrite, true))
+                {
+                    first = index;
+                }
+                else if (onTarget && first && index == 1u - *first && ! secondAccepted && prompt->consentDetail == alreadySaved && prompt->actionCount == 3u &&
+                         ! prompt->applyToAllEligible && ! prompt->applyToAllChecked && PromptHasAction(*prompt, Action::KeepBoth) &&
+                         PromptHasAction(*prompt, Action::Skip) && PromptHasAction(*prompt, Action::Cancel) && hasBytes(destination, payloads[*first]) &&
+                         absent(sources[*first]) && hasBytes(sources[index], payloads[index]) && absent(sibling) &&
+                         task->SubmitConflictDecision(prompt->generation, secondAnswer, false))
+                {
+                    secondAccepted = true;
+                }
+                else
+                {
+                    AppendLog(
+                        std::format(L"Repeated Move destination: budget={}, Keep Both={}, first answered={}, second answered={}, actions={}, Apply to all={}, "
+                                    L"notice='{}', source='{}', target='{}'.",
+                                    concurrency,
+                                    keepBoth,
+                                    first.has_value(),
+                                    secondAccepted,
+                                    prompt->actionCount,
+                                    prompt->applyToAllEligible,
+                                    prompt->consentDetail,
+                                    prompt->sourcePath,
+                                    prompt->destinationPath));
+                    unexpected = true;
+                    task->RequestCancel();
+                }
+                answeredGeneration = prompt->generation;
+                return false;
+            },
+                {.timeout = SelfTest::Scale(10s), .operationName = L"two incoming Moves to one existing destination"});
+            if (! state.Require(finished.conditionMet && first && secondAccepted && ! unexpected,
+                                L"Repeated Move destination must ask for Replace once, then explain the saved name and offer only Keep Both, Skip or Cancel."))
+                return false;
+            const size_t second     = 1u - *first;
+            const auto& completion  = fixture.completedTasks.at(taskId);
+            const auto& itemResults = completion.sourceItemResults;
+            std::vector<State::CompletedTaskSummary> summaries;
+            operations->CollectCompletedTasks(summaries);
+            const auto summary = std::ranges::find(summaries, taskId, &State::CompletedTaskSummary::taskId);
+            if (! state.Require(
+                    completion.hr == (keepBoth ? S_OK : S_FALSE) && completion.bridgeStageCreateCount == 0u && summary != summaries.end() &&
+                        summary->completedWorkItemCount == (keepBoth ? 2u : 1u) && summary->skippedWorkItemCount == (keepBoth ? 0u : 1u) &&
+                        summary->warningCount == 0u && summary->errorCount == 0u && itemResults.size() == 2u && itemResults[*first] && itemResults[second] &&
+                        itemResults[*first]->strategy == FileOperations::OperationStrategy::Native &&
+                        itemResults[second]->strategy == FileOperations::OperationStrategy::Native &&
+                        itemResults[*first]->sourceDisposition == FileOperations::SourceDisposition::Removed &&
+                        itemResults[second]->sourceDisposition ==
+                            (keepBoth ? FileOperations::SourceDisposition::Removed : FileOperations::SourceDisposition::Retained) &&
+                        (! keepBoth || NavigationLocation::EqualsNoCase(itemResults[second]->finalDestinationPath, sibling.native())),
+                    L"Repeated Move destination must record two moves or one move and one explicit Skip, with the actual retained/published paths."))
+                return false;
+            if (! state.Require(hasBytes(destination, payloads[*first]) && absent(sources[*first]) &&
+                                    (keepBoth ? hasBytes(sibling, payloads[second]) && absent(sources[second])
+                                              : absent(sibling) && hasBytes(sources[second], payloads[second])),
+                                L"Repeated Move destination must keep the first output and preserve the second payload at the exact chosen path."))
+                return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool ValidatePreparationFailureWinsLateCancel(SelfTestState& fixture,
+                                                            const std::filesystem::path& source,
+                                                            const std::filesystem::path& targetDir,
+                                                            std::string_view expectedBytes,
+                                                            SelfTest::CaseState& state) noexcept
+{
+    using namespace std::chrono_literals;
+    using State        = FolderWindow::FileOperationState;
+    auto* operations   = fixture.fileOps;
+    const auto localIo = fixture.fsLocal.try_query<IFileSystemIO>();
+    const auto wait    = [](const auto& predicate, std::wstring_view label) noexcept
+    { return RedSalamander::TestSupport::PumpMessagesUntil(predicate, {.timeout = SelfTest::Scale(5s), .operationName = label}); };
+
+    for (const HRESULT failure : {E_ACCESSDENIED, HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED)})
+    {
+        auto decision = std::make_shared<FolderWindowFileOperationsStateInternal::SelfTestPausePoint>();
+        decision->Set(true);
+        const auto id = StartFileOperationAndGetId(operations,
+                                                   FILESYSTEM_MOVE,
+                                                   FolderWindow::Pane::Left,
+                                                   FolderWindow::Pane::Right,
+                                                   fixture.fsLocal,
+                                                   {source},
+                                                   targetDir,
+                                                   FILESYSTEM_FLAG_NONE,
+                                                   false,
+                                                   0u,
+                                                   State::ExecutionMode::PerItem,
+                                                   false,
+                                                   fixture.fsLocal,
+                                                   {},
+                                                   std::nullopt,
+                                                   {},
+                                                   [decision, failure]() noexcept
+        {
+            decision->Pause(30'000u);
+            return decision->HasTimedOut() ? HRESULT_FROM_WIN32(ERROR_TIMEOUT) : failure;
+        });
+        if (! state.Require(id.has_value(), L"Admit the real Move whose preconsumption decision will fail."))
+            return false;
+        const auto taskId  = *id;
+        const auto cleanup = wil::scope_exit([&]() noexcept
+        {
+            if (auto* task = operations->FindTask(taskId))
+                task->RequestCancel();
+            decision->Release();
+            const auto drained = wait([&]() noexcept { return ! operations->FindTask(taskId); }, L"drain preparation failure and late Stop");
+            if (state.Require(drained.conditionMet, drained.timeoutDiagnostic))
+            {
+                operations->DismissCompletedTask(taskId);
+                operations->DebugRemoveDiagnosticsForTask(taskId);
+                fixture.completedTasks.erase(taskId);
+            }
+        });
+
+        const auto deciding = wait([&]() noexcept { return decision->HasEntered() || ! operations->FindTask(taskId); }, L"hold the preparation decision");
+        auto* task          = operations->FindTask(taskId);
+        if (! state.Require(deciding.conditionMet && decision->HasEntered() && task && task->_workerReleased.load(std::memory_order_acquire) &&
+                                task->GetLifecyclePhase() == FileOperations::TaskLifecyclePhase::AwaitingAcceptance,
+                            L"Hold the real preparation decision after ordinary admission has released its start gate."))
+            return false;
+
+        // Close the existing start gate while its worker is in the decision callback. The failure
+        // can then own readiness while the task is still available to receive a real Stop.
+        task->_workerReleased.store(false, std::memory_order_release);
+        decision->Release();
+        const auto sealed = wait(
+            [&]() noexcept
+        {
+            const auto* pending = operations->FindTask(taskId);
+            return ! pending || pending->_debugWorkerStartGateWaiting.load(std::memory_order_acquire);
+        },
+            L"seal preparation failure before Stop");
+        task = operations->FindTask(taskId);
+        if (! state.Require(sealed.conditionMet && task && task->_selectedRootReadinessComplete.load(std::memory_order_acquire) &&
+                                task->_selectedRootReadinessStatus.load(std::memory_order_acquire) == failure && ! task->CancelRequestedDurable() &&
+                                ! task->_workerReleased.load(std::memory_order_acquire),
+                            L"The exact preparation failure must win readiness before any Stop request."))
+            return false;
+        task->RequestCancel();
+        if (! state.Require(task->_selectedRootReadinessStatus.load(std::memory_order_acquire) == failure,
+                            L"The later Stop must leave the winning readiness HRESULT intact."))
+            return false;
+
+        const auto retired = wait([&]() noexcept { return ! operations->FindTask(taskId); }, L"deliver preparation failure after Stop");
+        const auto result  = fixture.completedTasks.find(taskId);
+        if (! state.Require(
+                retired.conditionMet && result != fixture.completedTasks.end() && result->second.hr == failure && ! result->second.started &&
+                    result->second.sourceItemResults.size() == 1u && result->second.sourceItemResults.front(),
+                std::format(L"The owner must receive the original unstarted preparation failure (expected 0x{:08X}).", static_cast<unsigned long>(failure))))
+            return false;
+        const auto& item = *result->second.sourceItemResults.front();
+        std::string actual;
+        std::error_code ec;
+        if (! state.Require(item.status == failure && item.completion == FileOperations::ItemCompletion::Failed &&
+                                item.publication == FileOperations::PublicationState::NotAttempted &&
+                                item.sourceDisposition == FileOperations::SourceDisposition::Retained && ReadFileTextFsIo(localIo, source, actual) &&
+                                actual == expectedBytes && std::filesystem::is_empty(targetDir, ec) && ! ec,
+                            L"The original failure must also reach the item receipt, with every source byte intact and an empty destination."))
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool ValidateTransferInterlockCancellation(SelfTestState& fixture, const std::filesystem::path& sandboxRoot, SelfTest::CaseState& state) noexcept
+{
+    using namespace std::chrono_literals;
+    using State        = FolderWindow::FileOperationState;
+    auto* operations   = fixture.fileOps;
+    const auto localIo = fixture.fsLocal.try_query<IFileSystemIO>();
+    if (! state.Require(operations && ! operations->HasActiveOperations() && localIo, L"Interlock cancellation needs the idle Local engine."))
+        return false;
+    RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
+    if (! state.Require(RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() || blocker.Start(),
+                        L"Interlock cancellation requires the no-activation guard."))
+        return false;
+
+    const auto root      = sandboxRoot / L"cancel-during-transfer-interlock";
+    const auto sourceDir = root / L"source";
+    const auto targetDir = root / L"target";
+    const std::array sources{sourceDir / L"first.txt", sourceDir / L"second.txt", sourceDir / L"third.txt"};
+    constexpr std::array<std::string_view, 3> contents{"first source bytes", "second source bytes", "third source bytes"};
+    if (! state.Require(RecreateEmptyDirectory(sourceDir) && RecreateEmptyDirectory(targetDir), L"Create marked Local source and target folders."))
+        return false;
+    for (size_t index = 0u; index < sources.size(); ++index)
+    {
+        if (! state.Require(WriteFileTextFsIo(localIo, sources[index], contents[index]), L"Seed each selected source with its own bytes."))
+            return false;
+    }
+
+    auto& pause = FolderWindowFileOperationsStateInternal::g_fileOpsTransferInterlockPausePoint;
+    if (! state.Require(pause.ArmForSource(sources.front().native()), L"Hold the real task after its first successful source scope."))
+        return false;
+    uint64_t taskId                = 0u;
+    const HWND originalPopup       = operations->GetPopupHwndForSelfTest();
+    const auto cleanup             = wil::scope_exit([&]() noexcept
+    {
+        if (auto* task = operations->FindTask(taskId))
+            task->RequestCancel();
+        pause.Release();
+        const auto drained = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+            return ! operations->FindTask(taskId);
+        }, {.timeout = SelfTest::Scale(5s), .operationName = L"drain the transfer interlock cancellation witness"});
+        if (! state.Require(drained.conditionMet, drained.timeoutDiagnostic) || taskId == 0u)
+            return;
+        operations->DismissCompletedTask(taskId);
+        operations->DebugRemoveDiagnosticsForTask(taskId);
+        fixture.completedTasks.erase(taskId);
+        if (! originalPopup && ! operations->HasActiveOperations() && operations->GetPopupHwndForSelfTest())
+            operations->DebugResetPopupForSelfTest();
+    });
+    const auto reachedDecisionGate = std::make_shared<std::atomic_bool>(false);
+    const auto id                  = StartFileOperationAndGetId(operations,
+                                                                FILESYSTEM_MOVE,
+                                                                FolderWindow::Pane::Left,
+                                                                FolderWindow::Pane::Right,
+                                                                fixture.fsLocal,
+                                                                std::vector(sources.begin(), sources.end()),
+                                                                targetDir,
+                                                                FILESYSTEM_FLAG_NONE,
+                                                                false,
+                                                                0u,
+                                                                State::ExecutionMode::PerItem,
+                                                                false,
+                                                                fixture.fsLocal,
+                                                                {},
+                                                                std::nullopt,
+                                                                {},
+                                                                [reachedDecisionGate]() noexcept
+    {
+        reachedDecisionGate->store(true, std::memory_order_release);
+        return E_UNEXPECTED;
+    });
+    if (! state.Require(id.has_value(), L"Admit an ordinary three-source Local Move."))
+        return false;
+    taskId          = *id;
+    const auto held = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+        return pause.HasEnteredForTask(taskId) || ! operations->FindTask(taskId);
+    }, {.timeout = SelfTest::Scale(5s), .operationName = L"first source interlock scope completed"});
+    auto* task      = operations->FindTask(taskId);
+    if (! state.Require(held.conditionMet && pause.HasEnteredForTask(taskId) && task &&
+                            task->GetLifecyclePhase() == FileOperations::TaskLifecyclePhase::Preparing && ! task->LoadMutationInterlockAdmission() &&
+                            task->_debugTransferInterlockSourcesBound.load(std::memory_order_acquire) == 1u,
+                        L"The worker must be inside preparation with one source scope built and no published admission."))
+        return false;
+
+    constexpr HRESULT canceled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    task->RequestCancel();
+    pause.Release();
+    // Let the worker exit without delivering its queued owner completion, which retires Task.
+    const DWORD timeoutMs   = static_cast<DWORD>(SelfTest::Scale(5s).count());
+    const bool workerExited = task->_thread.joinable() && WaitForSingleObject(task->_thread.native_handle(), timeoutMs) == WAIT_OBJECT_0;
+    if (! state.Require(workerExited, L"The canceled preparation worker must exit without owner message dispatch."))
+        return false;
+    const auto bound = task->_debugTransferInterlockSourcesBound.load(std::memory_order_acquire);
+    if (! state.Require(bound == 1u && task->GetResult() == canceled && ! task->LoadMutationInterlockAdmission() && ! task->HasEnteredOperation() &&
+                            ! task->_holdsQueuePlace.load(std::memory_order_acquire) && ! reachedDecisionGate->load(std::memory_order_acquire),
+                        std::format(L"Stop must leave only one completed source scope and no published admission or mutation (completed scopes={}).", bound)))
+        return false;
+    const auto retired  = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+        return ! operations->FindTask(taskId);
+    }, {.timeout = SelfTest::Scale(5s), .operationName = L"apply canceled interlock completion on the owner"});
+    const auto result   = fixture.completedTasks.find(taskId);
+    const auto retained = [](const auto& item) noexcept
+    {
+        return item && item->completion == FileOperations::ItemCompletion::Canceled && item->publication == FileOperations::PublicationState::NotAttempted &&
+               item->sourceDisposition == FileOperations::SourceDisposition::Retained;
+    };
+    if (! state.Require(retired.conditionMet && result != fixture.completedTasks.end() && result->second.hr == canceled && ! result->second.started &&
+                            result->second.sourceItemResults.size() == sources.size() && std::ranges::all_of(result->second.sourceItemResults, retained),
+                        L"The owner must receive an unstarted cancellation with a retained result for every selected source."))
+        return false;
+    for (size_t index = 0u; index < sources.size(); ++index)
+    {
+        std::string bytes;
+        if (! state.Require(ReadFileTextFsIo(localIo, sources[index], bytes) && bytes == contents[index],
+                            L"Each canceled Move source must retain its exact bytes."))
+            return false;
+    }
+    std::error_code ec;
+    return state.Require(std::filesystem::is_empty(targetDir, ec) && ! ec, L"The canceled Move must leave the entire destination empty.") &&
+           ValidatePreparationFailureWinsLateCancel(fixture, sources.front(), targetDir, contents.front(), state);
 }
 
 [[nodiscard]] bool ValidateQueuedAdmissionContracts(SelfTestState& fixture, SelfTest::CaseState& state) noexcept
@@ -1034,6 +1676,12 @@ struct DirectoryWitnessBorrowControl final : IFileSystemOperationControl
     if (! ValidateLocalDirectoryPinHandoff(fixture.fsLocal, root, state))
         return false;
     if (! ValidateClipboardReadyStaleToken(fixture, state, sourcePath, destinationFolder))
+        return false;
+    if (! ValidateQueueDecisionWaiters(fixture, root, state))
+        return false;
+    if (! ValidateRepeatedMoveDestination(fixture, root, state))
+        return false;
+    if (! ValidateTransferInterlockCancellation(fixture, root, state))
         return false;
 
     return state.failure.empty();

@@ -6,10 +6,16 @@ RedSalamander can expose cloud storage through Connection Manager, but the curre
 
 | Service | Can sign in from the UI? | Main operations | Notes |
 |---------|---------------------------|-----------------|-------|
-| Google Drive | No | Browse folders, inspect drive info | Current milestone is read-only metadata only. No download, upload, rename, move, or delete yet. |
+| Google Drive | No | Browse, download, upload, create folders, rename, move and trash | Requires a stored refresh token. Read-only profiles disable changes. |
 | OneDrive Personal | Yes | Browse, read, write, rename, move, delete, directory size | Uses Microsoft Graph with browser sign-in. |
 | OneDrive Business | Yes | Browse, read, write, rename, move, delete, directory size | Uses Microsoft Graph with browser sign-in. |
 | SharePoint | Yes | Browse, read, write, rename, move, delete, directory size | Same plugin family as OneDrive Business, but rooted to a SharePoint site or library. |
+
+When uploading to OneDrive or SharePoint, an existing file stays in place. Choose
+**Keep both** when offered to save a new copy, or **Skip** to leave that file alone.
+**Cancel** stops the task. This upload route cannot safely replace an existing file.
+On Google Drive, if the file or its version changes while the question is open,
+RedSalamander checks again before accepting a replacement.
 
 ## Before you create a connection
 
@@ -60,8 +66,12 @@ Important limitation:
 
 - `Host` and `Port` are hidden because Google Drive profiles are hostless.
 - The default root is your `My Drive`.
+- Within one drive, a Move can change the parent of an existing item. Copying between drives or connections may require a local intermediate folder.
 - The current Connection Manager UI does not expose advanced Google-only fields such as shared-drive selection.
 - Pressing **Connect** only succeeds if the connection already has a valid refresh token in the host secret store.
+
+For an existing destination folder, inspect the result of the merge. A remaining source
+folder may hold an item added while the move was running.
 
 #### OneDrive Personal / OneDrive Business
 

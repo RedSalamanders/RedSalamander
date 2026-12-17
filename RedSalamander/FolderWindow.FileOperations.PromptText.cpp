@@ -1,6 +1,7 @@
 #include "FolderWindow.FileOperations.PromptText.h"
 
 #include "FolderWindow.FileOperationsInternal.h"
+#include "HostServices.h"
 
 #include <format>
 
@@ -120,8 +121,19 @@ std::wstring BuildConflictPromptQuestion(const ConflictPromptTextFacts& facts)
     // evidence and must not invite separator guessing across provider namespaces.
     std::wstring question;
     if (bucket == ConflictClass::ReadOnlyRegularFile && facts.readOnlyDeleteOffered)
-        question =
-            LoadStringResource(nullptr, facts.sourceIsDirectory ? IDS_FILEOPS_CONFLICT_READONLY_DELETE_FOLDER : IDS_FILEOPS_CONFLICT_READONLY_DELETE_FILE);
+    {
+        const bool subtree = facts.sourceIsDirectory || ! facts.consentDetail.empty();
+        question           = LoadStringResource(nullptr, subtree ? IDS_FILEOPS_CONFLICT_READONLY_DELETE_FOLDER : IDS_FILEOPS_CONFLICT_READONLY_DELETE_FILE);
+        if (! facts.consentDetail.empty())
+            question += L"\r\n" + std::wstring(facts.consentDetail);
+    }
+    else if (! facts.consentDetail.empty() && (bucket == ConflictClass::RegularFileExists || bucket == ConflictClass::ReadOnlyRegularFileExists ||
+                                               bucket == ConflictClass::TypeMismatch || bucket == ConflictClass::DestinationLink))
+        question = facts.consentDetail;
+    else if (bucket == ConflictClass::MetadataLoss && facts.operation == FILESYSTEM_COPY && ! facts.consentDetail.empty())
+    {
+        question = FormatStringResource(nullptr, IDS_FMT_FILEOPS_COPY_METADATA_LOSS, facts.consentDetail);
+    }
     else if ((bucket == ConflictClass::EfsPlaintext || bucket == ConflictClass::EfsPlaintextAndSparseInflation) && facts.operation == FILESYSTEM_MOVE)
     {
         question = LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_EFS_MOVE_PLAINTEXT);
@@ -130,7 +142,12 @@ std::wstring BuildConflictPromptQuestion(const ConflictPromptTextFacts& facts)
     }
     else
         question = FormatConflictProblemText(bucket, facts.status);
-    if (bucket == ConflictClass::RecycleFailedByName)
+    if (facts.remainingQuestions != 0u)
+        question += L"\r\n" + FormatStringResource(nullptr, IDS_FMT_FILEOPS_COLLECTED_REMAINING, facts.remainingQuestions);
+    if (facts.removalOnly)
+        question = LoadStringResource(nullptr, IDS_FILEOPS_COPY_SAVED_ORIGINAL_REMAINS) + L" " + question;
+    if (bucket == ConflictClass::RecycleFailedByName ||
+        (facts.operation == FILESYSTEM_COPY && (bucket == ConflictClass::RegularFileExists || bucket == ConflictClass::SharingViolation)))
     {
         question = withConsentNote(std::move(question));
     }
@@ -146,13 +163,15 @@ std::wstring BuildConflictPromptQuestion(const ConflictPromptTextFacts& facts)
         question = std::format(L"{0}\r\n\r\n{1}", question, LoadStringResource(nullptr, IDS_FILEOPS_REPEAT_CACHE_FULL));
     else if (facts.repeatUnavailableReason == static_cast<uint8_t>(ConflictRepeatUnavailableReason::UnqualifiedDestination))
         question = std::format(L"{0}\r\n\r\n{1}", question, LoadStringResource(nullptr, IDS_FILEOPS_SKIP_ALL_UNQUALIFIED));
-    if (facts.repeatDeleteSourceOffered)
+    if (facts.discardSourceOffered)
         question = std::format(L"{0}\r\n\r\n{1}", question, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP));
     return question;
 }
 
 std::wstring BuildConflictPromptFactText(const ConflictPromptTextFacts& facts)
 {
+    if (facts.factItemCountKnown && static_cast<ConflictClass>(facts.bucket) == ConflictClass::AccessDenied)
+        return FormatStringResource(nullptr, IDS_FMT_FILEOPS_PENDING_SELECTION, facts.factItemCount);
     if (facts.factItemCountKnown && facts.factBytesKnown)
     {
         return FormatStringResource(nullptr, IDS_FMT_FILEOPS_CONSENT_FACTS_ITEMS_BYTES, facts.factItemCount, FormatBytesCompact(facts.factBytes));
@@ -172,7 +191,7 @@ std::wstring BuildConflictPromptFactText(const ConflictPromptTextFacts& facts)
     return {};
 }
 
-std::wstring BuildConflictPromptItemText(const ConflictPromptTextFacts& facts, bool destinationRole)
+std::wstring BuildConflictPromptItemText(const ConflictPromptTextFacts& facts, bool destinationRole, ConflictPromptItemDetail detail)
 {
     const ConflictPromptItemFacts& item = destinationRole ? facts.destinationItem : facts.sourceItem;
     if (! item.available)
@@ -199,9 +218,10 @@ std::wstring BuildConflictPromptItemText(const ConflictPromptTextFacts& facts, b
     }
     else if (item.sizeKnown)
     {
-        append(FormatBytesCompact(item.sizeBytes));
+        append(detail == ConflictPromptItemDetail::Exact ? FormatStringResource(nullptr, IDS_ITEM_PROPERTIES_SIZE_BYTES_FMT, item.sizeBytes)
+                                                         : FormatBytesCompact(item.sizeBytes));
     }
-    append(FormatConflictPromptFileTime(item.lastWriteTime));
+    append(FormatConflictPromptFileTime(item.lastWriteTime, detail));
     if (ComparisonSummaryStringId(facts) == 0u)
     {
         if (const UINT dateId = DateRelationStringId(static_cast<ConflictDateRelation>(facts.dateRelation), destinationRole); dateId != 0u)
@@ -216,7 +236,7 @@ std::wstring BuildConflictPromptItemText(const ConflictPromptTextFacts& facts, b
     return result;
 }
 
-std::wstring FormatConflictPromptFileTime(__int64 fileTime) noexcept
+std::wstring FormatConflictPromptFileTime(__int64 fileTime, ConflictPromptItemDetail detail) noexcept
 {
     if (fileTime <= 0)
     {
@@ -237,8 +257,10 @@ std::wstring FormatConflictPromptFileTime(__int64 fileTime) noexcept
         return {};
     }
 
-    const int dateLength = GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &local, nullptr, nullptr, 0, nullptr);
-    const int timeLength = GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &local, nullptr, nullptr, 0);
+    const DWORD dateFlags = detail == ConflictPromptItemDetail::Exact ? DATE_LONGDATE : DATE_SHORTDATE;
+    const DWORD timeFlags = detail == ConflictPromptItemDetail::Exact ? 0u : TIME_NOSECONDS;
+    const int dateLength  = GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, dateFlags, &local, nullptr, nullptr, 0, nullptr);
+    const int timeLength  = GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, timeFlags, &local, nullptr, nullptr, 0);
     if (dateLength <= 1 || timeLength <= 1)
     {
         return {};
@@ -246,8 +268,8 @@ std::wstring FormatConflictPromptFileTime(__int64 fileTime) noexcept
 
     std::wstring dateText(static_cast<size_t>(dateLength), L'\0');
     std::wstring timeText(static_cast<size_t>(timeLength), L'\0');
-    if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &local, nullptr, dateText.data(), dateLength, nullptr) == 0 ||
-        GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &local, nullptr, timeText.data(), timeLength) == 0)
+    if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, dateFlags, &local, nullptr, dateText.data(), dateLength, nullptr) == 0 ||
+        GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, timeFlags, &local, nullptr, timeText.data(), timeLength) == 0)
     {
         return {};
     }
@@ -306,5 +328,22 @@ UINT ConflictPromptTitleStringId(FileSystemOperation operation) noexcept
         case FILESYSTEM_CREATE_DIRECTORY: return static_cast<UINT>(IDS_CAPTION_CREATE_DIR);
     }
     return static_cast<UINT>(IDS_FILEOP_OPERATION_COPY);
+}
+bool ConfirmDiscardSourceMatchingNames(HWND owner) noexcept
+{
+    const std::wstring title   = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES);
+    const std::wstring warning = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_MATCHING_NAMES_WARNING);
+    HostPromptRequest prompt{};
+    prompt.sizeBytes     = sizeof(prompt);
+    prompt.scope         = HOST_ALERT_SCOPE_WINDOW;
+    prompt.severity      = HOST_ALERT_WARNING;
+    prompt.buttons       = HOST_PROMPT_BUTTONS_OK_CANCEL;
+    prompt.targetWindow  = owner;
+    prompt.title         = title.c_str();
+    prompt.message       = warning.c_str();
+    prompt.defaultResult = HOST_PROMPT_RESULT_CANCEL;
+
+    HostPromptResult result = HOST_PROMPT_RESULT_NONE;
+    return SUCCEEDED(HostShowPrompt(prompt, nullptr, &result)) && result == HOST_PROMPT_RESULT_OK;
 }
 } // namespace FileOperations

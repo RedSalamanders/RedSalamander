@@ -219,10 +219,11 @@ Cancel on a streaming or silent request returns within a couple of progress tick
 3 s in the plugin witness). Readers and writers used by the host bridge outside a plugin entry point
 carry no operation control on the thread; their transfers rely on the same timeouts.
 
-Every item completion carries a `FileSystemItemMutationResult` receipt: success and definitive
-refusals (not found, access denied, directory not empty, name conflicts, invalid names) are known
-outcomes; a transport failure, cancel, or deadline leaves the outcome unknown (no receipt) and the
-host reports it as indeterminate.
+Successful single mutations and definitive refusals (not found, access denied, directory not empty,
+name conflicts, invalid names) carry a known `FileSystemItemMutationResult` receipt. A transport
+failure, cancel, or deadline leaves the outcome unknown. An incomplete Native Move merge carries an
+indeterminate receipt because an earlier child may already have moved before the final error. The
+fake Drive merge case verifies this with a child moved before a later name collision.
 
 `C0_GDriveCommittedCopyResponseLost` drives the real host/provider Copy route against
 the loopback Drive fixture. The backend publishes a file before returning 503 and
@@ -242,8 +243,10 @@ must not be used to turn the lost response into a second mutation attempt.
 
 - `copy = true` (server-side `files.copy`; folders are recreated and copied per child by an iterative frame
   stack with no arbitrary depth cutoff)
-- `move = true`, `nativeMove = true` (one `PATCH` re-homes a file or a whole folder; a folder onto an
-  existing folder merges per child)
+- `move = true`, `nativeMove = true` (one `PATCH` re-homes a file or a whole folder within the same
+  writable profile and drive root; a folder onto an existing folder merges per child and keeps the
+  source folder). Verify affects byte transfer routes. A same-root Native Move uses the same route
+  with Verify on or off. Native Move across My Drive, shared drive roots, or connections is refused.
 - `delete = true` (permanent; a folder without `FILESYSTEM_FLAG_RECURSIVE` must be empty, otherwise
   `ERROR_DIR_NOT_EMPTY`)
 - `recycle = true` (`trashed = true`; recoverable from Drive's trash)
@@ -267,16 +270,27 @@ Conflict rules:
   deleted by an overwrite),
 - Copy and Move never replace a destination folder with a file; a folder onto an existing folder merges per child, skipping
   colliding files without overwrite, and the item ends as `ERROR_PARTIAL_COPY` with every skipped source preserved,
+- A Native Move merge leaves every colliding source folder in place. Drive's
+  [files.delete API](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/delete)
+  deletes descendants and offers no atomic empty-folder condition. A child created after listing stays
+  in its original folder. Qualified child moves still run. A completed merge reports whether children
+  moved and that the source folder stayed. An empty merge reports `ERROR_PARTIAL_COPY` with known
+  non-commit. An uncollided folder can still move as a single object.
 - singular and batch Rename refuse an occupied raw sibling name with `ERROR_ALREADY_EXISTS`, including
   duplicate names that appear with distinct decorations in the pane. This applies with the overwrite flag.
   Rename to a free name, including a case-only change, uses one PATCH to the source ID. A listing cannot
   exclude an external client creating a same-name sibling before the PATCH, so duplicate names may still
   appear and are exposed by their IDs.
-- the writer replaces only the object that occupied the name when it opened, at the version the user saw
-  (R3-1, `IFileWriterExpectedReplacement`): a different or changed occupant is `ERROR_REVISION_MISMATCH`, an
-  object that appeared later is `ERROR_ALREADY_EXISTS`, and nothing is published in either case; an
-  expectation or an occupant without a last-write time carries no identity to compare and is refused with
-  `ERROR_REVISION_MISMATCH` before any upload (R0-RC4),
+- the expected-replacement observation records the regular file's Drive ID and version in the same response
+  as its basic information. `IFileWriterExpectedReplacement` compares both against the occupant read at
+  writer creation. A changed ID or version returns `ERROR_REVISION_MISMATCH` even when the last-write time
+  is unchanged. An observation without usable proof, or with proof too large for the observation, is
+  refused before upload. Basic-only callers keep the last-write-time check and reject a zero timestamp
+  (R0-RC4).
+- Commit lists the destination again and compares the writer's pinned ID and version before opening a
+  resumable replacement session. A changed or vanished occupant returns `ERROR_REVISION_MISMATCH`. An
+  object that appeared after opening a writer for an absent destination returns `ERROR_ALREADY_EXISTS`.
+  The listing and resumable upload are separate requests, and the upload addresses only the pinned ID.
 - new names must be non-empty, at most 255 UTF-16 units, contain no `/`, and must not look like the `[id:...]`
   decoration (`ERROR_INVALID_NAME`).
 
@@ -285,7 +299,7 @@ Conflict rules:
 - No built-in browser / PKCE authorization UX yet.
 - No Google Docs export/open pipeline yet (native documents cannot be read as bytes).
 - Shortcuts are surfaced as entries and copied/moved as objects; dereference/open semantics are not implemented.
-- Folder-onto-folder merges skip colliding children without a per-child conflict prompt (`ERROR_PARTIAL_COPY`).
+- Folder-onto-folder merges skip colliding files without a per-child conflict prompt (`ERROR_PARTIAL_COPY`).
 - Content proof (R3-2) uses Drive's `sha256Checksum` of the published resource (`IFileWriterContentProof`,
   `verification.providerProof: "writer-digest"`): the host hashes the streamed bytes and compares the digest Drive
   returns when the resumable upload completes, so Verified Copy needs no read-back and Managed Move into Drive
@@ -305,7 +319,9 @@ test-enabled builds only): the plugin's Drive and token endpoints are redirected
 synthetic connection. The plugin witness (`PluginContractTests --google-drive-r0f-containment-selftests`,
 also part of the exported debug self-tests) proves that Cancel returns a streaming request and a silent
 request within a few progress ticks with `ERROR_CANCELLED` and deletes nothing, and that an un-canceled
-silent request returns on its own within the declared bound. The host self-test
+silent request returns on its own within the declared bound. The replacement witness changes the ID or
+version while preserving the timestamp, verifies that each stale observation leaves the fake store intact,
+checks a revision change before Commit, and publishes the expected bytes after a fresh observation. The host self-test
 `R0fGDrive_FakeDriveReadWriteCreateMoveDelete` (family `FileOpsFamily_R0fGDriveContainment`) drives the
 File Operations matrix through the fixture: cross-provider copy both ways (byte-exact), provider
 `CreateDirectory`, `RenameItem`, native `MoveItem`, and a permanent Delete task, with the route qualified

@@ -62,8 +62,11 @@ guard keeps a deferred owner reset from admitting work through a stale window.
 6. Any uncertain destructive outcome fails closed. Copy-only is a valid result and is displayed as
    `Copied; source kept`.
 7. Folder-on-folder is merge. It is never folder overwrite.
-8. Each file publishes independently. Cancellation or crash may leave both copies; it must not
-   leave a published partial file presented as complete.
+8. Each file publishes independently. Cancellation or a crash may leave both copies. Never
+   present a partial file as complete. A Copy that has finished publication and all required
+   checks counts as copied even if the last progress callback observes Cancel. This includes
+   a matching verification proof returned by the writer. Leave later items untouched. A Move
+   still needs proof of removal.
 9. Task intent and consent are immutable after confirmation. Workers do not reread Preferences,
    provider configuration, or the clipboard to make data choices.
 10. Recursive traversal, queues, path storage, buffers, and recovery evidence are
@@ -82,9 +85,10 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     source-only action only after the matching rename receipt proves non-commit. The provider issue
     ABI is unchanged.
     Within one qualified Local root (plugin, instance, profile and root), two bound regular files can
-    prove distinctness by identity. When the destination reports that binding is unsupported, the
-    controlled sharing probe holds the no-follow destination file with no sharing, checks that a
-    second open of that same name fails with a sharing violation, and opens the source by its own name.
+    prove distinctness by identity. If either binding or the comparison is unsupported, finish
+    the controlled sharing probe before opening the destination with Replace rights. Hold
+    the no-follow destination file with no sharing, check that a
+    second open of that same name fails with a sharing violation, and open the source by its own name.
     The source open must succeed and describe a regular file. The destination hold retries a sharing
     violation up to five total attempts at 25 ms intervals. This applies to eligible same-share SMB.
     Across qualified Local roots, the host opens both regular files without following the final path
@@ -123,7 +127,9 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     A changed, missing,
     redirected or unverified file keeps the source. A later decision for the changed pair requires
     new consent. These probes are scoped to collisions.
-    The host uses the Local by-name Recycle route first when available. When Recycle is known
+    The host uses `IFileSystemGuardedRecycle` for Local Recycle. Check the actual Shell item
+    at `PreDeleteItem`. If the source changed, stop without permanent escalation. The Shell
+    can still race a change between the callback and removal. When Recycle is known
     unavailable, it requests endpoint-scoped Permanently delete or Cancel. A known non-commit with
     a generic refusal or item-specific capacity or length refusal uses the item-specific question
     with Keep source. Both questions use the same accepted pair. The host revalidates both files
@@ -131,10 +137,8 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     A corroborated regular source uses the existing provider conditional Delete, which checks its
     accepted facts on the deleting handle. The live-output interlock still controls source mutation.
     A failed or unverified comparison keeps the source. A missing or indeterminate receipt ends the
-    attempt without replay. Apply to all remembers Delete source when both files in the
-    displayed pair have the same known size. It covers later eligible same-size regular-file
-    pairs in the same repeat scope, regardless of modification time. Each pair still needs
-    the ordinary Delete source offer and its distinctness and revalidation checks.
+    attempt without replay. **Delete this source file** is a one-file decision even with
+    **Apply to all** checked. It never grants authority for the next pair.
     Native merge records child renames and source-only removals independently. Existing destination
     files stay unchanged after source-only removal. All-discard through guarded empty-root cleanup
     records NotPublished and Removed. A skipped child retains its source root and any confirmed
@@ -145,8 +149,26 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     files relative to their sources. Skip covers matching size and date. On eligible Moves,
     Delete source targets older, newer, smaller or larger source files relative to their
     destinations. It also offers a same-size rule and a narrower same-size-and-date rule.
-    The rule requires its ordinary item action and the facts it compares. The rules apply to
-    regular writable collisions. An equal-size one-hour difference qualifies for the size-only
+    All task-wide source-removal rules require stable file identities and revisions on both sides
+    of each pair. A pair with only corroborated identity may still qualify for the one-file action.
+    **Delete source files with matching names…** requires a separate confirmation with Cancel
+    selected. The full filename including extension must match at the intended destination
+    under its naming rules. On Local, compare the full names returned by directory enumeration.
+    Reject a short-name alias on either side, even if both open files with identical full names.
+    Fold case only if the destination profile allows it and the folder reports that it is
+    case-insensitive. Contents, dates and sizes can differ. This Move alone is in scope.
+    Require distinct regular files. Merge real folder pairs normally and exclude links,
+    file/folder mismatches and destinations already produced by this task from automatic
+    removal. Revalidate each pair and require separate permanent-delete permission if needed.
+    When the 256-entry live-output index overflows, only the matching-name rule can use
+    a second proof for a collected Local managed Move. The intended destination must still
+    be the same regular file held at admission (same profile and object ID). At replay,
+    recheck both collected identities and revisions and both parent paths. This route publishes
+    fresh objects, so the pinned original cannot be a new output. An alias, a shared name,
+    a changed pair or a known earlier output vetoes this proof. It grants no other repeat
+    action and does not change the interlock between tasks.
+    The rules require their ordinary item action and the facts they compare. The comparison rules
+    apply to regular writable collisions. An equal-size one-hour difference qualifies for the size-only
     Delete source rule. Date rules use the displayed comparison class and two-second tolerance.
     The two same-size-and-date rules replace one another. Direct repeat choices retain their
     own eligibility and cache. The arbiter evaluates every eligible active rule before the
@@ -156,6 +178,11 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     the contextual rules active. A replacement keeps the item's current destination authority.
     A skip keeps both files. A source-only removal uses 13a. Issues counts accepted rule
     applications. The finished card uses confirmed publication, skip and source receipts.
+    Do not offer new task-wide rules for a single selected regular file. A preset can still
+    decide it. Credit **Replaced older files** once when an owned stage replaces the approved
+    occupant or Local Copy confirms that replacement on the active leaf. A final writer
+    without separate replacement evidence supplies only the ordinary publication count. A rule match, a refusal,
+    an unconfirmed outcome or publication at a new name earns no credit.
 13c. **Preset collision policy** (I63 B6.5, D-13). A task may carry one immutable value, fixed at
     admission (`OperationAdmission::presetCollisionPolicy`), for what it does when a regular file
     already exists at the destination: `Ask` (the default), `Skip`, `Replace older` or `Keep both`.
@@ -167,10 +194,12 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     other collision asks, and a link, a folder, a type mismatch and a pair whose kinds are unknown
     always ask. The preset is consulted where the 13b policies are, before the remembered
     Apply-to-all answers. A preset skip is the typed user skip of `Skip` and is not counted as
-    `already there`; a preset replacement is counted as `replaced because older`. The Issues pane
-    shows the preset's applications as one row with a count; the preset records no Information note
-    of its own. No start surface sets the value yet: the control belongs to I18, and a self-test
-    sets it.
+    `already there`. A preset replacement earns **Replaced older files** credit only with the
+    confirmation required in 13b. The Issues pane shows the preset's applications as one row with
+    a count. The preset records no Information note of its own. The Copy/Move options dialog offers
+    **If a file exists**. Each new user command
+    starts at Ask. Only acceptance seeds the task. Changing the option never saves a preference,
+    grants source removal or bypasses a read-only overwrite question.
 14. A Move that meets an existing item at a destination whose object binding is Unsupported (the
     location opens items but cannot identify them) is a name collision the user decides (I63 B1),
     when the route qualifies: the source is an exactly bound regular file, both endpoints are Local,
@@ -184,11 +213,17 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     occupant's facts before the decision (kind and protection attributes, size, creation and
     last-write time, and the file index where the location reports one); the completed stage is
     published over it by one replacing rename only while a fresh read of those facts is equal.
-    A difference publishes nothing (`ERROR_REVISION_MISMATCH`), the stage is removed, and the
-    decision is raised again on the current occupant, at most two more times for the item. A
-    rename the location refuses leaves the occupant and the source as they were; there is no
-    fallback to writing over the occupant, and no copy of the occupant is set aside. This is the
-    second level of the authority ladder: the facts are not an identity, a change between the
+    A difference publishes nothing (`ERROR_REVISION_MISMATCH`). Abort the exact stage and
+    ask again about the current occupant only after confirmed cleanup, at most twice.
+    If cleanup fails or is uncertain, keep the original and the changed occupant, report the
+    temporary filename in Details and do not retry. A refused rename leaves both files intact.
+    For an explicitly approved read-only replacement, Local requests the native extended rename with
+    `FILE_RENAME_IGNORE_READONLY_ATTRIBUTE`. The location must honor that flag and authorize the
+    destination attribute access it requires. If the extended rename is unsupported or refused,
+    Local keeps the occupant's attributes and refuses replacement. The ordinary writable path
+    may use the legacy replacing rename if the extended information class is unsupported.
+    Both paths publish the staged file through rename. Neither writes bytes into the occupant
+    or creates a backup. At this level of authority a change between the
     last read and the rename is the accepted limit of such a location, and the task says once,
     as an Information note, that replaced items were checked by name, size and dates.
     The user's decision is the authority: the existence read and the
@@ -224,8 +259,14 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     unchanged, comparing them on the handle that deletes it. The source is kept, and the item reports
     `Copied; source kept` with the reason (a Warning, not an Error), when the facts differ, the
     location refuses the delete (for example, the file is in use), the facts cannot be read, or the
-    file carries a Mark of the Web, an alternate data stream, extended attributes, encryption or a
-    cloud placeholder. When an existing destination item was replaced, the location is first asked
+    file carries a Mark of the Web, an alternate data stream or extended attributes. For a bridge
+    **Copy** that can read the source only by name, any of those three classes stops that item
+    before opening the reader or writer. An answer to a loss question cannot be tied to the
+    same source. Keep a clean file eligible. On both Copy and Move, a failed metadata
+    inspection stops the item before the pathname reader opens. An encrypted
+    file or an online-only placeholder without an exact binding also stops before content access.
+    The host cannot obtain or revalidate consent for that object. When an existing destination item
+    was replaced, the location is first asked
     whether the source and the published file are two files (the same-file probe of 13a, here
     without a source binding), because a copy published over the source itself under another
     spelling has the source's facts. This already-authorized cleanup can use the proof without a
@@ -496,6 +537,21 @@ kind, existence, identity, containment, capability, metadata, space, and descend
 and revalidated when reached. A later failure preserves prior successful items and yields a partial
 result.
 
+For a routine F5/F6 selection of at least 128 ordinary files in one Local folder on fixed
+drives, publish a cancellable Preparing task before querying capabilities for each path.
+Capture the ordered selection, destination, provider context, options and queue position
+on the owner thread. Read the plain destination folder's volume and file ID in one no-follow
+metadata open. If unavailable, keep the immediate admission route. After queue and capacity
+waits, require the same destination identity before entering execution. This detects a folder
+replacement during the wait. Per-item checks still govern later changes during the transfer.
+The worker must qualify every path with the same planner, preserve
+the order and single Local route, and pass the artifact and overlap checks before mutation.
+A changed route cannot silently convert Move to Copy. Refuse an item that now binds to
+a folder or link. Cancellation during preparation leaves the selection untouched and
+releases the queue position. Browsing to a new folder cannot redirect the task.
+Keep Preview, requested confirmations, mixed selections and other command origins on
+their existing admission paths.
+
 Batch Rename is the narrow preview exception because its explicit preview already materializes a
 bounded, selection-proportional mapping rather than a recursive tree. Its UI boundary publishes an ordinary
 gated File Operations task after copying only immutable pane/provider identity, mappings, execution
@@ -523,8 +579,19 @@ the exact sibling name for the current row. A later change can fail that row aft
 have committed. Exact ancestry interlocks apply to bound plans. Probed plans use conservative
 provider path scopes.
 
+Resolve `confirmations.confirmOn` once per request with no provider calls. The five
+switches default off. Use `copy` or `move` for pane commands and Find results sent to
+the other pane, `paste` for clipboard transfers, `dragDrop` for internal or external
+drops, and `delete` for ordinary Recycle, including Find. Each request uses one switch.
+A transfer uses the existing options dialog. Recycle defaults to Cancel. A canceled
+Paste leaves the Cut list untouched and a canceled drop reports no effect. Keep the
+existing destination picker, Compare review, archive cleanup, inline rename and all
+mandatory data-loss decisions independent of these preferences.
+
 Routine accepted-default Copy/Move, including F5/F6, destination-picker transfers, clipboard paste,
-and internal drag/drop, does not invoke a generic confirmation. The stable
+and internal drag/drop, does not invoke a generic confirmation. If the opposite folder is covered
+by the selected Preview tab, F5 and F6 show the captured destination in the existing options
+dialog before execution. Cancel keeps Preview open and changes no files. The stable
 `cmd/pane/copyToOtherPaneWithOptions` (`Shift+F5`) and
 `cmd/pane/moveToOtherPaneWithOptions` (`Shift+F6`) commands are the deliberate pane-transfer
 ingress to the same single pre-consumption options surface; their acceptance publishes the same
@@ -564,8 +631,12 @@ root-qualified strategy admission or mutation checks. Case-distinct parents in a
 namespace, unknown contracts, and mixed domains use the existing bounded localized Multiple
 locations summary. A displayed single source, sample file,
 parent or destination preserves its raw spelling; a directory marker uses only the captured
-contract's accepted/preferred separator. An unknown contract adds no separator. Formatting makes
-no additional provider call and leaves operation endpoints and consent defaults unchanged.
+contract's accepted/preferred separator. An unknown contract adds no separator.
+For a non-Local transfer destination, put the captured provider short ID and any
+mount context before the raw folder, as in `sftp:/@conn:work/Out/` or
+`provider:mount|/Out/`. The same display applies to Copy-only and mixed Move questions.
+Keep the folder spelling even when a backslash is part of an object key. Formatting
+makes no additional provider call and leaves operation endpoints and consent defaults unchanged.
 
 Clipboard Move also states: “Starting this Move consumes the cut list. If an item cannot be removed,
 its source will remain and the cut list will not be restored.”
@@ -660,7 +731,10 @@ when it removed nothing. A canceled task with `startedMutation == false` gets th
 line `Not started; nothing was changed`; its retained-source counts and actions are unchanged
 (`retainedSourcePaths` still lists every kept root) but the popup shows no Source facts for it. A
 cancel during preparation logs the Info line `preparation.canceled`, the same line a **Don't start**
-answer produces. A clipboard Move clears its captured
+answer produces. During preparation check for cancellation between selected items and ancestor lookups,
+before a second provider bind and before registering the completed scopes with the queue. An unfinished
+set of scopes must never reserve a queue slot, start a confirmation or authorize a mutation.
+A clipboard Move clears its captured
 sequence exactly once only after successful common preparation and the decision gate. An admitted
 Move creates its breadcrumb only after preparation and every required acceptance/clipboard receipt,
 then before queue/execution admission. A known Copy-only Move therefore cannot mutate without the
@@ -866,6 +940,8 @@ runs inside a cleanup window during which the synchronous-I/O cancel watch leave
 alone (I35 R7.4, "Cancellation and lifetime"). After the budget a wedged cleanup is canceled like any
 other call; timeout or uncertain abort remains visible cleanup debt. Writer-allocation failure after exclusive stage creation uses the same
 cleanup snapshot. No compensation path reopens or deletes the current pathname occupant.
+The same [exact removal receipt](../Plugins/Plugins_VirtualFileSystem.md) drives both the displayed
+cleanup result and retry eligibility. A short or contradictory reply leaves the stage unconfirmed.
 
 Local conditional publication rechecks operation control after temporary-attribute preparation,
 immediately before the final rename. Cancellation during that preparation is a known non-commit;
@@ -962,12 +1038,15 @@ removes that root reports a known committed receipt with the original removed an
 `Moved`, never `Outcome unknown`.
 
 Managed Move retains one item-sized cleanup record containing the exact bound source authority from
-reader creation through terminal source disposition. A known non-commit in a retryable sharing,
-access, path, or transient-provider bucket uses the central `Retry / Skip / Cancel` prompt. Retry
-reissues only `DeleteIfUnchanged` against that same record; it never republishes or recopies the
-item. Skip releases the record and reports `Copied; source kept`. An unknown conditional-mutation
-outcome or contradictory provider result is terminal/indeterminate: no Retry is offered, no second
-Delete is issued, and the published destination is preserved for reconciliation.
+reader creation through terminal source disposition. After a confirmed copy and a proven
+refusal to remove the original, offer **Keep original / Cancel**. Offer **Retry removal**
+once when the failure is retryable and the published revision is available. Pin the unchanged
+destination and retry only `DeleteIfUnchanged` on the same authority. Never copy again.
+These choices are per file. A Skip or disk-wide rule for unstarted transfers cannot choose
+for a delivered file. Keeping the original is an intentional retention. An uncertain or
+contradictory removal result preserves the destination and blocks any second delete.
+On a lost reply, check the exact original once where possible. Record what the check saw in
+Details. Missing or changed occupants do not establish that the earlier removal committed.
 
 When exact conditional cleanup of a bound source directory returns a known non-commit
 `ERROR_DIR_NOT_EMPTY` after its selected children were processed, the directory membership changed
@@ -982,6 +1061,19 @@ reinterpret it as a read-only replacement conflict after publication. The cleanu
 the retained binding's identity/revision revalidation and mutation boundary. The host does not
 reopen the source pathname for a redundant pre-delete comparison and never reconstructs cleanup
 authority from a pathname, digest, destination reread, or whole-tree manifest.
+
+For an explicit Managed Move across distinct local volumes, the built-in Local provider can
+bind a read-only regular original with `FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP`. Confirm the
+destination revision after publication and required verification. Pin that same output before
+removing the bound original. A delayed removal retry also needs both unchanged identities.
+Keep the original on any loss of proof. Repeating the copy is never a removal retry. This
+grant cannot authorize Delete, Replace, a link, a directory or a share. A denied extended
+disposition is a refusal. Only an unsupported disposition permits clearing the read-only
+attribute on that handle, with restoration on failure and disclosure if restoration fails.
+After an uncertain removal the host checks the original read-only file through its retained
+metadata handle. If protection is gone, tell the user to check both locations and restore
+it if necessary. The warning makes no claim about a new occupant at the old name. Never
+change attributes by name, retry an uncertain removal or discard a delivered copy.
 
 Provider baseline:
 
@@ -1257,7 +1349,7 @@ replaced by the file index; otherwise the file index and volume serial number), 
 the source's attributes and times through that handle, which it closes at once. A directory whose
 identity could not be recorded is never touched: it keeps the times the copy gave it, and the item
 reports `FILESYSTEM_METADATA_BASIC_TIMES_ATTRIBUTES` as not kept with `ERROR_NOT_SUPPORTED`, which the
-host shows as the one-per-task Information note of a destination that keeps no timestamps (I35 R5.4),
+host shows as a single task note about unsupported metadata (I35 R5.4),
 as for a destination without object binding. A directory the path no longer names (renamed away,
 replaced by another directory or by a link, removed), or that cannot be opened and checked again, is
 never touched either: the item reports the times as lost with that refusal (`ERROR_FILE_INVALID` for
@@ -1276,14 +1368,14 @@ identity snapshot (the provider's object id, `FileSystemBoundObjectSnapshot::obj
 server refused each child's stage publication inside a directory the bridge still held, so a bridge Copy
 or a Managed Move to it ended with `bridge.publication.unknown` and a visible stage, even for a flat
 folder. When the directory's children have finished, the bridge binds its path again, no-follow, through
-the destination's `IFileSystemObjectBinding` (`FILESYSTEM_BIND_PUBLICATION`, held only for the write) and
-writes the source's basic information through that object only when it is a directory whose snapshot
-equals the recorded one. A destination that cannot bind the directory again (`BindObject` Unsupported:
-a Local share without FileIdInfo, such as that NAS) keeps the copy's times, the task records the one
-Information note that the destination keeps no timestamps, and the bridge stops binding again for the
-rest of the item. A path that no longer names the created directory (renamed away, replaced by another
-directory or by a link, removed) is never written, and the task warns `metadata.basic.lost`. A route
-without object binding records the note as before. `R4T7_BridgeCopyHoldsNoDirectoryHandle`,
+the destination's `IFileSystemObjectBinding`. For Local, request `FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA`
+with no-follow and read-metadata access, without Delete. Other providers use the publication grant.
+Write basic information only to the same plain directory. If the destination cannot identify
+the created directory again, leave its current dates alone. Count each affected folder once
+in the task's `metadata.directory.unsupported` note. An unsupported identity lookup on a plain
+folder can suppress later lookups for the same walk. A different folder, file or junction at
+that path must never suppress unrelated restores. Leave the replacement untouched and warn
+`metadata.basic.lost` for that folder. `R4T7_BridgeCopyHoldsNoDirectoryHandle`,
 `R4T8_BridgeDirectoryRestoreChecksIdentity`, `R0fSmb_BridgeTreeCopyToShare` and
 `R0fSmb_ManagedMoveTreeToShare` guard this.
 
@@ -1522,28 +1614,59 @@ file/directory kind. An
 exact final destination link is classified here and is not mistaken for a linked ancestor; linked
 ancestors remain hard stops. Revalidate immediately before mutation. Overwrite, Replace read-only,
 and Replace link are shown when the mutation provider can consume the exact retained destination
-authority returned with that decision. On a destination route without object binding (FTP/SFTP/SCP,
-S3, Microsoft Drive/SharePoint, Google Drive, MTP, Dummy) Overwrite and Replace read-only are also shown
-when the destination's atomic-final writer accepts the overwrite flag (R3-1): the host reads the
-occupant no-follow before the prompt, hands it to the writer through
-`IFileWriterExpectedReplacement`, and the writer replaces only that occupant, failing with
-`ERROR_REVISION_MISMATCH` and publishing nothing when it changed or vanished; the host then raises
+authority returned with that decision. Without object binding, Overwrite and Replace read-only
+require an atomic-final writer that accepts the overwrite flag for this path. OneDrive and
+SharePoint bridge uploads withhold these actions. New names and eligible Keep both remain
+available. Before a conditional replacement, read the occupant no-follow. Carry the
+[provider observation](../Plugins/Plugins_VirtualFileSystem.md#4a-ifilewriter-interface-optional)
+through `IFileWriterExpectedReplacement`. S3 and Google Drive compare the object and revision
+seen before the question with the writer-open and pre-publication observations. For the residual
+S3 race see [S3](FileSystem_S3.md). A changed or vanished occupant returns
+`ERROR_REVISION_MISMATCH` without publication. The host then raises
 the collision again on the current occupant (at most two more decisions for the same item) and
 finally reports that status through the ordinary retryable conflict (Retry decides again on the
 current occupant, Skip keeps it). Replace link stays bound-only. In both forms the receipt applies to
-that object once; it is not an operation-wide flag and cannot authorize a colliding child.
+that object once; it is not an operation-wide flag and cannot authorize a colliding child. Strip both
+replacement flags before probing or opening the writer. Add back only this item's grants.
+A previously absent name, Keep both name or private sibling requires exclusive creation.
+
+Only a reported destination collision can become a read-only or link replacement.
+A denied open, sharing failure or offline location retains its own recovery actions even
+if the destination is read-only or a link. Do not bind for replacement on those failures.
+Treat `ERROR_NETWORK_ACCESS_DENIED` as a permission refusal. A rejected sign-in
+identifies the connection credentials. Neither condition counts as an outage or opens
+the connection circuit breaker. Cancel interrupts a sharing retry wait before another call.
+A provider can report an explicit service limit as HTTP 429. Keep this distinct from
+a general `ERROR_RETRY` and from an unknown result after dispatch. A refusal does
+not authorize a second mutation without the operation's usual proof.
 
 Legacy operation flags remain input compatibility only. `ALLOW_OVERWRITE` does not turn an absent
 name into a replacement: an absent destination always uses create-exclusive publication and retains
 the exact new authority. A destructive receipt exists only after a no-follow destination bind and a
 typed user decision for that object. Local Native Move follows the same rule: only a destination
 that existed at its probe can reach the identity-bound `RenameIfUnchanged` replacement, and its
-unbound rename (an absent destination, or a case-only rename including the second hop of its
+no-replace rename (an absent destination, or a case-only rename including the second hop of its
 temporary-sibling route) never asks the file system to replace an existing name. A different object
 that appears at the destination name between the probe and the rename therefore survives; the item
 fails with `ERROR_ALREADY_EXISTS` (a known no-commit, back to the conflict prompt), except that a
 case-only temporary hop whose revert also collides reports unknown publication with the source
-left under its temporary sibling.
+left under its temporary sibling. If a path-based rename loses its reply, including either case-only
+hop, report an unknown outcome and stop. Do not retry, revert, merge or remove a source
+based on that reply. Preserve the surviving file at its actual name for review.
+
+For ordinary fixed-drive Local files with exact identity and a distinct same-root name,
+pass the selected source binding to `IFileSystemMoveWithExpectedSource`. The Local provider
+checks identity and file kind on its final rename handle, including after a conflict.
+A parked original and a replacement file with the same size and timestamp must stay
+untouched. Check the source identity again before a **Delete source** offer or a
+matching-name rule. A regular file cannot become a merge root after a refused rename.
+Require a bound source folder to be the same folder before starting a merge.
+For a failed handle rename, seeing a matching object at the new name alone
+cannot prove a Move. Check the original name too, including when both names are hard
+links. Leave ambiguous outcomes for review. A hard link created at the destination
+between the check and the rename can still be accepted as the same file. See the
+[Local rename rules](../Plugins/Plugins_VirtualFileSystem.md). Folder merges, links,
+case-only hops and providers without IDs keep their separate routes.
 
 | Conflict | Actions | Default | Apply-to-all |
 |---|---|---|---|
@@ -1557,9 +1680,100 @@ left under its temporary sibling.
 | Sharing/access/transient provider error | Retry / Skip / Cancel | Cancel | Exact error class |
 | Recycle failed | Delete permanently / Skip / Cancel; in a multi-item task also the direct action Delete all remaining permanently, immediately before Cancel | Cancel | Never the checkbox; only the explicit task-scoped choice (see Delete and Recycle) |
 
+Resolve destination names across the whole selection under the admitted provider's path
+rules. When selections share a destination, dispatch those roots in selection order.
+The current scheduler serializes that selection while allowing parallel work within a root.
+Protect a name already published by this task. Ignore cached decisions and presets, withhold
+Replace and source removal, and offer Keep both where supported, Skip and Cancel. If a
+shared-name selection exceeds the publication index, protect an uncertain name and say why.
+Check an occupied Local short name against the actual directory entry as well as the requested
+path even while a sibling may be publishing. Protect an earlier output reached by its 8.3
+alias, including the interval before the provider reports completion. An ambiguous alias cannot
+authorize replacement or deletion.
+
+For a Local Copy of known regular files from one folder, set aside eligible conflicts
+and continue independent work. With Verify off on the same Local instance, use admission
+bindings to identify occupied names. Leave independent files on the native route and
+replay only the deferred items through the bridge. Require distinct bound source and
+destination parents and exclude any shared source and destination file identity.
+For a managed Move of selected regular files, use the same collection only for a single
+unchanged Local plan with distinct bound parents and unique sources and occupied targets.
+Index the occupied names from admission. Exclude duplicate object IDs, explicit mappings and
+more than 512 occupied names. Each proof must fit its share of the 4 MiB limit. Leave other
+items on their usual route. Recheck the displayed pair before accepting source removal.
+Keep all usual Move protections, including the guarded Recycle path and separate permanent
+consent. When publishing a copy, the armed Local cleanup binding already denies writers and
+renames. Recheck that exact revision. With Verify off, Stop after delivery keeps the bound
+original. Count that file as copied with the original kept. Exclude it from the remaining count.
+With Verify on, Stop before readback leaves the published file and the original in place.
+Report verification canceled. A checksum already returned at publication still counts as proof
+or a mismatch. Never begin removal after Stop.
+If the occupant changes before publication, recheck the original before reporting it retained.
+
+When copying one Local folder into an existing plain folder, keep the native walk and
+its normal clear-file path with Verify off. For a merge on the same fixed Local volume
+the provider may hand off untouched regular files directly under that root to the
+[shared queue](../Plugins/Plugins_VirtualFileSystem.md). Deeper native conflicts stay
+inline. A bridge walk also collects eligible files in nested existing folders. Exclude
+resolved manifests, shared names and selections with writes affecting another source.
+The provider owns discovery. Replay outstanding files after workers finish. Start
+their receipts at the first unused ID. Count each size and outcome once, including
+earlier Skips that require no file transfer.
+Reuse ordinary per-file policy, including Verify when requested and Keep both.
+Require distinct files with matching actual names, stable revisions and unchanged plain parents. For
+nested existing folders, also check the full plain path on each fixed drive, up to 32
+components per side. New folders, links and unproved paths use the ordinary question.
+Retain only paths and facts, up to 512 conflicts and 4 MiB including identity data.
+At capacity, log the reason once before any overflowing worker asks. Explain the early question
+on the card and pane mirror once, even with Notes off. Route presets and matching answers
+directly through the arbiter.
+Once the collection fills, stop adding to it. On a native folder Copy or serial bridge
+folder or selection Copy, **Skip** with **Apply to all** at the limit settles matching
+pairs before returning the answer. Recheck both identities, revisions, types and parents
+first. Keep changed pairs and locks for normal replay. On native Copy reserve the question
+slot until that cache pass finishes. This includes download and metadata questions from
+other workers. Stop can interrupt the pass. Cancel at a later question must preserve the
+settled Skips. Parallel bridge replay waits for workers to finish. Use the same observed
+pair for sizes, dates, comparisons and
+the decision. Never reload comparison data to populate the question. A possible short name
+can require a directory entry lookup solely to protect other outputs.
+Replay collected selected files in selection order, regardless of worker completion order.
+Ordinary questions that surface before the drain follow the normal dispatch path.
+
+During an eligible native or bridge folder Copy, a sharing violation before opening the source for content
+may join the same bounded collection only with a proved source identity and revision, plain directory
+identities and a proved absent destination. Release the probes before waiting. **Retry** checks one
+file. **Retry all locked** checks each outstanding lock once, in collection order. Keep any still
+locked for the next answer. A changed source or occupied name cannot inherit the retry. Exclude
+selected-file and destination locks, committed writes, cleanup, uncertain results and directory failures.
+If a deferred write hits a full, write-protected or unavailable destination, suspend the batch.
+One replacement Copy may offer **Retry / Cancel** when its private writer reports disk full
+and abort proves that exact unpublished stage is gone. Release its handles before asking.
+Retry once, only for the approved regular-file pair. Recheck both identities and revisions,
+the directory chain and the live-output guard. Reuse the logical byte high-water. A recovered
+write adds no failed item or warning. Count pre-content metadata losses only on the
+published stage. No cached disk-space decision applies to this question.
+Stop on another failure, a changed pair or uncertain cleanup. Other destination failures,
+including during Move or Retry all locked, stop the batch. Keep the error and both paths,
+leave later items untouched and keep completed copies. Never restart the folder.
+
+Replay in collection order. A changed source stops that item. Skip needs no replacement
+rights. A changed destination cannot inherit a replacement grant. Before a write, check the
+current parent identities and hold them against rename during stage creation and publication.
+For Overwrite, exclude other writers to the accepted destination during the transfer. With
+continue-on-error, a stale item does not prevent later independent items from completing.
+Native Move, folder Move, agreed Copy-only transfers and provider walks outside the Local Copy
+routes above keep their ordinary decision path.
+
+A file of 4 GiB or more is too large for FAT32. On a confirmed FAT32 destination,
+refuse only that file before writing its contents. Keep its original, record a failure and
+continue independent siblings. A merge with a failed file keeps the source ancestors.
+Use the actual destination volume for this check, including a mounted volume. Do not
+apply the limit to exFAT or an unknown filesystem. Disk space exhaustion is separate.
+
 Ordinary decisions use one repeat checkbox when the typed scope is eligible. Use **Apply to all**
 when several offered actions can repeat and **Apply to all when skipping** when only Skip can repeat.
-Disk full offers the distinct action **Skip remaining at this destination** for a qualified storage
+Disk full offers the distinct action **Skip when full** for a qualified storage
 scope. Recycle escalation has its own explicit permanent-delete grant. A digest match never auto-Skips. Keep Both preview names are advisory until
 create-exclusive publication succeeds. The task cache key is the complete typed scope: conflict
 class, source kind, destination kind, source path profile, destination path profile, and—when the
@@ -1587,11 +1801,14 @@ verifies sibling bytes and source disposition after task completion. It must not
 while holding the provider's serialized issue callback. Serial coverage retains its earlier-sibling
 partial-tree witness; both modes must retain exactly two explicit prompts and no renamed/retried root.
 
+When access is denied during per-item execution, show how many selected items remain,
+including the current selection. Never infer a recursive file count from selected folders.
+
 DiskFull is an endpoint-storage failure whose only reusable action is Skip. Its repeat scope
 normalizes file/folder/link shape while retaining task, class, source/destination profile and
 qualified destination root. Bulk uses a common qualified admitted destination; missing/ambiguous
 qualification presents Retry and Cancel with an explanation. A qualified prompt offers Retry,
-Skip remaining at this destination and Cancel directly. The storage-scope action records the Skip grant. Other
+Skip when full and Cancel directly. The storage-scope action records the Skip grant. Other
 conflict classes retain their original typed shape boundaries except the four non-mutating Skip
 failure families above. Read-only permanent-delete consent
 is a separate, explicit action after a provider proves the read-only blocker. A checked Apply to all
@@ -1764,8 +1981,8 @@ failures also cannot restart primary work. A later completion without a receipt 
 earlier child/attempt evidence, and every new attempt starts with fresh receipt state.
 A user or host cancel is the exception at the task level: a canceled item without a receipt
 keeps its `Unknown` publication or source axis (shown on the item, and it still blocks
-Retry), but that axis does not make the task indeterminate; with no failed item the task
-ends `ERROR_CANCELLED`, never `ERROR_IO_INCOMPLETE`, because the cancel is its terminal cause.
+Retry). If this is the only uncertainty and nothing failed, the task ends
+`ERROR_CANCELLED` or `ERROR_PARTIAL_COPY` for a mix with completed or skipped selections.
 The completed summary still reports `Outcome unknown` with one warning, and the popup presents
 the task as Indeterminate, never as a clean Canceled that auto-dismiss may remove.
 A user Skip gets the same task-level exception: a `Skipped` item that consumed a descendant Skip
@@ -1892,6 +2109,13 @@ stage cleanup known. Missing/malformed/unknown destructive receipts are
 `Indeterminate`; a retained owned stage remains explicit cleanup debt and is never
 collapsed into Retry.
 
+For ordinary Delete, Local opens the selected file for metadata and removal without
+requesting file data. Use `FILE_FLAG_OPEN_REPARSE_POINT` and `FILE_FLAG_OPEN_NO_RECALL`
+on these handles, including the metadata-only preparation binding. A failed open
+does not authorize a retry that reads content. Directory listings still require list
+access. Windows Shell handles Recycle itself. Test real sync-provider behavior
+separately. Archive cleanup that requires a content revision keeps that requirement.
+
 For synchronous Local Permanent Delete, a failure before removal of the selected root is reported as
 a known non-commit with that root retained. This includes a locked leaf and a recursive delete that
 removed some admitted children but retained the selected directory because another child failed.
@@ -1915,6 +2139,14 @@ executor, a typed consent receipt and the existing object or by-name checks. Rec
 retain their guards and receipt rules. A homogeneous Local Recycle task still uses Shell batching
 where its ingress can benefit from it.
 
+For a normally recyclable read-only item, F8 uses the ordinary Recycle path. Read-only
+alone does not request attribute writes or add another question. Dispatch long names
+individually to isolate an actual Shell path-length refusal. An observed
+`COPYENGINE_E_RECYCLE_PATH_TOO_LONG` with proven non-commit requires fresh item-specific
+consent and cannot consume or create a broader grant. Skip leaves that item in place
+and does not prevent other names from going to the Recycle Bin. Length alone never
+establishes that Recycle failed or that the volume has no Recycle Bin.
+
 Recycle never deletes permanently. Local Recycle runs the Shell's `IFileOperation` without its
 confirmation UI, which would otherwise answer the Shell's own "delete permanently?" question when it
 cannot recycle an item. The Shell offers each item to the progress sink's `PreDeleteItem` with
@@ -1922,7 +2154,9 @@ cannot recycle an item. The Shell offers each item to the progress sink's `PreDe
 every item offered without that flag before any mutation. This flag behavior is measured for a
 UNC/SMB share (the loopback administrative-share alias); for a volume without a Recycle Bin or an
 item over the bin quota it is expected, and the backstop below covers a Shell that deletes such an
-item anyway. The refused item completes with a known non-commit and the original still present.
+item anyway. Only an uncontradicted refusal is a known non-commit with the original
+still present. A positive removal result or a Recycle Bin item after a veto makes the
+outcome uncertain. Never offer permanent deletion or replay that operation.
 The provider preserves Shell `COPYENGINE_E_RECYCLE_BIN_NOT_FOUND`, `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG`
 and `COPYENGINE_E_RECYCLE_PATH_TOO_LONG` when observed for that item. An unclassified guard refusal
 reports `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)`. Both executors honour continue-on-error the same way (owner decision,
@@ -1976,11 +2210,12 @@ at its first failure, and the task ends with that failure: every failed item not
 keeps its known non-commit and is reported `Failed` and retained, and is never prompted or covered
 by a task-scoped grant accepted earlier in the task. With continue-on-error nothing escalates, as
 above.
-Where Local advertises guarded Recycle, the Shell decides recyclability for a whole batched
-`IFileOperation`, and a refusal ends that operation before
-it touches another item, so the refused entry and every entry the Shell never offered are replayed one
-by one through the single-item route, which recycles or refuses each on its own. An entry the Shell
-offered without a terminal observation is not replayed and keeps the unknown outcome: the provider
+
+Local groups Recycle requests only when callbacks can be associated with individual
+selected paths. Keep names that differ only by case out of the same batch. Match exact
+normalized paths first. Ambiguous or uncorrelated observations cannot authorize replay.
+After a consistent pre-delete refusal, only proved untouched entries may go through
+single-item Recycle. Report any offered item without a terminal result as unknown. The provider
 reports it with `HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)` and an unknown-outcome receipt before any
 observed failure of the same batch can stop the call, so the host records it as attempted, never
 escalates it, never covers it with the task-scoped grant and never resumes it. As a backstop,
@@ -1988,7 +2223,9 @@ a Shell success without a Recycle Bin item is reported as a failure
 (`COPYENGINE_E_RECYCLE_FORCE_NUKE`) with a committed receipt and the original removed. The host
 treats that status as "destroyed, not recycled": the item stays `Failed` with the source removed,
 the `delete.recycle.destroyed` diagnostic names it, it is never escalated to a permanent-delete
-prompt, and it never counts as a successful Recycle. Any other failed Recycle status whose receipt is
+prompt, and it never counts as a successful Recycle. This also applies to a Move that discards
+a source on request. Keep the existing destination, report no publication for that file and do
+not increase the successful source-discard count. Any other failed Recycle status whose receipt is
 a committed removal is still completed as a removal, because the provider attests that the item left
 through the Recycle route.
 
@@ -2237,9 +2474,14 @@ every selected archive. The pane refreshes matching visible Local destination fo
 A changed source provider in the originating pane cannot redirect cleanup. `archive.unpack_us` measures worker
 execution, and `archive.unpack.admission.ui_thread_us` measures pane capture, options, consent and admission.
 
-If Unpack skips a requested entry because of a destination conflict or reports
-incomplete extraction, it keeps the selected archive set and reports that in
-the pane. Before asking to delete the selected archives, Unpack captures each
+If a mask excludes any file payload, an archive yields no file output, a destination conflict skips
+a file, or extraction is incomplete, Unpack keeps the selected archive set and reports that in the
+pane. For cleanup it records the exact version published for each file payload and pins every
+version at its intended destination through the scheduled Delete. If a later entry replaces an
+earlier output, a path or version changed, or one output cannot be verified or pinned, the whole
+archive selection is kept. Extraction also keeps the archives when it exceeds the cleanup proof
+limit of 4,096 output files. Retained recovery files keep their paths and the pane lists them.
+Before asking to delete the selected archives, Unpack captures each
 regular archive's provider identity and revision. It rebinds each file against
 that snapshot before opening a revision-checked read handle that excludes writers.
 Both ZIP extraction paths use that handle. The cleanup plan carries those snapshots and requires a matching
@@ -2255,16 +2497,16 @@ On is an explicit engine cutover for non-Native copied payloads, including same-
 the host exact-authority bridge owns transfer, publication, proof/readback, link handling, metadata,
 and conflict callbacks. The host does not run provider `CopyItem` and then reopen a final pathname to
 hash it; therefore Verify On changes the engine path but not the observable Copy/Move semantics.
-Verify Off keeps the provider `CopyItem` route for same-endpoint Local Copy, so SMB server-side copy
-and block-clone offloads stay available.
+Verify Off keeps the provider `CopyItem` route for same-endpoint Local Copy. The retained-object
+path streams the payload through the client. This contract makes no SMB offload or block-clone guarantee.
 
 **Routes inside one provider instance (I35 XP-09).** When the source and destination panes share the
 plugin and instance context, execution runs the provider's own `CopyItem` even when the two endpoints
 are different roots of that instance (two Local volumes, a volume and its administrative-share alias,
 two S3 buckets); admission's endpoint qualification does not choose that route. A provider whose typed
 facts admit its own plugin as an import/export peer therefore MUST accept every source/destination pair
-admission can produce inside one instance. Local and S3 do (Local copies across volumes with its
-offloads; S3 copies across buckets server-side, with a relay fallback). Google Drive does not yet: its
+admission can produce inside one instance. Local can copy across volumes. S3 copies across
+buckets server-side with a relay fallback. Google Drive has a narrower scope. Its
 `CopyItem` refuses a pair across connections or shared drives with `ERROR_NOT_SAME_DEVICE` although its
 facts admit it, so that pair fails with that error unless Verify On routes it through the bridge (an open
 owner decision: relay inside the provider, or path-aware peer facts). `FileOps_CrossRootLocalCopy` pins
@@ -2306,7 +2548,7 @@ Metadata consequences:
 
 | Metadata | Copy | Managed Move |
 |---|---|---|
-| MOTW, ADS, extended attributes | Preserve or report exact loss (Warning per object) | Keep source unless task-scoped “Move anyway; metadata lost” |
+| MOTW, ADS, extended attributes | Preserve. Ask before known loss on bound Bridge Copy and native Local Copy. Report unexpected loss | Keep source unless task-scoped “Move anyway; metadata lost” |
 | ACL/owner | Destination inheritance accepted: one Information note per task; a protected source DACL replaced by inheritance, or an unreadable descriptor, is a Warning | Neither blocks cleanup |
 | EFS | Never silently decrypt | Gate before plaintext; default Keep source/Stop |
 | Sparse allocation | Preserve or state logical inflation | Gate before inflated write |
@@ -2331,16 +2573,49 @@ receipts classify through one host function (`Task::ReportMetadataOutcome`).
 
 | Outcome | Severity | Category | Recorded |
 |---|---|---|---|
-| MOTW, named streams, EA, sparse, EFS (after consent), placeholder or ordinary attributes not kept | Warning | `metadata.<feature>.lost` | per object, localized sentence per feature |
+| MOTW, named streams, EA, sparse, EFS (after consent), placeholder or ordinary attributes not kept | Warning, or Information for the exact losses accepted on Copy | `metadata.<feature>.lost` | per object, localized sentence per feature |
 | Protected source DACL replaced by the destination's inheritance | Warning | `metadata.security.changed` | per object |
 | Security descriptor could not be read or compared | Warning | `metadata.security.lost` | per object |
 | Permissions differ only by destination inheritance (ACEs, owner, group) | Information note | `metadata.security.inherited` | once per task, with the object count |
-| Destination keeps no timestamps or permissions (no metadata interface or authority, `ERROR_NOT_SUPPORTED`, `E_NOTIMPL`), files and created directories | Information note | `metadata.basic.unsupported` | once per task, naming the destination folder |
+| Unsupported timestamp, attribute or permission transfer | Information note | `metadata.basic.unsupported` | once per task, naming the destination folder |
+| Bridge cannot restore dates and attributes on newly created folders | Information note | `metadata.directory.unsupported` | once per task with the number of affected folders. Changed entries and refused writes still warn individually. |
 | Compression | none | none | never a note or a loss |
 
-`bridge.metadata.inspect` and `bridge.metadata.read` (an unexpected inspection failure) and
-`item.cleanup.retained` (an artifact remains on disk) stay Warnings. Notes follow the Information-note
+On confirmed local NTFS volumes, exclude [Windows purge-cache records](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/kernel-extended-attributes)
+(`$Kernel.Purge.`) from metadata inspection and transfer. An ordinary file carrying only this
+cache needs no loss question. If the same [attribute list](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_file_full_ea_information)
+also contains application data, preserve those records or ask about their loss as usual.
+Treat other kernel-owned records as unverified even when a write succeeds. Reject malformed lists.
+Use normal transfer handling on remote, non-NTFS or unknown volumes.
+
+A provider that offers metadata inspection must return a complete valid snapshot. On an error
+or incomplete result, `bridge.metadata.inspect` fails the item before reading content, creating a
+stage or removing a source. Cancellation remains cancellation. An optional basic timestamp
+read failure (`bridge.metadata.read`) and a retained artifact (`item.cleanup.retained`) stay Warnings. Notes follow the Information-note
 rules of `../UI/UI_FileOperationsPopup.md` "User-facing policy": always recorded, never counted.
+
+For a bound Bridge Copy or native Local Copy, decide known loss of the download marker, other named streams or
+extended attributes before opening a final-only writer. When an owned stage can transfer metadata,
+use its actual result before publication. List each affected class once.
+A surviving stream does not prove that all streams were copied. If a metadata write fails,
+account for its class and any later classes omitted during transfer. If reading the remaining
+records fails, report all previously observed source stream classes as unverified.
+**Copy anyway** accepts only the classes shown. **Skip item** preserves both paths. **Cancel** stops the task. Reuse an explicit
+**Apply to all** only in this task, with the same provider profiles, qualified destination root
+and exact loss classes. A different stream class requires a fresh decision. Source retention
+is inherent to Copy. A loss found only after publication is a warning without a Skip action.
+For a Local Copy, check recall flags from the directory entry and the no-follow
+source before reading content, including on Replace. A selected file needs an exact
+entry lookup because recall-on-open can be absent on the handle. Reuse the download decision only within
+its task and destination scope. Release the file-transfer slot while waiting. After
+consent, require the same object and size at the source name and read from that object.
+Cancel before download creates no stage or destination. Without an answer, stop.
+
+The native Local route uses `IFileSystemCopyWithMetadataConsent`. A destination known to lack
+streams or extended attributes triggers a source check before creating a new file. A private
+overwrite checks its staged result. Revalidate after the answer. Preserve the full V3 loss
+mask. Treat a loss as accepted only if every observed loss of that class under the selected
+item was authorized. One unapproved loss of that class keeps its warning.
 
 Security-significant metadata-loss consent is evaluated on the exact identity-owned stage before
 `PublishAs`. Cancel discards/cleans that unpublished stage where its outcome is known and reports
@@ -2377,7 +2652,8 @@ layout is coerced to Cancel.
 | Sparse allocation inflation | Continue | Same task/risk/destination root when explicitly selected |
 | EFS plaintext and sparse inflation together | Copy/Move without encryption or Copy and keep source on Move | Same task, combined risk and destination root when explicitly selected |
 | Placeholder hydration/recall | Download and continue | Same task/risk/destination root when explicitly selected |
-| Security-significant metadata loss on an unpublished Move stage | Move anyway / Copy and keep source / Skip item | Same task/risk/destination root when explicitly selected |
+| Known security metadata loss on bound Bridge Copy or native Local Copy | Copy anyway / Skip item | Same task, profiles, destination root and exact losses when explicitly selected |
+| Security-significant metadata loss on an unpublished Move stage | Move anyway / Copy and keep source / Skip item | Same task, profiles, destination root and exact losses when explicitly selected |
 | Recycle unavailable at a qualified source | Permanently delete | Task and qualified source endpoint, with separate qualification and authority for each item |
 | Item-specific or unknown Recycle failure | Permanently delete / Skip (Keep source on Move); Delete all remaining permanently (eligible multi-item Delete) | Current item, or the explicit same-profile/root grant for eligible later known non-commits |
 
@@ -2553,6 +2829,10 @@ control verifies unchanged destination bytes, source recycling and a typed remov
 for unregistered Local/SMB pairs, a synthetic unqualified SMB view and an unsupported provider pair.
 With an attested independent NAS export and the native C: sandbox, it also verifies checked Recycle
 of the C: source and retention after a same-file alias or a changed NAS occupant.
+An explicit Skip keeps both files and completes quietly. A replacement with the same size
+and timestamp before source removal invalidates consent. Require a failed Move with
+`ERROR_REVISION_MISMATCH`, no publication and a retained source. A missing removal
+reply remains indeterminate.
 See [Performance Validation](../Testing/Testing_PerformanceValidation.md#local-cross-root-destructive-distinctness)
 for the probe counts and timing witnesses.
 The established same-path case runs before this cross-alias probe: within one qualified root,
@@ -2747,12 +3027,14 @@ belongs only to the central task UI; FolderView does not add a duplicate pane al
 - Once revealed, ordinary card and auto-dismiss rules apply.
 - Tests use a fake clock or zero delay and never sleep.
 
-When Inline Rename encounters an existing destination, any destructive action is offered only with
-an exact no-follow destination receipt that includes the provider's rename/publication authority.
-Metadata-only binding is insufficient: accepting Overwrite/Replace and then receiving the same stable
-conflict again is a contract failure, not a reason to reprompt indefinitely. The worker either consumes
-that receipt in one conditional `RenameIfUnchanged` attempt, obtains a fresh receipt after a proven
-replacement race, or terminates without mutating either object.
+Inline Rename reads no-follow destination metadata before qualifying replacement. An existing item
+can still offer Keep both when opening it for replacement is denied. Keep both selects a sibling
+through the provider's name contract and renames the retained source with no-replace semantics.
+A known collision at the chosen sibling advances to the next candidate. A destructive action still
+requires exact no-follow replacement authority for the observed occupant. Local requests attribute
+writes only when the observed occupant may need its read-only protection cleared. The worker uses
+that authority in one conditional `RenameIfUnchanged` attempt. A proved occupant change retires
+that decision and rechecks the name before presenting a new collision.
 
 The Local provider's exact bound rename tries `FileRenameInfoEx` and uses one legacy
 `FileRenameInfo` call on the same handle when the information class is rejected, including
@@ -3150,10 +3432,11 @@ Aggregate mapping:
 | Condition | HRESULT / task state |
 |---|---|
 | Every item fulfilled requested intent | `S_OK` / Completed |
-| Only intentional skips or preplanned Copy-only outcomes | `S_FALSE` / Partial or Completed-with-notes |
+| Only intentional skips or accepted Copy-only outcomes | `S_FALSE` / Completed quietly. Keep the counts and reasons in Details. |
 | Publication succeeded but requested verification is unavailable | `S_FALSE` / Completed-with-notes |
-| User cancel without indeterminate state | `ERROR_CANCELLED` / Canceled or Partial |
-| User cancel whose only unknown-axis items are Canceled | `ERROR_CANCELLED` / presented Indeterminate with a warning |
+| User cancel with no other selected root completed or skipped | `ERROR_CANCELLED` / Canceled, count confirmed children of the stopped folder |
+| User cancel after other selected roots completed or were deliberately skipped | `ERROR_PARTIAL_COPY` for the mixed root results / Canceled with confirmed counts. Neither a warning nor a skipped item follows from Cancel alone. |
+| User cancel whose only unknown-axis items are Canceled | Same aggregate as above / presented Indeterminate with a warning |
 | Skips whose only unknown-axis items are Skipped | `S_FALSE` / Completed with skipped items (axes stay on the item) |
 | Mixed success and unexpected failure/retention | `ERROR_PARTIAL_COPY` / Partial |
 | No mutation and one exact failure | Exact HRESULT / Failed |
@@ -3275,8 +3558,11 @@ receipt and releases the worker toward queue/discovery/mutation. Readiness or co
 failure wakes the worker only into terminal reduction: every selected root is `NotAttempted +
 Retained` with the exact failed/canceled status, and no discovery or provider mutation may follow.
 Thread/queue admission failure rolls back the unpublished task and sequence receipt without touching
-the clipboard. The host records accepted sequence numbers in a bounded ledger atomically with task
-publication, so the same cut sequence cannot admit a second Move even when clipboard clearing fails.
+the clipboard. Reserve each Cut sequence for one admitted task. When preparation ends before
+any attempt to clear the clipboard, release that reservation. A later Paste can use the unchanged
+Cut selection. After a clear attempt, retain the sequence in bounded history even on an
+ambiguous response. Cancellation concurrent with the clipboard call must await its receipt.
+Record successful consumption even when cancellation prevents later file operations.
 Never restore a successfully cleared cut list after failure, cancel, Copy-only, partial, or
 indeterminate result. Confirmation cancel, queue failure, readiness failure, or clipboard-consumption
 failure leaves the current clipboard content unchanged. Copy clipboard content remains repeatable.
@@ -3296,8 +3582,10 @@ cancel, or before another root's failure stops the task (whether or not that fai
 cancel), stays `Preparing` and finalizes `NotAttempted + Retained + Canceled` with
 `ERROR_CANCELLED`, never Unknown and never the failing root's status, so it keeps its place in the
 retained-source actions and cannot make the summary "Outcome unknown". A root that recorded its own
-pre-dispatch status keeps it, and a setup failure before any root is dispatched, with no cancel
-requested, finalizes every root `NotAttempted + Retained + Failed` with that status. A bulk
+pre-dispatch status keeps it. If preparation fails before any dispatch, the first readiness result
+wins. A later Stop cannot hide that failure. Finalize every unstarted root as
+`NotAttempted + Retained + Failed` with the original error. An interrupted provider call
+(`ERROR_OPERATION_ABORTED`) counts as a cancellation only with a cancellation request at that point. A bulk
 provider call crosses the gate for all selected roots together. Inline Rename crosses at its own
 provider dispatch. Scheduled Batch Rename and Change Case keep every row in `Preparing` through
 read-only preflight and cross the task-wide gate when handing off the mutation schedule. A cancel
@@ -3306,9 +3594,28 @@ Terminal storage is compare-and-store:
 invalid indexes and duplicate writes are diagnosed and rejected without changing the first terminal
 truth. Every worker completion path performs the same dense final reduction.
 
+The card counts observed operations inside a walked merge. An atomic folder rename counts once.
+A selected file remains a single unit even when its native provider reports a full file
+lifecycle. Do not infer a folder traversal from the existence of these reports. A stopped
+Move counts a verified copy with its original retained if removal was definitely canceled
+before it could commit. Do not infer a decision to keep the original from Cancel.
+For recursive Local Copy, count each settled file once from its corresponding publication and
+terminal reports. Never count the folder again for those same files. A successful sibling remains
+counted when a later file is skipped or the user stops. One Skip cannot absorb a separate failure.
+A blocked ordinary folder skipped during Local Copy counts once. Keep the observed sibling
+results. Do not count unvisited children or repeat the question for the parent.
+On a stopped walk, or when an error was eligible for automatic continuation, retain the
+observed work and failure counts. An earlier failure alone cannot identify the cause of Stop.
+Keep per-root publication and source facts separately for recovery. Only a recorded Skip or an
+applicable policy can explain an untouched refusal as skipped. An automatic continuation after
+a failed operation counts that item as failed. Neither `S_FALSE` nor `ERROR_PARTIAL_COPY` alone
+identifies a user choice. Preserve any independent failure, uncertain effect or cleanup debt
+even when the same task also contains skips. Losing a removal reply never permits blind replay.
+
 The task acknowledges **“Move started; the cut list was used up.”** A consumption failure says that the Move
-did not start, the source remains unchanged, and the same accepted sequence cannot be submitted
-again. If sources remain after successful consumption, show **“Some sources
+did not start and the source remains unchanged. A sequence already submitted to the clipboard
+consumer cannot be reused. A deliberate skip after consumption keeps the Completed entry and its recovery actions
+even with auto-dismiss on. This alone adds no warning. For unexpected retention show **“Some sources
 remain. The cut list was consumed when the Move started and was not restored.”** with Open source,
 Open destination, and Select retained items where known. “Cut retained items again” is an explicit
 new action available only when every retained source is known exactly. Select/Cut-again rebind every
@@ -3513,8 +3820,8 @@ location in File Explorer." appears only when a Local item lacks an identity bec
 cannot provide one; an item that could not be opened is explained by its own Retry line and is never
 offered a by-name delete. Closing a blocked prompt is a refusal the prompt already explained:
 `StartOperation` and `ConfirmExternalArtifactTouch` return
-`FolderWindow::kFileOperationRefusedAlreadyReported`, non-recursive Change Attributes shows no second
-alert, and recursive Change Attributes ends as canceled without a failure record. A guard that could
+`FolderWindow::kFileOperationRefusedAlreadyReported`. Change Attributes ends as canceled
+without another alert or a failure record, whether or not recursion was selected. A guard that could
 not run at all (capture or revalidation failure) shows the pane alert "…Red Salamander could not check
 them, so the operation was not started." `AcceptTouchGuard` mints a receipt only when the aggregate
 flag and every item's own `revalidatable` flag agree.
@@ -3581,7 +3888,7 @@ accepted S4 departure), and leaves the interrupted-Move breadcrumb untouched.
 on the item's parent folder with the item selected (`FileOperationArtifacts::OpenLocationInFileExplorer`,
 `SHOpenFolderAndSelectItems`) and grants no authority. The shell call runs on its own
 single-threaded-apartment thread-pool callback, so it works when the prompt was answered on an MTA
-worker (recursive Change Attributes) and an unreachable share never blocks the UI thread. Only a Win32 path, the built-in Local provider's,
+worker (Change Attributes) and an unreachable share never blocks the UI thread. Only a Win32 path, the built-in Local provider's,
 offers it; the Possible projection sets `capabilities.openLocation` only for that provider.
 
 The central typed `StartOperation` admission is the first executable touch-guard owner. It projects
@@ -3596,8 +3903,8 @@ the ordinary exclusive-create/conflict contract. FolderView and Find default She
 configured external viewer/editor launches, user-menu programs, the current-directory Shell context
 menu, and the Shell Security property page do not infer RedSalamander mutation authority and do not
 apply a name-only warning. Internal viewer/VFS inspection is likewise prompt-free.
-Non-recursive Change Attributes guards and immediately revalidates its selected exact set after its
-options are accepted and before the first synchronous mutation. It retains the accepted receipt and
+Selected and recursive Change Attributes use one worker. After the options are accepted, the worker
+guards the exact set before the first mutation. It retains the accepted receipt and
 reopens/rebinds each guarded selected object no-follow immediately before changing that object.
 Item Properties performs the same exact warning before deleting a named stream, and Cancel leaves the
 stream and base object unchanged.
@@ -3676,7 +3983,10 @@ authority or consent arrays from the current Task. Advisory completion replaces 
 snapshot while sharing its immutable scope vector. A retained older view stays valid and unchanged.
 Execution readers retain an owner for the full lifetime of any scope reference or iterator; empty
 preparation exposes no authority. Withdrawal names one exact admission key. The live-output index
-captures the key and borrows scopes only while its active registration owns them under the queue lock.
+records the admission key, weak ownership of the immutable scope vector and an index.
+Resolve it under the queue lock against a retained admission with that same vector. A
+reused task number or key never recovers another operation’s records. Expired entries
+cannot retain scopes or affect a new operation. Reclaim them before reporting overflow.
 The Task publishes one immutable selected-admission view containing the destination provider,
 folder, pane, provider context, resolved mappings, typed plans, artifact receipt, preparation facts
 and interlock snapshot. Aggregate UI, execution, completion and diagnostic readers retain one
@@ -4185,6 +4495,12 @@ A provider-proven ReadOnlyDeleteBlocked observation can offer a task-scoped Appl
 for matching typed scopes. Each later root must still prove the blocker and retain its own identity;
 this never authorizes a generic access-denied retry, crosses task boundaries, or turns an unknown
 mutation outcome into replay permission. The blocker observation is cleared before each attempt.
+For a blocked child, name the read-only file or folder in the question. Keep the
+selected root as the scope of consent. Show how many objects in that root were already
+deleted if the provider certified the count. Sample it after all workers on that root
+have stopped. Never include a sibling root's removals. The terminal result uses the same
+per-root evidence. If one child was deleted before Skip, report **1 deleted · 1 skipped**.
+Do not count the retained folder as another removal or erase confirmed work on Cancel.
 
 ### Standard action placement
 

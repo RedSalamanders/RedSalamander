@@ -280,6 +280,12 @@ Security note:
   routes. IMAP mailboxes stay read-only and `uncontained` (no mutation is admitted, so no
   containment claim is needed). The plugin unload drain is a module-lifetime boundary, not a host
   cancellation deadline. FTP, SFTP, and SCP are full file-manager destinations.
+  Native uploads and rename commands check the task control before dispatch and
+  while libcurl waits. A cancel or deadline after a rename request starts cannot
+  prove that the server left either name unchanged. The standalone
+  `CreateFileWriter`/`Commit` ABI supplies no operation control to a Curl writer.
+  Host cancellation cannot interrupt a standalone writer Commit after it enters
+  libcurl. This limitation also applies to the host's cross-provider writer route.
 - Writer publication (R0f-Curl): the temp-file writer stages the upload as a unique remote
   sibling, verifies its exact size, and renames it onto the requested path in one server-side
   step, so the plugin advertises `IFileSystemAtomicWriter` and the host bridge publishes new
@@ -291,12 +297,16 @@ Security note:
   every FTP client has and is documented rather than used as a reason to refuse the destination.
   Direct same-provider Copy/Move/Rename without `ALLOW_OVERWRITE` follow the same rule: the
   destination is probed, `ERROR_FILE_EXISTS` is reported when it is present, and the staged
-  publication otherwise renames onto the requested name. Cross-provider replacement through the
-  host bridge (R3-1): the writer carries the occupant the user saw (`IFileWriterExpectedReplacement`,
-  last-write time from the same listing dialect); before staging it probes the destination again
-  and refuses with `ERROR_REVISION_MISMATCH` when the occupant vanished or its last-write time
-  changed, uploading nothing. The probe-to-rename window of the transport remains the documented
-  residual.
+  publication otherwise renames onto the requested name. The host's
+  occupant-bound writer replacement is unavailable. These transports do not
+  expose an immutable destination revision, and matching basic facts cannot
+  distinguish a same-size, same-time replacement. The overwrite capability
+  query returns false, and a writer given an expected occupant rejects the
+  request before any endpoint access. Direct callers may explicitly authorize
+  a path overwrite with a retained rollback sibling. The provider rechecks the
+  observed regular file's listing facts immediately before the backup rename
+  and refuses changed or missing facts. This recheck cannot close the race
+  between the last listing and the server command.
 - Content proof (R3-2): FTP, SFTP, and SCP report no digest of stored content, so the route keeps
   `verification.providerProof: "none"`. Verify On stays `Unavailable` on these destinations and a
   Move into them remains Copy-only with the source kept, until a transport with a checksum command
@@ -552,7 +562,7 @@ covers the authenticated native and host routes, partial results and fixture cle
   not immutable identity. After publication, the rollback sibling stays as cleanup
   debt and the provider leaves it in place. Each direct Rename completion carries
   the outcome of the primary rename and a separate retained rollback-sibling
-  disposition once the backup step succeeded. With a lost primary reply, both
+  disposition once the backup step succeeded or its reply was lost. With a lost primary reply, both
   the rename outcome and source presence remain unconfirmed. The retained
   sibling disposition records the recovery path that the provider left in place.
 - If publication fails after a rollback sibling exists, recovery preserves the
@@ -580,15 +590,21 @@ covers the authenticated native and host routes, partial results and fixture cle
   If that deletion fails, the primary failure is preserved and the retained staging
   object becomes observable cleanup debt. Rollback siblings, uncertain finals, and
   preserved directory trees remain ineligible for pathname cleanup without immutable
-  identity, including after a successful publication.
-- One public Copy/Move/Rename operation, or the first writer `Commit()`, emits at most
-  one aggregate cleanup-debt observation: one content-free diagnostic, one
-  `FileOps.Curl.CleanupDebt` metric, and one localized application-scoped modeless
-  warning when `IHostAlerts` is available. The warning contains only the retained-item
-  count and manual-review guidance; the diagnostic/metric/warning MUST NOT include
-  URLs, paths, users, credentials, payloads, or randomized sibling names. Repeating a
-  successful writer `Commit()` is idempotent and MUST NOT upload, notify, warn, or
-  alert again.
+  identity, including after a successful publication. After a backup rename may
+  have run, or a staged promotion request started without a confirmed result,
+  preserve both the staging candidate and the final name. Either can already
+  refer to another object.
+- One public Copy/Move/Rename operation, or the first writer `Commit()`, emits at
+  most one aggregate recovery observation through `IHostAlerts`. For confirmed
+  backups after an approved replacement, it lists the remote sibling paths
+  without a connection URI, credentials, or payloads. The alert lists up to
+  eight paths of at most 512 UTF-16 units and gives the count of additional
+  items to review in the destination folders. Unexpected recovery candidates
+  contribute a warning and a count without claiming their ownership or current
+  existence. Diagnostics and the `FileOps.Curl.CleanupDebt` metric retain only
+  content-free counts and status. Repeating a writer `Commit()` that already
+  reached endpoint work returns its recorded result without uploading,
+  notifying, or issuing another alert, including after a lost reply.
 - The deterministic loopback matrix injects a late destination before RNTO, a
   replacement after publication, a writer final before failed promotion, a source
   delete failure, and a child after destination-directory creation. It covers
@@ -658,21 +674,11 @@ Concurrency overrides (Connection Manager profiles):
   and returns `ERROR_PARTIAL_COPY`; successful promotion retains the rollback artifact
   as cleanup debt because deletion by pathname is not identity safe. Releasing a
   writer before `Commit` performs no endpoint request.
-- The current libcurl FTP/SFTP rename surfaces do not provide a portable atomic
-  no-replace primitive. Curl writer requests without `FILESYSTEM_FLAG_ALLOW_OVERWRITE`
-  therefore fail with `ERROR_NOT_SUPPORTED` before endpoint access instead of using a
-  racy existence-probe/rename sequence. IMAP writers also fail closed because message
-  append/delete has no recoverable rename transaction. The same no-overwrite rule now
-  applies to provider-native FTP/SFTP/SCP Copy/Move/Rename entry points.
-- For the same reason, FTP/SFTP/SCP advertise empty cross-filesystem import Copy
-  and Move lists. The host rejects local/foreign-to-Curl bridge planning before
-  task creation while retaining Curl-to-other-provider export. Same-provider
-  Copy/Move/Rename are also disabled until a separately reviewed endpoint primitive
-  can prove atomic fail-if-exists publication; an existence probe followed by
-  upload or rename is not sufficient.
+- FTP, SFTP, and SCP support no-overwrite writes using the probe and staged
+  rename described above. Their current libcurl command surfaces do not offer
+  a portable atomic no-replace primitive. IMAP writers remain unavailable.
 - `ALLOW_REPLACE_READONLY` has no standalone meaning. `CreateFileWriter` returns
-  `E_INVALIDARG` when it is present without `ALLOW_OVERWRITE`, before the generic
-  no-overwrite/unsupported result and before endpoint access.
+  `E_INVALIDARG` when it is present without `ALLOW_OVERWRITE`, before endpoint access.
 - Staged upload publication requires an exact proved remote size. A targeted FTP `SIZE`
   or SFTP stat is preferred; a listing is acceptable only when it carries an exact
   numeric size. Unknown size is not zero and fails closed: the staged sibling is removed,

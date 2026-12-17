@@ -5,6 +5,7 @@
 #include "FolderWindow.FileOperations.Popup.h"
 #include "HostServices.h"
 #include "NavigationLocation.h"
+#include "PathUtils.h"
 #include "SessionState.h"
 #include "SettingsHotReload.h"
 
@@ -573,11 +574,11 @@ HRESULT FolderWindow::FileOperationState::Task::CreateMoveBreadcrumbAfterAccepta
     return S_OK;
 }
 
-bool IsAutoDismissableFileOperationCompletion(HRESULT resultHr, unsigned long warningCount, unsigned long errorCount, bool partialOutcome) noexcept
+bool IsAutoDismissableFileOperationCompletion(
+    HRESULT resultHr, unsigned long warningCount, unsigned long errorCount, bool partialOutcome, bool quietUserChoice) noexcept
 {
-    // Recorded issues must stay reachable: even a cancelled task keeps its card when it already
-    // collected warnings or errors, so the user can open the diagnostics. A Partial without a counted
-    // warning (skipped items, a Move that kept sources: I35 D-5.2) keeps its card too.
+    // A provider can report partial success for a choice the user made. Require positive
+    // evidence of that decision before suppressing a failure status.
     if (warningCount != 0 || errorCount != 0 || partialOutcome)
     {
         return false;
@@ -588,7 +589,7 @@ bool IsAutoDismissableFileOperationCompletion(HRESULT resultHr, unsigned long wa
         return true;
     }
 
-    return SUCCEEDED(resultHr);
+    return SUCCEEDED(resultHr) || (quietUserChoice && resultHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY));
 }
 
 namespace
@@ -596,6 +597,34 @@ namespace
 [[nodiscard]] bool GetQueueDefaultFromSettings(const Common::Settings::Settings* settings) noexcept
 {
     return ! settings || ! settings->fileOperations.has_value() || settings->fileOperations->queueNewTasks;
+}
+
+[[nodiscard]] HRESULT ReadPaneTransferDestinationIdentity(const std::filesystem::path& folder, FILE_ID_INFO& identity) noexcept
+{
+    const auto path = Common::Paths::ToExtendedWin32Path(folder.native());
+    const wil::unique_hfile handle(CreateFileW(path.c_str(),
+                                               FILE_READ_ATTRIBUTES,
+                                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                               nullptr,
+                                               OPEN_EXISTING,
+                                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+                                               nullptr));
+    if (! handle)
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    if (! GetFileInformationByHandleEx(handle.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)))
+        return HRESULT_FROM_WIN32(GetLastError());
+    constexpr DWORD shapeMask =
+        FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    if ((attributes.FileAttributes & shapeMask) != FILE_ATTRIBUTE_DIRECTORY)
+        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+
+    if (! GetFileInformationByHandleEx(handle.get(), FileIdInfo, &identity, sizeof(identity)))
+        return HRESULT_FROM_WIN32(GetLastError());
+    if (std::ranges::all_of(identity.FileId.Identifier, [](BYTE value) noexcept { return value == 0u; }))
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    return S_OK;
 }
 } // namespace
 
@@ -854,6 +883,238 @@ HostFileOperationVerificationAvailability FolderWindow::FileOperationState::Plan
                : HOST_FILE_OPERATION_VERIFICATION_UNSUPPORTED;
 }
 
+void FolderWindow::FileOperationState::Task::InitializeSourceProgress(const FileSystemPathIdentity* sourceDisplayIdentity,
+                                                                      ULONGLONG presentationAdmissionTick) noexcept
+{
+    _presentationState.store(Task::TaskPresentationState::Hidden, std::memory_order_release);
+    _presentationDeadlineTick = presentationAdmissionTick > std::numeric_limits<ULONGLONG>::max() - FileOperations::kTaskCardRevealDelayMs
+                                    ? std::numeric_limits<ULONGLONG>::max()
+                                    : presentationAdmissionTick + FileOperations::kTaskCardRevealDelayMs;
+    _selection.itemCount      = _sourcePaths.size();
+    _selection.kindsKnown     = _sourcePathAttributesHint.size() == _sourcePaths.size();
+    for (const DWORD attributes : _sourcePathAttributesHint)
+    {
+        if (attributes == 0u || attributes == INVALID_FILE_ATTRIBUTES)
+            _selection.kindsKnown = false;
+        else if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u)
+            ++_selection.folderCount;
+        else
+            ++_selection.fileCount;
+    }
+    if (_sourcePaths.size() == 1u)
+    {
+        const auto& path = _sourcePaths.front().native();
+        if (! sourceDisplayIdentity || ! TryGetFileSystemLeafName(*sourceDisplayIdentity, path, _selection.singleName))
+            _selection.singleName = path; // Exact provider path when its captured profile cannot derive a leaf.
+    }
+
+    // Allocate every selected-root result builder before the task becomes observable in
+    // _tasks or a worker can publish callback truth.
+    InitializeSourceItemResultBuilders();
+
+    {
+        const size_t itemCount = _sourcePaths.size();
+        {
+            std::scoped_lock lock(_topLevelCompletionMutex);
+            _topLevelItemKinds.assign(itemCount, Task::TopLevelItemKind::Unknown);
+            _topLevelItemCompleted.assign(itemCount, 0);
+            _plannedTopLevelFiles     = 0;
+            _plannedTopLevelFolders   = 0;
+            _completedTopLevelFiles   = 0;
+            _completedTopLevelFolders = 0;
+        }
+        _publishedCompletedTopLevelFiles.store(0, std::memory_order_release);
+        _publishedCompletedTopLevelFolders.store(0, std::memory_order_release);
+
+        const bool haveHint = _sourcePathAttributesHint.size() == itemCount;
+        if (haveHint)
+        {
+            std::scoped_lock lock(_topLevelCompletionMutex);
+            for (size_t i = 0; i < itemCount; ++i)
+            {
+                const bool isDir = (_sourcePathAttributesHint[i] & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                if (isDir)
+                {
+                    _topLevelItemKinds[i] = Task::TopLevelItemKind::Folder;
+                    if (_plannedTopLevelFolders < std::numeric_limits<unsigned long>::max())
+                    {
+                        ++_plannedTopLevelFolders;
+                    }
+                }
+                else
+                {
+                    _topLevelItemKinds[i] = Task::TopLevelItemKind::File;
+                    if (_plannedTopLevelFiles < std::numeric_limits<unsigned long>::max())
+                    {
+                        ++_plannedTopLevelFiles;
+                    }
+                }
+            }
+        }
+    }
+
+    {
+        std::scoped_lock lock(_progressPathMutex);
+        if (! _sourcePaths.empty())
+        {
+            _progressSourcePath = _sourcePaths.front().native();
+        }
+
+        const auto selected = LoadSelectedAdmission();
+        if (! selected->destination->folder.empty())
+        {
+            _progressDestinationPath = selected->destination->folder.native();
+        }
+
+        PublishDiagnosticPathSnapshotLocked(*this);
+    }
+}
+
+HRESULT FolderWindow::FileOperationState::AdmitPaneTransfer(FileSystemOperation operation,
+                                                            FolderWindow::Pane sourcePane,
+                                                            std::vector<std::filesystem::path> paths,
+                                                            std::filesystem::path destinationFolder,
+                                                            bool showOptions,
+                                                            uint64_t* taskIdOut)
+{
+    const auto startedAt = std::chrono::steady_clock::now();
+    if (taskIdOut)
+        *taskIdOut = 0u;
+    if (_completionShutdown.load(std::memory_order_acquire))
+        return HRESULT_FROM_WIN32(ERROR_SHUTDOWN_IN_PROGRESS);
+    if (_owner.IsFileOperationsExitPending())
+        return FolderWindow::kFileOperationRefusedForPendingExit;
+    const auto destinationPane  = sourcePane == FolderWindow::Pane::Left ? FolderWindow::Pane::Right : FolderWindow::Pane::Left;
+    const auto& src             = sourcePane == FolderWindow::Pane::Left ? _owner._leftPane : _owner._rightPane;
+    const auto& dest            = destinationPane == FolderWindow::Pane::Left ? _owner._leftPane : _owner._rightPane;
+    const FileSystemFlags flags = static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE);
+    const bool waitForOthers    = showOptions ? GetQueueNewTasks() : ShouldQueueNewTask();
+    const bool contextSame      = CompareStringOrdinal(src.pluginId.c_str(), -1, dest.pluginId.c_str(), -1, TRUE) == CSTR_EQUAL &&
+                                  NavigationLocation::EqualsNoCase(src.instanceContext, dest.instanceContext);
+    const auto immediate        = [&]()
+    {
+        wil::com_ptr<IFileSystem> destinationFileSystem = contextSame ? nullptr : dest.fileSystem;
+        return AdmitOperation(operation,
+                              sourcePane,
+                              destinationPane,
+                              src.fileSystem,
+                              std::move(paths),
+                              std::move(destinationFolder),
+                              flags,
+                              waitForOthers,
+                              0u,
+                              ExecutionMode::PerItem,
+                              showOptions,
+                              std::move(destinationFileSystem),
+                              taskIdOut);
+    };
+
+    // Don't walk a provider's root for every item on the window thread. Only the ordinary
+    // fixed-drive file selection can defer qualification without first asking about a route.
+    constexpr size_t prepareOnWorkerCount = 128u;
+    const auto fixedDrive                 = [](const std::filesystem::path& path) noexcept
+    {
+        const auto& text = path.native();
+        if (text.size() < 3u || text[1] != L':' || text[2] != L'\\' || ! Common::Paths::IsSupportedLocalFileOperationPath(text))
+            return false;
+        const wchar_t drive[]{text[0], L':', L'\\', L'\0'};
+        return GetDriveTypeW(drive) == DRIVE_FIXED;
+    };
+    if (showOptions || paths.size() < prepareOnWorkerCount || ! contextSame || ! src.fileSystem || ! dest.fileSystem ||
+        src.pluginId != L"builtin/file-system" || (operation != FILESYSTEM_COPY && operation != FILESYSTEM_MOVE) || ! fixedDrive(paths.front()) ||
+        ! fixedDrive(destinationFolder))
+        return immediate();
+
+    const auto selected = src.folderView.GetSelectedOrFocusedPathAttributes();
+    if (selected.size() != paths.size())
+        return immediate();
+    const auto parent = paths.front().parent_path();
+    std::vector<DWORD> hints;
+    hints.reserve(paths.size());
+    for (size_t i = 0u; i < paths.size(); ++i)
+    {
+        const DWORD attributes = selected[i].fileAttributes;
+        if (selected[i].path != paths[i] || attributes == 0u || attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u || paths[i].parent_path() != parent ||
+            ! Common::Paths::IsSupportedLocalFileOperationPath(paths[i].native()))
+            return immediate();
+        hints.push_back(attributes);
+    }
+
+    FILE_ID_INFO destinationIdentity{};
+    if (ReadPaneTransferDestinationIdentity(destinationFolder, destinationIdentity) != S_OK)
+        return immediate();
+
+    const ULONGLONG presentationAdmissionTick = TaskPresentationNowTick();
+    const auto options                        = CaptureOperationOptions(operation, src.pluginId, waitForOthers, 0u);
+    auto task                                 = std::make_unique<Task>(*this);
+    {
+        std::scoped_lock lock(_mutex);
+        task->_taskId = _nextTaskId++;
+    }
+    const uint64_t id = task->_taskId;
+    task->_admissionKey.store(id, std::memory_order_release);
+    task->_queueOrderKey.store(id, std::memory_order_release);
+    task->_operation                = operation;
+    task->_executionMode            = ExecutionMode::PerItem;
+    task->_sourcePane               = sourcePane;
+    task->_sourcePluginId           = src.pluginId;
+    task->_sourcePluginShortId      = src.pluginShortId;
+    task->_sourceInstanceContext    = src.instanceContext;
+    task->_fileSystem               = src.fileSystem;
+    task->_sourcePaths              = std::move(paths);
+    task->_sourcePathAttributesHint = std::move(hints);
+    // Never authorize a recursive Copy from a selection of ordinary files.
+    task->_flags                           = FILESYSTEM_FLAG_NONE;
+    task->_paneTransferOptions             = options;
+    task->_paneTransferDestinationIdentity = destinationIdentity;
+    task->_crossFsBridgeBufferBytes        = GetCrossFsBridgeBufferBytesFromSettings(_owner._settings);
+    task->_waitForOthers.store(waitForOthers, std::memory_order_release);
+    task->_holdsQueuePlace.store(true, std::memory_order_release);
+    task->_desiredSpeedLimitBytesPerSecond.store(options.bandwidthLimitBytesPerSecond.value_or(0u), std::memory_order_release);
+    if (operation == FILESYSTEM_MOVE && _owner._settings && _owner._settings->fileOperations.has_value())
+        task->_verifiedSmbDeleteSourceRoots = _owner._settings->fileOperations.value().verifiedSmbDeleteSourceRoots;
+
+    // As in AdmitOperation, a null destination provider reuses the captured source provider.
+    const auto& target = src.fileSystem.get() == dest.fileSystem.get() ? dest : src;
+    AdmissionDestinationInputs destination{};
+    destination.pane            = destinationPane;
+    destination.folder          = std::move(destinationFolder);
+    destination.pluginId        = target.pluginId;
+    destination.pluginShortId   = target.pluginShortId;
+    destination.instanceContext = target.instanceContext;
+    task->InitializeAdmissionInputs({}, std::move(destination));
+    task->InitializeSourceProgress(nullptr, presentationAdmissionTick);
+    SessionState::UpdateActiveFileSystemPluginIdsAndOperation({src.pluginId, target.pluginId}, SessionState::OperationKind::Copy);
+    RETURN_IF_FAILED(PublishPreparingTask(std::move(task), L"pane transfer"));
+    if (taskIdOut)
+        *taskIdOut = id;
+    Debug::Perf::Emit(L"FileOps.Preparing.UiAdmissionUs", OperationToString(operation), Debug::Perf::ElapsedUs(startedAt), selected.size(), 0u, S_OK);
+    return S_OK;
+}
+
+HRESULT FolderWindow::FileOperationState::Task::RevalidatePaneTransferDestination() const noexcept
+{
+    if (! _paneTransferOptions)
+        return S_OK;
+
+    const auto selected = LoadSelectedAdmission();
+    if (! selected || ! selected->destination || selected->destination->folder.empty())
+        return E_UNEXPECTED;
+
+    FILE_ID_INFO current{};
+    const HRESULT hr          = ReadPaneTransferDestinationIdentity(selected->destination->folder, current);
+    constexpr HRESULT changed = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
+        return changed;
+    if (FAILED(hr))
+        return hr;
+    if (current.VolumeSerialNumber != _paneTransferDestinationIdentity.VolumeSerialNumber ||
+        ! std::ranges::equal(current.FileId.Identifier, _paneTransferDestinationIdentity.FileId.Identifier))
+        return changed;
+    return S_OK;
+}
+
 HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admission, uint64_t* taskIdOut)
 {
     const auto uiAdmissionStartedAt = std::chrono::steady_clock::now();
@@ -970,7 +1231,7 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
         return E_INVALIDARG; // Archive tasks own their dedicated pane ingress and worker requests.
     const bool archiveDeleteConsentCaptured = admission.capturedConsentKind == FileOperations::ConsentKind::ArchiveDeleteAfter;
     const bool hasArchiveArtifactTouch      = admission.capturedArchiveArtifactTouch.has_value();
-    if (admission.archiveOutputLease && ! archiveDeleteConsentCaptured)
+    if ((admission.archiveOutputLease || admission.archiveUnpackOutputLease) && ! archiveDeleteConsentCaptured)
         return E_INVALIDARG;
     if (admission.capturedConsentKind.has_value() || hasArchiveArtifactTouch)
     {
@@ -989,7 +1250,14 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
             return deletion && deletion->origin == FileOperations::DeleteOrigin::PackCleanup;
         });
         const bool hasPackLease         = admission.archiveOutputLease && *admission.archiveOutputLease;
-        if (! validCapturedConsent || expectsPackLease != hasPackLease)
+        const bool expectsUnpackLease   = std::ranges::all_of(plans,
+                                                              [](const FileOperations::FileOperationPlan& plan) noexcept
+        {
+            const auto* deletion = std::get_if<FileOperations::DeletePlan>(&plan);
+            return deletion && deletion->origin == FileOperations::DeleteOrigin::UnpackCleanup;
+        });
+        const bool hasUnpackLease       = admission.archiveUnpackOutputLease && ! admission.archiveUnpackOutputLease->empty();
+        if (! validCapturedConsent || (! expectsPackLease && ! expectsUnpackLease) || expectsPackLease != hasPackLease || expectsUnpackLease != hasUnpackLease)
         {
             Debug::Error(L"FolderWindow StartOperation rejected a captured destructive consent outside archive cleanup.");
             return E_INVALIDARG;
@@ -1085,7 +1353,8 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
     if (groupMoveClipboardSequence.has_value())
     {
         std::scoped_lock lock(_mutex);
-        if (std::ranges::find(_acceptedMoveClipboardSequences, groupMoveClipboardSequence.value()) != _acceptedMoveClipboardSequences.end())
+        if (_reservedMoveClipboardSequences.contains(groupMoveClipboardSequence.value()) ||
+            std::ranges::find(_acceptedMoveClipboardSequences, groupMoveClipboardSequence.value()) != _acceptedMoveClipboardSequences.end())
         {
             Debug::Warning(L"File Operations rejected an already-consumed clipboard-Move sequence before confirmation.");
             return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
@@ -1339,11 +1608,16 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
             }
         }
 
+        const FileOperationConfirmationDestination confirmationDestination{
+            .folder          = destinationFolder.native(),
+            .identity        = destinationDisplayIdentity,
+            .pluginShortId   = destinationPluginShortId,
+            .instanceContext = destinationInstanceContext,
+        };
         if (! requireConfirmation && knownCopyOnlyMoveCount != 0u)
         {
-            const uint64_t moveCount = static_cast<uint64_t>(sourcePaths.size()) - knownCopyOnlyMoveCount;
-            const std::wstring toText =
-                destinationDisplayIdentity ? JoinFileSystemPath(*destinationDisplayIdentity, destinationFolder.native(), {}) : destinationFolder.native();
+            const uint64_t moveCount  = static_cast<uint64_t>(sourcePaths.size()) - knownCopyOnlyMoveCount;
+            const std::wstring toText = confirmationDestination.Format();
             std::wstring message = moveCount == 0u ? FormatStringResource(nullptr, IDS_FMT_FILEOPS_COPY_ONLY_QUESTION, toText)
                                                    : FormatStringResource(nullptr,
                                                                           IDS_FMT_FILEOPS_MIXED_MOVE_QUESTION,
@@ -1388,8 +1662,25 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
             counts.sampleFile                = std::move(sampleFile);
             counts.hasSampleFile             = hasSampleFile;
             const bool consumesClipboardMove = groupMoveClipboardSequence.has_value();
+            // The overlay edits only this admission. A policy never becomes a permission
+            // to replace an item whose type, revision or comparison is unproved.
+            struct CollisionChoice
+            {
+                FileOperations::PresetCollisionPolicy task;
+                HostFileOperationCollisionPolicy prompt;
+            };
+            static constexpr CollisionChoice choices[]{
+                {FileOperations::PresetCollisionPolicy::Ask, HOST_FILE_OPERATION_COLLISION_ASK},
+                {FileOperations::PresetCollisionPolicy::Skip, HOST_FILE_OPERATION_COLLISION_SKIP},
+                {FileOperations::PresetCollisionPolicy::KeepBoth, HOST_FILE_OPERATION_COLLISION_KEEP_BOTH},
+                {FileOperations::PresetCollisionPolicy::ReplaceOlder, HOST_FILE_OPERATION_COLLISION_REPLACE_OLDER},
+            };
+            const auto initialChoice = std::ranges::find(choices, admission.presetCollisionPolicy, &CollisionChoice::task);
+            if (initialChoice == std::end(choices))
+                return E_INVALIDARG;
             HostFileOperationPromptOptions promptOptions{};
-            promptOptions.sizeBytes = sizeof(promptOptions);
+            promptOptions.sizeBytes       = sizeof(promptOptions);
+            promptOptions.collisionPolicy = initialChoice->prompt;
             promptOptions.linkPolicy =
                 options.linkPolicy == FileOperations::LinkPolicy::Skip ? HOST_FILE_OPERATION_LINK_SKIP : HOST_FILE_OPERATION_LINK_PRESERVE;
             promptOptions.verifyAfterCopy = options.verifyAfterCopy ? 1u : 0u;
@@ -1412,12 +1703,11 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
             const bool confirmed = ConfirmNonRevertableFileOperation(IngressPromptAnchor(sourcePane),
                                                                      operation,
                                                                      sourcePaths,
-                                                                     destinationFolder,
+                                                                     confirmationDestination,
                                                                      counts,
                                                                      &promptOptions,
                                                                      confirmationMessage,
                                                                      sourceDisplayIdentity,
-                                                                     destinationDisplayIdentity,
                                                                      copyOnlyNotice);
             if (_completionShutdown.load(std::memory_order_acquire))
             {
@@ -1428,6 +1718,11 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
                 return S_FALSE;
             }
             copyOnlyMoveDisclosed = ! copyOnlyNotice.empty();
+
+            const auto acceptedChoice = std::ranges::find(choices, promptOptions.collisionPolicy, &CollisionChoice::prompt);
+            if (acceptedChoice == std::end(choices))
+                return E_INVALIDARG;
+            admission.presetCollisionPolicy = acceptedChoice->task;
 
             options.linkPolicy =
                 promptOptions.linkPolicy == HOST_FILE_OPERATION_LINK_SKIP ? FileOperations::LinkPolicy::Skip : FileOperations::LinkPolicy::Preserve;
@@ -1638,38 +1933,22 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
         task->_taskId = admittedTaskId;
         task->_admissionKey.store(admittedTaskId, std::memory_order_release);
         task->_queueOrderKey.store(task->_taskId, std::memory_order_release);
-        task->_operation                   = operation;
-        task->_executionMode               = executionMode;
-        task->_sourcePane                  = sourcePane;
-        initialDestination.pane            = destinationPane;
-        task->_sourcePluginId              = sourcePluginId;
-        task->_sourcePluginShortId         = std::move(sourcePluginShortId);
-        task->_sourceInstanceContext       = std::move(sourceInstanceContext);
-        initialDestination.pluginId        = std::move(destinationPluginId);
-        initialDestination.pluginShortId   = std::move(destinationPluginShortId);
-        initialDestination.instanceContext = std::move(destinationInstanceContext);
-        task->_fileSystem                  = fileSystem;
-        initialDestination.fileSystem      = std::move(destinationFileSystem);
-        task->_sourcePaths                 = std::move(sourcePaths);
-        task->_archiveOutputLease          = std::move(admission.archiveOutputLease);
-        task->_sourcePathAttributesHint    = std::move(sourcePathAttributesHint);
-        task->_selection.itemCount         = task->_sourcePaths.size();
-        task->_selection.kindsKnown        = task->_sourcePathAttributesHint.size() == task->_sourcePaths.size();
-        for (const DWORD attributes : task->_sourcePathAttributesHint)
-        {
-            if (attributes == 0u || attributes == INVALID_FILE_ATTRIBUTES)
-                task->_selection.kindsKnown = false;
-            else if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u)
-                ++task->_selection.folderCount;
-            else
-                ++task->_selection.fileCount;
-        }
-        if (task->_sourcePaths.size() == 1u)
-        {
-            const auto& path = task->_sourcePaths.front().native();
-            if (! sourceDisplayIdentity || ! TryGetFileSystemLeafName(*sourceDisplayIdentity, path, task->_selection.singleName))
-                task->_selection.singleName = path; // Exact provider path when its captured profile cannot derive a leaf.
-        }
+        task->_operation                          = operation;
+        task->_executionMode                      = executionMode;
+        task->_sourcePane                         = sourcePane;
+        initialDestination.pane                   = destinationPane;
+        task->_sourcePluginId                     = sourcePluginId;
+        task->_sourcePluginShortId                = std::move(sourcePluginShortId);
+        task->_sourceInstanceContext              = std::move(sourceInstanceContext);
+        initialDestination.pluginId               = std::move(destinationPluginId);
+        initialDestination.pluginShortId          = std::move(destinationPluginShortId);
+        initialDestination.instanceContext        = std::move(destinationInstanceContext);
+        task->_fileSystem                         = fileSystem;
+        initialDestination.fileSystem             = std::move(destinationFileSystem);
+        task->_sourcePaths                        = std::move(sourcePaths);
+        task->_archiveOutputLease                 = std::move(admission.archiveOutputLease);
+        task->_archiveUnpackOutputLease           = std::move(admission.archiveUnpackOutputLease);
+        task->_sourcePathAttributesHint           = std::move(sourcePathAttributesHint);
         initialDestination.folder                 = std::move(destinationFolder);
         task->_flags                              = flags;
         initialDestination.resolvedItems          = std::move(resolvedItems);
@@ -1684,83 +1963,19 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
         // An inline rename neither occupies the Queue slot nor waits on it.
         task->_holdsQueuePlace.store(! inlineRename, std::memory_order_release);
         task->_desiredSpeedLimitBytesPerSecond.store(taskDesiredSpeedLimit, std::memory_order_release);
-        task->_clipboardMoveAdmission     = groupMoveClipboardSequence.has_value();
-        task->_copyOnlyMoveDisclosed      = copyOnlyMoveDisclosed;
-        task->_preWorkerReleaseBarrier    = std::move(admission.preWorkerReleaseBarrier);
-        task->_preConsumptionDecisionGate = std::move(admission.preConsumptionDecisionGate);
-        task->_preparationObserver        = std::move(admission.preparationObserver);
-        task->_externalProgressCallback   = std::move(admission.progressCallback);
+        task->_clipboardMoveAdmission      = groupMoveClipboardSequence.has_value();
+        task->_clipboardMoveSequenceNumber = groupMoveClipboardSequence;
+        task->_copyOnlyMoveDisclosed       = copyOnlyMoveDisclosed;
+        task->_preWorkerReleaseBarrier     = std::move(admission.preWorkerReleaseBarrier);
+        task->_preConsumptionDecisionGate  = std::move(admission.preConsumptionDecisionGate);
+        task->_preparationObserver         = std::move(admission.preparationObserver);
+        task->_externalProgressCallback    = std::move(admission.progressCallback);
         task->InitializeAdmissionInputs(
             std::make_shared<const FileOperations::FileOperationPlanGroup>(std::move(plans)), std::move(initialDestination), std::move(artifactTouchReceipt));
-        task->_presentationState.store(Task::TaskPresentationState::Hidden, std::memory_order_release);
-        task->_presentationDeadlineTick       = presentationAdmissionTick > std::numeric_limits<ULONGLONG>::max() - FileOperations::kTaskCardRevealDelayMs
-                                                    ? std::numeric_limits<ULONGLONG>::max()
-                                                    : presentationAdmissionTick + FileOperations::kTaskCardRevealDelayMs;
         task->_suppressCleanCompletionSummary = inlineRename;
-        // Mark as waiting in queue immediately if queuing, so UI shows "Waiting..." right away
-        task->SetWaitingInQueue(waitForOthers);
     }
 
-    // Allocate every selected-root result builder before the task becomes observable in
-    // _tasks or a worker can publish callback truth.
-    task->InitializeSourceItemResultBuilders();
-
-    {
-        const size_t itemCount = task->_sourcePaths.size();
-        {
-            std::scoped_lock lock(task->_topLevelCompletionMutex);
-            task->_topLevelItemKinds.assign(itemCount, Task::TopLevelItemKind::Unknown);
-            task->_topLevelItemCompleted.assign(itemCount, 0);
-            task->_plannedTopLevelFiles     = 0;
-            task->_plannedTopLevelFolders   = 0;
-            task->_completedTopLevelFiles   = 0;
-            task->_completedTopLevelFolders = 0;
-        }
-        task->_publishedCompletedTopLevelFiles.store(0, std::memory_order_release);
-        task->_publishedCompletedTopLevelFolders.store(0, std::memory_order_release);
-
-        const bool haveHint = task->_sourcePathAttributesHint.size() == itemCount;
-        if (haveHint)
-        {
-            std::scoped_lock lock(task->_topLevelCompletionMutex);
-            for (size_t i = 0; i < itemCount; ++i)
-            {
-                const bool isDir = (task->_sourcePathAttributesHint[i] & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                if (isDir)
-                {
-                    task->_topLevelItemKinds[i] = Task::TopLevelItemKind::Folder;
-                    if (task->_plannedTopLevelFolders < std::numeric_limits<unsigned long>::max())
-                    {
-                        ++task->_plannedTopLevelFolders;
-                    }
-                }
-                else
-                {
-                    task->_topLevelItemKinds[i] = Task::TopLevelItemKind::File;
-                    if (task->_plannedTopLevelFiles < std::numeric_limits<unsigned long>::max())
-                    {
-                        ++task->_plannedTopLevelFiles;
-                    }
-                }
-            }
-        }
-    }
-
-    {
-        std::scoped_lock lock(task->_progressPathMutex);
-        if (! task->_sourcePaths.empty())
-        {
-            task->_progressSourcePath = task->_sourcePaths.front().native();
-        }
-
-        const auto selected = task->LoadSelectedAdmission();
-        if (! selected->destination->folder.empty())
-        {
-            task->_progressDestinationPath = selected->destination->folder.native();
-        }
-
-        PublishDiagnosticPathSnapshotLocked(*task);
-    }
+    task->InitializeSourceProgress(sourceDisplayIdentity, presentationAdmissionTick);
 
     Task* rawTask                = task.get();
     const uint64_t startedTaskId = rawTask->_taskId;
@@ -1775,16 +1990,14 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
         std::scoped_lock lock(_mutex);
         if (groupMoveClipboardSequence.has_value())
         {
-            if (std::ranges::find(_acceptedMoveClipboardSequences, groupMoveClipboardSequence.value()) != _acceptedMoveClipboardSequences.end())
+            const uint32_t sequence = groupMoveClipboardSequence.value();
+            if (_reservedMoveClipboardSequences.contains(sequence) ||
+                std::ranges::find(_acceptedMoveClipboardSequences, sequence) != _acceptedMoveClipboardSequences.end())
             {
                 Debug::Warning(L"File Operations rejected a duplicate clipboard-Move sequence after an earlier accepted admission.");
                 return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
             }
-            _acceptedMoveClipboardSequences.push_back(groupMoveClipboardSequence.value());
-            while (_acceptedMoveClipboardSequences.size() > kMaxAcceptedMoveClipboardSequences)
-            {
-                _acceptedMoveClipboardSequences.pop_front();
-            }
+            _reservedMoveClipboardSequences.emplace(sequence, admittedTaskId);
         }
         _tasks.emplace_back(std::move(task));
     }
@@ -1809,11 +2022,7 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
         std::scoped_lock lock(_mutex);
         if (groupMoveClipboardSequence.has_value())
         {
-            const auto sequenceIt = std::ranges::find(_acceptedMoveClipboardSequences, groupMoveClipboardSequence.value());
-            if (sequenceIt != _acceptedMoveClipboardSequences.end())
-            {
-                _acceptedMoveClipboardSequences.erase(sequenceIt);
-            }
+            _reservedMoveClipboardSequences.erase(groupMoveClipboardSequence.value());
         }
         return HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
     }
@@ -1838,27 +2047,40 @@ HRESULT FolderWindow::FileOperationState::StartOperation(OperationAdmission admi
     return S_OK;
 }
 
-void FolderWindow::FileOperationState::Task::CompleteClipboardMoveAdmission(const HRESULT status, const bool consumed) noexcept
+void FolderWindow::FileOperationState::Task::CompleteClipboardMoveAdmission(const HRESULT status, const bool consumed, const bool barrierInvoked) noexcept
 {
-    bool expected = false;
-    if (! _clipboardMoveBarrierCompleted.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+    ClipboardMovePhase expected       = barrierInvoked ? ClipboardMovePhase::Consuming : ClipboardMovePhase::Waiting;
+    const ClipboardMovePhase terminal = barrierInvoked ? ClipboardMovePhase::Settled : ClipboardMovePhase::Abandoned;
+    if (! _clipboardMovePhase.compare_exchange_strong(expected, terminal, std::memory_order_acq_rel))
     {
         return;
     }
 
     _clipboardMoveConsumptionStatus.store(status, std::memory_order_release);
-    _clipboardMoveConsumed.store(consumed && SUCCEEDED(status), std::memory_order_release);
-    if (FAILED(status))
+    _clipboardMoveConsumed.store(consumed, std::memory_order_release);
+    if (consumed)
+    {
+        LogDiagnostic(DiagnosticSeverity::Info, S_OK, L"clipboard.move.consumed", LocalizedDiagnosticText{IDS_FILEOPS_CLIPBOARD_MOVE_QUEUED});
+    }
+    else if (FAILED(status) && ! IsCancellationOutcome(status))
     {
         Debug::Warning(L"File Operations could not clear the accepted clipboard-Move cut list; the accepted task will terminate before mutation (hr=0x{:08X}).",
                        static_cast<unsigned long>(status));
         LogDiagnostic(DiagnosticSeverity::Error, status, L"clipboard.move.consumeFailed", LocalizedDiagnosticText{IDS_FILEOPS_CLIPBOARD_MOVE_CLEAR_FAILED});
     }
-    else
-    {
-        LogDiagnostic(DiagnosticSeverity::Info, S_OK, L"clipboard.move.consumed", LocalizedDiagnosticText{IDS_FILEOPS_CLIPBOARD_MOVE_QUEUED});
-    }
+    _workerReleased.store(true, std::memory_order_release);
+    _workerReleased.notify_all();
+}
 
+void FolderWindow::FileOperationState::Task::WakeWorkerForCancellation() noexcept
+{
+    // Once the UI claimed the clipboard operation it must report whether the cut list
+    // was consumed before the worker records a cancellation and its recovery actions.
+    if (_clipboardMoveAdmission)
+    {
+        CompleteClipboardMoveAdmission(HRESULT_FROM_WIN32(ERROR_CANCELLED), false);
+        return;
+    }
     _workerReleased.store(true, std::memory_order_release);
     _workerReleased.notify_all();
 }
@@ -2266,6 +2488,10 @@ void FolderWindow::FileOperationState::OnClipboardMoveReady(std::unique_ptr<Clip
         task->CompleteClipboardMoveAdmission(E_UNEXPECTED, false);
         return;
     }
+    Task::ClipboardMovePhase expected = Task::ClipboardMovePhase::Waiting;
+    if (! task->_clipboardMovePhase.compare_exchange_strong(expected, Task::ClipboardMovePhase::Consuming, std::memory_order_acq_rel))
+        return;
+
     const HRESULT barrierHr = barrier();
 
     task = FindTask(taskId);
@@ -2275,11 +2501,11 @@ void FolderWindow::FileOperationState::OnClipboardMoveReady(std::unique_ptr<Clip
     }
     if (_completionShutdown.load(std::memory_order_acquire) || task->_cancelled.load(std::memory_order_acquire))
     {
-        task->CompleteClipboardMoveAdmission(HRESULT_FROM_WIN32(ERROR_CANCELLED), false);
+        task->CompleteClipboardMoveAdmission(HRESULT_FROM_WIN32(ERROR_CANCELLED), barrierHr == S_OK, true);
         return;
     }
     const HRESULT terminalBarrierHr = barrierHr == S_OK ? S_OK : (FAILED(barrierHr) ? barrierHr : HRESULT_FROM_WIN32(ERROR_CANCELLED));
-    task->CompleteClipboardMoveAdmission(terminalBarrierHr, barrierHr == S_OK);
+    task->CompleteClipboardMoveAdmission(terminalBarrierHr, barrierHr == S_OK, true);
 }
 
 HRESULT FolderWindow::FileOperationState::Task::PrepareBatchRenameArtifactGuard() noexcept
@@ -2520,7 +2746,8 @@ bool FolderWindow::FileOperationState::OpenCompletedTaskSource(uint64_t taskId) 
         return false;
     }
 
-    const std::filesystem::path sourcePath = ! summary.retainedSourcePaths.empty() ? summary.retainedSourcePaths.front() : summary.unknownSourcePaths.front();
+    // When a Move has both kept and unconfirmed originals, take the user to the unresolved one.
+    const std::filesystem::path sourcePath = ! summary.unknownSourcePaths.empty() ? summary.unknownSourcePaths.front() : summary.retainedSourcePaths.front();
     const std::filesystem::path parent     = sourcePath.parent_path();
     const std::wstring leaf                = sourcePath.filename().wstring();
     return ! parent.empty() &&
@@ -3188,12 +3415,26 @@ bool FolderWindow::FileOperationState::HasCancelableOperations() noexcept
     // visible card. Inspect atomics under the task ownership lock without copying
     // a vector of borrowed task pointers on every layout/failure-surface tick.
     std::scoped_lock lock(_mutex);
+    if (std::ranges::any_of(_informationalTasks, [](const auto& info) noexcept {
+        return ! info.finished && info.changeAttributesStop && ! info.changeAttributesStop->stop_requested();
+    }))
+        return true;
     return std::ranges::any_of(
         _tasks, [](const auto& task) noexcept { return task && ! task->CancelRequestedDurable() && ! task->_taskFinished.load(std::memory_order_acquire); });
 }
 
 std::vector<uint64_t> FolderWindow::FileOperationState::CancelAll() noexcept
 {
+    // Request stops outside the state lock. Informational cards settle on their own
+    // completion and do not enter the transfer group's collapse cohort.
+    std::vector<FolderWindow::InformationalTaskUpdate> updates;
+    CollectInformationalTasks(updates);
+    for (const auto& info : updates)
+    {
+        if (! info.finished && info.changeAttributesStop)
+            info.changeAttributesStop->request_stop();
+    }
+
     std::vector<Task*> tasks;
     {
         std::scoped_lock lock(_mutex);
@@ -3295,6 +3536,11 @@ std::shared_ptr<const std::vector<FolderWindow::FileOperationState::CompletedTas
                                                                          summary.interruptedMoveSourceRootCount);
             summary.resultSummary                 = message;
             summary.lastDiagnosticMessage         = message;
+            summary.resultSummaryLanguageRevision = languageRevision;
+        }
+        if (summary.hasWorkItemSummary && summary.resultSummaryLanguageRevision != languageRevision)
+        {
+            summary.resultSummary                 = FormatWorkItemSummary(summary);
             summary.resultSummaryLanguageRevision = languageRevision;
         }
         if (summary.resultSummaryResourceId != 0u && summary.resultSummaryLanguageRevision != languageRevision)
@@ -3429,7 +3675,7 @@ void FolderWindow::FileOperationState::CollectTaskDiagnosticSnapshot(uint64_t ta
     }
 }
 
-void FolderWindow::FileOperationState::DismissCompletedTask(const uint64_t sessionTaskId) noexcept
+void FolderWindow::FileOperationState::DismissCompletedTask(const uint64_t sessionTaskId, bool automatic) noexcept
 {
     wil::unique_hwnd popupToClose;
     std::vector<std::filesystem::path> acknowledgedBreadcrumbs;
@@ -3438,6 +3684,20 @@ void FolderWindow::FileOperationState::DismissCompletedTask(const uint64_t sessi
         std::scoped_lock lock(_mutex);
         for (const CompletedTaskSummary& summary : _completedTasks)
         {
+            if (summary.taskId == sessionTaskId && automatic)
+            {
+                // A consumed Cut cannot be reconstructed from the clipboard. Keep the quiet
+                // Completed entry until the user can recover or dismiss its remaining sources.
+                const bool keepRecovery =
+                    summary.clipboardMoveAdmission && summary.clipboardMoveConsumed && (summary.retainedSourceCount != 0u || summary.unknownSourceCount != 0u);
+                if (keepRecovery || summary.interruptedMoveNotice ||
+                    ! IsAutoDismissableFileOperationCompletion(summary.stoppedByUser ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : summary.resultHr,
+                                                               summary.warningCount,
+                                                               summary.errorCount,
+                                                               false,
+                                                               summary.quietUserChoice))
+                    return;
+            }
             if (summary.taskId == sessionTaskId && ! summary.interruptedMoveBreadcrumbPath.empty())
             {
                 acknowledgedBreadcrumbs.push_back(summary.interruptedMoveBreadcrumbPath);

@@ -31,6 +31,7 @@
 #include "FileSystemGoogleDriveResources.h"
 #include "Helpers.h"
 #include "PaginationGuard.h"
+#include "PlugInterfaces/FileSystemWriterReplacement.h"
 #include "UriEncoding.h"
 #include "YyjsonHelpers.h"
 #include "resource.h"
@@ -1725,14 +1726,15 @@ constexpr uint64_t kDriveUploadChunkBytes   = 8ull * 1024u * 1024u; // a multipl
                                                HRESULT status,
                                                bool sourceRemovedOnSuccess,
                                                const FileSystemOptions* options,
-                                               void* cookie) noexcept
+                                               void* cookie,
+                                               const FileSystemItemMutationResult* exactReceipt = nullptr) noexcept
 {
     if (callback == nullptr)
     {
         return S_OK;
     }
     FileSystemItemMutationResult receipt{};
-    const FileSystemItemMutationResult* receiptPtr = BuildDriveMutationReceipt(status, sourceRemovedOnSuccess, receipt);
+    const FileSystemItemMutationResult* receiptPtr = exactReceipt ? exactReceipt : BuildDriveMutationReceipt(status, sourceRemovedOnSuccess, receipt);
     return callback->FileSystemItemCompleted(
         operation, itemIndex, sourcePath, destinationPath, status, receiptPtr, const_cast<FileSystemOptions*>(options), cookie);
 }
@@ -1850,12 +1852,14 @@ struct DriveTransferContext final
 // A folder onto a missing name: copy recreates the tree; a move changes the parent natively (the
 // caller takes that fast path). A folder onto an existing folder merges per child: colliding files
 // are replaced only with overwrite, otherwise skipped, and the item ends as ERROR_PARTIAL_COPY with
-// every skipped source preserved.
+// every skipped source preserved. Drive cannot delete a folder only if still empty, so a Move
+// keeps every merged source folder. Uncollided folders are still moved whole by their ID.
 [[nodiscard]] HRESULT DriveTransferTree(const DriveTransferContext& context,
                                         const FileSystemGoogleDrive::GoogleItem& source,
                                         const FileSystemGoogleDrive::GoogleItem& destinationParent,
                                         std::wstring_view destinationName,
-                                        const FileSystemGoogleDrive::GoogleItem* existing)
+                                        const FileSystemGoogleDrive::GoogleItem* existing,
+                                        bool& anyChildTransferred)
 {
     struct Frame final
     {
@@ -1906,46 +1910,16 @@ struct DriveTransferContext final
     RETURN_IF_FAILED(pushFrame(source, destinationParent, destinationName, existing));
     while (! frames.empty())
     {
+        RETURN_IF_FAILED(CheckDriveCancel(context.options, context.callback, context.cookie));
         Frame& frame = frames.back();
         if (frame.nextChild == frame.children.size())
         {
-            HRESULT completedHr = frame.partial ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : S_OK;
-            if (context.move && ! frame.partial)
-            {
-                // Post-order removal preserves the recursive implementation's rule: a source
-                // folder is removed only after every child left it successfully.
-                const HRESULT deleteHr = context.fileSystem.DeleteItemPermanently(context.connection, frame.source.id);
-                if (FAILED(deleteHr) && ! IsDriveNotFound(deleteHr))
-                {
-                    completedHr = deleteHr;
-                }
-            }
+            const bool partial = frame.partial;
             frames.pop_back();
             if (frames.empty())
-            {
-                return completedHr;
-            }
-            if (FAILED(completedHr))
-            {
-                if (completedHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY))
-                {
-                    frames.back().partial = true;
-                }
-                else if (! context.ContinueOnError() || completedHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || completedHr == HRESULT_FROM_WIN32(ERROR_TIMEOUT))
-                {
-                    return completedHr;
-                }
-                else
-                {
-                    frames.back().partial = true;
-                }
-            }
+                return partial ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : S_OK;
+            frames.back().partial = frames.back().partial || partial;
             continue;
-        }
-
-        if (const HRESULT cancel = CheckDriveCancel(context.options, context.callback, context.cookie); FAILED(cancel))
-        {
-            return cancel;
         }
 
         const FileSystemGoogleDrive::GoogleItem child = frame.children[frame.nextChild++];
@@ -2004,6 +1978,10 @@ struct DriveTransferContext final
             }
             frame.partial = true;
         }
+        else
+        {
+            anyChildTransferred = true;
+        }
     }
     return E_UNEXPECTED;
 }
@@ -2017,7 +1995,8 @@ struct DriveTransferContext final
                                         IFileSystemCallback* callback,
                                         void* cookie,
                                         Common::FileOperations::DiscoveryScope* discovery,
-                                        bool closeDiscoveryWhenFinal)
+                                        bool closeDiscoveryWhenFinal,
+                                        std::optional<FileSystemItemMutationResult>* moveMergeReceipt = nullptr)
 {
     // A singular call closes the moment its totals are final so the caller's card never has to
     // guess; a batch has more roots coming and closes once, after the last.
@@ -2147,8 +2126,26 @@ struct DriveTransferContext final
                                      std::nullopt,
                                      moved);
     }
-    const HRESULT treeHr = DriveTransferTree(context, source, destinationParent, destinationLeaf, existingPtr);
+    bool anyChildTransferred = false;
+    const HRESULT treeHr     = DriveTransferTree(context, source, destinationParent, destinationLeaf, existingPtr, anyChildTransferred);
     discoveryFinal();
+    if (move && existingPtr && existingPtr->isFolder)
+    {
+        // A child can move before a later collision, so the final error cannot prove a root non-commit.
+        const bool mergeCompleted = treeHr == S_OK;
+        if (moveMergeReceipt)
+        {
+            *moveMergeReceipt = FileSystemItemMutationResult{
+                .sizeBytes             = sizeof(FileSystemItemMutationResult),
+                .outcomeKnown          = mergeCompleted ? TRUE : FALSE,
+                .mutationCommitted     = mergeCompleted && anyChildTransferred ? TRUE : FALSE,
+                .originalStillPresent  = TRUE,
+                .ownedStageDisposition = FileSystemOwnedStageDisposition::NotApplicable,
+            };
+        }
+        if (mergeCompleted && ! anyChildTransferred)
+            return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+    }
     return treeHr;
 }
 
@@ -2591,8 +2588,11 @@ HRESULT STDMETHODCALLTYPE FileSystemGoogleDrive::MoveItem(const wchar_t* sourceP
         // never through the thread-local DriveOperationOptionsScope, which belongs to whichever
         // call owns the current thread. It closes when this frame ends if nothing closed it sooner.
         Common::FileOperations::DiscoveryScope discovery(options);
-        const HRESULT hr         = DriveTransferPath(*this, sourcePath, destinationPath, flags, FILESYSTEM_MOVE, options, callback, cookie, &discovery, true);
-        const HRESULT callbackHr = ReportDriveItemCompleted(callback, FILESYSTEM_MOVE, 0u, sourcePath, destinationPath, hr, true, options, cookie);
+        std::optional<FileSystemItemMutationResult> mergeReceipt;
+        const HRESULT hr =
+            DriveTransferPath(*this, sourcePath, destinationPath, flags, FILESYSTEM_MOVE, options, callback, cookie, &discovery, true, &mergeReceipt);
+        const HRESULT callbackHr = ReportDriveItemCompleted(
+            callback, FILESYSTEM_MOVE, 0u, sourcePath, destinationPath, hr, true, options, cookie, mergeReceipt ? &mergeReceipt.value() : nullptr);
         return FAILED(callbackHr) ? callbackHr : hr;
     }
     catch (const std::bad_alloc&)
@@ -2851,13 +2851,16 @@ HRESULT STDMETHODCALLTYPE FileSystemGoogleDrive::MoveItems(const wchar_t* const*
         {
             const wchar_t* sourcePath = sourcePaths[index];
             std::wstring destination;
+            std::optional<FileSystemItemMutationResult> mergeReceipt;
             HRESULT hr = sourcePath && sourcePath[0] != L'\0' ? S_OK : E_INVALIDARG;
             if (SUCCEEDED(hr))
             {
                 destination = JoinDrivePath(destinationFolder, DriveLeafName(NormalizePluginPath(sourcePath)));
-                hr          = DriveTransferPath(*this, sourcePath, destination.c_str(), flags, FILESYSTEM_MOVE, options, callback, cookie, &discovery, false);
+                hr          = DriveTransferPath(
+                    *this, sourcePath, destination.c_str(), flags, FILESYSTEM_MOVE, options, callback, cookie, &discovery, false, &mergeReceipt);
             }
-            const HRESULT callbackHr = ReportDriveItemCompleted(callback, FILESYSTEM_MOVE, index, sourcePath, destination.c_str(), hr, true, options, cookie);
+            const HRESULT callbackHr = ReportDriveItemCompleted(
+                callback, FILESYSTEM_MOVE, index, sourcePath, destination.c_str(), hr, true, options, cookie, mergeReceipt ? &mergeReceipt.value() : nullptr);
             ReportDriveProgress(callback, FILESYSTEM_MOVE, count, index + 1u, sourcePath, destination.c_str(), options, cookie);
             return FAILED(callbackHr) ? callbackHr : hr;
         });
@@ -3207,14 +3210,16 @@ HRESULT FileSystemGoogleDrive::ResolveConnection(const wchar_t* path, bool acqui
 #if defined(ENABLE_TESTS)
     if (g_debugDriveSyntheticConnection.load(std::memory_order_acquire))
     {
-        // The loopback fixture has no connection profile: `/@conn:google-drive-selftest/...` resolves
-        // to a synthetic My Drive connection whose token the fixture's token endpoint answers.
+        // The loopback fixture substitutes local synthetic My Drive and shared Drive profiles.
         const std::wstring canonical = NormalizePluginPath(path);
         // The loopback-only presentation alias is invented before capture; real
         // connection/credential resolution remains bypassed only in this test mode.
-        const std::wstring_view kDebugPrefix =
-            OrdinalString::StartsWithNoCase(canonical, L"/@conn:Demo Drive") ? L"/@conn:Demo Drive" : L"/@conn:google-drive-selftest";
-        if (! OrdinalString::StartsWithNoCase(canonical, kDebugPrefix) || (canonical.size() > kDebugPrefix.size() && canonical[kDebugPrefix.size()] != L'/'))
+        constexpr std::wstring_view kSharedDebugPrefix = L"/@conn:google-drive-shared-selftest";
+        const bool sharedDrive                         = OrdinalString::StartsWithNoCase(canonical, kSharedDebugPrefix);
+        const std::wstring_view debugPrefix            = sharedDrive                                                        ? kSharedDebugPrefix
+                                                         : OrdinalString::StartsWithNoCase(canonical, L"/@conn:Demo Drive") ? L"/@conn:Demo Drive"
+                                                                                                                            : L"/@conn:google-drive-selftest";
+        if (! OrdinalString::StartsWithNoCase(canonical, debugPrefix) || (canonical.size() > debugPrefix.size() && canonical[debugPrefix.size()] != L'/'))
         {
             return HRESULT_FROM_WIN32(ERROR_NOT_CONNECTED);
         }
@@ -3224,12 +3229,13 @@ HRESULT FileSystemGoogleDrive::ResolveConnection(const wchar_t* path, bool acqui
             defaults = _settings;
         }
         outConnection                = {};
-        outConnection.connectionName = L"google-drive-selftest";
-        outConnection.canonicalPath = canonical.size() == kDebugPrefix.size() ? std::wstring(L"/") : NormalizePluginPath(canonical.substr(kDebugPrefix.size()));
-        outConnection.clientId      = L"debug-client";
-        outConnection.connectionKey = ConnectionKeyForCache(outConnection.connectionName, outConnection.clientId);
-        outConnection.rootKind      = L"myDrive";
-        outConnection.pageSize      = defaults.pageSize;
+        outConnection.connectionName = sharedDrive ? L"google-drive-shared-selftest" : L"google-drive-selftest";
+        outConnection.canonicalPath  = canonical.size() == debugPrefix.size() ? std::wstring(L"/") : NormalizePluginPath(canonical.substr(debugPrefix.size()));
+        outConnection.clientId       = L"debug-client";
+        outConnection.connectionKey  = ConnectionKeyForCache(outConnection.connectionName, outConnection.clientId);
+        outConnection.rootKind       = sharedDrive ? L"sharedDrive" : L"myDrive";
+        outConnection.sharedDriveId  = sharedDrive ? L"root" : L"";
+        outConnection.pageSize       = defaults.pageSize;
         outConnection.connectTimeoutMs = defaults.connectTimeoutMs;
         outConnection.requestTimeoutMs = defaults.requestTimeoutMs;
         if (acquireSecrets)
@@ -4797,6 +4803,17 @@ constexpr Common::Files::DeleteOnCloseTemporaryFileOptions kDriveTemporaryFileOp
     .flagsAndAttributes = FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_SEQUENTIAL_SCAN,
 };
 
+[[nodiscard]] bool IsGoogleNativeDocument(const FileSystemGoogleDrive::GoogleItem& item) noexcept
+{
+    return ! item.isFolder && ! item.isShortcut && item.mimeType.starts_with(L"application/vnd.google-apps.");
+}
+
+[[nodiscard]] bool HasDriveReplacementIdentity(const FileSystemGoogleDrive::GoogleItem& item) noexcept
+{
+    return ! item.isFolder && ! item.isShortcut && ! IsGoogleNativeDocument(item) && ! item.id.empty() && ! item.version.empty() &&
+           item.version.front() != L'0' && std::ranges::all_of(item.version, [](wchar_t digit) noexcept { return digit >= L'0' && digit <= L'9'; });
+}
+
 // Stages the bytes in a delete-on-close temporary file and publishes them with one resumable
 // upload at Commit: the destination name appears only when Drive acknowledges the last chunk, and
 // an overwrite replaces the existing object's content under its own id.
@@ -4934,8 +4951,8 @@ public:
         return S_OK;
     }
 
-    // R3-1: the occupant the host showed the user. It must be the object present when the writer
-    // opened and unchanged since; Commit then replaces exactly that object id at that version.
+    // R3-1: verify that the occupant shown to the user still matches the object and revision
+    // at writer creation. Commit checks the pinned values again before starting the upload.
     HRESULT STDMETHODCALLTYPE SetExpectedReplacement(const FileSystemBasicInformation* expected) noexcept override
     {
         if (! expected || expected->sizeBytes < sizeof(FileSystemBasicInformation))
@@ -4946,13 +4963,17 @@ public:
         {
             return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
         }
-        if (_creationOccupant.id.empty())
+        if (FileSystemWriterReplacement::Extended(expected))
         {
-            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            if (! HasDriveReplacementIdentity(_creationOccupant) ||
+                ! FileSystemWriterReplacement::Matches(expected, std::wstring_view(_creationOccupant.id), std::wstring_view(_creationOccupant.version)))
+            {
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            }
         }
-        // R0-RC4: a zero timestamp on either side leaves no identity to compare; refuse rather than
-        // replace whichever object the writer observed when it opened.
-        if (expected->lastWriteTime == 0 || _creationOccupant.lastWriteTime == 0 || expected->lastWriteTime != _creationOccupant.lastWriteTime)
+        // Basic-only callers retain the timestamp check. Missing facts cannot permit replacement.
+        else if (_creationOccupant.id.empty() || expected->lastWriteTime == 0 || _creationOccupant.lastWriteTime == 0 ||
+                 expected->lastWriteTime != _creationOccupant.lastWriteTime)
         {
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         }
@@ -5101,10 +5122,6 @@ private:
     std::string _publishedSha256Hex; // R3-2: Drive's digest of the published object
 };
 
-[[nodiscard]] bool IsGoogleNativeDocument(const FileSystemGoogleDrive::GoogleItem& item) noexcept
-{
-    return ! item.isFolder && ! item.isShortcut && item.mimeType.starts_with(L"application/vnd.google-apps.");
-}
 } // namespace
 
 HRESULT STDMETHODCALLTYPE FileSystemGoogleDrive::GetAttributes(const wchar_t* path, unsigned long* fileAttributes) noexcept
@@ -5303,6 +5320,12 @@ HRESULT STDMETHODCALLTYPE FileSystemGoogleDrive::GetFileBasicInformation(const w
         info->lastAccessTime = item.lastAccessTime;
         info->lastWriteTime  = item.lastWriteTime;
         info->attributes     = item.attributes;
+        FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, item.sizeKnown && ! item.isFolder && ! item.isShortcut ? item.sizeBytes : UINT64_MAX);
+        if (FileSystemWriterReplacement::Extended(info))
+        {
+            const std::wstring_view version = HasDriveReplacementIdentity(item) ? std::wstring_view(item.version) : std::wstring_view{};
+            return FileSystemWriterReplacement::Capture(info, std::wstring_view(item.id), version);
+        }
         return S_OK;
     }
     catch (const std::bad_alloc&)

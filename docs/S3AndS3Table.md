@@ -54,17 +54,20 @@ Examples:
 - Upload new objects
 - Overwrite existing objects
 - Delete objects
-- Delete virtual folders / prefixes recursively (every object under the prefix is removed)
+- Delete the listed contents of a virtual folder recursively
 - Move and rename objects and prefixes within the same connection
 
 Notes and limitations:
 
-- Deleting a virtual folder removes all objects under that prefix; this is requested with the recursive flag (as the host does when you confirm deleting a folder). Deleting a prefix without recursion is refused.
-- Object deletes are issued in batches and can run several in parallel.
-- Move and rename are not atomic on the server: they are performed as a copy followed by a delete of the source.
+- A recursive delete works from a list of objects. A later arrival can keep the folder visible.
+- **Moving within S3** checks that each file is still at its destination before removing the original. If the delivered file disappears or changes before that check, RedSalamander keeps that original. The two locations can still change between checks.
+- **If others can write to the same key**, use Copy and verify both locations before removing anything. For Delete and Move, RedSalamander checks the current version when available, size, last-modified time and ETag just before removal. S3 checks the ETag during removal. A replacement with the same ETag can still be removed after the last check. Without versioning, a replacement can also match every recorded detail within the same timestamp interval.
+- **Replace on upload or within S3** checks the recorded destination before publishing and asks S3 to match its ETag. A same-ETag change after that comparison can still be overwritten.
+- **If the result is uncertain**, check both locations and any available version history before trying again. RedSalamander keeps delivered objects and recovery backups on an unresolved Move. Keep any `.rs-bak-` objects until you verify the contents. Save the details before closing the task. Its recovery record is held in memory and cannot resume after a restart.
 - "Folders" are virtual path prefixes, not real directory objects.
 
-Cross-filesystem copy/move still works through the host bridge (read -> write), so you can copy between `file:`, `ftp:`, `s3:`, and other supported file systems when both sides allow it.
+Cross-filesystem transfers require both providers to support the selected direction.
+If safe removal is unavailable, the task can offer to copy and keep the original.
 
 ### `s3table:`
 
@@ -100,7 +103,7 @@ S3 Table also exposes:
 
 - If a profile keeps prompting for credentials, prefer Connection Manager over embedding defaults in plugin settings.
 - If you are using a custom endpoint or self-signed certificate, check the S3/S3 Table plugin settings and your Connection Manager profile.
-- Deleting a virtual folder removes every object under that prefix. If a folder delete is refused, the operation was issued without recursion; confirm the delete so the recursive delete is requested.
+- If a folder remains after deletion, refresh it and inspect the remaining objects before starting a new operation.
 
 ## S3 browsing example
 

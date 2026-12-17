@@ -4482,8 +4482,10 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderCurlImapListingT
     return CurlPerformQuote(conn, {std::format("rmdir {}", remote)});
 }
 
-[[nodiscard]] HRESULT RemoteRename(const ConnectionInfo& conn, std::wstring_view sourcePath, std::wstring_view destinationPath) noexcept
+[[nodiscard]] HRESULT RemoteRename(const ConnectionInfo& conn, std::wstring_view sourcePath, std::wstring_view destinationPath, bool* requestStarted) noexcept
 {
+    if (requestStarted != nullptr)
+        *requestStarted = false;
     if (conn.protocol == Protocol::Imap)
     {
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -4498,10 +4500,10 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderCurlImapListingT
 
     if (conn.protocol == Protocol::Ftp)
     {
-        return CurlPerformQuote(conn, {std::format("RNFR {}", fromRemote), std::format("RNTO {}", toRemote)});
+        return CurlPerformQuote(conn, {std::format("RNFR {}", fromRemote), std::format("RNTO {}", toRemote)}, requestStarted);
     }
 
-    return CurlPerformQuote(conn, {std::format("rename {} {}", fromRemote, toRemote)});
+    return CurlPerformQuote(conn, {std::format("rename {} {}", fromRemote, toRemote)}, requestStarted);
 }
 
 [[nodiscard]] HRESULT EnsureDirectoryExists(const ConnectionInfo& conn, std::wstring_view directoryPath) noexcept

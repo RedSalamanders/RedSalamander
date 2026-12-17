@@ -192,7 +192,7 @@ extern "C" PLUGFACTORY_API HRESULT __stdcall RedSalamanderS3DirectoryTransferPro
     return *failed == 0u ? S_OK : E_FAIL;
 }
 
-// R0f-S3 containment witness on its own (the general debug export runs it too).
+// Focused R0f-S3 loopback coverage, also available in test-enabled Release.
 extern "C" PLUGFACTORY_API HRESULT __stdcall RedSalamanderS3R0fContainmentSelfTests(unsigned int* passed, unsigned int* failed) noexcept
 {
     if (! passed || ! failed)
@@ -203,6 +203,7 @@ extern "C" PLUGFACTORY_API HRESULT __stdcall RedSalamanderS3R0fContainmentSelfTe
     *passed = 0u;
     *failed = 0u;
     FileSystemS3Internal::RunS3StalledRequestCancelSelfTests(*passed, *failed);
+    FileSystemS3Internal::RunS3ZeroTimestampReplaceSelfTests(*passed, *failed);
     return *failed == 0u ? S_OK : E_FAIL;
 }
 #endif

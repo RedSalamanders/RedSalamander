@@ -1,11 +1,13 @@
 // Included by the ENABLE_TESTS FileOperations coordinator; never a separate TU.
-[[nodiscard]] bool RunFileOpsAclDeniedChildCopyChecks(SelfTestState& state) noexcept
+[[nodiscard]] bool RunFileOpsAclDeniedChildCopyCase(SelfTestState& state, bool destinationShellExists) noexcept
 {
-    using State       = FolderWindow::FileOperationState;
-    using Task        = State::Task;
-    const auto reject = [](std::wstring_view reason) noexcept
+    using State                      = FolderWindow::FileOperationState;
+    using Task                       = State::Task;
+    constexpr HRESULT accessDenied   = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+    const std::wstring_view scenario = destinationShellExists ? L"pre-existing destination shell" : L"newly published destination shell";
+    const auto reject                = [&](std::wstring_view reason) noexcept
     {
-        AppendLog(L"ACL denied child Copy:");
+        AppendLog(std::format(L"ACL denied child Copy ({})", scenario));
         AppendLog(reason);
         return false;
     };
@@ -29,12 +31,13 @@
             ! sourceFileSystem.try_query_to(information.put()))
             return reject(L"actual Local pane interfaces unavailable");
 
-        const auto root      = state.tempRoot / L"acl-denied-child-copy";
-        const auto source    = root / L"source_r\u00E9vision_\u6771\u4EAC";
-        const auto denied    = source / L"denied-child";
-        const auto reference = root / L"reference";
-        const auto target    = root / L"destination";
-        const auto published = target / source.filename();
+        const auto root           = state.tempRoot / (destinationShellExists ? L"acl-denied-child-existing" : L"acl-denied-child-copy");
+        const auto source         = root / L"source_r\u00E9vision_\u6771\u4EAC";
+        const auto denied         = source / L"denied-child";
+        const auto reference      = root / L"reference";
+        const auto target         = root / L"destination";
+        const auto published      = target / source.filename();
+        const auto publishedChild = published / denied.filename();
         // Refuse an old retained case; it may belong to a worker whose quiet point
         // failed. Never recreate/delete its tree before ownership has been reviewed.
         std::error_code existsError;
@@ -58,9 +61,10 @@
                 AppendLog(root.native());
             }
         });
-        if (! WriteFilledTestFile(root / L"case-owned.marker", 47u, 0xEEu) || ! WriteFilledTestFile(denied / L"secret.bin", 1307u, 0xD3u) ||
-            ! WriteFilledTestFile(source / L"accessible.bin", 4099u, 0xA7u) || ! WriteFilledTestFile(reference / L"secret.bin", 1307u, 0xD3u) ||
-            ! WriteFilledTestFile(reference / L"accessible.bin", 4099u, 0xA7u) || ! SelfTest::EnsureDirectory(target))
+        if (! WriteFilledTestFile(root / L"case-owned.marker", 47u, 0xEEu) || ! WriteFilledTestFile(source / L"accessible.bin", 4099u, 0xA7u) ||
+            ! WriteFilledTestFile(denied / L"secret.bin", 1307u, 0xD3u) || ! WriteFilledTestFile(reference / L"secret.bin", 1307u, 0xD3u) ||
+            ! WriteFilledTestFile(reference / L"accessible.bin", 4099u, 0xA7u) || ! SelfTest::EnsureDirectory(target) ||
+            (destinationShellExists && ! SelfTest::EnsureDirectory(publishedChild)))
             return reject(L"small distinct source/reference fixture unavailable");
         // From the first storage proof onward, a refusal preserves this case for
         // review. Only the complete quiet/restoration/content proof clears it.
@@ -81,10 +85,10 @@
         {
             entries.clear();
             std::vector<std::filesystem::path> directories{root, source, denied, reference, target};
-            if (after)
+            if (after || destinationShellExists)
             {
                 directories.push_back(published);
-                directories.push_back(published / denied.filename());
+                directories.push_back(publishedChild);
             }
             size_t totalBytes = 0u;
             for (const auto& directory : directories)
@@ -139,6 +143,11 @@
                                                 L"reference\\secret.bin",
                                                 L"reference\\accessible.bin",
                                                 L"destination"};
+        if (destinationShellExists)
+        {
+            expectedNames.push_back(published.lexically_relative(root).native());
+            expectedNames.push_back(publishedChild.lexically_relative(root).native());
+        }
         std::ranges::sort(expectedNames);
         if (! capture(false, before) || before.size() != expectedNames.size())
             return reject(L"before-operation closed inventory unavailable");
@@ -322,6 +331,13 @@
         // explicit destinationFileSystem selects the host bridge instead.
         EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy = false;
 
+        // Use the ordinary serial walker for this owned source. A single scheduler
+        // worker can still race the listing producer, including whether the sibling
+        // publishes before the denied listing stops the walk.
+        constexpr std::wstring_view serialSourceName = L"REDSALAMANDER_FILEOPS_TEST_SERIAL_COPY_SOURCE";
+        const std::wstring serialSource              = MakeExtendedPathForSelfTest(source);
+        RedSalamander::TestSupport::ScopedEnvironmentVariable serial(serialSourceName, serialSource);
+
         struct Observation final
         {
             // Completion dispatch and the test predicates run on this same owner
@@ -426,9 +442,9 @@
             const auto prompt = TryGetConflictPromptCopy(task);
             if (task && prompt.has_value() && prompt.value().generation != acceptedGeneration)
             {
-                if (acceptedSkips != 0u || prompt.value().bucket != Task::ConflictBucket::AccessDenied ||
-                    prompt.value().status != HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) || prompt.value().sourcePath != denied.native() ||
-                    ! PromptHasAction(prompt.value(), Task::ConflictAction::Skip) ||
+                if (! destinationShellExists || acceptedSkips != 0u || prompt.value().bucket != Task::ConflictBucket::AccessDenied ||
+                    prompt.value().status != accessDenied || prompt.value().sourcePath != denied.native() ||
+                    prompt.value().destinationPath != publishedChild.native() || ! PromptHasAction(prompt.value(), Task::ConflictAction::Skip) ||
                     ! task->SubmitConflictDecision(prompt.value().generation, Task::ConflictAction::Skip, false))
                 {
                     rejectedPrompt = true;
@@ -444,24 +460,34 @@
             return observation->count == 1u && ! operations->FindTask(observation->taskId) && ! operations->HasActiveOperations();
         },
             {.timeout = SelfTest::Scale(std::chrono::seconds(12)), .operationName = L"ACL Copy real conflict/completion/worker quiet point"});
-        AppendLog(std::format(L"ACL Copy observed completion: task={} quiet={} rejectedPrompt={} acceptedSkips={} callbacks={} hr=0x{:08X}",
+        AppendLog(std::format(L"ACL Copy observed completion ({}): task={} quiet={} rejectedPrompt={} acceptedSkips={} callbacks={} hr=0x{:08X}",
+                              scenario,
                               observation->taskId,
                               quiet.conditionMet,
                               rejectedPrompt,
                               acceptedSkips,
                               observation->count,
                               static_cast<uint32_t>(observation->hr)));
-        // The provider's child Skip is a partial mutation; the host's typed
-        // aggregate reports intentional Skip as S_FALSE, per its result contract.
-        if (! quiet.conditionMet || rejectedPrompt || acceptedSkips != 1u || observation->count != 1u || observation->hr != S_FALSE)
+        // A pre-existing directory lets the failed listing reach the ordinary Skip question.
+        // A newly published shell blocks replay, while the finished sibling makes the task partial.
+        const HRESULT expectedTaskStatus = destinationShellExists ? S_FALSE : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+        const HRESULT expectedItemStatus = destinationShellExists ? S_FALSE : accessDenied;
+        const auto expectedCompletion    = destinationShellExists ? FileOperations::ItemCompletion::Skipped : FileOperations::ItemCompletion::Failed;
+        const auto expectedStage =
+            destinationShellExists ? FileOperations::OwnedStageDisposition::NotApplicable : FileOperations::OwnedStageDisposition::Published;
+        const unsigned int expectedSkips = destinationShellExists ? 1u : 0u;
+        const auto remainingSerialSource = RedSalamander::TestSupport::ReadEnvironmentValue(serialSourceName);
+        if (! quiet.conditionMet || rejectedPrompt || acceptedSkips != expectedSkips || observation->count != 1u || observation->hr != expectedTaskStatus ||
+            remainingSerialSource.error != ERROR_SUCCESS || remainingSerialSource.value.has_value())
         {
             cleanable = false;
-            return reject(L"real AccessDenied Skip did not reach exact-once partial Copy completion and worker retirement");
+            return reject(L"real AccessDenied did not reach the expected decision and exact-once serial Copy settlement with worker retirement");
         }
         const auto completed = state.completedTasks.find(observation->taskId);
-        if (completed == state.completedTasks.end() || completed->second.hr != S_FALSE || completed->second.configuredMaxConcurrency != 1u ||
-            completed->second.sourceItemResults.size() != 1u || completed->second.bridgeSourceDirectoryEnumerationCount != 0u ||
-            completed->second.bridgeFileAdmissionCount != 0u || ! completed->second.sourceItemResults[0].has_value())
+        if (completed == state.completedTasks.end() || completed->second.hr != expectedTaskStatus || completed->second.conflictPromptCount != expectedSkips ||
+            completed->second.configuredMaxConcurrency != 1u || completed->second.sourceItemResults.size() != 1u ||
+            completed->second.bridgeSourceDirectoryEnumerationCount != 0u || completed->second.bridgeFileAdmissionCount != 0u ||
+            ! completed->second.sourceItemResults[0].has_value())
             return reject(L"real task receipt or serial budget unavailable");
         const auto& result = completed->second.sourceItemResults[0].value();
         AppendLog(std::format(L"ACL Copy observed item: status=0x{:08X} completion={} publication={} source={} stage={} verification={} from={} to={}",
@@ -473,16 +499,15 @@
                               static_cast<unsigned int>(result.verification),
                               result.finalSourcePath,
                               result.finalDestinationPath));
-        if (result.status != S_FALSE || result.completion != FileOperations::ItemCompletion::Skipped ||
+        if (result.status != expectedItemStatus || result.completion != expectedCompletion ||
             result.publication != FileOperations::PublicationState::Published || result.sourceDisposition != FileOperations::SourceDisposition::Retained ||
-            result.ownedStageDisposition != FileOperations::OwnedStageDisposition::Published ||
-            result.verification != FileOperations::VerificationState::NotRequested || result.finalSourcePath != source.native() ||
-            result.finalDestinationPath != published.native())
-            return reject(L"typed selected-root result lost partial Skip/Published/Retained truth");
+            result.ownedStageDisposition != expectedStage || result.verification != FileOperations::VerificationState::NotRequested ||
+            result.finalSourcePath != source.native() || result.finalDestinationPath != published.native())
+            return reject(L"typed selected-root result lost the expected decision, publication, source retention or stage truth");
         std::vector<State::CompletedTaskSummary> summaries;
         operations->CollectCompletedTasks(summaries);
         const auto summary = std::ranges::find_if(summaries, [&](const auto& value) noexcept { return value.taskId == observation->taskId; });
-        if (summary == summaries.end() || summary->resultHr != S_FALSE || summary->publishedItemCount != 1u || summary->retainedSourceCount != 1u ||
+        if (summary == summaries.end() || summary->resultHr != expectedTaskStatus || summary->publishedItemCount != 1u || summary->retainedSourceCount != 1u ||
             summary->removedSourceCount != 0u || summary->unknownSourceCount != 0u || summary->unknownPublicationItemCount != 0u ||
             summary->indeterminateItemCount != 0u || summary->retainedOwnedStageCount != 0u || summary->unknownOwnedStageCount != 0u)
             return reject(L"completed selected-root axes lost published/retained/partial truth or invented cleanup debt");
@@ -493,8 +518,11 @@
         }
         std::vector<Entry> after;
         auto expected = before;
-        expected.push_back(Entry{published.lexically_relative(root).native(), true, {}, {}});
-        expected.push_back(Entry{(published / denied.filename()).lexically_relative(root).native(), true, {}, {}});
+        if (! destinationShellExists)
+        {
+            expected.push_back(Entry{published.lexically_relative(root).native(), true, {}, {}});
+            expected.push_back(Entry{publishedChild.lexically_relative(root).native(), true, {}, {}});
+        }
         const auto accessible = std::ranges::find(before, (source / L"accessible.bin").lexically_relative(root).native(), &Entry::relative);
         if (accessible == before.end())
             return reject(L"accessible reference missing from baseline");
@@ -515,10 +543,14 @@
                                   entry.bytes.size(),
                                   entry.directory ? std::wstring{} : Utf16FromUtf8ForFileOpsSelfTest(Common::Crypto::EncodeHexDigest(entry.digest))));
         }
-        AppendLog(std::format(L"ACL Copy task={}: real AccessDenied Skip; task=S_FALSE; item=S_FALSE/Skipped/Published/Retained; "
+        AppendLog(std::format(L"ACL Copy task={} ({}): real AccessDenied; task=0x{:08X}; item=0x{:08X}/{}; Published/Retained; "
                               L"source and reference exact bytes/BLAKE3 unchanged; sibling copied=4099; denied destination child empty; "
                               L"complete before/after entries={}/{}; SD/DACL/control restored exactly; workers retired.",
                               observation->taskId,
+                              scenario,
+                              static_cast<uint32_t>(expectedTaskStatus),
+                              static_cast<uint32_t>(expectedItemStatus),
+                              destinationShellExists ? L"Skipped" : L"Failed",
                               before.size(),
                               after.size()));
         if (! restoreConfiguration() || ! restoreSettings() || GetForegroundWindow() != foreground)
@@ -535,6 +567,10 @@
         Debug::Error(L"ACL Copy filesystem exception; owned guards drained/restored before failure.");
         return false;
     }
+    catch (const std::system_error& error)
+    {
+        return reject(std::format(L"Could not arm the source-specific serial walker ({})", error.code().value()));
+    }
     catch (const std::length_error&)
     {
         Debug::Error(L"ACL Copy bounded storage length failed; owned guards drained/restored before failure.");
@@ -545,4 +581,9 @@
         Debug::Error(L"ACL Copy formatting failed; owned guards drained/restored before failure.");
         return false;
     }
+}
+
+[[nodiscard]] bool RunFileOpsAclDeniedChildCopyChecks(SelfTestState& state) noexcept
+{
+    return RunFileOpsAclDeniedChildCopyCase(state, true) && RunFileOpsAclDeniedChildCopyCase(state, false);
 }

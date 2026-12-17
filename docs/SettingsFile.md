@@ -41,6 +41,7 @@ for ordinary edits and let the app maintain session/placement state.
 | `extensions` | File-system/archive extension associations; [Plugins](Plugins.md). |
 | `connections` | Non-secret profiles; [Connections](Connections.md) and [Portable Devices](PortableDevices.md). |
 | `fileOperations` | Host defaults and diagnostic retention; [File Operations](FileOperations.md). |
+| `confirmations` | Optional prompts for routine operations. [Confirmation settings](#choose-when-to-confirm-file-operations) |
 | `compareDirectories` | Compare defaults; [Compare Directories](CompareDirectories.md). |
 | `hotPaths` | Ten navigation bookmarks; [Navigation](NavigationAndPaths.md). |
 | `selectionMasks` | Reusable selection masks; [Selections](SelectionsAndLists.md). |
@@ -367,6 +368,23 @@ Some file-operations defaults are stored in the settings file:
 ```
 
 The values above are the built-in defaults: `maxDiagnosticsLogFiles` defaults to `14` and `maxIssueReportFiles` defaults to `60`. Substitute your own retention values; you only need to keep the fields you actually change.
+
+### Choose when to confirm file operations
+
+Use **Preferences → Confirmation** to ask before routine Copy, Move, Paste, file drag and drop, or moving items to the Recycle Bin. Each option defaults to off. This example enables Paste and Recycle Bin confirmation.
+
+```json
+{
+  "confirmations": {
+    "confirmOn": {
+      "paste": true,
+      "delete": true
+    }
+  }
+}
+```
+
+The other switches are `copy`, `move`, and `dragDrop`. Paste and drag and drop use their respective switches even when they copy or move files. Missing or invalid values use the off default. RedSalamander saves enabled switches and removes the section when all five are off. Safety prompts such as permanent-delete consent still apply. [File Operations](FileOperations.md)
 
 ### Reset Find dialog history and defaults
 

@@ -15,8 +15,10 @@
 #include "FolderWindow.FileOperations.IssuesPane.h"
 #include "FolderWindow.FileOperations.Tests.OwnedShutdown.h"
 #include "HostServices.h"
+#include "LocalFileIdentity.h"
 #include "NavigationLocation.h"
 #include "PathUtils.h"
+#include "PlugInterfaces/FileSystemWriterReplacement.h"
 #include "Resource.h"
 #include "SessionState.h"
 #include "SettingsHotReload.h"
@@ -69,6 +71,8 @@ namespace
 namespace FolderWindowFileOperationsStateInternal
 {
 using Task = FolderWindow::FileOperationState::Task;
+
+void ApplyNativeCopyCapSkip(Task::PerItemCallbackCookie& item) noexcept;
 
 [[nodiscard]] std::unique_ptr<Task::AcceptedMoveSourceRemoval> CaptureMoveSourceRemoval(Task& task,
                                                                                         IFileSystem& source,
@@ -166,6 +170,7 @@ std::atomic<unsigned long> g_fileOpsBridgeUnderConsumeNextWriteCount{0};
 std::atomic<unsigned long> g_fileOpsBridgeUnderConsumeNextWriteAttempts{0};
 std::atomic<unsigned long> g_fileOpsBridgeOverReportNextWriteCount{0};
 std::atomic<unsigned long> g_fileOpsBridgeOverReportNextWriteAttempts{0};
+std::atomic<HRESULT> g_fileOpsBridgeNextWriteFailure{S_OK};
 std::atomic<bool> g_fileOpsBridgeInjectHostileChildNames{false};
 std::atomic<unsigned long> g_fileOpsBridgeInjectHostileChildNameAttempts{0};
 std::atomic<unsigned long> g_fileOpsBridgeInjectFileReparseCount{0};
@@ -209,14 +214,18 @@ std::vector<FileOpsStoragePathConcurrencyOverride> g_fileOpsStoragePathConcurren
 SelfTestPausePoint g_fileOpsPostFinishedCompletionPausePoint;
 SelfTestPausePoint g_fileOpsFallbackWorkerReturnPausePoint;
 SelfTestPausePoint g_fileOpsBridgeMoveSourceCleanupPausePoint;
+SelfTestPausePoint g_fileOpsLostRemovalReplyPausePoint;
+SelfTestPausePoint g_fileOpsTransferInterlockPausePoint;
 std::atomic<ULONGLONG> g_fileOpsBridgeMoveSourceCleanupPauseBailoutMs{5'000ull};
 std::atomic<bool> g_fileOpsSameFileProbeSharingUnenforcedForSelfTest{false};
 SelfTestPausePoint g_fileOpsBridgeDirectoryRestorePausePoint;
 std::mutex g_fileOpsBridgeDirectoryRestorePauseMutex;
 std::wstring g_fileOpsBridgeDirectoryRestorePausePath;
 SelfTestPausePoint g_fileOpsBridgePublishedDestinationRetryPausePoint;
+SelfTestPausePoint g_fileOpsCollectedCopyLockedRetryPausePoint;
 SelfTestPausePoint g_fileOpsConflictMetadataPausePoint;
 SelfTestPausePoint g_fileOpsKeepBothNestedConflictPausePoint;
+SelfTestPausePoint g_fileOpsKeepBothPublicationPausePoint;
 SelfTestPausePoint g_fileOpsInlineRenameBeforeMutationPausePoint;
 SelfTestPausePoint g_fileOpsBatchRenameBeforeExecutionPausePoint;
 SelfTestPausePoint g_fileOpsBatchRenameBeforeMutationPausePoint;
@@ -819,6 +828,16 @@ struct SelfTestBridgeFileWriter final : IFileWriter,
         if (! _inner)
         {
             return E_POINTER;
+        }
+
+        if (bytesToWrite > 0u)
+        {
+            HRESULT injected = g_fileOpsBridgeNextWriteFailure.load(std::memory_order_acquire);
+            if (FAILED(injected) && g_fileOpsBridgeNextWriteFailure.compare_exchange_strong(injected, S_OK, std::memory_order_acq_rel))
+            {
+                *bytesWritten = 0u;
+                return injected;
+            }
         }
 
         if (bytesToWrite > 0u && ConsumeBridgeCounterForSelfTest(g_fileOpsBridgeUnderConsumeNextWriteCount, g_fileOpsBridgeUnderConsumeNextWriteAttempts))
@@ -4487,8 +4506,7 @@ private:
         case ERROR_CONNECTION_UNAVAIL:
         case ERROR_NOT_CONNECTED:
         case ERROR_CONNECTION_REFUSED:
-        case ERROR_NO_NETWORK:
-        case ERROR_NETWORK_ACCESS_DENIED: return true;
+        case ERROR_NO_NETWORK: return true;
         default: return false;
     }
 }
@@ -4899,7 +4917,6 @@ template <typename Fn>
                                                           IFileSystemIO* fileSystemIo,
                                                           HRESULT status,
                                                           std::wstring_view sourcePath,
-                                                          std::wstring_view destinationPath,
                                                           bool unsupportedReparseHint) noexcept
 {
     if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED) || status == E_ABORT)
@@ -4937,7 +4954,7 @@ template <typename Fn>
             break;
         // A junction/symlink occupying the destination is never a silent merge target.
         case ERROR_REPARSE_POINT_ENCOUNTERED:
-            if (IsCopyMoveOperation(operation))
+            if (IsDestinationCollisionOperation(operation))
             {
                 return Task::ConflictBucket::DestinationLink;
             }
@@ -4977,37 +4994,10 @@ template <typename Fn>
         return Task::ConflictBucket::UnsupportedReparse;
     }
 
-    if (error == ERROR_ACCESS_DENIED)
+    if (error == ERROR_ACCESS_DENIED || error == ERROR_NETWORK_ACCESS_DENIED)
     {
-        const bool isDelete           = operation == FILESYSTEM_DELETE;
-        const std::wstring_view probe = isDelete ? sourcePath : destinationPath;
-
-        // A delete root's attributes cannot prove why a child/ACL operation failed.
-        // Only the provider's per-attempt ReadOnlyDeleteBlocked receipt qualifies it below.
-        if (! isDelete && ! probe.empty())
-        {
-            unsigned long attributes = 0;
-            bool gotAttributes       = false;
-            if (fileSystemIo)
-            {
-                gotAttributes = SUCCEEDED(fileSystemIo->GetAttributes(std::wstring(probe).c_str(), &attributes));
-            }
-            else
-            {
-                const DWORD win32 = GetFileAttributesW(std::wstring(probe).c_str());
-                if (win32 != INVALID_FILE_ATTRIBUTES)
-                {
-                    attributes    = win32;
-                    gotAttributes = true;
-                }
-            }
-
-            if (gotAttributes && (attributes & FILE_ATTRIBUTE_READONLY) != 0)
-            {
-                return Task::ConflictBucket::ReadOnlyRegularFile;
-            }
-        }
-
+        // ACL, source-read and cleanup failures can all have a read-only or link occupant.
+        // Only a collision or a provider's ReadOnlyDeleteBlocked receipt proves a blocker.
         return Task::ConflictBucket::AccessDenied;
     }
 
@@ -5038,10 +5028,15 @@ using ConflictAction = Task::ConflictAction;
     return result;
 }
 
-[[nodiscard]] Task::ConflictPromptState::ItemMetadata ReadConflictItemMetadata(IFileSystem* fileSystem,
-                                                                               IFileSystemIO* io,
-                                                                               std::wstring_view path,
-                                                                               bool useWin32Metadata) noexcept
+[[nodiscard]] bool FindWin32ConflictDirectoryEntry(std::wstring_view path, WIN32_FIND_DATAW& entry) noexcept
+{
+    const auto extended = Common::Paths::ToExtendedWin32Path(path);
+    const wil::unique_hfind file(FindFirstFileExW(extended.c_str(), FindExInfoBasic, &entry, FindExSearchNameMatch, nullptr, 0));
+    return file && entry.cFileName[0] != L'\0';
+}
+
+[[nodiscard]] Task::ConflictPromptState::ItemMetadata ReadConflictItemMetadata(
+    IFileSystem* fileSystem, IFileSystemIO* io, std::wstring_view path, bool useWin32Metadata, std::wstring* actualLeaf = nullptr) noexcept
 {
     Task::ConflictPromptState::ItemMetadata result{};
     if (path.empty())
@@ -5102,10 +5097,22 @@ using ConflictAction = Task::ConflictAction;
     if (useWin32Metadata && NavigationLocation::LooksLikeWindowsAbsolutePath(path))
     {
         WIN32_FILE_ATTRIBUTE_DATA data{};
-        if (GetFileAttributesExW(pathText.c_str(), GetFileExInfoStandard, &data) == FALSE)
+        if (actualLeaf)
         {
-            return result;
+            // A previous publication can have acquired an 8.3 alias since admission.
+            // Get the actual leaf and the displayed facts from one directory entry.
+            WIN32_FIND_DATAW entry{};
+            if (FindWin32ConflictDirectoryEntry(pathText, entry))
+            {
+                *actualLeaf           = entry.cFileName;
+                data.dwFileAttributes = entry.dwFileAttributes;
+                data.ftLastWriteTime  = entry.ftLastWriteTime;
+                data.nFileSizeHigh    = entry.nFileSizeHigh;
+                data.nFileSizeLow     = entry.nFileSizeLow;
+            }
         }
+        if ((! actualLeaf || actualLeaf->empty()) && GetFileAttributesExW(pathText.c_str(), GetFileExInfoStandard, &data) == FALSE)
+            return result;
 
         result.available       = true;
         result.objectKindKnown = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u;
@@ -5170,10 +5177,19 @@ using ConflictAction = Task::ConflictAction;
         return result;
     }
 
-    FileSystemBasicInformation basic{};
-    basic.sizeBytes       = sizeof(basic);
-    const HRESULT basicHr = io->GetFileBasicInformation(pathText.c_str(), &basic);
-    if (SUCCEEDED(basicHr))
+    // Ask for the payload size in the same metadata read. Never open a reader
+    // or hydrate a file just to compare sizes. Strict legacy providers can
+    // reject the extension before I/O and receive their exact prefix instead.
+    FileSystemBasicInformationWithSize facts{};
+    auto& basic     = facts.basic;
+    HRESULT basicHr = io->GetFileBasicInformation(pathText.c_str(), &basic);
+    if (basicHr == E_INVALIDARG)
+    {
+        facts           = {};
+        basic.sizeBytes = sizeof(basic);
+        basicHr         = io->GetFileBasicInformation(pathText.c_str(), &basic);
+    }
+    if (basicHr == S_OK)
     {
         result.available       = true;
         result.attributes      = basic.attributes;
@@ -5184,12 +5200,17 @@ using ConflictAction = Task::ConflictAction;
             static_cast<void>(applyBoundObjectKind(result));
         }
         result.lastWriteTime = basic.lastWriteTime;
+        if (basic.sizeBytes == sizeof(facts) && result.objectKindKnown && ! result.isDirectory && ! result.isLink && facts.logicalSizeBytes != UINT64_MAX)
+        {
+            result.sizeKnown = true;
+            result.sizeBytes = facts.logicalSizeBytes;
+        }
         return result;
     }
 
     unsigned long attributes   = 0;
     const HRESULT attributesHr = io->GetAttributes(pathText.c_str(), &attributes);
-    if (FAILED(attributesHr))
+    if (attributesHr != S_OK)
     {
         return result;
     }
@@ -5219,12 +5240,18 @@ using ConflictAction = Task::ConflictAction;
     return metadata.isDirectory ? Task::ConflictItemKind::Directory : Task::ConflictItemKind::RegularFile;
 }
 
+[[nodiscard]] bool IsDestinationCollisionBucket(ConflictBucket bucket) noexcept
+{
+    return bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists || bucket == ConflictBucket::DestinationLink ||
+           bucket == ConflictBucket::TypeMismatch;
+}
+
 [[nodiscard]] ConflictBucket RefineTypedConflictBucket(FileSystemOperation operation,
                                                        ConflictBucket provisionalBucket,
                                                        const Task::ConflictPromptState::ItemMetadata& sourceMetadata,
                                                        const Task::ConflictPromptState::ItemMetadata& destinationMetadata) noexcept
 {
-    if (! IsDestinationCollisionOperation(operation) || provisionalBucket == ConflictBucket::DiskFull)
+    if (! IsDestinationCollisionOperation(operation) || ! IsDestinationCollisionBucket(provisionalBucket))
     {
         return provisionalBucket;
     }
@@ -5240,9 +5267,7 @@ using ConflictAction = Task::ConflictAction;
         provisionalBucket = ConflictBucket::RegularFileExists;
     }
 
-    const bool isCollisionClass = provisionalBucket == ConflictBucket::RegularFileExists || provisionalBucket == ConflictBucket::ReadOnlyRegularFile ||
-                                  provisionalBucket == ConflictBucket::ReadOnlyRegularFileExists || provisionalBucket == ConflictBucket::TypeMismatch;
-    if (! isCollisionClass || ! sourceMetadata.available || ! destinationMetadata.available)
+    if (provisionalBucket == ConflictBucket::DestinationLink || ! sourceMetadata.available || ! destinationMetadata.available)
     {
         return provisionalBucket;
     }
@@ -5419,6 +5444,7 @@ enum class ContextualCollisionCondition : uint8_t
     SourceLarger,
     SameSize,
     SameSizeAndDate,
+    MatchingNames,
 };
 
 struct ContextualCollisionRule final
@@ -5454,6 +5480,10 @@ constexpr std::array kContextualCollisionRules{
                             L"conflict.policy.discardSameSizeAndDate"},
     ContextualCollisionRule{
         ConflictAction::DiscardSourceSameSize, CollisionPolicy::DiscardSameSize, CollisionCondition::SameSize, L"conflict.policy.discardSameSize"},
+    ContextualCollisionRule{ConflictAction::DiscardSourceMatchingNames,
+                            CollisionPolicy::DiscardMatchingNames,
+                            CollisionCondition::MatchingNames,
+                            L"conflict.policy.discardMatchingNames"},
 };
 static_assert(kContextualCollisionRules.size() == static_cast<size_t>(CollisionPolicy::Count));
 
@@ -5469,6 +5499,7 @@ static_assert(kContextualCollisionRules.size() == static_cast<size_t>(CollisionP
         case CollisionCondition::SourceLarger: return comparison.size == Size::Larger && comparison.date != Date::OneHourApart;
         case CollisionCondition::SameSize: return comparison.size == Size::Same;
         case CollisionCondition::SameSizeAndDate: return comparison.size == Size::Same && comparison.date == Date::Same;
+        case CollisionCondition::MatchingNames: return false; // Requires a qualified name match on the actual collision.
     }
     return false;
 }
@@ -5614,6 +5645,7 @@ struct ConflictActionPolicy
             default: AddPrimaryIfAvailable(ConflictAction::Retry); break;
         }
 
+        AddPrimaryIfAvailable(ConflictAction::RetryAllLocked);
         // Name collisions keep their eligible choices direct and in the approved order.
         // Every prompt keeps Cancel last while preserving safe default/Escape semantics.
         AddPrimaryIfAvailable(ConflictAction::Skip);
@@ -5645,7 +5677,7 @@ struct ConflictActionPolicy
         // immediately before Cancel; the default and Escape actions do not change. This includes
         // Recycle escalation's task-scoped grant (I63 D-6, owner, 2026-11-11): alone, it is a direct
         // button, never the default and never the Escape action.
-        if (overflowActionCount == 1u && primaryActionCount < primaryActions.size())
+        if (overflowActionCount == 1u && overflowActions[0] != ConflictAction::DiscardSourceMatchingNames && primaryActionCount < primaryActions.size())
         {
             const auto end        = primaryActions.begin() + static_cast<std::ptrdiff_t>(primaryActionCount);
             const auto cancelSlot = std::ranges::find(primaryActions.begin(), end, ConflictAction::Cancel);
@@ -5695,6 +5727,21 @@ struct ConflictActionPolicy
     return false;
 }
 
+enum class ConflictRecoveryMode : uint8_t
+{
+    Ordinary,
+    RemovalOnly,
+    CollectedLocks,
+};
+
+enum class MoveSourceRemovalPolicy : uint8_t
+{
+    Unavailable,
+    OneShot,
+    MatchingNamesOnly,
+    Contextual,
+};
+
 [[nodiscard]] ConflictActionPolicy BuildConflictActionPolicy(ConflictBucket bucket,
                                                              bool allowRetry,
                                                              bool allowKeepBoth,
@@ -5704,11 +5751,23 @@ struct ConflictActionPolicy
                                                              bool allowLiveInvalidation                        = true,
                                                              bool allowReadOnlyDelete                          = false,
                                                              FileSystemOperation operation                     = FILESYSTEM_COPY,
-                                                             bool allowDiscardSource                           = false,
+                                                             MoveSourceRemovalPolicy sourceRemoval             = MoveSourceRemovalPolicy::Unavailable,
                                                              FileOperations::ConflictItemComparison comparison = {},
-                                                             std::optional<bool> contextualRulesEligible       = std::nullopt) noexcept
+                                                             std::optional<bool> contextualRulesEligible       = std::nullopt,
+                                                             bool matchingNamesEligible                        = false,
+                                                             ConflictRecoveryMode recoveryMode                 = ConflictRecoveryMode::Ordinary) noexcept
 {
     ConflictActionPolicy policy{};
+
+    if (recoveryMode == ConflictRecoveryMode::RemovalOnly)
+    {
+        if (allowRetry)
+            policy.Add(ConflictAction::Retry);
+        policy.Add(ConflictAction::Skip);
+        policy.Add(ConflictAction::Cancel);
+        policy.FinalizePresentation(bucket, false);
+        return policy;
+    }
 
     if (bucket == ConflictBucket::ReadOnlyRegularFile && allowReadOnlyDelete)
     {
@@ -5821,7 +5880,8 @@ struct ConflictActionPolicy
             break;
         case ConflictBucket::MetadataLoss:
             policy.Add(ConflictAction::Proceed);
-            policy.Add(ConflictAction::RetainSource);
+            if (operation == FILESYSTEM_MOVE)
+                policy.Add(ConflictAction::RetainSource);
             policy.Add(ConflictAction::Skip);
             break;
         case ConflictBucket::SameHostOverlap:
@@ -5864,19 +5924,28 @@ struct ConflictActionPolicy
     if (allowRetry && bucket != ConflictBucket::PathTooLong && ! IsDeferredConsentBucket(bucket))
     {
         policy.Add(ConflictAction::Retry);
+        if (recoveryMode == ConflictRecoveryMode::CollectedLocks && operation == FILESYSTEM_COPY && bucket == ConflictBucket::SharingViolation)
+            policy.Add(ConflictAction::RetryAllLocked);
     }
 
     if (! IsDeferredConsentBucket(bucket) || bucket == ConflictBucket::RecycleFailed)
         policy.Add(ConflictAction::Skip);
-    if (allowDiscardSource && operation == FILESYSTEM_MOVE &&
+    if (sourceRemoval != MoveSourceRemovalPolicy::Unavailable && operation == FILESYSTEM_MOVE &&
         (bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists))
         policy.Add(ConflictAction::DiscardSource);
 
-    if (bucket == ConflictBucket::RegularFileExists && contextualRulesEligible.value_or(applyToAllEligible))
+    if (contextualRulesEligible.value_or(applyToAllEligible))
     {
         for (const auto& rule : kContextualCollisionRules)
         {
-            if (policy.Contains(FileOperations::ConflictBroker::ContextualAnswer(rule.action)) && MatchesContextualCollision(rule.condition, comparison))
+            const auto itemAction = FileOperations::ConflictBroker::ContextualAnswer(rule.action);
+            if (itemAction == ConflictAction::DiscardSource && sourceRemoval != MoveSourceRemovalPolicy::Contextual &&
+                ! (sourceRemoval == MoveSourceRemovalPolicy::MatchingNamesOnly && rule.condition == CollisionCondition::MatchingNames))
+                continue;
+            const bool matches = rule.condition == CollisionCondition::MatchingNames
+                                     ? matchingNamesEligible
+                                     : bucket == ConflictBucket::RegularFileExists && MatchesContextualCollision(rule.condition, comparison);
+            if (matches && policy.Contains(itemAction))
                 policy.Add(rule.action);
         }
     }
@@ -5887,26 +5956,21 @@ struct ConflictActionPolicy
 
 [[nodiscard]] bool IsCacheableConflictDecision(ConflictAction action) noexcept
 {
-    return action != ConflictAction::Retry && action != ConflictAction::Cancel && action != ConflictAction::None && action != ConflictAction::SkipAll &&
-           action != ConflictAction::RunConcurrently && action != ConflictAction::QueueUntilOtherTaskFinishes &&
-           action != ConflictAction::InvalidateLiveOutput && FileOperations::ConflictBroker::ContextualAnswer(action) == ConflictAction::None;
+    return action != ConflictAction::Retry && action != ConflictAction::RetryAllLocked && action != ConflictAction::Cancel && action != ConflictAction::None &&
+           action != ConflictAction::SkipAll && action != ConflictAction::RunConcurrently && action != ConflictAction::QueueUntilOtherTaskFinishes &&
+           action != ConflictAction::InvalidateLiveOutput && action != ConflictAction::DiscardSource &&
+           FileOperations::ConflictBroker::ContextualAnswer(action) == ConflictAction::None;
 }
 
 [[nodiscard]] bool IsCachedConflictDecisionEligible(const Task& task,
                                                     const Task::PerItemCallbackCookie* perItemCookie,
                                                     const Task::ConflictDecisionScope& scope,
                                                     std::wstring_view conflictDestinationPath,
-                                                    ConflictAction action,
-                                                    FileOperations::ConflictSizeRelation sizeRelation) noexcept
+                                                    ConflictAction action) noexcept
 {
     if (! scope.applyToAllEligible)
     {
         return false;
-    }
-
-    if (action == ConflictAction::DiscardSource)
-    {
-        return sizeRelation == FileOperations::ConflictSizeRelation::Same;
     }
 
     if (action != ConflictAction::KeepBoth)
@@ -5989,7 +6053,7 @@ struct ConflictActionPolicy
     return left.bucket == right.bucket && left.sourceKind == right.sourceKind && left.destinationKind == right.destinationKind &&
            left.destinationLinkKind == right.destinationLinkKind && left.sourceProfileId == right.sourceProfileId &&
            left.destinationProfileId == right.destinationProfileId && left.destinationRootId == right.destinationRootId &&
-           left.applyToAllEligible == right.applyToAllEligible;
+           left.metadataLossMask == right.metadataLossMask && left.removalOnly == right.removalOnly && left.applyToAllEligible == right.applyToAllEligible;
 }
 
 [[nodiscard]] bool ConflictScopesHaveSameRepeatKey(const Task::ConflictDecisionScope& left,
@@ -6078,12 +6142,10 @@ struct ConflictActionPolicy
 }
 
 // Returned pointer is borrowed only while the caller holds the arbiter mutex.
-[[nodiscard]] const Task::CachedConflictDecision* LoadEligibleConflictDecisionFromCacheLocked(
-    const Task& task,
-    const Task::PerItemCallbackCookie* perItemCookie,
-    const Task::ConflictDecisionScope& scope,
-    std::wstring_view conflictDestinationPath,
-    FileOperations::ConflictSizeRelation sizeRelation = FileOperations::ConflictSizeRelation::Unknown) noexcept
+[[nodiscard]] const Task::CachedConflictDecision* LoadEligibleConflictDecisionFromCacheLocked(const Task& task,
+                                                                                              const Task::PerItemCallbackCookie* perItemCookie,
+                                                                                              const Task::ConflictDecisionScope& scope,
+                                                                                              std::wstring_view conflictDestinationPath) noexcept
 {
     for (const std::optional<Task::CachedConflictDecision>& entry : task._conflictArbiter.decisionCache)
     {
@@ -6091,7 +6153,7 @@ struct ConflictActionPolicy
         {
             continue;
         }
-        if (IsCachedConflictDecisionEligible(task, perItemCookie, scope, conflictDestinationPath, entry->action, sizeRelation))
+        if (IsCachedConflictDecisionEligible(task, perItemCookie, scope, conflictDestinationPath, entry->action))
         {
             return &entry.value();
         }
@@ -6104,6 +6166,13 @@ struct ConflictActionPolicy
 {
     const ConflictAction contextual = FileOperations::ConflictBroker::ContextualAnswer(action);
     return contextual == ConflictAction::None ? action : contextual;
+}
+
+[[nodiscard]] constexpr bool IsDestructiveCollisionChoice(ConflictAction action) noexcept
+{
+    action = ConflictPolicyItemAction(action);
+    return action == ConflictAction::Overwrite || action == ConflictAction::ReplaceReadOnly || action == ConflictAction::ReplaceLink ||
+           action == ConflictAction::DiscardSource;
 }
 
 struct MatchedConflictRule final
@@ -6129,7 +6198,6 @@ struct MatchedConflictRule final
 [[nodiscard]] MatchedConflictRule LoadConflictPolicyGrantLocked(const Task::ConflictArbiter& arbiter,
                                                                 ConflictBucket bucket,
                                                                 const Task::ConflictDecisionScope& scope,
-                                                                FileOperations::ConflictItemComparison comparison,
                                                                 const ConflictActionPolicy& offered) noexcept
 {
     MatchedConflictRule match;
@@ -6144,15 +6212,11 @@ struct MatchedConflictRule final
             match.Add(action, Task::ConflictArbiter::kPresetPolicyGeneration);
     }
 
-    if (bucket == ConflictBucket::RegularFileExists)
+    for (const auto& rule : kContextualCollisionRules)
     {
-        for (const auto& rule : kContextualCollisionRules)
-        {
-            const uint64_t generation = arbiter.PolicyGeneration(rule.policy);
-            if (generation != 0u && IsCachedActionOffered(offered, bucket, ConflictPolicyItemAction(rule.action)) &&
-                MatchesContextualCollision(rule.condition, comparison))
-                match.Add(rule.action, generation);
-        }
+        const uint64_t generation = arbiter.PolicyGeneration(rule.policy);
+        if (generation != 0u && offered.Contains(rule.action))
+            match.Add(rule.action, generation);
     }
     return match;
 }
@@ -6218,11 +6282,12 @@ struct DeferredConsentPromptFacts
     bool allowLiveInvalidation               = true;
     std::optional<size_t> itemIndex;
     std::wstring destinationRootId;
-    bool applyToAllEligible = false;
-    bool itemCountKnown     = false;
-    uint64_t itemCount      = 0;
-    bool bytesKnown         = false;
-    uint64_t bytes          = 0;
+    bool applyToAllEligible   = false;
+    uint32_t metadataLossMask = 0u;
+    bool itemCountKnown       = false;
+    uint64_t itemCount        = 0;
+    bool bytesKnown           = false;
+    uint64_t bytes            = 0;
     std::optional<FileOperations::ProviderIdentitySnapshot> sourceIdentity;
     std::optional<FileOperations::ProviderIdentitySnapshot> destinationIdentity;
     std::wstring consentDetail; // C1: what a permanent-delete confirmation deletes
@@ -6505,8 +6570,62 @@ struct ConflictPromptBeginResult
     ConflictBucket bucket = ConflictBucket::Unknown;
     Task::ConflictDecisionScope decisionScope{};
     std::optional<FileOperations::ConflictObservationReference> acceptedObservation;
-    bool fromPolicy = false; // I63 B6: decided by a bulk policy the user chose earlier in this task
+    ConflictAction policy = ConflictAction::None;
 };
+
+struct ObservedConflictPair final
+{
+    Task::ConflictPromptState::ItemMetadata source;
+    Task::ConflictPromptState::ItemMetadata destination;
+};
+
+[[nodiscard]] Task::ConflictPromptState::ItemMetadata MakeObservedConflictMetadata(uint64_t sizeBytes, int64_t lastWriteTime, unsigned long attributes) noexcept
+{
+    return {.available = true, .objectKindKnown = true, .sizeKnown = true, .sizeBytes = sizeBytes, .lastWriteTime = lastWriteTime, .attributes = attributes};
+}
+
+struct ConflictPromptOptions final
+{
+    bool ignoreCachedDecision                                   = false;
+    bool allowDestructiveReplacement                            = false;
+    const DeferredConsentPromptFacts* consentFacts              = nullptr;
+    bool exactExecutionPaths                                    = false;
+    bool allowReadOnlyDelete                                    = false;
+    bool allowDiscardSource                                     = false;
+    bool allowSafeRenameKeepBoth                                = false;
+    const Task::AcceptedMoveSourceRemoval* offeredSourceRemoval = nullptr;
+    bool removalOnly                                            = false;
+    uint32_t remainingQuestions                                 = 0u;
+    bool allowRetryAllLocked                                    = false;
+    bool cachedSkipOnly                                         = false;
+    bool retryAfterStageAbort                                   = false;
+    bool originalMoveDestination                                = false;
+    const ObservedConflictPair* observedPair                    = nullptr;
+};
+
+#ifdef ENABLE_TESTS
+void HoldNativeCapGateForSelfTest(Task& task, std::atomic<unsigned int>& gate, unsigned int armed = 1u) noexcept
+{
+    const unsigned int parked = armed + 1u;
+    if (! gate.compare_exchange_strong(armed, parked, std::memory_order_acq_rel))
+        return;
+    const ULONGLONG start = GetTickCount64();
+    while (gate.load(std::memory_order_acquire) == parked && ! task.CancelRequestedDurable())
+    {
+        if (GetTickCount64() - start > 60'000u)
+        {
+            task.RequestCancel();
+            break;
+        }
+        Sleep(1u);
+    }
+}
+#endif
+
+[[nodiscard]] bool HasExactMoveCollisionIdentity(const Task::MoveCollisionFacts& facts) noexcept
+{
+    return facts.identity && ! facts.identity->objectId.empty() && ! facts.identity->revisionId.empty();
+}
 
 [[nodiscard]] ConflictPromptBeginResult BeginConflictPrompt(Task& task,
                                                             const Task::PerItemCallbackCookie* perItemCookie,
@@ -6516,34 +6635,57 @@ struct ConflictPromptBeginResult
                                                             std::wstring_view destinationPath,
                                                             bool allowRetry,
                                                             unsigned int attemptCount,
-                                                            bool ignoreCachedDecision,
-                                                            bool allowDestructiveReplacement                            = false,
-                                                            const DeferredConsentPromptFacts* consentFacts              = nullptr,
-                                                            bool exactExecutionPaths                                    = false,
-                                                            bool allowReadOnlyDelete                                    = false,
-                                                            bool allowDiscardSource                                     = false,
-                                                            bool allowCorroboratedRenameKeepBoth                        = false,
-                                                            const Task::AcceptedMoveSourceRemoval* offeredSourceRemoval = nullptr) noexcept
+                                                            ConflictPromptOptions promptOptions) noexcept
 {
-    const auto selectedAdmission = task.LoadSelectedAdmission();
+    const bool removalOnly           = promptOptions.removalOnly;
+    const bool ignoreCachedDecision  = promptOptions.ignoreCachedDecision || removalOnly;
+    const auto* consentFacts         = promptOptions.consentFacts;
+    const auto* offeredSourceRemoval = promptOptions.offeredSourceRemoval;
+    bool allowDiscardSource          = promptOptions.allowDiscardSource;
+    const auto selectedAdmission     = task.LoadSelectedAdmission();
     // Exact paths are supplied only by an executor holding this mutation's bound authority.
     // Provider callbacks/root traversal must retain their existing diagnostic-path resolution.
-    auto [promptSourcePath, promptDestinationPath] = exactExecutionPaths ? std::pair{std::wstring(sourcePath), std::wstring(destinationPath)}
-                                                                         : GetMostSpecificPathsForDiagnostics(task, perItemCookie, sourcePath, destinationPath);
+    auto [promptSourcePath, promptDestinationPath] = (promptOptions.exactExecutionPaths || removalOnly)
+                                                         ? std::pair{std::wstring(sourcePath), std::wstring(destinationPath)}
+                                                         : GetMostSpecificPathsForDiagnostics(task, perItemCookie, sourcePath, destinationPath);
     const auto plans                               = selectedAdmission->plans;
     const std::optional<size_t> displayItemIndex =
         perItemCookie != nullptr ? std::optional<size_t>(perItemCookie->itemIndex) : (consentFacts != nullptr ? consentFacts->itemIndex : std::nullopt);
     const auto pathDisplay =
         plans ? FileOperations::ResolveConflictPathDisplay(*plans, task._operation, displayItemIndex, promptSourcePath, promptDestinationPath)
               : FileOperations::ConflictPathDisplay{};
+    // The question authorizes the retained selected root, even if a descendant stopped
+    // the walk. Report only completed removals in that root, after its workers are quiet.
+    std::wstring deleteBlockerDetail;
+    if (promptOptions.allowReadOnlyDelete && perItemCookie && perItemCookie->readonlyDeleteBlocked.load(std::memory_order_acquire) &&
+        ! perItemCookie->readonlyBlockerPath.empty() && perItemCookie->readonlyBlockerPath != promptSourcePath)
+    {
+        const UINT label    = perItemCookie->readonlyBlockerKind == FileSystemFileWorkKind::Directory ? IDS_FMT_FILEOPS_READONLY_BLOCKER_FOLDER
+                                                                                                      : IDS_FMT_FILEOPS_READONLY_BLOCKER_FILE;
+        deleteBlockerDetail = FormatStringResource(nullptr, label, perItemCookie->readonlyBlockerPath);
+        if (const auto removed = task.CompletedDeleteObjectCount(perItemCookie->itemIndex))
+            deleteBlockerDetail += L"\r\n" + FormatStringResource(nullptr, IDS_FMT_FILEOPS_ALREADY_REMOVED_IN_FOLDER, *removed);
+    }
     const bool sourceUsesWin32Metadata = NavigationLocation::EqualsNoCase(task._sourcePluginId, L"builtin/file-system");
     const bool destinationUsesWin32Metadata =
         NavigationLocation::EqualsNoCase(selectedAdmission->destination->pluginId, L"builtin/file-system") ||
         (selectedAdmission->destination->pluginId.empty() && ! selectedAdmission->destination->fileSystem && sourceUsesWin32Metadata);
-
+#ifdef ENABLE_TESTS
+    const bool capWitness = bucket == ConflictBucket::PlaceholderHydration && task._debugNativeCapConsentGate.load(std::memory_order_acquire) != 0u;
+    if (capWitness)
+        HoldNativeCapGateForSelfTest(task, task._debugNativeCapConsentGate);
+#endif
     std::unique_lock lock(task._conflictArbiter.mutex);
-    task._conflictArbiter.cv.wait(lock, [&]() noexcept {
-        return ! task._conflictArbiter.prompt.active || task._cancelled.load(std::memory_order_acquire) || task._stopToken.stop_requested();
+    task._conflictArbiter.cv.wait(lock,
+                                  [&]() noexcept
+    {
+        const DWORD owner    = task._conflictArbiter.settlingSkipThreadId;
+        const bool available = ! task._conflictArbiter.prompt.active && (! owner || (promptOptions.cachedSkipOnly && owner == GetCurrentThreadId()));
+#ifdef ENABLE_TESTS
+        if (capWitness && task._debugNativeCapConsentGate.load(std::memory_order_acquire) == 3u)
+            task._debugNativeCapConsentGate.store(! available && owner != 0u ? 4u : 5u, std::memory_order_release);
+#endif
+        return available || task._cancelled.load(std::memory_order_acquire) || task._stopToken.stop_requested();
     });
 
     if (task._cancelled.load(std::memory_order_acquire) || task._stopToken.stop_requested())
@@ -6558,20 +6700,55 @@ struct ConflictPromptBeginResult
     task._conflictArbiter.prompt.pathDisplay     = pathDisplay;
     lock.unlock();
 
-    task.RequestPresentationReveal();
+    // Collected pairs already carry both observations. Matching a cached answer
+    // must not reveal a hidden task just to prepare a question that nobody sees.
+    if (! promptOptions.observedPair)
+        task.RequestPresentationReveal();
 
-    const uint64_t metadataStartUs                     = PerfNowUs();
-    const wil::com_ptr_nothrow<IFileSystemIO> sourceIo = QueryFileSystemIo(task._fileSystem.get());
-    wil::com_ptr_nothrow<IFileSystemIO> destinationIo =
-        selectedAdmission->destination->fileSystem ? QueryFileSystemIo(selectedAdmission->destination->fileSystem.get()) : sourceIo;
-    const Task::ConflictPromptState::ItemMetadata sourceMetadata =
-        ReadConflictItemMetadata(task._fileSystem.get(), sourceIo.get(), promptSourcePath, sourceUsesWin32Metadata);
-    const Task::ConflictPromptState::ItemMetadata destinationMetadata =
-        ReadConflictItemMetadata(selectedAdmission->destination->fileSystem ? selectedAdmission->destination->fileSystem.get() : task._fileSystem.get(),
-                                 destinationIo.get(),
-                                 promptDestinationPath,
-                                 destinationUsesWin32Metadata);
-    const uint64_t metadataUs = PerfElapsedUs(metadataStartUs);
+    const uint64_t metadataStartUs = PerfNowUs();
+    std::wstring actualDestinationLeaf;
+    const auto requestedDestinationLeaf = std::wstring_view(promptDestinationPath).substr(promptDestinationPath.find_last_of(L"\\/") + 1u);
+    const auto extensionStart           = requestedDestinationLeaf.find(L'.');
+    const bool couldBeShortName =
+        ! requestedDestinationLeaf.empty() && requestedDestinationLeaf.find(L' ') == std::wstring_view::npos &&
+        (extensionStart == std::wstring_view::npos ? requestedDestinationLeaf.size() <= 8u
+                                                   : extensionStart > 0u && extensionStart <= 8u && requestedDestinationLeaf.size() - extensionStart <= 4u &&
+                                                         requestedDestinationLeaf.find(L'.', extensionStart + 1u) == std::wstring_view::npos);
+    const bool siblingMayBePublishing =
+        task._sourcePaths.size() > 1u ||
+        (task._sourcePaths.size() == 1u && ! NavigationLocation::EqualsNoCase(task._sourcePaths.front().native(), promptSourcePath));
+    // The filesystem can expose an alias before the publishing worker reports its receipt.
+    const bool checkAlternateName = ! removalOnly && IsDestinationCollisionBucket(bucket) && destinationUsesWin32Metadata && couldBeShortName &&
+                                    (siblingMayBePublishing || task._hasPublishedLiveOutput.load(std::memory_order_acquire)) &&
+                                    NavigationLocation::LooksLikeWindowsAbsolutePath(promptDestinationPath);
+    const auto itemMetadata       = [&]() noexcept -> ObservedConflictPair
+    {
+        if (promptOptions.observedPair)
+        {
+            if (checkAlternateName)
+            {
+                WIN32_FIND_DATAW entry{};
+                if (FindWin32ConflictDirectoryEntry(promptDestinationPath, entry))
+                    actualDestinationLeaf = entry.cFileName;
+            }
+#ifdef ENABLE_TESTS
+            g_fileOpsConflictMetadataPausePoint.Pause(g_fileOpsConflictMetadataPauseBailoutMs.load(std::memory_order_acquire));
+#endif
+            return *promptOptions.observedPair;
+        }
+        const auto sourceIo              = QueryFileSystemIo(task._fileSystem.get());
+        IFileSystem* const destinationFs = selectedAdmission->destination->fileSystem.get();
+        const auto destinationIo         = destinationFs ? QueryFileSystemIo(destinationFs) : sourceIo;
+        return {.source      = ReadConflictItemMetadata(task._fileSystem.get(), sourceIo.get(), promptSourcePath, sourceUsesWin32Metadata),
+                .destination = ReadConflictItemMetadata(destinationFs ? destinationFs : task._fileSystem.get(),
+                                                        destinationIo.get(),
+                                                        promptDestinationPath,
+                                                        destinationUsesWin32Metadata,
+                                                        checkAlternateName ? &actualDestinationLeaf : nullptr)};
+    }();
+    const auto& sourceMetadata      = itemMetadata.source;
+    const auto& destinationMetadata = itemMetadata.destination;
+    const uint64_t metadataUs       = PerfElapsedUs(metadataStartUs);
     task._perf.conflictMetadataUs.fetch_add(metadataUs, std::memory_order_relaxed);
     if (Debug::Perf::IsCaptureEnabled())
     {
@@ -6579,8 +6756,9 @@ struct ConflictPromptBeginResult
             L"FileOps.Conflict.MetadataPromptUs", L"", metadataUs, sourceMetadata.available ? 1u : 0u, destinationMetadata.available ? 1u : 0u, S_OK);
     }
 
-    bucket = RefineTypedConflictBucket(task._operation, bucket, sourceMetadata, destinationMetadata);
-    // Both contextual rules and the same-size Delete source repeat use the comparison published on the prompt.
+    if (! removalOnly)
+        bucket = RefineTypedConflictBucket(task._operation, bucket, sourceMetadata, destinationMetadata);
+    // Attribute-based contextual rules use the comparison published on the prompt.
     FileOperations::ConflictItemComparison itemComparison{};
     if ((bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists) && sourceMetadata.available &&
         destinationMetadata.available && ! sourceMetadata.isDirectory && ! destinationMetadata.isDirectory && ! sourceMetadata.isLink &&
@@ -6603,8 +6781,15 @@ struct ConflictPromptBeginResult
         allowDiscardSource =
             agreesWithDisplay(offeredSourceRemoval->source, sourceMetadata) && agreesWithDisplay(offeredSourceRemoval->destination, destinationMetadata);
     }
-    const bool allowKeepBoth                  = allowCorroboratedRenameKeepBoth || IsKeepBothActionEligible(task, perItemCookie, bucket, promptDestinationPath);
+    const bool allowKeepBoth = promptOptions.allowSafeRenameKeepBoth || IsKeepBothActionEligible(task, perItemCookie, bucket, promptDestinationPath);
     Task::ConflictDecisionScope decisionScope = BuildConflictDecisionScope(task, perItemCookie, bucket, sourceMetadata, destinationMetadata);
+    if (removalOnly)
+    {
+        decisionScope.removalOnly        = true;
+        decisionScope.applyToAllEligible = false;
+    }
+    if (promptOptions.retryAfterStageAbort)
+        decisionScope.applyToAllEligible = false;
     if (allowKeepBoth && perItemCookie != nullptr)
     {
         decisionScope.keepBothContext = ! perItemCookie->operationDestinationPath.empty() &&
@@ -6616,6 +6801,7 @@ struct ConflictPromptBeginResult
     {
         decisionScope.destinationRootId  = consentFacts->destinationRootId;
         decisionScope.applyToAllEligible = consentFacts->applyToAllEligible;
+        decisionScope.metadataLossMask   = consentFacts->metadataLossMask;
         if (bucket == ConflictBucket::RecycleFailed || bucket == ConflictBucket::RecycleFailedByName)
         {
             // Q2: the task-scoped grant covers every later item of this task whose Recycle fails
@@ -6627,6 +6813,37 @@ struct ConflictPromptBeginResult
             decisionScope.destinationKind     = Task::ConflictItemKind::Unknown;
             decisionScope.destinationLinkKind = Task::ConflictLinkKind::Unknown;
         }
+    }
+    const bool nameCollision = ! removalOnly && (bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists ||
+                                                 bucket == ConflictBucket::TypeMismatch || bucket == ConflictBucket::DestinationLink);
+    // Distinguish the selected file from a file inside a single selected folder.
+    const auto* singleTransfer   = plans && plans->size() == 1u ? std::get_if<FileOperations::TransferPlan>(&plans->front()) : nullptr;
+    const bool singleRegularFile = nameCollision && decisionScope.sourceKind == Task::ConflictItemKind::RegularFile && task._sourcePaths.size() == 1u &&
+                                   (singleTransfer && singleTransfer->sourceEndpoint.pathIdentity
+                                        ? EquivalentPath(*singleTransfer->sourceEndpoint.pathIdentity, task._sourcePaths.front().native(), promptSourcePath)
+                                        : task._sourcePaths.front().native() == promptSourcePath);
+    auto prior = nameCollision && task._state ? task._state->MatchPublishedDestination(task, promptDestinationPath) : FileOperations::PriorTaskOutput::None;
+    const bool aliasRisk = nameCollision && checkAlternateName && ! NavigationLocation::EqualsNoCase(requestedDestinationLeaf, actualDestinationLeaf);
+    if (aliasRisk && prior != FileOperations::PriorTaskOutput::SameName)
+    {
+        if (task._state && ! actualDestinationLeaf.empty())
+        {
+            const auto actualPath = std::filesystem::path(promptDestinationPath).replace_filename(actualDestinationLeaf);
+            prior                 = task._state->MatchPublishedDestination(task, actualPath.native());
+        }
+        if (actualDestinationLeaf.empty() || (prior == FileOperations::PriorTaskOutput::None && siblingMayBePublishing))
+            prior = FileOperations::PriorTaskOutput::Uncertain;
+    }
+    const bool mayRepeatDestructiveCollision = prior == FileOperations::PriorTaskOutput::None;
+    const bool protectEarlierOutput          = prior == FileOperations::PriorTaskOutput::SameName ||
+                                               (prior == FileOperations::PriorTaskOutput::Uncertain &&
+                                                (aliasRisk || (selectedAdmission->interlock && selectedAdmission->interlock->sharedDestinationNames)));
+    if (protectEarlierOutput)
+    {
+        allowRetry                                = false;
+        allowDiscardSource                        = false;
+        promptOptions.allowDestructiveReplacement = false;
+        decisionScope.applyToAllEligible          = false;
     }
     lock.lock();
 
@@ -6641,24 +6858,50 @@ struct ConflictPromptBeginResult
     // availability under that same lock; no other waiter can add a grant before this one retires.
     // Existing scopes remain replaceable at capacity, and no older grant is evicted.
     const bool repeatCapacityAvailable      = ! decisionScope.applyToAllEligible || CanRetainConflictScopeLocked(task._conflictArbiter, decisionScope);
-    const ConflictActionPolicy actionPolicy = BuildConflictActionPolicy(bucket,
-                                                                        allowRetry,
-                                                                        allowKeepBoth,
-                                                                        decisionScope.applyToAllEligible && repeatCapacityAvailable,
-                                                                        allowDestructiveReplacement,
-                                                                        consentFacts != nullptr && consentFacts->allowConcurrentRun,
-                                                                        consentFacts == nullptr || consentFacts->allowLiveInvalidation,
-                                                                        allowReadOnlyDelete,
-                                                                        task._operation,
-                                                                        allowDiscardSource,
-                                                                        itemComparison,
-                                                                        decisionScope.applyToAllEligible);
-
-    if (! ignoreCachedDecision)
+    const ConflictRecoveryMode recoveryMode = removalOnly ? ConflictRecoveryMode::RemovalOnly
+                                              : promptOptions.allowRetryAllLocked && promptOptions.remainingQuestions > 1u
+                                                  ? ConflictRecoveryMode::CollectedLocks
+                                                  : ConflictRecoveryMode::Ordinary;
+    // The extra proof belongs only to the matching-name Move rule. It cannot broaden
+    // Replace, rescue a known prior publication, or turn a changed pair into a grant.
+    const bool originalNamePair    = promptOptions.originalMoveDestination && ! ignoreCachedDecision && allowDiscardSource && offeredSourceRemoval &&
+                                     offeredSourceRemoval->matchingNames && ! aliasRisk && prior == FileOperations::PriorTaskOutput::Uncertain &&
+                                     task._liveOutputIndexOverflowed.load(std::memory_order_acquire) && selectedAdmission->interlock &&
+                                     ! selectedAdmission->interlock->sharedDestinationNames;
+    const bool repeatSourceRemoval = offeredSourceRemoval && (mayRepeatDestructiveCollision || originalNamePair) &&
+                                     HasExactMoveCollisionIdentity(offeredSourceRemoval->source) &&
+                                     HasExactMoveCollisionIdentity(offeredSourceRemoval->destination);
+    const auto sourceRemovalPolicy = ! allowDiscardSource    ? MoveSourceRemovalPolicy::Unavailable
+                                     : ! repeatSourceRemoval ? MoveSourceRemovalPolicy::OneShot
+                                     : originalNamePair      ? MoveSourceRemovalPolicy::MatchingNamesOnly
+                                                             : MoveSourceRemovalPolicy::Contextual;
+    const auto buildActionPolicy   = [&](bool contextualRulesEligible) noexcept
     {
-        const auto match                 = LoadConflictPolicyGrantLocked(task._conflictArbiter, bucket, decisionScope, itemComparison, actionPolicy);
-        const ConflictAction policyGrant = match.rule;
-        if (! match.disagreement && policyGrant != ConflictAction::None)
+        return BuildConflictActionPolicy(bucket,
+                                         allowRetry,
+                                         allowKeepBoth,
+                                         decisionScope.applyToAllEligible && repeatCapacityAvailable,
+                                         promptOptions.allowDestructiveReplacement,
+                                         consentFacts != nullptr && consentFacts->allowConcurrentRun,
+                                         consentFacts == nullptr || consentFacts->allowLiveInvalidation,
+                                         promptOptions.allowReadOnlyDelete,
+                                         task._operation,
+                                         sourceRemovalPolicy,
+                                         itemComparison,
+                                         contextualRulesEligible,
+                                         offeredSourceRemoval && offeredSourceRemoval->matchingNames,
+                                         recoveryMode);
+    };
+    const ConflictActionPolicy actionPolicy = buildActionPolicy(decisionScope.applyToAllEligible);
+
+    if (! ignoreCachedDecision && ! protectEarlierOutput && (! promptOptions.cachedSkipOnly || bucket == ConflictBucket::RegularFileExists))
+    {
+        const auto match          = LoadConflictPolicyGrantLocked(task._conflictArbiter, bucket, decisionScope, actionPolicy);
+        const bool repeatNameRule = originalNamePair && match.rule == ConflictAction::DiscardSourceMatchingNames;
+        const ConflictAction policyGrant =
+            mayRepeatDestructiveCollision || repeatNameRule || ! IsDestructiveCollisionChoice(match.rule) ? match.rule : ConflictAction::None;
+        const bool matchingPolicy = ! match.disagreement && policyGrant != ConflictAction::None;
+        if (matchingPolicy && (! promptOptions.cachedSkipOnly || ConflictPolicyItemAction(policyGrant) == ConflictAction::Skip))
         {
             // One Issues row per policy with a count (Q10), joined to the prompt that set it; no note per item.
             auto accepted = MakeAcceptedConflictDiagnosticLocked(
@@ -6676,12 +6919,14 @@ struct ConflictPromptBeginResult
                 else if (aggregatePublication.has_value())
                     task._state->PublishCachedConflictAggregate(std::move(aggregatePublication.value()), false);
             }
-            return {ConflictPolicyItemAction(policyGrant), false, true, bucket, decisionScope, observation, true};
+            return {ConflictPolicyItemAction(policyGrant), false, true, bucket, decisionScope, observation, policyGrant};
         }
-        if (const auto* cachedDecision = match.disagreement ? nullptr
-                                                            : LoadEligibleConflictDecisionFromCacheLocked(
-                                                                  task, perItemCookie, decisionScope, promptDestinationPath, itemComparison.size);
-            cachedDecision != nullptr && IsCachedActionOffered(actionPolicy, bucket, cachedDecision->action))
+        if (const auto* cachedDecision = match.disagreement || matchingPolicy
+                                             ? nullptr
+                                             : LoadEligibleConflictDecisionFromCacheLocked(task, perItemCookie, decisionScope, promptDestinationPath);
+            cachedDecision != nullptr && IsCachedActionOffered(actionPolicy, bucket, cachedDecision->action) &&
+            (! promptOptions.cachedSkipOnly || cachedDecision->action == ConflictAction::Skip) &&
+            (mayRepeatDestructiveCollision || ! IsDestructiveCollisionChoice(cachedDecision->action)))
         {
             const ConflictAction action = cachedDecision->action;
             auto accepted               = MakeAcceptedConflictDiagnosticLocked(
@@ -6705,6 +6950,14 @@ struct ConflictPromptBeginResult
         }
     }
 
+    if (promptOptions.cachedSkipOnly)
+    {
+        lock.unlock();
+        ClearConflictPrompt(task);
+        return {ConflictAction::None, false, false, bucket, decisionScope};
+    }
+
+    // The full policy above evaluates presets. Only the displayed creation of a bulk rule needs multiple items.
     SetConflictPromptLocked(task,
                             bucket,
                             status,
@@ -6713,21 +6966,36 @@ struct ConflictPromptBeginResult
                             sourceMetadata,
                             destinationMetadata,
                             decisionScope,
-                            actionPolicy,
+                            singleRegularFile ? buildActionPolicy(false) : actionPolicy,
                             attemptCount,
                             consentFacts);
-    task._conflictArbiter.prompt.repeatUnavailableReason = ! repeatCapacityAvailable ? FileOperations::ConflictRepeatUnavailableReason::CacheFull
-                                                           : bucket == ConflictBucket::DiskFull && ! decisionScope.applyToAllEligible
-                                                               ? FileOperations::ConflictRepeatUnavailableReason::UnqualifiedDestination
-                                                               : FileOperations::ConflictRepeatUnavailableReason::None;
-    task._conflictArbiter.prompt.pathDisplay             = pathDisplay;
-    auto diagnostic                                      = MakeConflictDiagnosticContextLocked(task);
-    // I35 R5.1: a question is not a problem. A deferred-consent prompt or a first typed collision
-    // (an existing or read-only destination, a type or name mismatch, a link) is an Information note;
-    // a prompt raised by a failure (sharing, access, disk, path, network, unknown, unsupported link)
-    // or after a failed retry stays a Warning.
+    if (protectEarlierOutput)
+        task._conflictArbiter.prompt.consentDetail = LoadStringResource(
+            nullptr, prior == FileOperations::PriorTaskOutput::SameName ? IDS_FILEOPS_CONFLICT_ALREADY_SAVED : IDS_FILEOPS_CONFLICT_POSSIBLE_OUTPUT);
+    if (! deleteBlockerDetail.empty() && (! sourceMetadata.objectKindKnown || sourceMetadata.isDirectory))
+        task._conflictArbiter.prompt.consentDetail = std::move(deleteBlockerDetail);
+    // The limit explains the first early question even with Notes turned off.
+    if (task._conflictArbiter.collectionLimit == Task::ConflictArbiter::CollectionLimit::Pending &&
+        (bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::SharingViolation) && ! consentFacts)
+    {
+        task._conflictArbiter.prompt.consentNote = LoadStringResource(nullptr, IDS_FILEOPS_COLLECTION_LIMIT);
+        task._conflictArbiter.collectionLimit    = Task::ConflictArbiter::CollectionLimit::Presented;
+    }
+    if (promptOptions.retryAfterStageAbort)
+        task._conflictArbiter.prompt.consentNote = LoadStringResource(nullptr, IDS_FILEOPS_DISK_FULL_RETRY_REPLACEMENT);
+    task._conflictArbiter.prompt.remainingQuestions = promptOptions.remainingQuestions;
+    task._conflictArbiter.prompt.repeatUnavailableReason =
+        ! repeatCapacityAvailable ? FileOperations::ConflictRepeatUnavailableReason::CacheFull
+        : ! removalOnly && ! promptOptions.retryAfterStageAbort && bucket == ConflictBucket::DiskFull && ! decisionScope.applyToAllEligible
+            ? FileOperations::ConflictRepeatUnavailableReason::UnqualifiedDestination
+            : FileOperations::ConflictRepeatUnavailableReason::None;
+    task._conflictArbiter.prompt.pathDisplay = pathDisplay;
+    auto diagnostic                          = MakeConflictDiagnosticContextLocked(task);
+    // A recoverable lock or access question records the reason for an answer.
+    // The terminal item, not the question, reports any unresolved failure.
     const bool typedCollision = ! IsRetryableConflictBucket(bucket) && bucket != ConflictBucket::UnsupportedReparse && bucket != ConflictBucket::PathTooLong;
-    const bool informationalPrompt = attemptCount == 0u && (consentFacts != nullptr || typedCollision);
+    const bool informationalPrompt = removalOnly || promptOptions.retryAfterStageAbort || bucket == ConflictBucket::SharingViolation ||
+                                     bucket == ConflictBucket::AccessDenied || (attemptCount == 0u && (consentFacts != nullptr || typedCollision));
     diagnostic.severity =
         informationalPrompt ? FolderWindow::FileOperationState::DiagnosticSeverity::Info : FolderWindow::FileOperationState::DiagnosticSeverity::Warning;
     diagnostic.category    = L"item.conflict.prompt";
@@ -6735,6 +7003,8 @@ struct ConflictPromptBeginResult
     auto pendingAggregates = TakePendingCachedConflictAggregatesLocked(task);
     lock.unlock();
 
+    if (promptOptions.observedPair)
+        task.RequestPresentationReveal();
     task.RequestActionablePromptPresentation();
 
     if (task._state != nullptr)
@@ -6760,27 +7030,27 @@ struct ConflictPromptBeginResult
 {
     // No exact destination authority accompanies a provider-returned conflict. The one source
     // exception is an explicitly confirmed readonly delete of an exact retained selected root.
-    return BeginConflictPrompt(task,
-                               perItemCookie,
-                               bucket,
-                               status,
-                               sourcePath,
-                               destinationPath,
-                               allowRetry,
-                               attemptCount,
-                               ignoreCachedDecision,
-                               false,
-                               nullptr,
-                               allowReadOnlyDelete,
-                               allowReadOnlyDelete);
+    return BeginConflictPrompt(
+        task,
+        perItemCookie,
+        bucket,
+        status,
+        sourcePath,
+        destinationPath,
+        allowRetry,
+        attemptCount,
+        {.ignoreCachedDecision = ignoreCachedDecision, .exactExecutionPaths = allowReadOnlyDelete, .allowReadOnlyDelete = allowReadOnlyDelete});
 }
 
-[[nodiscard]] std::pair<ConflictAction, bool> WaitForConflictDecision(
-    Task& task,
-    const void* cookieKey,
-    const Task::ConflictDecisionScope& decisionScope,
-    std::optional<FileOperations::ConflictObservationReference>* observation = nullptr) noexcept
+[[nodiscard]] std::pair<ConflictAction, bool> WaitForConflictDecision(Task& task,
+                                                                      const void* cookieKey,
+                                                                      const Task::ConflictDecisionScope& decisionScope,
+                                                                      std::optional<FileOperations::ConflictObservationReference>* observation,
+                                                                      ConflictAction* acceptedPolicy,
+                                                                      Task::PerItemCallbackCookie* nativeItem) noexcept
 {
+    if (acceptedPolicy)
+        *acceptedPolicy = ConflictAction::None;
     if (observation != nullptr)
         observation->reset();
     bool consentPrompt          = false;
@@ -6790,6 +7060,31 @@ struct ConflictPromptBeginResult
         consentPrompt      = task._conflictArbiter.prompt.deferredConsent;
         expectedGeneration = task._conflictArbiter.prompt.generation;
     }
+    bool settleNativeSkips       = false;
+    const auto releaseSettlement = wil::scope_exit([&]() noexcept
+    {
+        if (! settleNativeSkips)
+            return;
+        // The answered question is gone. Other workers can finish copying but cannot
+        // ask the next question until the bounded, noninteractive cache pass is done.
+#ifdef ENABLE_TESTS
+        HoldNativeCapGateForSelfTest(task, task._debugNativeCapDrainGate);
+#endif
+        ApplyNativeCopyCapSkip(*nativeItem);
+        {
+            std::scoped_lock lock(task._conflictArbiter.mutex);
+#ifdef ENABLE_TESTS
+            task._debugNativeCapSkipsAtRelease.store(task._debugNativeSettledSkips.load(std::memory_order_acquire), std::memory_order_release);
+#endif
+            task._conflictArbiter.settlingSkipThreadId = 0u;
+        }
+        task._conflictArbiter.cv.notify_all();
+#ifdef ENABLE_TESTS
+        // Let the test's separate consent callback finish before the Native provider returns.
+        HoldNativeCapGateForSelfTest(task, task._debugNativeCapDrainGate, 3u);
+#endif
+    });
+
     // The worker now waits for a person. A queued task that has not entered is passed meanwhile.
     task.SetAwaitingUserDecision(true);
     const auto answeredScope     = wil::scope_exit([&task]() noexcept { task.SetAwaitingUserDecision(false); });
@@ -6929,6 +7224,14 @@ struct ConflictPromptBeginResult
                 action = ConflictPolicyItemAction(action);
             }
         }
+        if (nativeItem && action == ConflictAction::Skip && applyToAll && decisionScope.bucket == ConflictBucket::RegularFileExists &&
+            task._conflictArbiter.collectionLimit != Task::ConflictArbiter::CollectionLimit::NotReached &&
+            nativeItem->nativeDeferredCopy.load(std::memory_order_acquire))
+        {
+            task._conflictArbiter.settlingSkipThreadId = GetCurrentThreadId();
+            settleNativeSkips                          = true;
+        }
+
         // Consume, publish repeat policy, reset the event and release ownership as one
         // transition. Diagnostics may flush only after no accepted prompt remains live.
         FileOperations::ConflictBroker::ResetLocked(task._conflictArbiter);
@@ -6962,6 +7265,8 @@ struct ConflictPromptBeginResult
     if (observation != nullptr && originatingGeneration != 0u && ! repeatStorageFailed)
         *observation = FileOperations::ConflictObservationReference{task._taskId, originatingGeneration};
 
+    if (acceptedPolicy)
+        *acceptedPolicy = chosenPolicy;
     return {action, applyToAll};
 }
 
@@ -7002,11 +7307,12 @@ struct DeferredConsentRequest
     std::wstring_view destinationPath;
     std::optional<size_t> itemIndex;
     std::wstring destinationRootId;
-    bool applyToAllEligible = false;
-    bool itemCountKnown     = false;
-    uint64_t itemCount      = 0;
-    bool bytesKnown         = false;
-    uint64_t bytes          = 0;
+    bool applyToAllEligible   = false;
+    uint32_t metadataLossMask = 0u;
+    bool itemCountKnown       = false;
+    uint64_t itemCount        = 0;
+    bool bytesKnown           = false;
+    uint64_t bytes            = 0;
     std::optional<FileOperations::ProviderIdentitySnapshot> sourceIdentity;
     std::optional<FileOperations::ProviderIdentitySnapshot> destinationIdentity;
     std::wstring consentDetail;       // C1: what a permanent-delete confirmation deletes
@@ -7035,6 +7341,7 @@ struct DeferredConsentResult
     facts.itemIndex             = request.itemIndex;
     facts.destinationRootId     = request.destinationRootId;
     facts.applyToAllEligible    = request.applyToAllEligible;
+    facts.metadataLossMask      = request.metadataLossMask;
     facts.itemCountKnown        = request.itemCountKnown;
     facts.itemCount             = request.itemCount;
     facts.bytesKnown            = request.bytesKnown;
@@ -7052,10 +7359,7 @@ struct DeferredConsentResult
                                                                       request.destinationPath,
                                                                       false,
                                                                       0u,
-                                                                      false,
-                                                                      false,
-                                                                      &facts,
-                                                                      request.exactExecutionPaths);
+                                                                      {.consentFacts = &facts, .exactExecutionPaths = request.exactExecutionPaths});
     ConflictAction action                       = promptBegin.action;
     bool applyToAll                             = false;
     auto acceptedObservation                    = promptBegin.acceptedObservation;
@@ -7076,6 +7380,133 @@ struct DeferredConsentResult
     }
     return {S_OK, action, applyToAll, acceptedObservation};
 }
+
+constexpr uint32_t kSecuritySignificantLoss = FILESYSTEM_METADATA_MOTW | FILESYSTEM_METADATA_ALTERNATE_STREAMS | FILESYSTEM_METADATA_EXTENDED_ATTRIBUTES;
+
+void PopulateMetadataLossQuestion(DeferredConsentRequest& request,
+                                  uint32_t lossMask,
+                                  std::wstring_view sourcePathProfileId,
+                                  std::wstring_view destinationPathProfileId) noexcept
+{
+    request.metadataLossMask    = lossMask;
+    request.applyToAllEligible  = lossMask != 0u && ! request.destinationRootId.empty() && ! sourcePathProfileId.empty() && ! destinationPathProfileId.empty();
+    request.exactExecutionPaths = true;
+    const auto appendFeature    = [&](uint32_t flag, UINT resource)
+    {
+        if ((lossMask & flag) == 0u)
+            return;
+        const auto label = LoadStringResource(nullptr, resource);
+        request.consentDetail =
+            request.consentDetail.empty() ? label : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, request.consentDetail, label);
+    };
+    appendFeature(FILESYSTEM_METADATA_MOTW, IDS_FILEOPS_METADATA_ZONE);
+    appendFeature(FILESYSTEM_METADATA_ALTERNATE_STREAMS, IDS_FILEOPS_METADATA_STREAMS);
+    appendFeature(FILESYSTEM_METADATA_EXTENDED_ATTRIBUTES, IDS_FILEOPS_METADATA_EA);
+}
+
+// The provider owns the leaf and its private stage. The task owns every question,
+// including the Apply to all cache shared with the bridge. No pointer outlives CopyItem.
+class NativeCopyMetadataConsent final : public IFileSystemCopyMetadataConsent
+{
+public:
+    NativeCopyMetadataConsent(Task& task,
+                              Task::PerItemCallbackCookie& cookie,
+                              const FileOperations::TransferPlan& plan,
+                              IFileSystemDeferredCopyFiles* deferred) noexcept
+        : _task(task),
+          _cookie(cookie),
+          _plan(plan),
+          _deferred(deferred)
+    {
+        _cookie.acceptedNativeCopyLoss.store(0u, std::memory_order_relaxed);
+    }
+
+    NativeCopyMetadataConsent(const NativeCopyMetadataConsent&)            = delete;
+    NativeCopyMetadataConsent& operator=(const NativeCopyMetadataConsent&) = delete;
+    NativeCopyMetadataConsent(NativeCopyMetadataConsent&&)                 = delete;
+    NativeCopyMetadataConsent& operator=(NativeCopyMetadataConsent&&)      = delete;
+
+    IFileSystemDeferredCopyFiles* STDMETHODCALLTYPE DeferredCopyFiles() noexcept override
+    {
+        return _deferred;
+    }
+
+    HRESULT STDMETHODCALLTYPE ConfirmCopyHydration(const wchar_t* sourcePath,
+                                                   const wchar_t* destinationPath,
+                                                   uint64_t fileBytes,
+                                                   void* cookie) noexcept override
+    {
+        if (cookie != std::addressof(_cookie) || ! sourcePath || ! *sourcePath || ! destinationPath || ! *destinationPath ||
+            _task._operation != FILESYSTEM_COPY)
+            return E_INVALIDARG;
+
+        DeferredConsentRequest request{};
+        request.risk                = FileOperations::DeferredConsentRisk::PlaceholderHydration;
+        request.status              = HRESULT_FROM_WIN32(ERROR_FILE_OFFLINE);
+        request.perItemCookie       = std::addressof(_cookie);
+        request.itemIndex           = _cookie.itemIndex;
+        request.sourcePath          = sourcePath;
+        request.destinationPath     = destinationPath;
+        request.destinationRootId   = _plan.destinationEndpoint.rootId;
+        request.applyToAllEligible  = true;
+        request.itemCountKnown      = true;
+        request.itemCount           = 1u;
+        request.bytesKnown          = true;
+        request.bytes               = fileBytes;
+        request.exactExecutionPaths = true;
+        const auto decision         = RequestDeferredConsent(_task, request);
+        RETURN_IF_FAILED(decision.status);
+        return decision.action == ConflictAction::Proceed ? S_OK : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    }
+
+    HRESULT STDMETHODCALLTYPE ConfirmCopyMetadataLoss(const wchar_t* sourcePath,
+                                                      const wchar_t* destinationPath,
+                                                      uint32_t knownLossMask,
+                                                      void* cookie) noexcept override
+    {
+        if (cookie != std::addressof(_cookie) || ! sourcePath || ! *sourcePath || ! destinationPath || ! *destinationPath || knownLossMask == 0u ||
+            (knownLossMask & ~kSecuritySignificantLoss) != 0u || _task._operation != FILESYSTEM_COPY)
+            return E_INVALIDARG;
+
+        DeferredConsentRequest request{};
+        request.risk              = FileOperations::DeferredConsentRisk::MetadataLoss;
+        request.status            = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        request.perItemCookie     = std::addressof(_cookie);
+        request.itemIndex         = _cookie.itemIndex;
+        request.sourcePath        = sourcePath;
+        request.destinationPath   = destinationPath;
+        request.destinationRootId = _plan.destinationEndpoint.rootId;
+        request.itemCountKnown    = true;
+        request.itemCount         = 1u;
+        PopulateMetadataLossQuestion(request, knownLossMask, _plan.sourceEndpoint.profileId, _plan.destinationEndpoint.profileId);
+        const auto decision = RequestDeferredConsent(_task, request);
+        RETURN_IF_FAILED(decision.status);
+        if (decision.action == ConflictAction::Skip)
+        {
+            _cookie.explicitSkipObserved.store(true, std::memory_order_release);
+            return S_FALSE;
+        }
+        if (decision.action != ConflictAction::Proceed)
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        _authorized.fetch_or(knownLossMask, std::memory_order_release);
+        return S_OK;
+    }
+
+    void STDMETHODCALLTYPE ReportCopyMetadataConsent(uint32_t acceptedOnlyLossMask, void* cookie) noexcept override
+    {
+        // A selected root can contain an unexpected loss of the same kind on another file.
+        // The provider subtracts those bits and the host intersects with actual consent.
+        if (cookie == std::addressof(_cookie))
+            _cookie.acceptedNativeCopyLoss.store(acceptedOnlyLossMask & _authorized.load(std::memory_order_acquire), std::memory_order_release);
+    }
+
+private:
+    Task& _task;
+    Task::PerItemCallbackCookie& _cookie;
+    const FileOperations::TransferPlan& _plan;
+    std::atomic<uint32_t> _authorized{0u};
+    IFileSystemDeferredCopyFiles* const _deferred;
+};
 
 [[nodiscard]] bool IsVerifiedRecycleBinMissing(std::wstring_view pluginId, HRESULT status) noexcept
 {
@@ -8466,7 +8897,12 @@ struct AtomicWriterRoute final
                                                          bool replaceReadOnlyGranted) noexcept
 {
     AtomicWriterRoute route{};
-    uint32_t effectiveBits = static_cast<uint32_t>(taskFlags);
+    // A task preference cannot authorize a different file that races into a new name.
+    // Probe and open with only this attempt's grants. A private sibling is always new.
+    constexpr uint32_t replacementFlags =
+        static_cast<uint32_t>(FILESYSTEM_FLAG_ALLOW_OVERWRITE) | static_cast<uint32_t>(FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY);
+    const uint32_t creationBits = static_cast<uint32_t>(taskFlags) & ~replacementFlags;
+    uint32_t effectiveBits      = creationBits;
     if (overwriteGranted || replaceReadOnlyGranted)
     {
         effectiveBits |= static_cast<uint32_t>(FILESYSTEM_FLAG_ALLOW_OVERWRITE);
@@ -8477,8 +8913,7 @@ struct AtomicWriterRoute final
     }
 
     route.effectiveFinalFlags  = static_cast<FileSystemFlags>(effectiveBits);
-    route.fallbackSiblingFlags = static_cast<FileSystemFlags>(
-        effectiveBits & ~(static_cast<uint32_t>(FILESYSTEM_FLAG_ALLOW_OVERWRITE) | static_cast<uint32_t>(FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY)));
+    route.fallbackSiblingFlags = static_cast<FileSystemFlags>(creationBits);
 
     if (atomicWriter && destinationPath && destinationPath[0] != L'\0')
     {
@@ -8690,6 +9125,8 @@ bool DebugReadFileOpsConflictMetadataForSelfTest(IFileSystemIO* io, std::wstring
     out.isDirectory                                        = metadata.isDirectory;
     out.attributes                                         = metadata.attributes;
     out.lastWriteTime                                      = metadata.lastWriteTime;
+    out.sizeKnown                                          = metadata.sizeKnown;
+    out.sizeBytes                                          = metadata.sizeBytes;
     return metadata.available;
 }
 
@@ -8920,7 +9357,34 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
             IsCachedActionOffered(policy, ConflictBucket::AccessDenied, ConflictAction::Skip) ||
             RefineTypedConflictBucket(FILESYSTEM_COPY, ConflictBucket::DiskFull, {}, destinationLink) != ConflictBucket::DiskFull)
             return false;
+
+        Task::ConflictPromptState::ItemMetadata regular{};
+        regular.available       = true;
+        regular.objectKindKnown = true;
+        auto readOnly           = regular;
+        readOnly.attributes     = FILE_ATTRIBUTE_READONLY;
+        for (const auto operation : {FILESYSTEM_COPY, FILESYSTEM_MOVE, FILESYSTEM_RENAME})
+        {
+            const auto denied = ClassifyConflictBucket(operation, FILESYSTEM_FLAG_NONE, nullptr, E_ACCESSDENIED, L"source", false);
+            const auto networkDenied =
+                ClassifyConflictBucket(operation, FILESYSTEM_FLAG_NONE, nullptr, HRESULT_FROM_WIN32(ERROR_NETWORK_ACCESS_DENIED), L"share", false);
+            if (networkDenied != ConflictBucket::AccessDenied || ShouldCountCircuitBreakerFailure(HRESULT_FROM_WIN32(ERROR_NETWORK_ACCESS_DENIED)) ||
+                ShouldCountCircuitBreakerFailure(HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE)) ||
+                ! ShouldCountCircuitBreakerFailure(HRESULT_FROM_WIN32(ERROR_NETWORK_UNREACHABLE)))
+                return false;
+            if (denied != ConflictBucket::AccessDenied ||
+                RefineTypedConflictBucket(operation, ConflictBucket::RegularFileExists, regular, readOnly) != ConflictBucket::ReadOnlyRegularFileExists ||
+                RefineTypedConflictBucket(operation, ConflictBucket::RegularFileExists, regular, destinationLink) != ConflictBucket::DestinationLink)
+                return false;
+            for (const auto failure : {denied, ConflictBucket::SharingViolation, ConflictBucket::NetworkOffline, ConflictBucket::Unknown})
+            {
+                if (IsDestinationCollisionBucket(failure) || RefineTypedConflictBucket(operation, failure, regular, readOnly) != failure ||
+                    RefineTypedConflictBucket(operation, failure, regular, destinationLink) != failure)
+                    return false;
+            }
+        }
     }
+
     Debug::Perf::Emit(L"FileOps.SelfTest.RepeatScopeKeys",
                       L"65 distinct keys; selected-root/descendant Keep Both isolation",
                       0u,
@@ -9029,7 +9493,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                                                                   (flags & 32u) != 0u,
                                                                   false,
                                                                   FILESYSTEM_MOVE,
-                                                                  false);
+                                                                  MoveSourceRemovalPolicy::Unavailable);
             const auto offered        = BuildConflictActionPolicy(bucket,
                                                                   (flags & 1u) != 0u,
                                                                   (flags & 2u) != 0u,
@@ -9039,7 +9503,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                                                                   (flags & 32u) != 0u,
                                                                   false,
                                                                   FILESYSTEM_MOVE,
-                                                                  true);
+                                                                  MoveSourceRemovalPolicy::OneShot);
             const bool fileCollision  = bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists;
             const auto primaryEnd     = offered.primaryActions.begin() + static_cast<std::ptrdiff_t>(offered.primaryActionCount);
             const auto discard        = std::find(offered.primaryActions.begin(), primaryEnd, ConflictAction::DiscardSource);
@@ -9092,7 +9556,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                                                                          (flags & 32u) != 0u,
                                                                          false,
                                                                          FILESYSTEM_MOVE,
-                                                                         discard,
+                                                                         discard ? MoveSourceRemovalPolicy::Contextual : MoveSourceRemovalPolicy::Unavailable,
                                                                          comparison);
                         const bool plainFile = bucket == ConflictBucket::RegularFileExists && (flags & 4u) != 0u;
                         const bool replace   = plainFile && (flags & 8u) != 0u;
@@ -9162,18 +9626,20 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                                                                    FileOperations::ConflictSizeRelation::Same};
         constexpr FileOperations::ConflictItemComparison b6Unknown{};
         Task::ConflictArbiter sameSizeArbiter;
-        const auto eligibleOlder =
-            BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true, b6Older);
-        const auto noSourceRemovalOffer =
-            BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, false, b6Older);
+        const auto buildMovePolicy = [](ConflictBucket bucket, MoveSourceRemovalPolicy removal, FileOperations::ConflictItemComparison comparison) noexcept
+        { return BuildConflictActionPolicy(bucket, false, true, true, true, false, true, false, FILESYSTEM_MOVE, removal, comparison); };
+        const auto eligibleOlder        = buildMovePolicy(ConflictBucket::RegularFileExists, MoveSourceRemovalPolicy::Contextual, b6Older);
+        const auto noSourceRemovalOffer = buildMovePolicy(ConflictBucket::RegularFileExists, MoveSourceRemovalPolicy::Unavailable, b6Older);
+        const auto oneShotOnly          = buildMovePolicy(ConflictBucket::RegularFileExists, MoveSourceRemovalPolicy::OneShot, b6Older);
         if (! GrantConflictPolicyLocked(sameSizeArbiter, ConflictAction::DiscardSourceSameSize, 1u) ||
-            LoadConflictPolicyGrantLocked(sameSizeArbiter, ConflictBucket::RegularFileExists, b6Scope, b6Older, eligibleOlder).rule !=
+            LoadConflictPolicyGrantLocked(sameSizeArbiter, ConflictBucket::RegularFileExists, b6Scope, eligibleOlder).rule !=
                 ConflictAction::DiscardSourceSameSize ||
-            LoadConflictPolicyGrantLocked(sameSizeArbiter, ConflictBucket::RegularFileExists, b6Scope, b6Older, noSourceRemovalOffer).rule !=
-                ConflictAction::None ||
+            LoadConflictPolicyGrantLocked(sameSizeArbiter, ConflictBucket::RegularFileExists, b6Scope, noSourceRemovalOffer).rule != ConflictAction::None ||
+            LoadConflictPolicyGrantLocked(sameSizeArbiter, ConflictBucket::RegularFileExists, b6Scope, oneShotOnly).rule != ConflictAction::None ||
+            ! oneShotOnly.Contains(ConflictAction::DiscardSource) ||
             IsCachedActionOffered(noSourceRemovalOffer, ConflictBucket::RegularFileExists, ConflictAction::DiscardSource) ||
             ! GrantConflictPolicyLocked(sameSizeArbiter, ConflictAction::ReplaceNewer, 2u) ||
-            ! LoadConflictPolicyGrantLocked(sameSizeArbiter, ConflictBucket::RegularFileExists, b6Scope, b6Older, eligibleOlder).disagreement)
+            ! LoadConflictPolicyGrantLocked(sameSizeArbiter, ConflictBucket::RegularFileExists, b6Scope, eligibleOlder).disagreement)
         {
             Debug::Perf::Emit(L"FileOps.SelfTest.RepeatPolicyMatrixFailure", L"same-size scope and source removal proof", 0u, 0u, 0u, E_FAIL);
             return false;
@@ -9183,16 +9649,16 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                                     const Task::ConflictDecisionScope& candidateScope,
                                     FileOperations::ConflictItemComparison candidateComparison) noexcept
         {
-            const auto offered =
-                BuildConflictActionPolicy(candidateBucket, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true, candidateComparison);
-            const auto match = LoadConflictPolicyGrantLocked(b6Arbiter, candidateBucket, candidateScope, candidateComparison, offered);
-            b6Generation     = match.generation;
+            const auto offered = buildMovePolicy(candidateBucket, MoveSourceRemovalPolicy::Contextual, candidateComparison);
+            const auto match   = LoadConflictPolicyGrantLocked(b6Arbiter, candidateBucket, candidateScope, offered);
+            b6Generation       = match.generation;
             return match.rule;
         };
         const auto anyCached = [&]() noexcept
         { return std::ranges::any_of(b6Arbiter.decisionCache, [](const auto& entry) noexcept { return entry.has_value(); }); };
         if (loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Same) != ConflictAction::None ||
-            ! StoreConflictDecisionInCacheLocked(b6Arbiter, b6Scope, ConflictAction::DiscardSource, 3u) || ! anyCached() ||
+            StoreConflictDecisionInCacheLocked(b6Arbiter, b6Scope, ConflictAction::DiscardSource, 3u) || anyCached() ||
+            ! StoreConflictDecisionInCacheLocked(b6Arbiter, b6Scope, ConflictAction::Skip, 3u) || ! anyCached() ||
             ! GrantConflictPolicyLocked(b6Arbiter, ConflictAction::SkipSameSizeAndDate, 4u) || ! anyCached() ||
             GrantConflictPolicyLocked(b6Arbiter, ConflictAction::SkipSameSizeAndDate, 9u) ||
             loadGrant(ConflictBucket::RegularFileExists, b6Scope, b6Same) != ConflictAction::SkipSameSizeAndDate || b6Generation != 4u ||
@@ -9225,10 +9691,32 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
         }
         // Inject simultaneously active opposing rules to exercise the arbiter's visible-answer path.
         b6Arbiter.PolicyGeneration(Task::ConflictArbiter::Policy::DiscardSameSizeAndDate) = 9u;
-        const auto offered =
-            BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true, b6Same);
-        const auto opposing = LoadConflictPolicyGrantLocked(b6Arbiter, ConflictBucket::RegularFileExists, b6Scope, b6Same, offered);
+        const auto offered  = buildMovePolicy(ConflictBucket::RegularFileExists, MoveSourceRemovalPolicy::Contextual, b6Same);
+        const auto opposing = LoadConflictPolicyGrantLocked(b6Arbiter, ConflictBucket::RegularFileExists, b6Scope, offered);
         if (! opposing.disagreement || ! anyCached())
+            return false;
+
+        Task::ConflictArbiter nameArbiter;
+        if (! GrantConflictPolicyLocked(nameArbiter, ConflictAction::DiscardSourceMatchingNames, 11u))
+            return false;
+        const auto checkNameGrant =
+            [&](ConflictBucket bucket, FileSystemOperation operation, MoveSourceRemovalPolicy removal, bool matchingNames, bool expected) noexcept
+        {
+            const auto actions = BuildConflictActionPolicy(bucket, false, false, true, true, false, true, false, operation, removal, {}, true, matchingNames);
+            const auto grant   = LoadConflictPolicyGrantLocked(nameArbiter, bucket, b6Scope, actions);
+            return actions.Contains(ConflictAction::DiscardSourceMatchingNames) == expected &&
+                   (grant.rule == ConflictAction::DiscardSourceMatchingNames) == expected && actions.defaultAction == ConflictAction::Cancel &&
+                   actions.escapeAction == ConflictAction::Cancel && (! expected || grant.generation == 11u);
+        };
+        if (! checkNameGrant(ConflictBucket::RegularFileExists, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::Contextual, true, true) ||
+            ! checkNameGrant(ConflictBucket::ReadOnlyRegularFileExists, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::Contextual, true, true) ||
+            ! checkNameGrant(ConflictBucket::RegularFileExists, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::Contextual, false, false) ||
+            ! checkNameGrant(ConflictBucket::RegularFileExists, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::MatchingNamesOnly, true, true) ||
+            ! checkNameGrant(ConflictBucket::RegularFileExists, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::MatchingNamesOnly, false, false) ||
+            ! checkNameGrant(ConflictBucket::RegularFileExists, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::OneShot, true, false) ||
+            ! checkNameGrant(ConflictBucket::RegularFileExists, FILESYSTEM_COPY, MoveSourceRemovalPolicy::Contextual, true, false) ||
+            ! checkNameGrant(ConflictBucket::TypeMismatch, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::Contextual, true, false) ||
+            ! checkNameGrant(ConflictBucket::DestinationLink, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::Contextual, true, false))
             return false;
     }
     const auto matchesActions = [](const auto& actual, size_t actualCount, std::initializer_list<ConflictAction> expected) noexcept
@@ -9249,6 +9737,38 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                policy.escapeAction == ConflictAction::Cancel && policy.applyToAllEligible == applyToAllEligible && policy.skipAllEligible == skipAllEligible &&
                policy.buttonsPublishable;
     };
+
+    const auto lockPolicy = [](ConflictBucket bucket, FileSystemOperation operation, bool canRetry) noexcept
+    {
+        return BuildConflictActionPolicy(bucket,
+                                         canRetry,
+                                         false,
+                                         true,
+                                         false,
+                                         false,
+                                         true,
+                                         false,
+                                         operation,
+                                         MoveSourceRemovalPolicy::Unavailable,
+                                         {},
+                                         std::nullopt,
+                                         false,
+                                         ConflictRecoveryMode::CollectedLocks);
+    };
+    constexpr auto batchRetry = ConflictAction::RetryAllLocked;
+    const auto batchLocks     = lockPolicy(ConflictBucket::SharingViolation, FILESYSTEM_COPY, true);
+    if (! matchesPolicy(batchLocks,
+                        {ConflictAction::Retry, batchRetry, ConflictAction::Skip, ConflictAction::Cancel},
+                        {ConflictAction::Retry, batchRetry, ConflictAction::Skip, ConflictAction::Cancel},
+                        {},
+                        true,
+                        false) ||
+        IsCacheableConflictDecision(batchRetry) || BuildConflictActionPolicy(ConflictBucket::SharingViolation, true, false, true, false).Contains(batchRetry) ||
+        lockPolicy(ConflictBucket::SharingViolation, FILESYSTEM_COPY, false).Contains(batchRetry) ||
+        lockPolicy(ConflictBucket::SharingViolation, FILESYSTEM_MOVE, true).Contains(batchRetry) ||
+        lockPolicy(ConflictBucket::AccessDenied, FILESYSTEM_COPY, true).Contains(batchRetry) ||
+        FileOperations::FormatConflictActionLabel(batchRetry, ConflictBucket::SharingViolation, FILESYSTEM_COPY, false).empty())
+        return false;
 
     const ConflictActionPolicy regularAllowed   = BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, true, true);
     const ConflictActionPolicy regularWithheld  = BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, true, false);
@@ -9273,12 +9793,12 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
     const ConflictActionPolicy overlapOverflow = BuildConflictActionPolicy(ConflictBucket::SameHostOverlap, false, false, false, false, false);
     const ConflictActionPolicy liveBounded     = BuildConflictActionPolicy(ConflictBucket::SameHostLiveOutput, false, false, false, false, false, true);
     const ConflictActionPolicy liveOverflow    = BuildConflictActionPolicy(ConflictBucket::SameHostLiveOutput, false, false, false, false, false, false);
-    const ConflictActionPolicy discardMore =
-        BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true);
-    const ConflictActionPolicy discardDirect =
-        BuildConflictActionPolicy(ConflictBucket::RegularFileExists, false, true, false, true, false, true, false, FILESYSTEM_MOVE, true);
-    const ConflictActionPolicy discardReadOnly =
-        BuildConflictActionPolicy(ConflictBucket::ReadOnlyRegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, true);
+    const ConflictActionPolicy discardMore     = BuildConflictActionPolicy(
+        ConflictBucket::RegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::OneShot);
+    const ConflictActionPolicy discardDirect = BuildConflictActionPolicy(
+        ConflictBucket::RegularFileExists, false, true, false, true, false, true, false, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::OneShot);
+    const ConflictActionPolicy discardReadOnly = BuildConflictActionPolicy(
+        ConflictBucket::ReadOnlyRegularFileExists, false, true, true, true, false, true, false, FILESYSTEM_MOVE, MoveSourceRemovalPolicy::OneShot);
     // Pin the Copy layouts for a matching pair and for concurrent replacement policies, and the Move layout with direct Delete source.
     const ConflictActionPolicy skipSameMore =
         BuildConflictActionPolicy(ConflictBucket::RegularFileExists,
@@ -9290,7 +9810,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                                   true,
                                   false,
                                   FILESYSTEM_COPY,
-                                  false,
+                                  MoveSourceRemovalPolicy::Unavailable,
                                   {FileOperations::ConflictDateRelation::Same, FileOperations::ConflictSizeRelation::Same});
     const ConflictActionPolicy replaceOlderMore =
         BuildConflictActionPolicy(ConflictBucket::RegularFileExists,
@@ -9302,7 +9822,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                                   true,
                                   false,
                                   FILESYSTEM_COPY,
-                                  false,
+                                  MoveSourceRemovalPolicy::Unavailable,
                                   {FileOperations::ConflictDateRelation::Newer, FileOperations::ConflictSizeRelation::Larger});
     const ConflictActionPolicy skipSameMove =
         BuildConflictActionPolicy(ConflictBucket::RegularFileExists,
@@ -9314,7 +9834,7 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
                                   true,
                                   false,
                                   FILESYSTEM_MOVE,
-                                  true,
+                                  MoveSourceRemovalPolicy::Contextual,
                                   {FileOperations::ConflictDateRelation::Same, FileOperations::ConflictSizeRelation::Same});
 
     Task::ConflictPromptState loading{};
@@ -9520,7 +10040,7 @@ void DebugBuildFileOpsVisualConflictPolicyForSelfTest(
                                                               true,
                                                               allowReadOnlyDelete,
                                                               operation,
-                                                              offerDiscardSource,
+                                                              offerDiscardSource ? MoveSourceRemovalPolicy::Contextual : MoveSourceRemovalPolicy::Unavailable,
                                                               prompt.comparison);
     prompt.actions                = policy.actions;
     prompt.actionCount            = policy.actionCount;
@@ -9624,6 +10144,17 @@ void FolderWindow::FileOperationState::Task::PublishLifecyclePhase(const TaskLif
     }
 }
 
+std::optional<uint64_t> FolderWindow::FileOperationState::Task::CompletedDeleteObjectCount(size_t sourceIndex) noexcept
+{
+    std::scoped_lock lock(_inFlightFilesMutex);
+    if (_operation != FILESYSTEM_DELETE || _executionMode != ExecutionMode::PerItem || _fileWorkCountsUnavailable || sourceIndex >= _fileWorkScopes.size())
+        return std::nullopt;
+    const auto& scope = _fileWorkScopes[sourceIndex];
+    if (! scope.supported || ! scope.directoriesKnown)
+        return std::nullopt;
+    return scope.completedObjects;
+}
+
 void FolderWindow::FileOperationState::Task::PublishFileWorkAvailabilityLocked() noexcept
 {
     const bool allSupported      = ! _fileWorkScopes.empty() && _fileWorkSupportedScopes == _fileWorkScopes.size();
@@ -9648,13 +10179,15 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
     if (itemCookie != nullptr && itemCookie->suppressDiscoveryReports)
         return S_OK;
     if (progress == nullptr || progress->sizeBytes != sizeof(FileSystemFileWorkProgress) || progress->phase < FileSystemFileWorkPhase::ScopeSupported ||
-        progress->phase > FileSystemFileWorkPhase::ReadOnlyDeleteBlocked || progress->kind > FileSystemFileWorkKind::Directory ||
-        progress->disposition > FileSystemFileWorkDisposition::Canceled || (progress->sizeKnown != FALSE && progress->sizeKnown != TRUE) ||
+        progress->phase > FileSystemFileWorkPhase::DirectorySkipped || progress->kind > FileSystemFileWorkKind::Directory ||
+        progress->disposition > FileSystemFileWorkDisposition::Deferred || (progress->sizeKnown != FALSE && progress->sizeKnown != TRUE) ||
         (progress->scopeBytesKnown != FALSE && progress->scopeBytesKnown != TRUE))
     {
         // Providers ignore observer HRESULTs. A rejected report must withdraw certainty rather
         // than leave a previously supported scope with a silently omitted child or size.
         std::scoped_lock lock(_inFlightFilesMutex);
+        if (itemCookie != nullptr)
+            itemCookie->nativeCopyWork.reset();
         _fileWorkCountsUnavailable = true;
         _completedWorkCountsKnown.store(false, std::memory_order_release);
         PublishFileWorkAvailabilityLocked();
@@ -9671,6 +10204,8 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
     const auto lockCost        = wil::scope_exit([&] noexcept { _perf.fileWorkLockHoldUs.fetch_add(PerfElapsedUs(holdStartUs), std::memory_order_relaxed); });
     const auto rejectLocked    = [&]() noexcept
     {
+        if (itemCookie != nullptr)
+            itemCookie->nativeCopyWork.reset();
         _fileWorkCountsUnavailable = true;
         _completedWorkCountsKnown.store(false, std::memory_order_release);
         PublishFileWorkAvailabilityLocked();
@@ -9686,16 +10221,32 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
             (progress->kind != FileSystemFileWorkKind::Directory && progress->kind != FileSystemFileWorkKind::RegularFile) || progress->sourcePath == nullptr ||
             progress->sourcePath[0] == L'\0')
             return rejectLocked();
-        if (itemCookie != nullptr)
+        if (itemCookie != nullptr && ! itemCookie->readonlyDeleteBlocked.load(std::memory_order_relaxed))
+        {
+            itemCookie->readonlyBlockerPath = progress->sourcePath;
+            itemCookie->readonlyBlockerKind = progress->kind;
             itemCookie->readonlyDeleteBlocked.store(true, std::memory_order_release);
+        }
         return S_OK;
     }
     if (progress->phase == FileSystemFileWorkPhase::ScopeSupported)
     {
+        if (itemCookie != nullptr && itemCookie->nativeCopyWork)
+            itemCookie->nativeCopyScopeReported = true;
         // A second public traversal can replay prior children with newly allocated leaf IDs.
         // Without a retained traversal identity union, keep the publication count unavailable.
         if (_operation == FILESYSTEM_COPY && scope.supported && (scope.publishedFiles != 0u || scope.completedDirectories != 0u))
             _fileWorkCountsUnavailable = true;
+        // Leaf IDs, worker IDs and paths can all repeat on the next provider call.
+        // Retire that call's size sample. A retry inside a call keeps its original receipt.
+        ++scope.traversalId;
+        if (scope.knownSizeFiles != 0u)
+        {
+            _fileWorkKnownSizeFiles -= scope.knownSizeFiles;
+            _fileWorkKnownSizeBytes -= scope.knownSizeBytes;
+            scope.knownSizeFiles = 0u;
+            scope.knownSizeBytes = 0u;
+        }
         if (! scope.supported)
             ++_fileWorkSupportedScopes;
         const bool scopeBytesKnown = scope.freshlyCountedFile || progress->scopeBytesKnown == TRUE;
@@ -9724,9 +10275,23 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
     }
     if (progress->phase == FileSystemFileWorkPhase::CountsUnavailable)
     {
+        if (itemCookie != nullptr)
+            itemCookie->nativeCopyWork.reset();
         _fileWorkCountsUnavailable = true;
         _completedWorkCountsKnown.store(false, std::memory_order_release);
         PublishFileWorkAvailabilityLocked();
+        return S_OK;
+    }
+    if (progress->phase == FileSystemFileWorkPhase::DirectorySkipped)
+    {
+        if (_operation != FILESYSTEM_COPY || ! scope.supported || ! scope.directoriesKnown || progress->kind != FileSystemFileWorkKind::Directory ||
+            progress->disposition != FileSystemFileWorkDisposition::Skipped || progress->status != S_FALSE || progress->logicalLeafId != 0u ||
+            progress->sourcePath == nullptr || progress->sourcePath[0] == L'\0' || progress->destinationPath == nullptr ||
+            progress->destinationPath[0] == L'\0' || progress->sizeKnown != FALSE || progress->totalBytes != 0u || progress->completedBytes != 0u)
+            return rejectLocked();
+        // One explicit decision, independent of file publication, folder completion and bytes.
+        if (itemCookie != nullptr && itemCookie->nativeCopyWork && itemCookie->explicitSkipObserved.load(std::memory_order_acquire))
+            ++itemCookie->nativeCopyWork->skipped;
         return S_OK;
     }
     if (progress->phase == FileSystemFileWorkPhase::ObjectCompleted)
@@ -9774,8 +10339,8 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
     {
         for (auto& producer : _producerFileWork)
         {
-            if (producer.explicitLifecycle && producer.scopeIndex == scopeIndex && producer.logicalLeafId == progress->logicalLeafId &&
-                producer.sourcePath == progress->sourcePath)
+            if (producer.explicitLifecycle && producer.cookieKey == cookie && producer.scopeIndex == scopeIndex && producer.traversalId == scope.traversalId &&
+                producer.logicalLeafId == progress->logicalLeafId && producer.sourcePath == progress->sourcePath)
             {
                 entry = &producer;
                 break;
@@ -9827,25 +10392,42 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
     }
     if (entry == nullptr)
     {
+        if (itemCookie != nullptr)
+            itemCookie->nativeCopyWork.reset();
         _fileWorkCountsUnavailable = true;
         PublishFileWorkAvailabilityLocked();
         return S_OK;
     }
-    const bool sameLeaf = entry->explicitLifecycle && entry->scopeIndex == scopeIndex && entry->logicalLeafId == progress->logicalLeafId &&
+    const bool sameLeaf = ! newStream && entry->explicitLifecycle && entry->cookieKey == cookie && entry->progressStreamId == progress->progressStreamId &&
+                          entry->scopeIndex == scopeIndex && entry->traversalId == scope.traversalId && entry->logicalLeafId == progress->logicalLeafId &&
                           entry->sourcePath == progress->sourcePath;
     if (sameLeaf && entry->kind != progress->kind)
         return rejectLocked();
     if (progress->phase == FileSystemFileWorkPhase::Begin)
     {
+        if (sameLeaf && entry->terminal && itemCookie != nullptr && itemCookie->nativeCopyWork)
+            return S_OK; // A settled leaf ID cannot begin again during the same provider call.
         if (! sameLeaf)
         {
             if (entry->explicitLifecycle && ! entry->terminal)
+            {
+                if (itemCookie != nullptr)
+                    itemCookie->nativeCopyWork.reset();
                 _fileWorkCountsUnavailable = true;
+            }
+            if (itemCookie != nullptr && itemCookie->nativeCopyWork)
+            {
+                ++itemCookie->nativeCopyPendingLeaves;
+                if (progress->kind == FileSystemFileWorkKind::RegularFile && scopeIndex < _sourcePaths.size() &&
+                    _sourcePaths[scopeIndex].native() == progress->sourcePath)
+                    itemCookie->nativeCopyWork->selectedFile = true;
+            }
             const size_t keptSlot    = entry->streamSlot; // a stream's next file stays in its row (I63 F1)
             *entry                   = {};
             entry->streamSlot        = keptSlot;
             entry->cookieKey         = cookie;
             entry->scopeIndex        = scopeIndex;
+            entry->traversalId       = scope.traversalId;
             entry->progressStreamId  = progress->progressStreamId;
             entry->logicalLeafId     = progress->logicalLeafId;
             entry->sourcePath        = progress->sourcePath;
@@ -9862,14 +10444,55 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
         // A late old-leaf phase/terminal must never retire or mutate a newer stream occupant.
         return S_OK;
     }
+    if (progress->phase == FileSystemFileWorkPhase::ReplacedExpectedFile)
+    {
+        if (_operation == FILESYSTEM_COPY && entry->publicationCounted && entry->kind == FileSystemFileWorkKind::RegularFile && progress->kind == entry->kind &&
+            progress->status == S_OK && progress->destinationPath && ! entry->olderReplacementDestination.empty() &&
+            entry->olderReplacementDestination == progress->destinationPath)
+        {
+            entry->olderReplacementDestination.clear();
+            _confirmedOlderReplacementCount.fetch_add(1u, std::memory_order_relaxed);
+        }
+        return S_OK;
+    }
+    if (progress->disposition == FileSystemFileWorkDisposition::Deferred)
+    {
+        // A pre-open lock may already have announced a size. Only the replay
+        // contributes a settled size and outcome for this file.
+        if (_operation != FILESYSTEM_COPY ||
+            (progress->status != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) && progress->status != HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)) ||
+            progress->phase != FileSystemFileWorkPhase::Terminal || progress->kind != FileSystemFileWorkKind::RegularFile || entry->publicationCounted ||
+            progress->completedBytes != 0u || entry->completedBytes != 0u || ! itemCookie || ! itemCookie->nativeCopyWork ||
+            itemCookie->nativeCopyPendingLeaves == 0u)
+            return rejectLocked();
+        if (entry->sizeCounted)
+        {
+            --_fileWorkKnownSizeFiles;
+            --scope.knownSizeFiles;
+            _fileWorkKnownSizeBytes -= entry->totalBytes;
+            scope.knownSizeBytes -= entry->totalBytes;
+            entry->sizeCounted = false;
+        }
+        --itemCookie->nativeCopyPendingLeaves;
+        entry->terminal = true;
+        entry->phase    = progress->phase;
+        PublishFileWorkAvailabilityLocked();
+        return S_OK;
+    }
     if (progress->sizeKnown == TRUE)
     {
         if (entry->sizeCounted)
+        {
             _fileWorkKnownSizeBytes -= entry->totalBytes;
+            scope.knownSizeBytes -= entry->totalBytes;
+        }
         entry->sizeKnown  = true;
         entry->totalBytes = progress->totalBytes;
         if (progress->kind != FileSystemFileWorkKind::DirectoryLink)
+        {
             _fileWorkKnownSizeBytes += progress->totalBytes;
+            scope.knownSizeBytes += progress->totalBytes;
+        }
         if (! entry->sizeCounted && progress->kind != FileSystemFileWorkKind::DirectoryLink)
         {
             ++scope.knownSizeFiles;
@@ -9902,7 +10525,26 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
     else
         entry->phase = progress->phase;
     if (progress->phase == FileSystemFileWorkPhase::Terminal)
+    {
         entry->terminal = true;
+        if (itemCookie != nullptr && itemCookie->nativeCopyWork)
+        {
+            if (itemCookie->nativeCopyPendingLeaves == 0u)
+                return rejectLocked();
+            --itemCookie->nativeCopyPendingLeaves;
+            if (progress->disposition == FileSystemFileWorkDisposition::Skipped)
+            {
+                ++itemCookie->nativeCopyWork->skipped;
+#ifdef ENABLE_TESTS
+                _debugNativeSettledSkips.fetch_add(1u, std::memory_order_relaxed);
+#endif
+            }
+            else if (progress->disposition == FileSystemFileWorkDisposition::Failed)
+                ++itemCookie->nativeCopyWork->failed;
+            else if (entry->publicationCounted)
+                ++itemCookie->nativeCopyWork->completed;
+        }
+    }
     PublishFileWorkAvailabilityLocked();
     return S_OK;
 }
@@ -10099,7 +10741,7 @@ HRESULT FolderWindow::FileOperationState::Task::ReportProgressWithPhase(Progress
             }
             else
             {
-                _progressCompletedItems = (std::max)(_progressCompletedItems, _perItemCompletedItems);
+                _progressCompletedItems = (std::max)(_progressCompletedItems, _perItemCompletedItems.load(std::memory_order_relaxed));
             }
         }
         else
@@ -10443,19 +11085,43 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemItem
                                             NavigationLocation::EqualsNoCase(destinationPath, removal.destinationPath);
                 removal.nativeReceiptSeen = true;
             }
-            builder.status = status;
-            if (mutationResult != nullptr)
+            if (perItemCookie != nullptr && ! perItemCookie->relocatingChildSource.empty())
             {
-                logRetainedCleanupDebt = ! builder.mutation.has_value() && mutationResult->outcomeKnown == TRUE && mutationResult->mutationCommitted == TRUE &&
-                                         FileSystemItemMutationResultHasOwnedStageDisposition(*mutationResult) &&
-                                         mutationResult->ownedStageDisposition == FileSystemOwnedStageDisposition::Retained;
-                builder.mutation =
-                    _operation == FILESYSTEM_DELETE ? KeepDeleteItemCommitted(builder.mutation, mutationSnapshot.value()) : mutationSnapshot.value();
+                if (! perItemCookie->relocatedChildCompletionSeen && itemIndex == 0u && sourcePath != nullptr &&
+                    perItemCookie->relocatingChildSource == sourcePath)
+                {
+                    perItemCookie->relocatedChildMutation = mutationSnapshot;
+                }
+                else
+                {
+                    // A mismatched or repeated reply cannot prove this child's mutation.
+                    perItemCookie->relocatedChildMutation = FileSystemItemMutationResult{sizeof(FileSystemItemMutationResult), FALSE, FALSE, FALSE};
+                }
+                perItemCookie->relocatedChildCompletionSeen = true;
             }
             else
             {
-                // A later unknown completion must not inherit an earlier child/attempt's receipt.
-                builder.mutation.reset();
+                builder.status = status;
+                if (mutationResult != nullptr)
+                {
+                    if (perItemCookie != nullptr && itemIndex == 0u && sourcePath != nullptr && destinationPath != nullptr &&
+                        std::wstring_view(sourcePath) == _sourcePaths[sourceIndex].native() && mutationResult->outcomeKnown != FALSE &&
+                        mutationResult->mutationCommitted != FALSE && perItemCookie->operationDestinationPath != destinationPath)
+                    {
+                        perItemCookie->actualPublishedDestinationPath = destinationPath;
+                    }
+                    logRetainedCleanupDebt = ! builder.mutation.has_value() && mutationResult->outcomeKnown == TRUE &&
+                                             mutationResult->mutationCommitted == TRUE &&
+                                             FileSystemItemMutationResultHasOwnedStageDisposition(*mutationResult) &&
+                                             mutationResult->ownedStageDisposition == FileSystemOwnedStageDisposition::Retained;
+                    builder.mutation =
+                        _operation == FILESYSTEM_DELETE ? KeepDeleteItemCommitted(builder.mutation, mutationSnapshot.value()) : mutationSnapshot.value();
+                }
+                else
+                {
+                    // A later unknown completion must not inherit an earlier child/attempt's receipt.
+                    builder.mutation.reset();
+                }
             }
 #ifdef ENABLE_TESTS
             RecordFileOpsItemReceiptForSelfTest(_taskId, sourceIndex, builder.mutation);
@@ -10479,6 +11145,8 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemItem
         outcome.informationalFeatures = mutationResult->metadataInformationalFeatures;
         outcome.informationalObjects  = mutationResult->metadataInformationalObjectCount;
         outcome.firstFailure          = mutationResult->metadataFirstFailure;
+        if (operationType == FILESYSTEM_COPY && perItemCookie)
+            outcome.acceptedCopyLoss = perItemCookie->acceptedNativeCopyLoss.exchange(0u, std::memory_order_acq_rel);
         ReportMetadataOutcome(sourcePath != nullptr ? std::wstring_view(sourcePath) : std::wstring_view{},
                               destinationPath != nullptr ? std::wstring_view(destinationPath) : std::wstring_view{},
                               outcome);
@@ -10540,14 +11208,9 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemItem
 
     if (status == S_FALSE)
     {
-        _observedSkipAction.store(true, std::memory_order_release);
-        if (perItemCookie != nullptr)
-        {
-            perItemCookie->explicitSkipObserved.store(true, std::memory_order_release);
-        }
         LogDiagnostic(DiagnosticSeverity::Info,
                       S_FALSE,
-                      L"item.completed.skipped",
+                      L"item.completed.noRewrite",
                       L"Provider completed the item without rewriting the destination.",
                       sourcePath != nullptr ? std::wstring_view(sourcePath) : std::wstring_view{},
                       destinationPath != nullptr ? std::wstring_view(destinationPath) : std::wstring_view{});
@@ -10621,10 +11284,42 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
     const std::wstring_view sourceText      = sourcePath ? sourcePath : L"";
     const std::wstring_view destinationText = destinationPath ? destinationPath : L"";
 
+    PerItemCallbackCookie* perItemCookie = nullptr;
+    if (_executionMode == ExecutionMode::PerItem && cookie != nullptr)
+    {
+        perItemCookie = static_cast<PerItemCallbackCookie*>(cookie);
+        if (_sourcePaths.size() == 1u && ! perItemCookie->sourceIsDirectory)
+            perItemCookie->terminalCollisionDecision.reset();
+    }
+    const FileSystemFlags issueFlags = perItemCookie ? perItemCookie->operationFlags.value_or(_flags) : _flags;
+    ConflictBucket bucket            = ClassifyConflictBucket(operationType, issueFlags, nullptr, status, sourceText, false);
+
+    // A source without a stable ID needs an exclusive destination probe.
+    // Our own Replace handle would defeat it with DELETE access. Finish the
+    // probe first. The removal path will still recheck both files after consent.
+    std::unique_ptr<AcceptedMoveSourceRemoval> nativeRemoval;
+    if (perItemCookie && perItemCookie->nativeMoveCollisionEndpoint && operationType == FILESYSTEM_MOVE &&
+        (bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists))
+    {
+        const auto& endpoint = *perItemCookie->nativeMoveCollisionEndpoint;
+        nativeRemoval =
+            CaptureMoveSourceRemoval(*this, *_fileSystem, *_fileSystem, endpoint, endpoint, std::wstring(sourceText), std::wstring(destinationText));
+        if (nativeRemoval && perItemCookie->nativeMoveSourceIdentity)
+        {
+            // The new occupant at the selected name must never inherit an earlier bulk
+            // discard rule. Check the source before the question or any cache lookup.
+            const auto& expected = *perItemCookie->nativeMoveSourceIdentity;
+            const auto& captured = nativeRemoval->source.identity;
+            if (! captured || captured->pathProfileId != expected.pathProfileId || captured->objectId != expected.objectId ||
+                (! expected.revisionId.empty() && captured->revisionId != expected.revisionId))
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        }
+    }
+
     wil::com_ptr_nothrow<IFileSystemBoundObject> exactDestination;
     HRESULT exactDestinationHr = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     bool atomicReplaceEligible = false; // R3-1: no bound authority, but a conditional atomic-final replace exists
-    if (! destinationText.empty())
+    if (IsDestinationCollisionOperation(operationType) && IsDestinationCollisionBucket(bucket) && ! destinationText.empty())
     {
         const wil::com_ptr<IFileSystem>& destinationFileSystem =
             selectedAdmission->destination->fileSystem ? selectedAdmission->destination->fileSystem : _fileSystem;
@@ -10651,11 +11346,6 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
         }
     }
 
-    PerItemCallbackCookie* perItemCookie = nullptr;
-    if (_executionMode == ExecutionMode::PerItem && cookie != nullptr)
-    {
-        perItemCookie = static_cast<PerItemCallbackCookie*>(cookie);
-    }
     // I63 B2: the bridge found a destination the location opens and cannot identify, and it can
     // publish over the occupant the user is shown. Replace is then offered without a bound object;
     // the decision carries no authority beyond that occupant.
@@ -10665,8 +11355,6 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
         atomicReplaceEligible = true;
     }
 
-    const FileSystemFlags issueFlags = perItemCookie ? perItemCookie->operationFlags.value_or(_flags) : _flags;
-    ConflictBucket bucket            = ClassifyConflictBucket(operationType, issueFlags, nullptr, status, sourceText, destinationText, false);
 #ifdef ENABLE_TESTS
     if (bucket == ConflictBucket::RegularFileExists && perItemCookie != nullptr && ! perItemCookie->operationDestinationPath.empty() &&
         ! NavigationLocation::EqualsNoCase(destinationText, perItemCookie->operationDestinationPath))
@@ -10700,42 +11388,68 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
 
     // Replace link stays bound-only: a link needs exact identity. Files on an identity-less route
     // are replaced conditionally through the writer contract instead.
-    const bool allowDestructiveReplacement = static_cast<bool>(exactDestination) || (atomicReplaceEligible && bucket != ConflictBucket::DestinationLink);
-    std::unique_ptr<AcceptedMoveSourceRemoval> nativeRemoval;
-    if (perItemCookie && perItemCookie->nativeMoveCollisionEndpoint && operationType == FILESYSTEM_MOVE &&
-        (bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists))
-    {
-        const auto& endpoint = *perItemCookie->nativeMoveCollisionEndpoint;
-        nativeRemoval =
-            CaptureMoveSourceRemoval(*this, *_fileSystem, *_fileSystem, endpoint, endpoint, std::wstring(sourceText), std::wstring(destinationText));
-    }
+    const bool allowDestructiveReplacement      = static_cast<bool>(exactDestination) || (atomicReplaceEligible && bucket != ConflictBucket::DestinationLink);
     const auto* removal                         = nativeRemoval ? nativeRemoval.get() : perItemCookie ? perItemCookie->offeredMoveSourceRemoval : nullptr;
     const bool allowDiscardSource               = removal != nullptr;
-    const ConflictPromptBeginResult promptBegin = BeginConflictPrompt(*this,
-                                                                      perItemCookie,
-                                                                      bucket,
-                                                                      status,
-                                                                      sourceText,
-                                                                      destinationText,
-                                                                      allowRetry,
-                                                                      attemptCount,
-                                                                      false,
-                                                                      allowDestructiveReplacement,
-                                                                      nullptr,
-                                                                      false,
-                                                                      false,
-                                                                      allowDiscardSource,
-                                                                      false,
-                                                                      removal);
-    bucket                                      = promptBegin.bucket;
-    const size_t resolvedBucketIndex            = static_cast<size_t>(bucket);
-    ConflictAction decision                     = promptBegin.action;
+    const ConflictPromptBeginResult promptBegin = BeginConflictPrompt(
+        *this,
+        perItemCookie,
+        bucket,
+        status,
+        sourceText,
+        destinationText,
+        allowRetry,
+        attemptCount,
+        {.allowDestructiveReplacement = allowDestructiveReplacement, .allowDiscardSource = allowDiscardSource, .offeredSourceRemoval = removal});
+    bucket                           = promptBegin.bucket;
+    const size_t resolvedBucketIndex = static_cast<size_t>(bucket);
+    ConflictAction decision          = promptBegin.action;
+    ConflictAction selectedPolicy    = promptBegin.policy;
+    std::optional<FileOperations::ConflictObservationReference> observedCollision;
     if (promptBegin.ownsPrompt)
     {
-        const auto result = WaitForConflictDecision(*this, cookie, promptBegin.decisionScope);
+        const auto result = WaitForConflictDecision(*this, cookie, promptBegin.decisionScope, &observedCollision, &selectedPolicy, perItemCookie);
         decision          = result.first;
     }
 
+    const auto retainSelectedCollision = [&]() noexcept
+    {
+        if (perItemCookie && *action == FileSystemIssueAction::Overwrite)
+        {
+            const bool older = selectedPolicy == ConflictAction::ReplaceOlder;
+            // A bridge callback is serialized. Native workers can share a cookie, so associate
+            // their approval only with the active leaf that can later report an exact replacement.
+            if (perItemCookie->bridgeOlderReplacementGranted.has_value())
+                perItemCookie->bridgeOlderReplacementGranted = older;
+            else if (operationType == FILESYSTEM_COPY)
+            {
+                std::scoped_lock lock(_inFlightFilesMutex);
+                InFlightFileProgress* active = nullptr;
+                bool ambiguous               = false;
+                const auto mark              = [&](InFlightFileProgress& entry) noexcept
+                {
+                    if (entry.explicitLifecycle && ! entry.terminal && ! entry.publicationCounted && entry.cookieKey == cookie &&
+                        entry.kind == FileSystemFileWorkKind::RegularFile && entry.sourcePath == sourceText && entry.scopeIndex < _fileWorkScopes.size() &&
+                        entry.traversalId == _fileWorkScopes[entry.scopeIndex].traversalId)
+                    {
+                        entry.olderReplacementDestination.clear();
+                        ambiguous = ambiguous || active != nullptr;
+                        active    = &entry;
+                    }
+                };
+                for (size_t i = 0u; i < _inFlightFileCount; ++i)
+                    mark(_inFlightFiles[i]);
+                for (auto& producer : _producerFileWork)
+                    mark(producer);
+                if (active && ! ambiguous && older)
+                    active->olderReplacementDestination.assign(destinationText);
+            }
+        }
+        if (observedCollision && perItemCookie && _sourcePaths.size() == 1u && ! perItemCookie->sourceIsDirectory &&
+            (bucket == ConflictBucket::RegularFileExists || bucket == ConflictBucket::ReadOnlyRegularFileExists) &&
+            sourceText == _sourcePaths.front().native() && destinationText == perItemCookie->operationDestinationPath)
+            perItemCookie->terminalCollisionDecision = observedCollision;
+    };
     const auto returnDestructiveAction = [&](FileSystemIssueAction selected) noexcept -> HRESULT
     {
         switch (GuardLiveOutputBeforeInvalidation(destinationText, FileOperations::MutationInterlockAccess::PublishDestination))
@@ -10753,6 +11467,7 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
                 *action              = selected;
                 *expectedDestination = nullptr;
                 _conflictAtomicReplaceGrantCount.fetch_add(1u, std::memory_order_relaxed);
+                retainSelectedCollision();
                 return S_OK;
             }
             _conflictExpectedDestinationUnavailableCount.fetch_add(1u, std::memory_order_relaxed);
@@ -10761,6 +11476,7 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
         *action              = selected;
         *expectedDestination = exactDestination.detach();
         _conflictExpectedDestinationReturnedCount.fetch_add(1u, std::memory_order_relaxed);
+        retainSelectedCollision();
         return S_OK;
     };
 
@@ -10812,10 +11528,10 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
         {
             // I63 B6: a skip by Skip all with the same size and date is noted once, when the policy is set; it is
             // still the same typed user skip.
-            if (! promptBegin.fromPolicy)
+            if (promptBegin.policy == ConflictAction::None)
             {
                 auto [diagnosticSource, diagnosticDestination] = GetMostSpecificPathsForDiagnostics(*this, perItemCookie, sourceText, destinationText);
-                // I35 R5.6: a Skip the user chose is an Information note; the typed Skipped completion keeps the task Partial.
+                // Keep the user's reason in Details even when the completed card dismisses automatically.
                 RecordDiagnostic(DiagnosticSeverity::Info,
                                  status,
                                  L"item.conflict.skip",
@@ -10827,7 +11543,19 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
             _observedSkipAction.store(true, std::memory_order_release);
             if (perItemCookie != nullptr)
             {
+                retainSelectedCollision();
                 perItemCookie->explicitSkipObserved.store(true, std::memory_order_release);
+            }
+            else if (! sourceText.empty())
+            {
+                const auto source = std::ranges::find(_sourcePaths, sourceText, [](const auto& path) noexcept { return std::wstring_view(path.native()); });
+                if (source != _sourcePaths.end())
+                {
+                    std::scoped_lock lock(_sourceItemStatusMutex);
+                    const size_t index = static_cast<size_t>(source - _sourcePaths.begin());
+                    if (index < _sourceItemResultBuilders.size())
+                        _sourceItemResultBuilders[index].explicitSkipObserved = true;
+                }
             }
             *action = FileSystemIssueAction::Skip;
             return S_OK;
@@ -10852,6 +11580,8 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemIssu
         case ConflictAction::DiscardSourceNewer:
         case ConflictAction::DiscardSourceSmaller:
         case ConflictAction::DiscardSourceLarger:
+        case ConflictAction::RetryAllLocked:
+        case ConflictAction::DiscardSourceMatchingNames:
         case ConflictAction::None:
         default: *action = FileSystemIssueAction::Cancel; return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
@@ -11225,7 +11955,7 @@ HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemRepo
         return Task::ConflictBucket::AccessDenied;
     }
 
-    return ClassifyConflictBucket(FILESYSTEM_DELETE, FILESYSTEM_FLAG_NONE, nullptr, status, std::wstring_view{}, std::wstring_view{}, false);
+    return ClassifyConflictBucket(FILESYSTEM_DELETE, FILESYSTEM_FLAG_NONE, nullptr, status, std::wstring_view{}, false);
 }
 
 HRESULT STDMETHODCALLTYPE FolderWindow::FileOperationState::Task::FileSystemShouldAbort(BOOL* abort, void* cookie) noexcept
@@ -11243,7 +11973,9 @@ namespace
 class MutationInterlockScopeBuilder final
 {
 public:
-    MutationInterlockScopeBuilder() noexcept                                       = default;
+    explicit MutationInterlockScopeBuilder(FolderWindow::FileOperationState::Task* task = nullptr) noexcept : _task(task)
+    {
+    }
     MutationInterlockScopeBuilder(const MutationInterlockScopeBuilder&)            = delete;
     MutationInterlockScopeBuilder& operator=(const MutationInterlockScopeBuilder&) = delete;
     MutationInterlockScopeBuilder(MutationInterlockScopeBuilder&&)                 = delete;
@@ -11434,6 +12166,8 @@ public:
         {
             return E_INVALIDARG;
         }
+        if (StopRequested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         PathBucket& bucket       = BucketFor(endpoint);
         const auto existingScope = FindScope(bucket, endpoint, providerPath, false);
         if (existingScope != scopes.end())
@@ -11483,6 +12217,8 @@ public:
             std::wstring current = std::move(startingPath);
             for (size_t depth = 0u; depth < 1024u; ++depth)
             {
+                if (StopRequested())
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 std::wstring parent;
                 if (! TryGetFileSystemParentPath(endpoint.pathIdentity.value(), current, parent) ||
                     EquivalentPath(endpoint.pathIdentity.value(), current, parent))
@@ -11567,6 +12303,8 @@ public:
                 {
                     // An interned ancestor has metadata access only. Give this selected
                     // root its own strict authority without changing the shared chain.
+                    if (StopRequested())
+                        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                     ++_bindCount;
                     auto strict = FileOperations::BindObjectAuthority(
                         fileSystem, providerPath, endpoint.profileId, static_cast<FileSystemBindFlags>(kBindFlags | FILESYSTEM_BIND_DELETE));
@@ -11600,6 +12338,8 @@ public:
                 // An identity-less metadata observation does not prove that the
                 // delete-capable open succeeded. Preserve the original strict probe
                 // before permitting the identity-less consent route.
+                if (StopRequested())
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 ++_bindCount;
                 root = FileOperations::BindObjectAuthority(
                     fileSystem, providerPath, endpoint.profileId, static_cast<FileSystemBindFlags>(kBindFlags | FILESYSTEM_BIND_DELETE));
@@ -11628,6 +12368,8 @@ public:
                     scope.deferredDirectoryDelete = true;
                 else
                 {
+                    if (StopRequested())
+                        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                     ++_bindCount;
                     auto strict = FileOperations::BindObjectAuthority(
                         fileSystem, providerPath, endpoint.profileId, static_cast<FileSystemBindFlags>(kBindFlags | FILESYSTEM_BIND_DELETE));
@@ -11661,6 +12403,8 @@ public:
                 std::wstring current(providerPath);
                 for (size_t depth = 0u; depth < 1024u; ++depth)
                 {
+                    if (StopRequested())
+                        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                     std::wstring parent;
                     if (! TryGetFileSystemParentPath(endpoint.pathIdentity.value(), current, parent) ||
                         EquivalentPath(endpoint.pathIdentity.value(), current, parent))
@@ -11742,11 +12486,11 @@ public:
 
     HRESULT AppendTransfer(const FileOperations::TransferPlan& typedPlan, IFileSystem* sourceFileSystem, IFileSystem* destinationFileSystem) noexcept
     {
-        HRESULT hr       = S_OK;
-        bool independent = ! typedPlan.selectedItems.empty() && typedPlan.selectedItems.size() <= kMaxIndexedEntries - _independentEntries &&
-                           typedPlan.strategy != FileOperations::OperationStrategy::Native &&
-                           FileOperations::IsLocalFileSystemEndpoint(typedPlan.sourceEndpoint) &&
-                           FileOperations::IsLocalFileSystemEndpoint(typedPlan.destinationEndpoint);
+        HRESULT hr = S_OK;
+        bool independent =
+            ! _nonIndependentTransfer && ! typedPlan.selectedItems.empty() && typedPlan.selectedItems.size() <= kMaxIndexedEntries - _independentEntries &&
+            typedPlan.strategy != FileOperations::OperationStrategy::Native && FileOperations::IsLocalFileSystemEndpoint(typedPlan.sourceEndpoint) &&
+            FileOperations::IsLocalFileSystemEndpoint(typedPlan.destinationEndpoint);
         std::vector<std::optional<std::wstring>> parentKeys;
         std::vector<std::optional<std::wstring>> destinationKeys;
         std::vector<std::optional<std::wstring>> sourceKeys;
@@ -11770,6 +12514,8 @@ public:
         }
         for (size_t sourceIndex = 0u; sourceIndex < typedPlan.selectedItems.size(); ++sourceIndex)
         {
+            if (StopRequested())
+                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             std::wstring destinationLeaf;
             if (! FileOperations::TryResolveTransferDestinationProviderPath(typedPlan, sourceIndex, destinationLeaf))
             {
@@ -11811,8 +12557,21 @@ public:
             {
                 return hr;
             }
+#ifdef ENABLE_TESTS
+            if (_task != nullptr)
+            {
+                _task->_debugTransferInterlockSourcesBound.fetch_add(1u, std::memory_order_relaxed);
+                auto& gate = FolderWindowFileOperationsStateInternal::g_fileOpsTransferInterlockPausePoint;
+                if (gate.enabled.load(std::memory_order_acquire))
+                    gate.PauseForSource(item.providerPath, _task->GetId(), 30'000ull, [this]() noexcept { return StopRequested(); });
+            }
+#endif
+            if (StopRequested())
+                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+            if (! independent)
+                continue;
             const auto sourceScope = FindScope(BucketFor(typedPlan.sourceEndpoint), typedPlan.sourceEndpoint, item.providerPath, false);
-            independent            = independent && sourceScope != scopes.end() && ! sourceScope->conservativeIdentityDomain && sourceScope->root &&
+            independent            = sourceScope != scopes.end() && ! sourceScope->conservativeIdentityDomain && sourceScope->root &&
                                      sourceScope->root->retained.authority.kind == FILESYSTEM_BOUND_REGULAR_FILE;
             if (independent)
             {
@@ -11826,6 +12585,8 @@ public:
             _independentEntries += typedPlan.selectedItems.size();
             for (size_t index = 0u; index < typedPlan.selectedItems.size(); ++index)
             {
+                if (StopRequested())
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 const auto source =
                     FindScope(BucketFor(typedPlan.sourceEndpoint), typedPlan.sourceEndpoint, typedPlan.selectedItems[index].providerPath, false);
                 std::wstring destinationPath;
@@ -11848,7 +12609,9 @@ public:
 
     HRESULT Finish(FileSystemOperation operation, HRESULT hr) noexcept
     {
-        if (_nonIndependentTransfer)
+        if (SUCCEEDED(hr) && StopRequested())
+            hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (SUCCEEDED(hr) && _nonIndependentTransfer)
         {
             for (auto& scope : scopes)
             {
@@ -11907,6 +12670,13 @@ public:
     }
 
 private:
+    // Only the preparing worker has a live task. Standalone scope comparisons have no cancellation owner.
+    FolderWindow::FileOperationState::Task* const _task;
+    [[nodiscard]] bool StopRequested() const noexcept
+    {
+        return _task != nullptr && _task->CancelRequestedDurable();
+    }
+
     static constexpr FileSystemBindFlags kBindFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
     const uint64_t _startedUs                       = PerfNowUs();
     std::vector<std::shared_ptr<const FileOperations::MutationInterlockAuthorityNode>> _authorityNodes;
@@ -12209,9 +12979,11 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
         return E_UNEXPECTED;
     }
 
-    MutationInterlockScopeBuilder builder;
+    MutationInterlockScopeBuilder builder(this);
     for (const FileOperations::FileOperationPlan& plan : *plans)
     {
+        if (CancelRequestedDurable())
+            return builder.Finish(_operation, HRESULT_FROM_WIN32(ERROR_CANCELLED));
         const HRESULT planHr = std::visit(
             [&](const auto& typedPlan) noexcept -> HRESULT
         {
@@ -12525,6 +13297,10 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
     }
 
     const HRESULT hr = builder.Finish(_operation, S_OK);
+    if (FAILED(hr))
+        return hr;
+    if (CancelRequestedDurable())
+        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     InstallPreparedMutationInterlockScopes(std::move(builder.scopes), builder.publishesUnderWriteSourceScopes);
     return hr;
 }
@@ -12699,7 +13475,18 @@ void FolderWindow::FileOperationState::Task::InstallPreparedMutationInterlockSco
     admission->parallelNewFiles = ! admission->scopes->empty() && ! publishesUnderWriteSourceScopes &&
                                   std::ranges::all_of(*admission->scopes, [](const auto& scope) noexcept { return scope.independentNewFileTransfer; });
     admission->isTransfer       = _operation == FILESYSTEM_COPY || _operation == FILESYSTEM_MOVE;
-    auto selected               = std::make_shared<SelectedAdmissionView>(*LoadSelectedAdmission());
+    // Add() coalesces equivalent destination paths using the admitted provider's
+    // naming contract across all partitions. Two roots sharing a target must not
+    // bind it concurrently, even when the first is still reporting publication.
+    if (admission->isTransfer && _sourcePaths.size() > 1u)
+    {
+        const auto distinctTargets = std::ranges::count(
+            *admission->scopes, FileOperations::MutationInterlockAccess::PublishDestination, &FileOperations::MutationInterlockScope::access);
+        admission->sharedDestinationNames = static_cast<size_t>(distinctTargets) < _sourcePaths.size();
+        if (admission->sharedDestinationNames)
+            admission->parallelNewFiles = false;
+    }
+    auto selected = std::make_shared<SelectedAdmissionView>(*LoadSelectedAdmission());
     // Native-only Move is a rename/rename-merge: it cannot fall back to copying bytes.
     // It still participates in every path/object conflict, but consumes no data capacity.
     admission->hasDataTransfers = _operation == FILESYSTEM_COPY || (_operation == FILESYSTEM_MOVE && (! selected->plans || selected->plans->empty() ||
@@ -13610,6 +14397,10 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareForExecution() noexcept
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
 
+    if (_paneTransferOptions)
+    {
+        RETURN_IF_FAILED(PreparePaneTransferAdmission());
+    }
     if (_operation == FILESYSTEM_CREATE_DIRECTORY)
     {
         RETURN_IF_FAILED(PrepareCreateDirectoryAdmission());
@@ -13668,6 +14459,8 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareForExecution() noexcept
     {
         return interlockHr;
     }
+    if (CancelRequestedDurable())
+        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     // Publish the immutable scopes before the card and before overlap comparison. The queue lock
     // serializes this with every peer's publication, so at least the later of two simultaneous
     // preparations observes the other even though neither task has entered operation yet. I35 R7.3: a
@@ -13677,6 +14470,8 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareForExecution() noexcept
     {
         _state->PublishPreparedMutationInterlock(*this);
     }
+    if (CancelRequestedDurable())
+        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     // C1: a Permanent Delete confirms on its card once every selected root is pinned.
     // Directory identities are ready for queueing, but their strict lease and
     // confirmation must wait until predecessor operations have left admission.
@@ -13808,6 +14603,7 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
     {
         _archiveTask.reset();
         _archiveOutputLease.reset();
+        _archiveUnpackOutputLease.reset();
     });
     const ScopedHostCredentialWaitObserver credentialObserver({this, &Task::OnCredentialWait});
     [[maybe_unused]] const std::stop_callback stopWake(stopToken,
@@ -13821,8 +14617,7 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
             _selectedRootReadinessComplete.store(true, std::memory_order_release);
             _selectedRootReadinessComplete.notify_all();
         }
-        _workerReleased.store(true, std::memory_order_release);
-        _workerReleased.notify_all();
+        WakeWorkerForCancellation();
         WakePauseWaiters();
         UpdateKeepAwake(); // I63 G7
         {
@@ -13848,7 +14643,11 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
         _holdsQueuePlace.store(false, std::memory_order_release);
         _state->WithdrawPreparedMutationInterlock(preparedAdmissionKey);
     };
-    const HRESULT preparedHr = PrepareForExecution();
+    const HRESULT preparationResult = PrepareForExecution();
+    // Attribute an interrupted provider call at the readiness boundary. A Stop after a
+    // genuine failure has won the latch cannot retroactively make that failure a cancel.
+    const HRESULT preparedHr =
+        preparationResult == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) && CancelRequestedDurable() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : preparationResult;
     if (FAILED(preparedHr) && _state != nullptr)
     {
         withdrawBeforeEntry();
@@ -13904,35 +14703,24 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
     const auto completeAndPost = [&](HRESULT operationStatus, bool preservePreparationFailure = false) noexcept
     {
         PublishLifecyclePhase(TaskLifecyclePhase::Stopping);
-        const HRESULT terminalHr = FinalizeTypedItemResults(operationStatus);
+        const HRESULT terminalHr = FinalizeTypedItemResults(operationStatus, preservePreparationFailure);
         _resultHr.store(preservePreparationFailure ? operationStatus : terminalHr, std::memory_order_release);
         _state->PostCompleted(*this);
     };
 
-    if (stopToken.stop_requested() || _cancelled.load(std::memory_order_acquire))
-    {
-        withdrawBeforeEntry();
-        // I35 R9.6: a cancel during preparation logs the same Info line as "Don't start".
-        LogDiagnostic(DiagnosticSeverity::Info,
-                      HRESULT_FROM_WIN32(ERROR_CANCELLED),
-                      L"preparation.canceled",
-                      L"Task preparation was canceled before any mutation was attempted.");
-        completeAndPost(HRESULT_FROM_WIN32(ERROR_CANCELLED));
-        return;
-    }
-
     const HRESULT readinessHr = _selectedRootReadinessStatus.load(std::memory_order_acquire);
-    if (FAILED(readinessHr))
+    if (FAILED(readinessHr) || stopToken.stop_requested() || _cancelled.load(std::memory_order_acquire))
     {
         withdrawBeforeEntry();
-        const bool preparationCanceled = IsCancellationStatus(readinessHr);
+        const HRESULT terminalStatus   = FAILED(readinessHr) ? readinessHr : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        const bool preparationCanceled = IsCancellationStatus(terminalStatus);
         LogDiagnostic(preparationCanceled ? DiagnosticSeverity::Info : DiagnosticSeverity::Error,
-                      readinessHr,
+                      terminalStatus,
                       preparationCanceled ? L"preparation.canceled" : L"preparation.failed",
                       preparationCanceled ? L"Task preparation was canceled before any mutation was attempted."
                                           : L"Task preparation failed before any mutation was attempted.");
         // All selected items share this preparation failure and none reached mutation.
-        completeAndPost(readinessHr, true);
+        completeAndPost(terminalStatus, true);
         return;
     }
 
@@ -13976,10 +14764,9 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
                               static_cast<unsigned long>(static_cast<uint32_t>(_flags)),
                               _waitForOthers.load(std::memory_order_acquire) ? L"true" : L"false"));
 
-    // Mark as waiting in queue before entering (visible to UI while blocked). Use the current
-    // desired start-gating state to avoid briefly showing "Waiting" for tasks that will start immediately.
+    // Queue preference is already visible through IsWaitingForOthers. Only EnterOperation
+    // knows whether admission actually blocks and must reveal a waiting card.
     PublishLifecyclePhase(TaskLifecyclePhase::Waiting);
-    SetWaitingInQueue(_waitForOthers.load(std::memory_order_acquire));
 
     auto operationEntry    = _state->EnterOperation(*this, stopToken);
     auto acceptedAdmission = std::move(operationEntry.accepted);
@@ -14047,6 +14834,38 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
             return;
         }
         _taskTransferBudget.attach(budget);
+    }
+
+    // The destination may have been replaced while preparation or a queue wait
+    // was in progress. Do not start a batch in the new occupant of that path.
+    const HRESULT destinationHr = RevalidatePaneTransferDestination();
+    if (FAILED(destinationHr))
+    {
+        _taskTransferBudget.reset();
+        _deferredDirectoryDeleteBindings.clear();
+        _state->LeaveOperation(*this, acceptedAdmission);
+        const bool canceled = IsCancellationOutcome(destinationHr);
+        if (! canceled)
+        {
+            const std::wstring_view folder =
+                acceptedAdmission->destination ? std::wstring_view{acceptedAdmission->destination->folder.native()} : std::wstring_view{};
+            if (destinationHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+                LogDiagnostic(DiagnosticSeverity::Error,
+                              destinationHr,
+                              L"identity.destinationChanged",
+                              LocalizedDiagnosticText{IDS_FILEOPS_DIAG_DESTINATION_CHANGED},
+                              {},
+                              folder);
+            else
+                LogDiagnostic(DiagnosticSeverity::Error,
+                              destinationHr,
+                              L"identity.destinationUnavailable",
+                              L"The destination could not be rechecked before starting the transfer.",
+                              {},
+                              folder);
+        }
+        completeAndPost(canceled ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : destinationHr, true);
+        return;
     }
 
     _enteredOperationTick.store(GetTickCount64(), std::memory_order_release);
@@ -14119,26 +14938,22 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
     const HRESULT hr = FinalizeTypedItemResults(terminalExecutionHr);
     _resultHr.store(hr, std::memory_order_release);
     RecordMetadataNotes();
-    // I35 R5.6 / D-5.2: when the user's skips alone explain why roots did not complete (nothing failed,
-    // was canceled or is unknown, and no Warning/Error was recorded), the result is one Information
-    // note instead of a counted task warning. The typed Skipped roots keep the task Partial.
-    bool skipsExplainResult    = false;
-    unsigned long skippedRoots = 0u;
+    // Do not turn a task-level partial code into a second problem after the
+    // worker has already accounted for every file as completed or kept by choice.
+    std::optional<unsigned long> requestedSkips;
     if ((hr == S_FALSE || hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)) && _state != nullptr)
     {
-        const RootOutcomeCounts rootOutcomes = CountRootOutcomes();
-        if (rootOutcomes.OnlySkipsExplainIncompleteRoots())
-        {
-            unsigned long warnings = 0u;
-            unsigned long errors   = 0u;
-            _state->GetTaskProblemCounts(_taskId, warnings, errors);
-            skipsExplainResult = warnings == 0u && errors == 0u;
-            skippedRoots       = rootOutcomes.skipped;
-        }
+        unsigned long warnings = 0u;
+        unsigned long errors   = 0u;
+        _state->GetTaskProblemCounts(_taskId, warnings, errors);
+        if (warnings == 0u && errors == 0u)
+            requestedSkips = CountSkipsWhenAllOutcomesExpected();
     }
-    if (skipsExplainResult)
+    if (requestedSkips.has_value())
     {
-        LogDiagnostic(DiagnosticSeverity::Info, hr, L"task.skippedAtRequest", LocalizedDiagnosticText{IDS_FMT_FILEOPS_NOTE_SKIPPED_AT_REQUEST, skippedRoots});
+        if (*requestedSkips != 0u)
+            LogDiagnostic(
+                DiagnosticSeverity::Info, hr, L"task.skippedAtRequest", LocalizedDiagnosticText{IDS_FMT_FILEOPS_NOTE_SKIPPED_AT_REQUEST, *requestedSkips});
     }
     else if (FAILED(hr))
     {
@@ -14730,8 +15545,7 @@ void FolderWindow::FileOperationState::Task::RequestCancel() noexcept
         _selectedRootReadinessComplete.store(true, std::memory_order_release);
         _selectedRootReadinessComplete.notify_all();
     }
-    _workerReleased.store(true, std::memory_order_release);
-    _workerReleased.notify_all();
+    WakeWorkerForCancellation();
     {
         std::scoped_lock lock(_pauseMutex);
         _pauseReason.store(PauseReason::None, std::memory_order_release);
@@ -15054,6 +15868,22 @@ std::filesystem::path FolderWindow::FileOperationState::Task::GetDestinationFold
     return LoadSelectedAdmission()->destination->folder;
 }
 
+// Read under the conflict arbiter. The progress writer may settle other roots while
+// the prompt is visible. Never take its mutex here or count a folder as one file.
+std::optional<uint64_t> FolderWindow::FileOperationState::Task::GetPromptItemCountLocked() const noexcept
+{
+    const auto& prompt = _conflictArbiter.prompt;
+    if (prompt.factItemCountKnown)
+        return prompt.factItemCount;
+    if (prompt.bucket == ConflictBucket::AccessDenied && _executionMode == ExecutionMode::PerItem)
+    {
+        const auto done = _perItemCompletedItems.load(std::memory_order_relaxed);
+        if (done < _sourcePaths.size())
+            return _sourcePaths.size() - done;
+    }
+    return std::nullopt;
+}
+
 unsigned long FolderWindow::FileOperationState::Task::GetPlannedItemCount() const noexcept
 {
     const uint64_t count64 = static_cast<uint64_t>(_sourcePaths.size());
@@ -15314,85 +16144,99 @@ bool FolderWindow::FileOperationState::Task::IsCancellationOutcome(HRESULT hr) c
     return IsCancellationStatus(hr) || (hr == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) && CancelRequestedDurable());
 }
 
-FolderWindow::FileOperationState::Task::RootOutcomeCounts FolderWindow::FileOperationState::Task::CountRootOutcomes() noexcept
+std::optional<unsigned long> FolderWindow::FileOperationState::Task::CountSkipsWhenAllOutcomesExpected() noexcept
 {
-    RootOutcomeCounts counts{};
-    const auto increment = [](unsigned long& value) noexcept
-    {
-        if (value < std::numeric_limits<unsigned long>::max())
-            ++value;
-    };
+    uint64_t skipped  = 0u;
+    bool keptByChoice = false;
     std::scoped_lock lock(_sourceItemStatusMutex);
     for (const SourceItemResultBuilder& builder : _sourceItemResultBuilders)
     {
-        increment(counts.selected);
-        if (! builder.terminal.has_value())
-        {
-            increment(counts.indeterminate);
-            continue;
-        }
-        switch (builder.terminal->completion)
-        {
-            case FileOperations::ItemCompletion::Completed: increment(counts.completed); break;
-            case FileOperations::ItemCompletion::Skipped: increment(counts.skipped); break;
-            case FileOperations::ItemCompletion::Failed: increment(counts.failed); break;
-            case FileOperations::ItemCompletion::Canceled: increment(counts.canceled); break;
-            case FileOperations::ItemCompletion::Indeterminate:
-            default: increment(counts.indeterminate); break;
-        }
+        if (! builder.terminal)
+            return std::nullopt;
+        const auto& item = *builder.terminal;
+        if (item.completion != FileOperations::ItemCompletion::Completed && item.completion != FileOperations::ItemCompletion::Skipped)
+            return std::nullopt;
+        const auto work      = FileOperationItemResultReducer::ObserveWork(_operation, item);
+        const bool disclosed = item.strategy == FileOperations::OperationStrategy::CopyOnly && _copyOnlyMoveDisclosed;
+        if (work.failed != 0u || work.indeterminate != 0u || (! disclosed && work.copiedSourceRetained != work.intentionalSourceRetained))
+            return std::nullopt;
+        keptByChoice = keptByChoice || work.copiedSourceRetained > 0u;
+        skipped += work.skipped;
     }
-    return counts;
+    if (skipped == 0u && ! keptByChoice)
+        return std::nullopt;
+    return static_cast<unsigned long>(std::min<uint64_t>(skipped, std::numeric_limits<unsigned long>::max()));
 }
 
-HRESULT FolderWindow::FileOperationState::Task::FinalizeTypedItemResults(HRESULT operationStatus) noexcept
+HRESULT FolderWindow::FileOperationState::Task::FinalizeTypedItemResults(HRESULT operationStatus, bool preservePreparationFailure) noexcept
 {
     const std::shared_ptr<const FileOperations::FileOperationPlanGroup> plans = LoadPlans();
     std::scoped_lock lock(_sourceItemStatusMutex);
     _sourceItemResultBuilders.resize(_sourcePaths.size());
 
-    const auto strategyForIndex = [&](size_t wantedIndex) noexcept
+    // Missing results are synthesized in source order. Advance through the plan groups once
+    // even if many selected roots stop before execution, keeping the per-root strategy.
+    size_t nextPlan             = 0u;
+    size_t strategyEnd          = 0u;
+    auto strategy               = FileOperations::OperationStrategy::Copy;
+    const auto strategyForIndex = [&](size_t index) noexcept
     {
-        if (! plans)
+        while (plans && index >= strategyEnd && nextPlan < plans->size())
         {
-            return FileOperations::OperationStrategy::Copy;
-        }
-        size_t currentIndex = 0u;
-        for (const FileOperations::FileOperationPlan& plan : *plans)
-        {
+            const auto& plan = (*plans)[nextPlan++];
+            size_t count     = 0u;
             if (const auto* transfer = std::get_if<FileOperations::TransferPlan>(&plan))
             {
-                if (wantedIndex < currentIndex + transfer->selectedItems.size())
-                {
-                    return transfer->strategy;
-                }
-                currentIndex += transfer->selectedItems.size();
+                strategy = transfer->strategy;
+                count    = transfer->selectedItems.size();
             }
             else if (const auto* rename = std::get_if<FileOperations::RenamePlan>(&plan))
             {
-                if (wantedIndex < currentIndex + rename->finalMappings.size())
-                {
-                    return FileOperations::OperationStrategy::Native;
-                }
-                currentIndex += rename->finalMappings.size();
+                strategy = FileOperations::OperationStrategy::Native;
+                count    = rename->finalMappings.size();
             }
             else if (const auto* deletion = std::get_if<FileOperations::DeletePlan>(&plan))
             {
-                if (wantedIndex < currentIndex + deletion->selectedItems.size())
-                {
-                    return FileOperations::OperationStrategy::Native;
-                }
-                currentIndex += deletion->selectedItems.size();
+                strategy = FileOperations::OperationStrategy::Native;
+                count    = deletion->selectedItems.size();
             }
+            strategyEnd += std::min(count, _sourcePaths.size() - strategyEnd);
         }
-        return FileOperations::OperationStrategy::Copy;
+        return index < strategyEnd ? strategy : FileOperations::OperationStrategy::Copy;
     };
 
-    const bool taskCanceled = IsCancellationStatus(operationStatus) || CancelRequestedDurable();
+    const HRESULT readinessHr    = _selectedRootReadinessStatus.load(std::memory_order_acquire);
+    const bool preparationFailed = (preservePreparationFailure || readinessHr == operationStatus) && operationStatus != E_PENDING && FAILED(operationStatus) &&
+                                   ! IsCancellationStatus(operationStatus);
+    const bool taskCanceled      = IsCancellationStatus(operationStatus) || (! preparationFailed && CancelRequestedDurable());
     // Per-item execution crosses the mutation gate one root at a time. Once any root crossed it,
     // a root still Preparing was never dispatched: a cancel, or a sibling's failure (the
     // scheduler's CancelTask policy or the sequential loop's stop), ended the task first.
     const bool anyRootDispatched = std::ranges::any_of(
         _sourceItemResultBuilders, [](const SourceItemResultBuilder& builder) noexcept { return builder.phase == SourceItemExecutionPhase::MutationPossible; });
+    const auto cutScopes = taskCanceled && ! anyRootDispatched && _clipboardMoveAdmission && _clipboardMoveConsumed.load(std::memory_order_acquire)
+                               ? LoadMutationInterlockScopes()
+                               : nullptr;
+    std::unordered_map<std::wstring_view, const FileOperations::ProviderIdentitySnapshot*> cutSources;
+    if (cutScopes)
+    {
+        // Use the existing exact, no-follow bindings for the selected sources. The index borrows
+        // from preparation and the results copy only identity bytes. Exact path text preserves
+        // distinct case-sensitive names and avoids transferring evidence between aliases.
+        cutSources.reserve(_sourcePaths.size());
+        for (const auto& scope : *cutScopes)
+        {
+            if (scope.access == FileOperations::MutationInterlockAccess::PublishDestination || ! scope.root ||
+                scope.providerPath != scope.root->retained.providerPath)
+                continue;
+            const auto& authority = scope.root->retained.authority;
+            if (! authority.boundObject || authority.identity.objectId.empty() || authority.identity.pathProfileId.empty())
+                continue;
+            const auto [entry, inserted] = cutSources.try_emplace(scope.providerPath, &authority.identity);
+            if (! inserted)
+                entry->second = nullptr;
+        }
+    }
     for (size_t index = 0u; index < _sourcePaths.size(); ++index)
     {
         SourceItemResultBuilder& builder = _sourceItemResultBuilders[index];
@@ -15422,8 +16266,7 @@ HRESULT FolderWindow::FileOperationState::Task::FinalizeTypedItemResults(HRESULT
         reductionInput.status                = stoppedBeforeDispatch ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : builder.status.value_or(operationStatus);
         reductionInput.cancellationRequested = taskCanceled;
         // A per-root Skip describes completion independently from the receipt's storage axes.
-        // Partial publication must remain Published even when that root completes with skips.
-        reductionInput.userSkipped = reductionInput.status == S_FALSE;
+        reductionInput.userSkipped = builder.explicitSkipObserved;
         if (! mutation.has_value())
         {
             reductionInput.receiptState = FileOperationItemResultReducer::ReceiptState::Missing;
@@ -15447,13 +16290,21 @@ HRESULT FolderWindow::FileOperationState::Task::FinalizeTypedItemResults(HRESULT
         result.completion                                              = reduction.completion;
         result.ownedStageDisposition                                   = reduction.ownedStageDisposition;
         result.status                                                  = reduction.status;
-        builder.terminal                                               = std::move(result);
+        if (stoppedBeforeDispatch && result.completion == FileOperations::ItemCompletion::Canceled &&
+            result.sourceDisposition == FileOperations::SourceDisposition::Retained && ! cutSources.empty())
+        {
+            const auto identity = cutSources.find(result.finalSourcePath);
+            if (identity != cutSources.end() && identity->second != nullptr)
+                result.retainedSourceIdentity = *identity->second;
+        }
+        builder.terminal = std::move(result);
     }
 
     bool anyCompleted               = false;
     bool anySkipped                 = false;
     bool anyCanceled                = false;
     bool anyFailed                  = false;
+    bool anyFinishedRoot            = false;
     bool anyIndeterminate           = false;
     bool anyIntentionalSourceKept   = false;
     bool anyVerificationUnavailable = false;
@@ -15467,28 +16318,29 @@ HRESULT FolderWindow::FileOperationState::Task::FinalizeTypedItemResults(HRESULT
             anyIndeterminate = true;
             continue;
         }
-        // An unknown publication or source axis makes the task indeterminate, except on an item the
-        // user or host canceled or skipped: that decision is the item's terminal cause, the unknown
-        // axis stays visible on the item and still blocks Retry, and the task ends Canceled or
-        // completed with skipped items.
+        // A selected root can contain several independently resolved children. Keep those
+        // observations when a later child stops the walk or leaves its own outcome uncertain.
+        const auto work = FileOperationItemResultReducer::ObserveWork(_operation, item.value());
         // A Rename refused before dispatch may leave the current source unobserved.
         // Its publication axis still establishes that this task issued no mutation.
         const bool unknownSourceAfterPossibleMutation =
             item->sourceDisposition == FileOperations::SourceDisposition::Unknown &&
             (_operation != FILESYSTEM_RENAME || item->publication != FileOperations::PublicationState::NotAttempted);
-        anyIndeterminate = anyIndeterminate || item->completion == FileOperations::ItemCompletion::Indeterminate ||
+        anyIndeterminate = anyIndeterminate || work.indeterminate > 0u || item->completion == FileOperations::ItemCompletion::Indeterminate ||
                            (item->completion != FileOperations::ItemCompletion::Canceled && item->completion != FileOperations::ItemCompletion::Skipped &&
                             (item->publication == FileOperations::PublicationState::Unknown || unknownSourceAfterPossibleMutation));
-        anyCompleted     = anyCompleted || item->completion == FileOperations::ItemCompletion::Completed;
-        anySkipped       = anySkipped || item->completion == FileOperations::ItemCompletion::Skipped;
-        anyCanceled      = anyCanceled || item->completion == FileOperations::ItemCompletion::Canceled;
-        if (item->completion == FileOperations::ItemCompletion::Failed)
+        anyCompleted = anyCompleted || work.completed > 0u || work.copiedSourceRetained > 0u || item->completion == FileOperations::ItemCompletion::Completed;
+        anySkipped   = anySkipped || work.skipped > 0u || item->completion == FileOperations::ItemCompletion::Skipped;
+        anyCanceled  = anyCanceled || item->completion == FileOperations::ItemCompletion::Canceled;
+        anyFinishedRoot =
+            anyFinishedRoot || item->completion == FileOperations::ItemCompletion::Completed || item->completion == FileOperations::ItemCompletion::Skipped;
+        if (item->completion == FileOperations::ItemCompletion::Failed || work.failed > 0u)
         {
             anyFailed = true;
             ++failedCount;
             if (SUCCEEDED(firstFailure))
             {
-                firstFailure = item->status;
+                firstFailure = item->completion == FileOperations::ItemCompletion::Failed ? item->status : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
             }
         }
         anyIntentionalSourceKept =
@@ -15520,13 +16372,19 @@ HRESULT FolderWindow::FileOperationState::Task::FinalizeTypedItemResults(HRESULT
     {
         return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
     }
+    if (FAILED(operationStatus) && operationStatus == _collectedCopyReplayHaltStatus.load(std::memory_order_acquire))
+    {
+        return operationStatus;
+    }
     if (anyFailed)
     {
         return failedCount == 1u && ! anyCompleted && ! anySkipped && ! anyCanceled ? firstFailure : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
     }
     if (anyCanceled)
     {
-        return anyCompleted || anySkipped ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        // The aggregate reports mixed selected roots. Settled children of a canceled folder
+        // contribute to the displayed counts without changing the root's terminal cause.
+        return anyFinishedRoot ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
     if (anySkipped || anyIntentionalSourceKept || anyVerificationUnavailable)
     {
@@ -15886,7 +16744,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteInlineRename() noexcept
                 return revalidationHr;
             }
 
-            destination = FileOperations::BindObjectAuthority(_fileSystem.get(), destinationPath, rename->endpoint.profileId, destinationReplacementBindFlags);
+            destination = FileOperations::BindObjectAuthority(_fileSystem.get(), destinationPath, rename->endpoint.profileId, metadataBindFlags);
             if (destination.state == FileOperations::ObjectBindingState::Bound)
             {
                 const HRESULT sameHr = sameBoundObject(destination.authority, destinationIsSource);
@@ -15981,13 +16839,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteInlineRename() noexcept
             }
             else
             {
-                IFileSystemBoundObject* expectedDestination =
-                    grantedExpectedDestination
-                        ? grantedExpectedDestination.get()
-                        : (destination.state == FileOperations::ObjectBindingState::Bound && ! destinationIsSource ? destination.authority.boundObject.get()
-                                                                                                                   : nullptr);
                 renameHr = source.authority.boundObject->RenameIfUnchanged(
-                    destinationPath.c_str(), expectedDestination, itemFlags, &options, &mutation, renamedObject.put());
+                    destinationPath.c_str(), grantedExpectedDestination.get(), itemFlags, &options, &mutation, renamedObject.put());
                 if (SUCCEEDED(renameHr))
                 {
                     if (! renamedObject || mutation.sizeBytes != sizeof(mutation) || mutation.outcomeKnown == FALSE || mutation.mutationCommitted == FALSE ||
@@ -16042,55 +16895,74 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteInlineRename() noexcept
             return renameHr;
         }
 
-        if (renameHr == HRESULT_FROM_WIN32(ERROR_FILE_INVALID) || renameHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
-            renameHr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
+        if (overwriteGranted && (renameHr == HRESULT_FROM_WIN32(ERROR_FILE_INVALID) || IsMissingPathStatus(renameHr)))
         {
-            // The exact destination named by the prior grant disappeared or was replaced. Do not
-            // carry that consent to the substitute; a fresh retry must bind and prompt again.
+            // The provider proved no commit. Renew the name/occupant checks without carrying the
+            // destructive grant to a different object, or to a name that now happens to be free.
             itemFlags = FILESYSTEM_FLAG_NONE;
             grantedExpectedDestination.reset();
+            continue;
         }
 
-        const wil::com_ptr_nothrow<IFileSystemIO> fileSystemIo = QueryFileSystemIo(_fileSystem.get());
-        ConflictBucket bucket = ClassifyConflictBucket(FILESYSTEM_RENAME, itemFlags, fileSystemIo.get(), renameHr, sourcePath, destinationPath, false);
-        const bool allowRetry = IsRetryableConflictBucket(bucket);
-        const ConflictPromptBeginResult promptBegin =
-            BeginConflictPrompt(*this,
-                                &cookie,
-                                bucket,
-                                renameHr,
-                                sourcePath,
-                                destinationPath,
-                                allowRetry,
-                                retryCount,
-                                false,
-                                destination.state == FileOperations::ObjectBindingState::Bound && ! destinationIsSource,
-                                nullptr,
-                                false,
-                                false,
-                                false,
-                                corroboratedCollision);
-        ConflictAction action = promptBegin.action;
-        acceptedObservation   = promptBegin.acceptedObservation;
-        if (promptBegin.ownsPrompt)
+        const auto fileSystemIo     = QueryFileSystemIo(_fileSystem.get());
+        const ConflictBucket bucket = ClassifyConflictBucket(FILESYSTEM_RENAME, itemFlags, fileSystemIo.get(), renameHr, sourcePath, false);
+        const bool nameCollision    = bucket == ConflictBucket::RegularFileExists;
+        const bool boundCollision   = ! unbound && nameCollision && ! destinationIsSource;
+        const bool allowKeepBoth    = fileSystemIo && (corroboratedCollision || boundCollision);
+        FileOperations::ObjectRevalidationResult replacement{};
+        ConflictAction action = ConflictAction::KeepBoth;
+        if (! boundCollision || ! allowKeepBoth || nextKeepBothOrdinal == 2u)
         {
-            action = WaitForConflictDecision(*this, &cookie, promptBegin.decisionScope, &acceptedObservation).first;
-        }
-
-        if (action == ConflictAction::KeepBoth && corroboratedCollision)
-        {
-            // The probe only chooses a name. The provider still guards that leaf with
-            // native no-replace at the moment of mutation.
-            unsigned long sourceAttributes = 0u;
-            const HRESULT attributesHr     = fileSystemIo ? fileSystemIo->GetAttributes(sourcePath.c_str(), &sourceAttributes) : E_NOINTERFACE;
-            if (FAILED(attributesHr))
+            if (nameCollision && destination.state == FileOperations::ObjectBindingState::Bound && ! destinationIsSource && ! overwriteGranted)
             {
-                recordStatus(attributesHr, false, FileOperations::SourceDisposition::Unknown, true);
-                return attributesHr;
+                // A failed replacement probe must not block a no-replace sibling choice. Local
+                // only needs attribute writes to replace a read-only regular occupant.
+                auto replacementFlags = destinationReplacementBindFlags;
+                if (FileOperations::IsLocalFileSystemEndpoint(rename->endpoint))
+                {
+                    FileSystemBasicInformation basic{};
+                    basic.sizeBytes = sizeof(basic);
+                    if (destination.authority.boundObject->GetBasicInformation(&basic) == S_OK && (basic.attributes & FILE_ATTRIBUTE_READONLY) == 0u)
+                        replacementFlags = sourceBindFlags;
+                }
+                replacement = FileOperations::RevalidateObjectAuthority(
+                    _fileSystem.get(), destinationPath, rename->endpoint.profileId, replacementFlags, destination.authority);
             }
+            const ConflictPromptBeginResult promptBegin = BeginConflictPrompt(
+                *this,
+                &cookie,
+                bucket,
+                renameHr,
+                sourcePath,
+                destinationPath,
+                IsRetryableConflictBucket(bucket),
+                retryCount,
+                {.allowDestructiveReplacement = replacement.state == FileOperations::ObjectRevalidationState::Same, .allowSafeRenameKeepBoth = allowKeepBoth});
+            action              = promptBegin.action;
+            acceptedObservation = promptBegin.acceptedObservation;
+            if (promptBegin.ownsPrompt)
+                action = WaitForConflictDecision(*this, &cookie, promptBegin.decisionScope, &acceptedObservation).first;
+        }
+
+        if (action == ConflictAction::KeepBoth && allowKeepBoth)
+        {
+            // Every candidate is only a name suggestion. The held source is revalidated and
+            // the provider still enforces no-replace when a candidate was taken after probing.
+            FileSystemBasicInformation basic{};
+            basic.sizeBytes = sizeof(basic);
+            const HRESULT attributesHr =
+                unbound ? fileSystemIo->GetAttributes(sourcePath.c_str(), &basic.attributes) : source.authority.boundObject->GetBasicInformation(&basic);
+            if (attributesHr != S_OK)
+            {
+                const HRESULT failure = FAILED(attributesHr) ? attributesHr : E_UNEXPECTED;
+                recordStatus(failure, false, unbound ? FileOperations::SourceDisposition::Unknown : FileOperations::SourceDisposition::Retained, unbound);
+                return failure;
+            }
+            itemFlags = FILESYSTEM_FLAG_NONE;
+            grantedExpectedDestination.reset();
             std::wstring candidate;
             const HRESULT candidateHr = FindAvailableUniqueSiblingPath(
-                fileSystemIo.get(), initialNameContract.joinedPath, (sourceAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u, nextKeepBothOrdinal, candidate);
+                fileSystemIo.get(), initialNameContract.joinedPath, (basic.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u, nextKeepBothOrdinal, candidate);
             if (FAILED(candidateHr))
             {
                 recordStatus(candidateHr, false);
@@ -16119,42 +16991,26 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteInlineRename() noexcept
             continue;
         }
 
-        if (action == ConflictAction::Overwrite)
+        if (action == ConflictAction::Overwrite || action == ConflictAction::ReplaceReadOnly || action == ConflictAction::ReplaceLink)
         {
-            if (destination.state != FileOperations::ObjectBindingState::Bound || destinationIsSource)
+            if (replacement.state != FileOperations::ObjectRevalidationState::Same || ! replacement.current.boundObject)
             {
-                recordStatus(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), false);
-                return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+                recordStatus(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), false);
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
             }
-            grantedExpectedDestination = destination.authority.boundObject;
-            itemFlags                  = static_cast<FileSystemFlags>(itemFlags | FILESYSTEM_FLAG_ALLOW_OVERWRITE);
-            continue;
-        }
-        if (action == ConflictAction::ReplaceReadOnly)
-        {
-            if (destination.state != FileOperations::ObjectBindingState::Bound || destinationIsSource)
-            {
-                recordStatus(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), false);
-                return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
-            }
-            grantedExpectedDestination = destination.authority.boundObject;
-            itemFlags                  = static_cast<FileSystemFlags>(itemFlags | FILESYSTEM_FLAG_ALLOW_OVERWRITE | FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY);
-            continue;
-        }
-        if (action == ConflictAction::ReplaceLink)
-        {
-            if (destination.state != FileOperations::ObjectBindingState::Bound || destinationIsSource)
-            {
-                recordStatus(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), false);
-                return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
-            }
-            grantedExpectedDestination = destination.authority.boundObject;
-            itemFlags                  = static_cast<FileSystemFlags>(itemFlags | FILESYSTEM_FLAG_ALLOW_OVERWRITE | FILESYSTEM_FLAG_ALLOW_REPLACE_LINK);
+            grantedExpectedDestination = replacement.current.boundObject;
+            itemFlags                  = FILESYSTEM_FLAG_ALLOW_OVERWRITE;
+            if (action == ConflictAction::ReplaceReadOnly)
+                itemFlags = static_cast<FileSystemFlags>(itemFlags | FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY);
+            else if (action == ConflictAction::ReplaceLink)
+                itemFlags = static_cast<FileSystemFlags>(itemFlags | FILESYSTEM_FLAG_ALLOW_REPLACE_LINK);
             continue;
         }
         if (action == ConflictAction::Retry)
         {
             ++retryCount;
+            itemFlags = FILESYSTEM_FLAG_NONE;
+            grantedExpectedDestination.reset();
             continue;
         }
         if (action == ConflictAction::Skip || action == ConflictAction::SkipAll)
@@ -16545,9 +17401,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRenameMutation(const
         }
 
         const wil::com_ptr_nothrow<IFileSystemIO> fileSystemIo = QueryFileSystemIo(_fileSystem.get());
-        const ConflictBucket bucket =
-            ClassifyConflictBucket(FILESYSTEM_RENAME, itemFlags, fileSystemIo.get(), renameHr, sourcePath.native(), destinationPath.native(), false);
-        const bool allowRetry = IsRetryableConflictBucket(bucket);
+        const ConflictBucket bucket = ClassifyConflictBucket(FILESYSTEM_RENAME, itemFlags, fileSystemIo.get(), renameHr, sourcePath.native(), false);
+        const bool allowRetry       = IsRetryableConflictBucket(bucket);
         const ConflictPromptBeginResult promptBegin =
             BeginConflictPrompt(*this,
                                 &cookie,
@@ -16557,10 +17412,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteBatchRenameMutation(const
                                 destinationPath.native(),
                                 allowRetry,
                                 retryCount,
-                                false,
-                                destination.state == FileOperations::ObjectBindingState::Bound && ! destinationIsSource,
-                                nullptr,
-                                true);
+                                {.allowDestructiveReplacement = destination.state == FileOperations::ObjectBindingState::Bound && ! destinationIsSource,
+                                 .exactExecutionPaths         = true});
         ConflictAction action   = promptBegin.action;
         auto currentObservation = promptBegin.acceptedObservation;
         if (promptBegin.ownsPrompt)
@@ -16950,13 +17803,43 @@ enum class QualifiedItemFailurePhase : uint8_t
     Verification,
     SourceCleanup,
     ProviderNative,
+    SourceMetadataCopyByName,
 };
 
+[[nodiscard]] bool IsDestinationWideIoFailure(HRESULT status) noexcept
+{
+    const auto error = Win32ErrorFromHRESULT(status);
+    if (! error)
+        return false;
+    switch (*error)
+    {
+        case ERROR_DISK_FULL:
+        case ERROR_HANDLE_DISK_FULL:
+        case ERROR_DISK_QUOTA_EXCEEDED:
+        case ERROR_WRITE_PROTECT:
+        case ERROR_NOT_READY:
+        case ERROR_DEVICE_NOT_CONNECTED:
+        case ERROR_DEV_NOT_EXIST: return true;
+        default: return IsNetworkOfflineError(*error);
+    }
+}
+
 // Exact no-follow classification; a profile without object binding falls back to attributes.
-[[nodiscard]] bool IsRegularDirectoryObject(IFileSystem& fileSystem, IFileSystemIO& io, std::wstring_view pathProfileId, const std::wstring& path) noexcept
+[[nodiscard]] bool IsRegularDirectoryObject(IFileSystem& fileSystem,
+                                            IFileSystemIO& io,
+                                            std::wstring_view pathProfileId,
+                                            const std::wstring& path,
+                                            const FileOperations::BoundObjectAuthority* expected = nullptr) noexcept
 {
     constexpr FileSystemBindFlags bindFlags           = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
     const FileOperations::ObjectBindingResult binding = FileOperations::BindObjectAuthority(&fileSystem, path, pathProfileId, bindFlags);
+    if (expected)
+    {
+        BOOL same = FALSE;
+        return expected->kind == FILESYSTEM_BOUND_DIRECTORY && expected->boundObject && binding.state == FileOperations::ObjectBindingState::Bound &&
+               binding.authority.kind == FILESYSTEM_BOUND_DIRECTORY &&
+               expected->boundObject->IsSameObject(binding.authority.boundObject.get(), &same) == S_OK && same == TRUE;
+    }
     if (binding.state == FileOperations::ObjectBindingState::Bound)
     {
         return binding.authority.kind == FILESYSTEM_BOUND_DIRECTORY;
@@ -16975,6 +17858,38 @@ enum class QualifiedItemFailurePhase : uint8_t
     FILE_ATTRIBUTE_TAG_INFO facts{};
     return GetFileInformationByHandleEx(file, FileAttributeTagInfo, &facts, sizeof(facts)) != FALSE &&
            (facts.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u;
+}
+
+[[nodiscard]] uint64_t NativeFileIndex(const BY_HANDLE_FILE_INFORMATION& facts) noexcept
+{
+    return (static_cast<uint64_t>(facts.nFileIndexHigh) << 32u) | facts.nFileIndexLow;
+}
+
+[[nodiscard]] int64_t NativeFileTime(FILETIME time) noexcept
+{
+    return static_cast<int64_t>((static_cast<uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime);
+}
+
+[[nodiscard]] bool MatchesPinnedMoveCollisionDestination(HANDLE pin,
+                                                         const FileOperations::QualifiedEndpoint& endpoint,
+                                                         const Task::MoveCollisionFacts& expected) noexcept
+{
+    if (! FileOperations::IsLocalFileSystemEndpoint(endpoint) || ! IsRegularConflictProbeFile(pin))
+        return false;
+
+    BY_HANDLE_FILE_INFORMATION observed{};
+    if (! GetFileInformationByHandle(pin, &observed) || NativeFileTime(observed.ftLastWriteTime) != expected.lastWriteTime)
+        return false;
+
+    if (expected.identity)
+    {
+        return Common::LocalFileIdentity::MatchesPersistentFile(pin, expected.identity->objectId, expected.identity->revisionId, expected.sizeBytes);
+    }
+
+    return expected.corroboratingFileIndex != 0u && expected.corroboratingVolumeSerial != 0u && NativeFileIndex(observed) == expected.corroboratingFileIndex &&
+           observed.dwVolumeSerialNumber == expected.corroboratingVolumeSerial &&
+           NativeFileTime(observed.ftCreationTime) == expected.corroboratingCreationTime && observed.dwFileAttributes == expected.corroboratingAttributes &&
+           ((static_cast<uint64_t>(observed.nFileSizeHigh) << 32u) | observed.nFileSizeLow) == expected.sizeBytes;
 }
 
 [[nodiscard]] std::wstring_view GetNativeConflictVolume(HANDLE file, wil::unique_cotaskmem_string& finalPath) noexcept
@@ -17267,7 +18182,8 @@ struct VerifiedSmbDestinationPin final
 [[nodiscard]] bool ReadMoveCollisionFacts(IFileSystem& fileSystem,
                                           const FileOperations::QualifiedEndpoint& endpoint,
                                           const std::wstring& path,
-                                          Task::MoveCollisionFacts& facts) noexcept
+                                          Task::MoveCollisionFacts& facts,
+                                          unsigned long* observedAttributes = nullptr) noexcept
 {
     constexpr auto metadataFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
     constexpr auto revisionFlags = static_cast<FileSystemBindFlags>(metadataFlags | FILESYSTEM_BIND_READ_REVISION);
@@ -17287,6 +18203,8 @@ struct VerifiedSmbDestinationPin final
         facts.identity      = std::move(bound.authority.identity);
         facts.sizeBytes     = bound.authority.committedSizeBytes;
         facts.lastWriteTime = basic.lastWriteTime;
+        if (observedAttributes != nullptr)
+            *observedAttributes = basic.attributes;
         return true;
     }
     if (bound.state != FileOperations::ObjectBindingState::Unsupported)
@@ -17312,10 +18230,67 @@ struct VerifiedSmbDestinationPin final
     if (length == 0u || length == std::size(identity.identity))
         return false;
     facts.corroboration.assign(identity.identity, length);
-    facts.sizeBytes = (static_cast<uint64_t>(observed.nFileSizeHigh) << 32u) | static_cast<uint64_t>(observed.nFileSizeLow);
-    facts.lastWriteTime =
-        static_cast<int64_t>((static_cast<uint64_t>(observed.ftLastWriteTime.dwHighDateTime) << 32u) | observed.ftLastWriteTime.dwLowDateTime);
+    facts.sizeBytes                 = (static_cast<uint64_t>(observed.nFileSizeHigh) << 32u) | observed.nFileSizeLow;
+    facts.lastWriteTime             = NativeFileTime(observed.ftLastWriteTime);
+    facts.corroboratingFileIndex    = NativeFileIndex(observed);
+    facts.corroboratingVolumeSerial = observed.dwVolumeSerialNumber;
+    facts.corroboratingCreationTime = NativeFileTime(observed.ftCreationTime);
+    facts.corroboratingAttributes   = observed.dwFileAttributes;
+    if (observedAttributes != nullptr)
+        *observedAttributes = observed.dwFileAttributes;
     return true;
+}
+
+[[nodiscard]] bool MoveCollisionHasMatchingNames(const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                                                 const std::wstring& sourcePath,
+                                                 const std::wstring& destinationPath) noexcept
+{
+    const auto readRegularLeaf = [](const std::wstring& extendedPath, WIN32_FIND_DATAW& found) noexcept
+    {
+        const wil::unique_hfind entry(FindFirstFileExW(extendedPath.c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr, 0));
+        return entry && found.cFileName[0] != L'\0' && (found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u;
+    };
+    const auto requestedLeaf = [](std::wstring_view path) noexcept
+    {
+        const auto separator = path.find_last_of(L"\\/");
+        return separator == std::wstring_view::npos ? path : path.substr(separator + 1u);
+    };
+    const auto parentIgnoresCase = [](const std::wstring& extendedPath) noexcept
+    {
+        const std::wstring parent = std::filesystem::path(extendedPath).parent_path().native();
+        const wil::unique_hfile directory(CreateFileW(parent.c_str(),
+                                                      FILE_READ_ATTRIBUTES,
+                                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                      nullptr,
+                                                      OPEN_EXISTING,
+                                                      FILE_FLAG_BACKUP_SEMANTICS,
+                                                      nullptr));
+        FILE_CASE_SENSITIVE_INFO caseSensitivity{};
+        return directory && GetFileInformationByHandleEx(directory.get(), FileCaseSensitiveInfo, &caseSensitivity, sizeof(caseSensitivity)) &&
+               (caseSensitivity.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR) == 0u;
+    };
+    const std::wstring extendedSource      = Common::Paths::ToExtendedWin32Path(sourcePath);
+    const std::wstring extendedDestination = Common::Paths::ToExtendedWin32Path(destinationPath);
+    WIN32_FIND_DATAW sourceEntry{};
+    WIN32_FIND_DATAW destinationEntry{};
+    if (! readRegularLeaf(extendedSource, sourceEntry) || ! readRegularLeaf(extendedDestination, destinationEntry))
+        return false;
+
+    const std::wstring_view sourceName(sourceEntry.cFileName);
+    const std::wstring_view destinationName(destinationEntry.cFileName);
+    const auto sourceRequested      = requestedLeaf(extendedSource);
+    const auto destinationRequested = requestedLeaf(extendedDestination);
+    // Both requested leaves must name their actual full entries. A DOS alias can resolve
+    // to the same full leaf on both sides while bypassing a path-keyed dependency check.
+    if (! NavigationLocation::EqualsNoCase(sourceRequested, sourceName) || ! NavigationLocation::EqualsNoCase(destinationRequested, destinationName) ||
+        (sourceRequested != sourceName && ! parentIgnoresCase(extendedSource)))
+        return false;
+
+    // The Local path profile can fold case across the root. A directory can override that rule.
+    if (sourceName == destinationName)
+        return destinationRequested == destinationName || parentIgnoresCase(extendedDestination);
+    return destinationEndpoint.pathIdentity && EquivalentComponent(*destinationEndpoint.pathIdentity, sourceName, destinationName) &&
+           parentIgnoresCase(extendedDestination);
 }
 
 std::unique_ptr<Task::AcceptedMoveSourceRemoval> CaptureMoveSourceRemoval(Task& task,
@@ -17346,11 +18321,17 @@ std::unique_ptr<Task::AcceptedMoveSourceRemoval> CaptureMoveSourceRemoval(Task& 
     if (! ReadMoveCollisionFacts(source, sourceEndpoint, sourcePath, sourceFacts) ||
         ! ReadMoveCollisionFacts(destination, destinationEndpoint, destinationPath, destinationFacts))
         return {};
+    if (sourceFacts.identity && destinationFacts.identity && sourceFacts.identity->objectId == destinationFacts.identity->objectId)
+        return {};
+    if (! destinationFacts.identity && (destinationFacts.corroboratingFileIndex == 0u || destinationFacts.corroboratingVolumeSerial == 0u))
+        return {};
     if (verifiedSmbRoot && ! sourceFacts.identity.has_value())
         return {};
     timing.SetValue0(sourceFacts.identity.has_value() ? 1u : 0u);
     timing.SetValue1(destinationFacts.identity.has_value() ? 1u : 0u);
     timing.SetHr(S_OK);
+    const bool matchingNames = HasExactMoveCollisionIdentity(sourceFacts) && HasExactMoveCollisionIdentity(destinationFacts) &&
+                               MoveCollisionHasMatchingNames(destinationEndpoint, sourcePath, destinationPath);
     return std::make_unique<Task::AcceptedMoveSourceRemoval>(Task::AcceptedMoveSourceRemoval{
         .sourcePath           = sourcePath,
         .destinationPath      = destinationPath,
@@ -17358,11 +18339,82 @@ std::unique_ptr<Task::AcceptedMoveSourceRemoval> CaptureMoveSourceRemoval(Task& 
         .destination          = std::move(destinationFacts),
         .verifiedSmbRoot      = verifiedSmbRoot ? std::optional(*verifiedSmbRoot) : std::nullopt,
         .verifiedSmbFileIndex = pin.fileIndex,
+        .matchingNames        = matchingNames,
     });
 }
 
 struct CrossFileSystemBridge
 {
+    struct DeferredCopyDirectoryIdentity final
+    {
+        uint64_t volume = 0u;
+        std::array<unsigned char, 16u> fileId{};
+
+        bool operator==(const DeferredCopyDirectoryIdentity&) const noexcept = default;
+    };
+
+    struct DeferredCopyDirectorySummary final
+    {
+        std::wstring destinationPath;
+        size_t pendingFiles   = 0u;
+        bool walkCompleted    = false;
+        bool settlementFailed = false;
+    };
+    using DeferredCopyDirectories = std::map<std::wstring, DeferredCopyDirectorySummary, std::less<>>;
+
+    struct DeferredCopyLockedSource final
+    {
+        DeferredCopyDirectoryIdentity identity;
+        std::array<int64_t, 4u> revision{};
+        uint32_t attributes = 0u;
+
+        bool operator==(const DeferredCopyLockedSource&) const noexcept = default;
+    };
+
+    struct DeferredCopyCollision final
+    {
+        std::wstring sourcePath;
+        std::wstring destinationPath;
+        Task::MoveCollisionFacts source;
+        Task::MoveCollisionFacts destination;
+        unsigned long sourceAttributes = 0u;
+        uint32_t remainingQuestions    = 0u;
+        bool fullDirectoryChain        = false;
+        bool admittedMoveDestination   = false;
+        std::vector<DeferredCopyDirectoryIdentity> directoryChain;
+        std::vector<DeferredCopyDirectories::value_type*> directorySummaries;
+        std::optional<DeferredCopyLockedSource> lockedSource;
+        unsigned int lockedAttempts = 0u;
+        bool settled                = false;
+    };
+
+    static constexpr size_t kMaxDeferredCopyCollisions             = 512u;
+    static constexpr uint64_t kMaxDeferredCopyPathBytes            = 4ull * 1024u * 1024u;
+    static constexpr std::ptrdiff_t kMaxDeferredCopyDirectoryDepth = 32;
+    std::mutex deferredCopyMutex;
+    DeferredCopyDirectories deferredCopyDirectories;
+    std::deque<DeferredCopyCollision> deferredCopyCollisions;
+    uint64_t deferredCopyBytes = 0u;
+
+    static void ReportCollectionLimit(Task& owner, std::wstring_view source, std::wstring_view destination) noexcept
+    {
+        // Publish the note before any overflow worker asks. Logging can enter the UI,
+        // so do not hold the collection or arbiter lock while reporting it.
+        auto& arbiter = owner._conflictArbiter;
+        std::call_once(arbiter.collectionLimitNotice,
+                       [&]() noexcept
+        {
+            owner.LogDiagnostic(FileOperationState::DiagnosticSeverity::Info,
+                                S_OK,
+                                L"bridge.conflict.collectionLimit",
+                                FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_COLLECTION_LIMIT},
+                                source,
+                                destination);
+            std::scoped_lock lock(arbiter.mutex);
+            arbiter.collectionLimit = Task::ConflictArbiter::CollectionLimit::Pending;
+        });
+    }
+
     enum MutationAttemptFlag : uint32_t
     {
         kStageCreatedFlag          = 1u << 0u,
@@ -17418,7 +18470,9 @@ struct CrossFileSystemBridge
     bool destinationUsesWindowsChildNameRules          = false;
     // Rename merge: a Native directory Move whose destination already holds a regular directory.
     // Every child relocates through one provider Native rename; nothing is copied or staged.
-    bool renameMerge = false;
+    bool renameMerge               = false;
+    bool walkedDirectory           = false;
+    bool reuseNativeTransferPermit = false;
     std::atomic<bool> rootSourceRemoved{false};
 
     enum class TerminalSkip : uint8_t
@@ -17429,6 +18483,35 @@ struct CrossFileSystemBridge
     };
     // Written only by the traversal owner after the selected root's work has quiesced.
     TerminalSkip terminalSkip = TerminalSkip::None;
+
+    std::atomic<uint64_t> completedWork{0u};
+    std::atomic<uint64_t> skippedWork{0u};
+    std::atomic<uint64_t> failedWork{0u};
+    std::atomic<uint64_t> indeterminateWork{0u};
+    std::atomic<uint64_t> copiedSourceRetainedWork{0u};
+    std::atomic<uint64_t> intentionalSourceRetainedWork{0u};
+
+    [[nodiscard]] FileOperations::FileOperationWorkOutcomes ObserveWork() const noexcept
+    {
+        return {
+            .completed                 = completedWork.load(std::memory_order_relaxed),
+            .skipped                   = skippedWork.load(std::memory_order_relaxed),
+            .failed                    = failedWork.load(std::memory_order_relaxed),
+            .indeterminate             = indeterminateWork.load(std::memory_order_relaxed),
+            .copiedSourceRetained      = copiedSourceRetainedWork.load(std::memory_order_relaxed),
+            .intentionalSourceRetained = intentionalSourceRetainedWork.load(std::memory_order_relaxed),
+            .selectedFile              = ! walkedDirectory,
+        };
+    }
+
+    HRESULT RecordWalkFailure(HRESULT hr) noexcept
+    {
+        if (hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE))
+            indeterminateWork.fetch_add(1u, std::memory_order_relaxed);
+        else if (FAILED(hr) && ! task.IsCancellationOutcome(hr))
+            failedWork.fetch_add(1u, std::memory_order_relaxed);
+        return hr;
+    }
 #ifdef ENABLE_TESTS
     bool rootDirectoryReparseInjected = false;
 #endif
@@ -17444,9 +18527,10 @@ struct CrossFileSystemBridge
     bool unsupportedReparseEncountered          = false;
     std::atomic<bool> anyDestinationPublished{false};
     std::atomic<bool> sourceOnlyRemovalCommitted{false};
+    std::atomic<bool> sourceOnlyRemovalChanged{false};
     std::atomic<bool> destinationPublicationUnknown{false};
     // Set once a created folder could not be bound again by its path (a destination without FileIdInfo, such as the
-    // Samba NAS of I35): this item's remaining created folders record the destination-keeps-no-timestamps note at once.
+    // Samba NAS of I35): this item's remaining created folders count toward a single folder metadata note.
     std::atomic<bool> createdDirectoryRebindUnsupported{false};
     // Per-file conflicts answered Skip: the file never reached the destination, so for a
     // MOVE the source stays authoritative (no delete) and the transfer ends PARTIAL.
@@ -17464,6 +18548,19 @@ struct CrossFileSystemBridge
     std::atomic<bool> ownedStageCleanupIndeterminate{false};
     std::atomic<QualifiedItemFailurePhase> failurePhase{QualifiedItemFailurePhase::None};
     std::atomic<HRESULT> failureStatus{S_OK};
+    // Collected files replay only after the directory or selection workers have joined. The per-attempt
+    // status is independent of the first failure recorded for the whole walked root.
+    struct CollectedReplayFile final
+    {
+        HRESULT destinationFailure = S_OK;
+        HRESULT writeFull          = S_OK;
+        std::optional<ConflictAction> replacementPolicy;
+        unsigned long destinationAttributes = 0u;
+        bool stageRemoved                   = false;
+        bool retrying                       = false;
+    };
+    CollectedReplayFile* collectedReplay = nullptr;
+    bool collectedReplayHalted           = false;
     std::atomic<uint32_t> mutationAttemptFlags{0u};
     std::atomic<OwnedStageDisposition> ownedStageDisposition{OwnedStageDisposition::NotCreated};
     std::wstring_view sourceInstanceId;
@@ -17485,13 +18582,18 @@ struct CrossFileSystemBridge
     struct ManagedSourceCleanupRecord final
     {
         FileOperations::BoundObjectAuthority authority{};
+        FileOperations::BoundObjectAuthority publishedRevision{};
         bool armed              = false;
+        bool readOnlyMoveSource = false;
         unsigned int retryCount = 0;
         // I63 B7: a source its location opens and cannot identify, never together with armed. A regular file keeps
         // the delete identity text the provider resolved before the copy opened it, and is removed by name only while
         // those facts are unchanged; a folder is removed by name only when the Move emptied it.
         std::wstring byNameFacts;
         bool removeEmptyByName = false;
+        bool removed           = false;
+        bool retainedByChoice  = false;
+        bool retainedAtCancel  = false;
 
         // True while this record will remove the source after publication, by exact authority or by name.
         [[nodiscard]] bool Pending() const noexcept
@@ -17512,6 +18614,14 @@ struct CrossFileSystemBridge
         if (! FAILED(status) || phase == QualifiedItemFailurePhase::None)
         {
             return;
+        }
+        if (collectedReplay &&
+            (phase == QualifiedItemFailurePhase::StageCreate || phase == QualifiedItemFailurePhase::StageWrite ||
+             phase == QualifiedItemFailurePhase::StageCommit || phase == QualifiedItemFailurePhase::FinalPublish ||
+             phase == QualifiedItemFailurePhase::Verification) &&
+            IsDestinationWideIoFailure(status))
+        {
+            collectedReplay->destinationFailure = status;
         }
         QualifiedItemFailurePhase expected = QualifiedItemFailurePhase::None;
         if (failurePhase.compare_exchange_strong(expected, phase, std::memory_order_acq_rel))
@@ -17746,6 +18856,13 @@ struct CrossFileSystemBridge
             ReportFileWork(FileSystemFileWorkPhase::Published, std::wstring(sourcePath), std::wstring(destinationPath), streamId, sizeKnown, size, done);
     }
 
+    enum class TraversalOwner : uint8_t
+    {
+        Bridge,
+        LocalCopy,
+        RenameMerge,
+        SourceRemoval,
+    };
     CrossFileSystemBridge(Task& owner,
                           IFileSystem& source,
                           IFileSystem& destination,
@@ -17765,10 +18882,7 @@ struct CrossFileSystemBridge
                           const FileOperations::QualifiedEndpoint& destinationEndpointIn,
                           bool sourceCleanupPermittedIn,
                           bool verificationRequestedIn,
-                          bool verificationHostReadbackIn,
-                          bool verificationProviderBlake3ProofIn,
-                          bool verificationWriterDigestProofIn,
-                          bool renameMergeIn = false) noexcept
+                          TraversalOwner traversalOwner) noexcept
         : task(owner),
           selectedAdmission(owner.LoadSelectedAdmission()),
           sourceFs(source),
@@ -17782,7 +18896,7 @@ struct CrossFileSystemBridge
           cookie(cookieIn),
           sourceRootAttributesHint(sourceRootAttributesHintIn),
           reparsePointPolicy(reparsePointPolicyIn),
-          renameMerge(renameMergeIn),
+          renameMerge(traversalOwner == TraversalOwner::RenameMerge),
           totalBytes(totalBytesIn),
           sourceInstanceId(sourceEndpointIn.instanceId),
           sourcePathProfileId(sourceEndpointIn.profileId),
@@ -17796,9 +18910,9 @@ struct CrossFileSystemBridge
           destinationEndpoint(destinationEndpointIn),
           sourceCleanupPermitted(sourceCleanupPermittedIn),
           verificationRequested(verificationRequestedIn),
-          verificationHostReadback(verificationHostReadbackIn),
-          verificationProviderBlake3Proof(verificationProviderBlake3ProofIn),
-          verificationWriterDigestProof(verificationWriterDigestProofIn),
+          verificationHostReadback(traversalOwner == TraversalOwner::Bridge && destinationEndpointIn.verificationHostReadback),
+          verificationProviderBlake3Proof(traversalOwner == TraversalOwner::Bridge && destinationEndpointIn.verificationProviderBlake3Proof),
+          verificationWriterDigestProof(traversalOwner == TraversalOwner::Bridge && destinationEndpointIn.verificationWriterDigestProof),
           verificationState(verificationRequestedIn ? FileOperations::VerificationState::NotApplicable : FileOperations::VerificationState::NotRequested)
     {
         if (verificationRequested)
@@ -17827,7 +18941,7 @@ struct CrossFileSystemBridge
         task.InitializeFileSystemOptions(options, static_cast<void*>(&nestedProviderCookie));
         options.fileWorkCallback = nullptr;
         options.fileWorkCookie   = nullptr;
-        if (task._operation == FILESYSTEM_COPY)
+        if (task._operation == FILESYSTEM_COPY && traversalOwner == TraversalOwner::Bridge)
         {
             FileSystemFileWorkProgress report{};
             report.sizeBytes = sizeof(report);
@@ -17851,6 +18965,14 @@ struct CrossFileSystemBridge
         transferLatencyClass = tuning.latencyClass;
         transferHintFlags    = tuning.flags;
         task._resolvedCrossFsBridgeBufferBytes.store(bufferBytes, std::memory_order_release);
+        if (traversalOwner == TraversalOwner::LocalCopy)
+        {
+            // The provider owns discovery and the file-work scope. Its workers
+            // hold no bridge buffers. The serial replay acquires its own later.
+            walkedDirectory           = true;
+            reuseNativeTransferPermit = ! task._taskTransferBudget;
+            return;
+        }
         const uint64_t reservationBytes = static_cast<uint64_t>(bufferBytes) * 2ull;
         if (! bufferBudgetLease.Acquire(reservationBytes, task._cancelled, task._stopToken))
         {
@@ -18056,7 +19178,8 @@ struct CrossFileSystemBridge
     void MarkManagedSourceRetained(const std::wstring& sourcePath,
                                    const std::wstring& destinationPath,
                                    HRESULT status,
-                                   FileOperationState::LocalizedDiagnosticText reason) noexcept
+                                   FileOperationState::LocalizedDiagnosticText reason,
+                                   bool retainedByChoice = false) noexcept
     {
         if (! sourceCleanupPermitted)
         {
@@ -18064,8 +19187,8 @@ struct CrossFileSystemBridge
         }
         managedSourceRetained.store(true, std::memory_order_release);
         managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
-        task.LogDiagnostic(
-            FileOperationState::DiagnosticSeverity::Warning, status, L"bridge.move.sourceRetained", std::move(reason), sourcePath, destinationPath);
+        const auto severity = retainedByChoice ? FileOperationState::DiagnosticSeverity::Info : FileOperationState::DiagnosticSeverity::Warning;
+        task.LogDiagnostic(severity, status, L"bridge.move.sourceRetained", std::move(reason), sourcePath, destinationPath);
     }
 
     [[nodiscard]] DeferredConsentResult RequestBridgeConsent(FileOperations::DeferredConsentRisk risk,
@@ -18073,7 +19196,8 @@ struct CrossFileSystemBridge
                                                              const std::wstring& sourcePath,
                                                              const std::wstring& destinationPath,
                                                              const FileOperations::BoundObjectAuthority* sourceAuthority,
-                                                             const FileSystemMetadataSnapshot* metadataSnapshot) noexcept
+                                                             const FileSystemMetadataSnapshot* metadataSnapshot,
+                                                             uint32_t lossMask = 0u) noexcept
     {
         const auto* perItemCookie = static_cast<const Task::PerItemCallbackCookie*>(cookie);
         DeferredConsentRequest request{};
@@ -18085,10 +19209,14 @@ struct CrossFileSystemBridge
         request.itemIndex          = perItemCookie ? std::optional<size_t>(perItemCookie->itemIndex) : std::nullopt;
         request.destinationRootId  = destinationRootId;
         request.applyToAllEligible = true;
-        request.itemCountKnown     = true;
-        request.itemCount          = 1u;
-        request.bytesKnown         = metadataSnapshot != nullptr && metadataSnapshot->logicalSizeBytes != std::numeric_limits<uint64_t>::max();
-        request.bytes              = request.bytesKnown ? metadataSnapshot->logicalSizeBytes : 0u;
+        if (risk == FileOperations::DeferredConsentRisk::MetadataLoss)
+        {
+            PopulateMetadataLossQuestion(request, lossMask, sourcePathProfileId, destinationPathProfileId);
+        }
+        request.itemCountKnown = true;
+        request.itemCount      = 1u;
+        request.bytesKnown     = metadataSnapshot != nullptr && metadataSnapshot->logicalSizeBytes != std::numeric_limits<uint64_t>::max();
+        request.bytes          = request.bytesKnown ? metadataSnapshot->logicalSizeBytes : 0u;
         if (sourceAuthority != nullptr)
         {
             request.sourceIdentity = sourceAuthority->identity;
@@ -18099,7 +19227,8 @@ struct CrossFileSystemBridge
     void ReportMetadataOutcome(const std::wstring& sourcePath,
                                const std::wstring& destinationPath,
                                const FileSystemMetadataTransferResult& result,
-                               bool destinationKeepsNoMetadata) noexcept
+                               bool destinationKeepsNoMetadata,
+                               uint32_t acceptedCopyLoss = 0u) noexcept
     {
         Task::MetadataOutcome outcome{};
         outcome.lostFeatures               = result.lostFeatures;
@@ -18107,7 +19236,20 @@ struct CrossFileSystemBridge
         outcome.informationalFeatures      = result.informationalFeatures;
         outcome.firstFailure               = result.firstFailure;
         outcome.destinationKeepsNoMetadata = destinationKeepsNoMetadata;
+        outcome.acceptedCopyLoss           = acceptedCopyLoss;
         task.ReportMetadataOutcome(sourcePath, destinationPath, outcome);
+    }
+
+    [[nodiscard]] bool CanPinManagedFileEndpoints() const noexcept
+    {
+        return FileOperations::IsLocalFileSystemEndpoint(sourceEndpoint) && FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint);
+    }
+
+    [[nodiscard]] bool AllowsReadOnlyMoveSourceCleanup() const noexcept
+    {
+        return task._operation == FILESYSTEM_MOVE && ! renameMerge && CanPinManagedFileEndpoints() && sourcePathProfileId == L"local-win32" &&
+               destinationPathProfileId == L"local-win32" && ! sourceEndpoint.rootId.empty() && ! destinationEndpoint.rootId.empty() &&
+               sourceEndpoint.rootId != destinationEndpoint.rootId;
     }
 
     // Cleanup seam: retains exact source authority before transfer and is the only path
@@ -18115,7 +19257,9 @@ struct CrossFileSystemBridge
     [[nodiscard]] HRESULT PrepareManagedSourceAuthority(const std::wstring& sourcePath,
                                                         const std::wstring& destinationPath,
                                                         FileSystemBoundObjectKind expectedKind,
-                                                        ManagedSourceCleanupRecord& cleanupRecord) noexcept
+                                                        ManagedSourceCleanupRecord& cleanupRecord,
+                                                        bool regularSourceIsReadOnly            = false,
+                                                        std::optional<uint32_t> inspectedByName = std::nullopt) noexcept
     {
         cleanupRecord = {};
         if (! sourceCleanupPermitted)
@@ -18142,6 +19286,10 @@ struct CrossFileSystemBridge
         if (expectedKind == FILESYSTEM_BOUND_REGULAR_FILE)
         {
             bindFlags = static_cast<FileSystemBindFlags>(bindFlags | FILESYSTEM_BIND_READ_CONTENT);
+            if (CanPinManagedFileEndpoints())
+                bindFlags = static_cast<FileSystemBindFlags>(bindFlags | FILESYSTEM_BIND_READ_REVISION);
+            if (regularSourceIsReadOnly && AllowsReadOnlyMoveSourceCleanup())
+                bindFlags = static_cast<FileSystemBindFlags>(bindFlags | FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP);
         }
         FileOperations::ObjectBindingResult binding = FileOperations::BindObjectAuthority(&sourceFs, sourcePath, sourcePathProfileId, bindFlags);
         if (binding.state == FileOperations::ObjectBindingState::Bound)
@@ -18150,8 +19298,9 @@ struct CrossFileSystemBridge
             {
                 return HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
             }
-            cleanupRecord.authority = std::move(binding.authority);
-            cleanupRecord.armed     = true;
+            cleanupRecord.authority          = std::move(binding.authority);
+            cleanupRecord.armed              = true;
+            cleanupRecord.readOnlyMoveSource = (bindFlags & FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP) != 0u;
             return S_OK;
         }
         if (binding.state == FileOperations::ObjectBindingState::Missing)
@@ -18176,18 +19325,16 @@ struct CrossFileSystemBridge
             }
             if (expectedKind == FILESYSTEM_BOUND_REGULAR_FILE)
             {
-                // The pathname copy carries no alternate stream, extended attribute or encryption, and reading a cloud
-                // placeholder is not its removal: a source that has one is copied and kept, as the bound route keeps
-                // one after a refused consent. No question is asked.
-                constexpr uint32_t kNotCarriedByName = FILESYSTEM_METADATA_MOTW | FILESYSTEM_METADATA_ALTERNATE_STREAMS |
-                                                       FILESYSTEM_METADATA_EXTENDED_ATTRIBUTES | FILESYSTEM_METADATA_EFS | FILESYSTEM_METADATA_PLACEHOLDER;
-                uint32_t presentFeatures             = 0u;
-                const HRESULT metadataHr = sourceUnidentifiedFacts->ReadUnidentifiedMetadataFeatures(sourcePath.c_str(), &options, &presentFeatures);
-                if (FAILED(metadataHr) || (presentFeatures & kNotCarriedByName) != 0u)
+                // A change from a bound source to a by-name one invalidates the inspection.
+                if (! inspectedByName)
+                    return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                constexpr uint32_t kNotCarriedByName =
+                    FILESYSTEM_METADATA_MOTW | FILESYSTEM_METADATA_ALTERNATE_STREAMS | FILESYSTEM_METADATA_EXTENDED_ATTRIBUTES;
+                if ((*inspectedByName & kNotCarriedByName) != 0u)
                 {
                     MarkManagedSourceRetained(sourcePath,
                                               destinationPath,
-                                              FAILED(metadataHr) ? metadataHr : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                                              HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
                                               FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_SOURCE_METADATA_BY_NAME});
                     return S_FALSE;
                 }
@@ -18218,6 +19365,49 @@ struct CrossFileSystemBridge
         return S_FALSE;
     }
 
+    static constexpr auto kCleanupRevisionFlags =
+        static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_READ_REVISION);
+
+    [[nodiscard]] wil::unique_handle PinVerifiedMoveDestination(const std::wstring& sourcePath,
+                                                                const std::wstring& destinationPath,
+                                                                const ManagedSourceCleanupRecord& cleanupRecord) noexcept
+    {
+        if (! CanPinManagedFileEndpoints() || ! cleanupRecord.publishedRevision.boundObject || cleanupRecord.authority.identity.revisionId.empty() ||
+            cleanupRecord.publishedRevision.identity.revisionId.empty())
+            return {};
+        // A data read is needed to enforce sharing. Hold it through source disposition.
+        wil::unique_handle pin(CreateFileW(Common::Paths::ToExtendedWin32Path(destinationPath).c_str(),
+                                           FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                                           FILE_SHARE_READ,
+                                           nullptr,
+                                           OPEN_EXISTING,
+                                           FILE_FLAG_OPEN_REPARSE_POINT,
+                                           nullptr));
+        const auto& published = cleanupRecord.publishedRevision;
+        if (! pin || ! IsRegularConflictProbeFile(pin.get()) ||
+            ! Common::LocalFileIdentity::MatchesPersistentFile(
+                pin.get(), published.identity.objectId, published.identity.revisionId, published.committedSizeBytes))
+            return {};
+        const auto destination =
+            FileOperations::RevalidateObjectAuthority(&destinationFs, destinationPath, destinationPathProfileId, kCleanupRevisionFlags, published);
+        const auto source =
+            FileOperations::RevalidateObjectAuthority(&sourceFs, sourcePath, sourcePathProfileId, kCleanupRevisionFlags, cleanupRecord.authority);
+        if (destination.state != FileOperations::ObjectRevalidationState::Same || source.state != FileOperations::ObjectRevalidationState::Same)
+            return {};
+
+        if (cleanupRecord.readOnlyMoveSource)
+        {
+            Common::LocalFileIdentity::LocalObjectIdentityPayload sourceInfo{};
+            Common::LocalFileIdentity::LocalObjectIdentityPayload destinationInfo{};
+            if (! Common::LocalFileIdentity::DecodePersistentObjectIdentity(cleanupRecord.authority.identity.objectId, sourceInfo) ||
+                ! Common::LocalFileIdentity::DecodePersistentObjectIdentity(published.identity.objectId, destinationInfo) ||
+                sourceInfo.volumeSerialNumber == 0u || destinationInfo.volumeSerialNumber == 0u ||
+                sourceInfo.volumeSerialNumber == destinationInfo.volumeSerialNumber)
+                return {};
+        }
+        return pin;
+    }
+
     [[nodiscard]] HRESULT FinalizeManagedSourceCleanup(const std::wstring& sourcePath,
                                                        const std::wstring& destinationPath,
                                                        ManagedSourceCleanupRecord& cleanupRecord) noexcept
@@ -18234,6 +19424,7 @@ struct CrossFileSystemBridge
 
         if (CancelRequested())
         {
+            cleanupRecord.retainedAtCancel = true;
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
 
@@ -18245,9 +19436,24 @@ struct CrossFileSystemBridge
         {
             if (CancelRequested())
             {
+                cleanupRecord.retainedAtCancel = true;
                 return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             }
 
+            wil::unique_handle destinationPin;
+            if (cleanupRecord.readOnlyMoveSource || cleanupRecord.retryCount != 0u)
+            {
+                destinationPin = PinVerifiedMoveDestination(sourcePath, destinationPath, cleanupRecord);
+                if (! destinationPin)
+                {
+                    MarkManagedSourceRetained(sourcePath,
+                                              destinationPath,
+                                              HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                                              FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY});
+                    cleanupRecord = {};
+                    return S_OK;
+                }
+            }
             mutationAttemptFlags.fetch_or(kSourceDeleteAttemptedFlag, std::memory_order_acq_rel);
             FileSystemConditionalMutationResult result{};
             result.sizeBytes = sizeof(result);
@@ -18271,12 +19477,26 @@ struct CrossFileSystemBridge
 #endif
             {
                 deleteHr = cleanupRecord.authority.boundObject->DeleteIfUnchanged(FILESYSTEM_FLAG_NONE, &options, &result);
+#ifdef ENABLE_TESTS
+                // Simulate losing a successful reply, after the provider has released the exact original.
+                auto& lostReply = g_fileOpsLostRemovalReplyPausePoint;
+                if (deleteHr == S_OK && result.mutationCommitted && ! result.originalStillPresent && lostReply.enabled.load(std::memory_order_acquire) &&
+                    lostReply.PauseForSource(sourcePath, task._taskId, 30'000ull, [&]() noexcept { return CancelRequested(); }))
+                {
+                    result.outcomeKnown      = FALSE;
+                    result.mutationCommitted = FALSE;
+                    deleteHr                 = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+                }
+#endif
             }
+            destinationPin.reset();
             const FileOperations::ManagedCleanupAttemptDisposition disposition = FileOperations::ClassifyManagedCleanupMutation({
                 .status               = deleteHr,
-                .outcomeKnown         = result.outcomeKnown != FALSE,
-                .mutationCommitted    = result.mutationCommitted != FALSE,
-                .originalStillPresent = result.originalStillPresent != FALSE,
+                .outcomeKnown         = result.sizeBytes == sizeof(result) && result.outcomeKnown == TRUE &&
+                                        (result.mutationCommitted == TRUE || result.mutationCommitted == FALSE) &&
+                                        (result.originalStillPresent == TRUE || result.originalStillPresent == FALSE),
+                .mutationCommitted    = result.mutationCommitted == TRUE,
+                .originalStillPresent = result.originalStillPresent == TRUE,
             });
             switch (disposition)
             {
@@ -18295,17 +19515,47 @@ struct CrossFileSystemBridge
                     }
                     cleanupRecord.armed     = false;
                     cleanupRecord.authority = {};
+                    cleanupRecord.removed   = true;
                     return S_OK;
                 case FileOperations::ManagedCleanupAttemptDisposition::Indeterminate:
+                {
                     managedCleanupIndeterminate.store(true, std::memory_order_release);
                     NoteFailure(QualifiedItemFailurePhase::SourceCleanup, deleteHr);
-                    task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
-                                       deleteHr,
-                                       L"bridge.move.cleanupIndeterminate",
-                                       L"Managed Move source cleanup has an unknown outcome; it was not retried.",
-                                       sourcePath,
-                                       destinationPath);
+                    // A read-only observation after a lost reply can guide the user.
+                    // It cannot settle an in-flight mutation or authorize another one.
+                    UINT messageId = IDS_FILEOPS_REMOVAL_UNCONFIRMED;
+                    // Legacy read-only cleanup can change attributes even when it cannot delete.
+                    // Inspect the held original. A successor at this path must never inherit the warning.
+                    if (cleanupRecord.readOnlyMoveSource && ! CancelRequested())
+                    {
+                        FileSystemBasicInformation held{.sizeBytes = sizeof(FileSystemBasicInformation)};
+                        if (cleanupRecord.authority.boundObject->GetBasicInformation(&held) == S_OK && held.sizeBytes == sizeof(held) &&
+                            (held.attributes & FILE_ATTRIBUTE_READONLY) == 0u)
+                        {
+                            messageId = IDS_FILEOPS_MOVE_ORIGINAL_NO_LONGER_READ_ONLY;
+                        }
+                    }
+                    const bool protectionLost = messageId == IDS_FILEOPS_MOVE_ORIGINAL_NO_LONGER_READ_ONLY;
+                    if (! protectionLost && ! CancelRequested() && ! cleanupRecord.authority.identity.objectId.empty())
+                    {
+                        const auto checked = FileOperations::RevalidateObjectAuthority(
+                            &sourceFs, sourcePath, sourcePathProfileId, kCleanupRevisionFlags, cleanupRecord.authority);
+                        if (checked.state == FileOperations::ObjectRevalidationState::Same)
+                            messageId = IDS_FILEOPS_ORIGINAL_SEEN_AFTER_CHECK;
+                        else if (checked.state == FileOperations::ObjectRevalidationState::Changed)
+                            messageId = IDS_FILEOPS_ORIGINAL_PATH_CHANGED;
+                        else if (checked.state == FileOperations::ObjectRevalidationState::Missing)
+                            messageId = IDS_FILEOPS_ORIGINAL_PATH_MISSING;
+                    }
+                    task.RecordDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                          deleteHr,
+                                          protectionLost ? L"bridge.move.readOnlyProtectionLost" : L"bridge.move.cleanupIndeterminate",
+                                          L"Managed Move source cleanup has an unknown outcome and was not retried.",
+                                          FileOperationState::LocalizedDiagnosticText{messageId},
+                                          sourcePath,
+                                          destinationPath);
                     return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+                }
                 case FileOperations::ManagedCleanupAttemptDisposition::ProviderContractViolation:
                     managedCleanupIndeterminate.store(true, std::memory_order_release);
                     NoteFailure(QualifiedItemFailurePhase::SourceCleanup, E_UNEXPECTED);
@@ -18337,11 +19587,21 @@ struct CrossFileSystemBridge
                 return S_OK;
             }
 
-            const ConflictBucket bucket                 = ClassifyManagedCleanupConflictBucket(deleteHr);
-            const bool allowRetry                       = IsRetryableConflictBucket(bucket) && cleanupRecord.retryCount == 0u;
-            const ConflictPromptBeginResult promptBegin = BeginConflictPrompt(
-                task, static_cast<PerItemCallbackCookie*>(cookie), bucket, deleteHr, sourcePath, destinationPath, allowRetry, cleanupRecord.retryCount, false);
-            ConflictAction action = promptBegin.action;
+            const ConflictBucket bucket = ClassifyManagedCleanupConflictBucket(deleteHr);
+            const bool allowRetry =
+                IsRetryableConflictBucket(bucket) && cleanupRecord.retryCount == 0u && cleanupRecord.publishedRevision.boundObject != nullptr;
+            // The destination is already published. A rule for untouched items
+            // must never decide whether to retain or remove this original.
+            const ConflictPromptBeginResult promptBegin = BeginConflictPrompt(task,
+                                                                              static_cast<PerItemCallbackCookie*>(cookie),
+                                                                              bucket,
+                                                                              deleteHr,
+                                                                              sourcePath,
+                                                                              destinationPath,
+                                                                              allowRetry,
+                                                                              cleanupRecord.retryCount,
+                                                                              {.removalOnly = true});
+            ConflictAction action                       = promptBegin.action;
             if (promptBegin.ownsPrompt)
             {
                 action = WaitForConflictDecision(task, cookie, promptBegin.decisionScope).first;
@@ -18355,11 +19615,14 @@ struct CrossFileSystemBridge
             if (action == ConflictAction::Skip || action == ConflictAction::SkipAll)
             {
                 MarkManagedSourceRetained(
-                    sourcePath, destinationPath, deleteHr, FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_SOURCE_CLEANUP});
-                cleanupRecord.armed     = false;
-                cleanupRecord.authority = {};
+                    sourcePath, destinationPath, deleteHr, FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_SOURCE_CLEANUP}, true);
+                cleanupRecord.armed            = false;
+                cleanupRecord.authority        = {};
+                cleanupRecord.retainedByChoice = true;
                 return S_OK;
             }
+            // The conditional mutation classified the original as still present.
+            cleanupRecord.retainedAtCancel = true;
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
     }
@@ -18395,6 +19658,7 @@ struct CrossFileSystemBridge
         cleanupRecord                   = {};
         if (CancelRequested())
         {
+            cleanupRecord.retainedAtCancel = true;
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
 #ifdef ENABLE_TESTS
@@ -18402,6 +19666,7 @@ struct CrossFileSystemBridge
 #endif
         if (CancelRequested())
         {
+            cleanupRecord.retainedAtCancel = true;
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         }
         if (folder)
@@ -18423,8 +19688,9 @@ struct CrossFileSystemBridge
         FileSystemOptions deleteOptions = options;
         const HRESULT deleteHr = sourceIdentityDelete->DeleteIfIdentity(sourcePath.c_str(), &expected, FILESYSTEM_FLAG_NONE, &deleteOptions, &task, cookie);
         Debug::Perf::Emit(L"FileOps.Move.SourceRemovedByFacts", L"", 0u, SUCCEEDED(deleteHr) ? 1u : 0u, 0u, deleteHr);
-        if (SUCCEEDED(deleteHr))
+        if (deleteHr == S_OK)
         {
+            cleanupRecord.removed = true;
             NoteCheckedByFactsOnce(sourcePath, destinationPath);
             return S_OK;
         }
@@ -18735,7 +20001,7 @@ struct CrossFileSystemBridge
         return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
     }
 
-    void AbortOwnedStage(IFileSystemBoundObject& ownedStage,
+    bool AbortOwnedStage(IFileSystemBoundObject& ownedStage,
                          const std::wstring& stagePath,
                          const std::wstring& sourcePath,
                          const std::wstring& destinationPath) noexcept
@@ -18747,7 +20013,19 @@ struct CrossFileSystemBridge
         // cancel watch leaves its synchronous I/O alone until then; a dead share is canceled after it.
         const Common::SynchronousIoCancelWatch::CleanupWindow cleanupWindow(GetTickCount64() + FILESYSTEM_OWNED_STAGE_CLEANUP_TIMEOUT_MS);
         const FileSystemOptions cleanupOptions = MakeOwnedStageCleanupOptions(&options);
-        HRESULT abortHr                        = ownedStage.AbortOwnedObject(&cleanupOptions, &abortResult);
+        HRESULT abortHr                        = E_UNEXPECTED;
+#ifdef ENABLE_TESTS
+        if (task._debugStageAbortReply)
+        {
+            // Leave the actual private file for inspection in the disposable fixture.
+            abortResult = task._debugStageAbortReply->result;
+            abortHr     = task._debugStageAbortReply->status;
+        }
+        else
+#endif
+        {
+            abortHr = ownedStage.AbortOwnedObject(&cleanupOptions, &abortResult);
+        }
         if (cleanupWindow.CanceledInsideWindow(abortHr))
         {
             // Canceled by a watch poll that read the window just before it opened, not by the budget.
@@ -18755,35 +20033,27 @@ struct CrossFileSystemBridge
             abortResult.sizeBytes = sizeof(abortResult);
             abortHr               = ownedStage.AbortOwnedObject(&cleanupOptions, &abortResult);
         }
-        if (abortResult.outcomeKnown == FALSE)
+        const auto disposition = FileSystemClassifyOwnedStageAbort(abortHr, abortResult);
+        if (disposition == FileSystemOwnedStageDisposition::Removed)
         {
-            NoteFailure(QualifiedItemFailurePhase::StageAbort, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE));
-            RecordOwnedStageDisposition(OwnedStageDisposition::Unknown);
-            ownedStageCleanupIndeterminate.store(true, std::memory_order_release);
-            task._perf.bridgeStageRetainedCount.fetch_add(1u, std::memory_order_relaxed);
-            task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
-                               HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE),
-                               L"bridge.stage.abortUnknown",
-                               L"Owned-stage cleanup outcome is unknown; the visible stage is retained as a Possible artifact.",
-                               sourcePath,
-                               destinationPath);
-            return;
+            RecordOwnedStageDisposition(OwnedStageDisposition::Removed);
+            return true;
         }
-        if (FAILED(abortHr) || abortResult.mutationCommitted == FALSE || abortResult.originalStillPresent != FALSE)
-        {
-            NoteFailure(QualifiedItemFailurePhase::StageAbort, FAILED(abortHr) ? abortHr : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY));
-            RecordOwnedStageDisposition(OwnedStageDisposition::Retained);
-            ownedStageCleanupIndeterminate.store(true, std::memory_order_release);
-            task._perf.bridgeStageRetainedCount.fetch_add(1u, std::memory_order_relaxed);
-            task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
-                               FAILED(abortHr) ? abortHr : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY),
-                               L"bridge.stage.abortFailed",
-                               std::format(L"Failed to remove the exact owned stage '{}'; it remains visible as a Possible artifact.", stagePath),
-                               sourcePath,
-                               destinationPath);
-            return;
-        }
-        RecordOwnedStageDisposition(OwnedStageDisposition::Removed);
+
+        const bool unknown    = disposition == FileSystemOwnedStageDisposition::Unknown;
+        const HRESULT failure = unknown ? HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) : FAILED(abortHr) ? abortHr : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+        NoteFailure(QualifiedItemFailurePhase::StageAbort, failure);
+        RecordOwnedStageDisposition(unknown ? OwnedStageDisposition::Unknown : OwnedStageDisposition::Retained);
+        ownedStageCleanupIndeterminate.store(true, std::memory_order_release);
+        task._perf.bridgeStageRetainedCount.fetch_add(1u, std::memory_order_relaxed);
+        task.LogDiagnostic(
+            FileOperationState::DiagnosticSeverity::Warning,
+            failure,
+            unknown ? L"bridge.stage.abortUnknown" : L"bridge.stage.abortFailed",
+            FileOperationState::LocalizedDiagnosticText{IDS_FMT_FILEOPS_DIAG_STAGE_CLEANUP_UNCONFIRMED, std::filesystem::path(stagePath).filename().native()},
+            sourcePath,
+            destinationPath);
+        return false;
     }
 
     void SleepResponsive(DWORD totalMs) noexcept
@@ -18989,7 +20259,8 @@ struct CrossFileSystemBridge
                                                      wil::com_ptr<IFileSystemBoundObject>& expectedDestination,
                                                      bool expectedOccupantReplace                                = false,
                                                      const Task::AcceptedMoveSourceRemoval* offeredSourceRemoval = nullptr,
-                                                     bool* discardSourceRequested                                = nullptr) noexcept
+                                                     bool* discardSourceRequested                                = nullptr,
+                                                     bool* olderReplacementGranted                               = nullptr) noexcept
     {
         keepBothRequested        = false;
         bool discardSourceChosen = false;
@@ -19009,6 +20280,7 @@ struct CrossFileSystemBridge
             {
                 perItemCookie->keepBothRequested              = false;
                 perItemCookie->expectedOccupantReplaceOffered = expectedOccupantReplace;
+                perItemCookie->bridgeOlderReplacementGranted  = false;
                 perItemCookie->offeredMoveSourceRemoval       = offeredSourceRemoval;
                 perItemCookie->discardSourceRequested         = false;
             }
@@ -19021,6 +20293,9 @@ struct CrossFileSystemBridge
                 task.GetOperation(), sourcePath.c_str(), destinationPath.c_str(), issueStatus, &action, expectedDestination.put(), &issueOptions, cookie);
             if (perItemCookie != nullptr)
             {
+                if (olderReplacementGranted)
+                    *olderReplacementGranted = action == FileSystemIssueAction::Overwrite && perItemCookie->bridgeOlderReplacementGranted.value_or(false);
+                perItemCookie->bridgeOlderReplacementGranted.reset();
                 perItemCookie->expectedOccupantReplaceOffered = false;
                 perItemCookie->offeredMoveSourceRemoval       = nullptr;
             }
@@ -19091,23 +20366,39 @@ struct CrossFileSystemBridge
         }
     }
 
+    void CountSkippedDestinationCollision() noexcept
+    {
+        skippedFileConflictCount.fetch_add(1, std::memory_order_acq_rel);
+        skippedWork.fetch_add(1u, std::memory_order_relaxed);
+    }
+
     void RecordSkippedDestinationCollision(const std::wstring& sourcePath,
                                            const std::wstring& destinationPath,
                                            HRESULT status,
                                            std::wstring_view diagnosticCode,
                                            std::wstring_view message) noexcept
     {
-        skippedFileConflictCount.fetch_add(1, std::memory_order_acq_rel);
+        CountSkippedDestinationCollision();
         // I35 R5.6: the prompt's own item.conflict.skip note records the user's choice; this is the
         // bridge's technical trace of it.
         task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Info, status, diagnosticCode, message, sourcePath, destinationPath);
     }
 
-    [[nodiscard]] HRESULT SelectKeepBothDestination(const std::wstring& sourcePath, bool sourceIsDirectory, std::wstring& destinationPath) noexcept
+    struct KeepBothName final
     {
+        std::wstring originalPath;
         size_t nextOrdinal = 2u;
+    };
+
+    [[nodiscard]] HRESULT SelectKeepBothDestination(const std::wstring& sourcePath,
+                                                    bool sourceIsDirectory,
+                                                    std::wstring& destinationPath,
+                                                    KeepBothName* state = nullptr) noexcept
+    {
+        size_t nextOrdinal       = state ? state->nextOrdinal : 2u;
+        const auto& originalPath = state && ! state->originalPath.empty() ? state->originalPath : destinationPath;
         std::wstring keepBothDestination;
-        const HRESULT keepBothHr = FindAvailableUniqueSiblingPath(&destinationIo, destinationPath, sourceIsDirectory, nextOrdinal, keepBothDestination);
+        const HRESULT keepBothHr = FindAvailableUniqueSiblingPath(&destinationIo, originalPath, sourceIsDirectory, nextOrdinal, keepBothDestination);
         if (FAILED(keepBothHr))
         {
             return keepBothHr;
@@ -19122,6 +20413,12 @@ struct CrossFileSystemBridge
         {
             // Top-level Keep Both renames the destination root itself.
             rootDestinationPath = keepBothDestination;
+        }
+        if (state)
+        {
+            if (state->originalPath.empty())
+                state->originalPath = destinationPath;
+            state->nextOrdinal = nextOrdinal;
         }
         destinationPath = std::move(keepBothDestination);
         return S_OK;
@@ -19273,14 +20570,42 @@ struct CrossFileSystemBridge
                                                     pin.fileIndex != removal.verifiedSmbFileIndex))
             return false;
 
+        if (! removal.verifiedSmbRoot)
+        {
+            if (! SourceAndDestinationAreDistinctFiles(removal.sourcePath, removal.destinationPath, true))
+                return false;
+
+            const auto osDestination = Common::Paths::ToExtendedWin32Path(removal.destinationPath);
+            pin.file.reset(CreateFileW(
+                osDestination.c_str(), FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            if (! pin.file || ! IsRegularConflictProbeFile(pin.file.get()))
+                return false;
+
+            // Unbound routes still need an independent same-file check while the destination is held.
+            if (! removal.source.identity || ! removal.destination.identity)
+            {
+                constexpr DWORD shareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+                const wil::unique_hfile control(
+                    CreateFileW(osDestination.c_str(), DELETE, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                if (control || GetLastError() != ERROR_SHARING_VIOLATION)
+                    return false;
+                const auto osSource = Common::Paths::ToExtendedWin32Path(removal.sourcePath);
+                const wil::unique_hfile source(CreateFileW(osSource.c_str(), DELETE, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                if (! source || ! IsRegularConflictProbeFile(source.get()))
+                    return false;
+            }
+        }
+
+        if (! MatchesPinnedMoveCollisionDestination(pin.file.get(), destinationEndpoint, removal.destination))
+            return false;
+
         Task::MoveCollisionFacts sourceFacts;
         Task::MoveCollisionFacts destinationFacts;
         if (! ReadMoveCollisionFacts(sourceFs, sourceEndpoint, removal.sourcePath, sourceFacts) || sourceFacts != removal.source ||
             ! ReadMoveCollisionFacts(destinationFs, destinationEndpoint, removal.destinationPath, destinationFacts) || destinationFacts != removal.destination)
             return false;
-        if (! removal.verifiedSmbRoot.has_value())
-            return SourceAndDestinationAreDistinctFiles(removal.sourcePath, removal.destinationPath, true);
-
+        if (removal.matchingNames && ! MoveCollisionHasMatchingNames(destinationEndpoint, removal.sourcePath, removal.destinationPath))
+            return false;
         if (destinationPin)
             *destinationPin = std::move(pin);
         return true;
@@ -19289,15 +20614,17 @@ struct CrossFileSystemBridge
     [[nodiscard]] HRESULT KeepChangedMoveCollision(const Task::AcceptedMoveSourceRemoval& removal) noexcept
     {
         const HRESULT status = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        sourceOnlyRemovalChanged.store(true, std::memory_order_release);
+        managedSourceRetained.store(true, std::memory_order_release);
+        managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
+        NoteFailure(QualifiedItemFailurePhase::SourceCleanup, status);
         task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
                            status,
                            L"bridge.move.discardSource.distinctnessChanged",
                            FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_CHANGED},
                            removal.sourcePath,
                            removal.destinationPath);
-        RecordSkippedDestinationCollision(
-            removal.sourcePath, removal.destinationPath, status, L"bridge.conflict.skip", L"The source was kept after a collision item changed.");
-        return S_FALSE;
+        return status;
     }
 
     struct NestedSourceDeleteReceipt final
@@ -19360,8 +20687,13 @@ struct CrossFileSystemBridge
         const auto guard = task.GuardLiveOutputBeforeInvalidation(sourcePath, FileOperations::MutationInterlockAccess::WriteSource);
         if (guard == Task::LiveOutputGuardDisposition::Cancel || CancelRequested())
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (guard == Task::LiveOutputGuardDisposition::Skip)
+        {
+            RecordSkippedDestinationCollision(sourcePath, destinationPath, S_FALSE, L"bridge.conflict.skip", L"The source was kept on request.");
+            return S_FALSE;
+        }
         VerifiedSmbDestinationPin destinationPin;
-        if (guard == Task::LiveOutputGuardDisposition::Skip || ! RevalidateMoveSourceRemoval(removal, &destinationPin))
+        if (! RevalidateMoveSourceRemoval(removal, &destinationPin))
             return KeepChangedMoveCollision(removal);
 
         constexpr HRESULT noRecycle = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -19371,8 +20703,41 @@ struct CrossFileSystemBridge
             return route.snapshot.deleteOperation ? RemoveSourceAfterRecycleRefusal(removal, noRecycle, &route.snapshot) : noRecycle;
         }
 
+        wil::com_ptr_nothrow<IFileSystemGuardedRecycle> guardedRecycle;
+        if (sourceFs.QueryInterface(IID_PPV_ARGS(guardedRecycle.put())) != S_OK || ! guardedRecycle)
+            return KeepChangedMoveCollision(removal);
+
+        FileSystemBoundObjectSnapshot expected{};
+        FileSystemDeleteIdentity corroboration{};
+        if (const auto& sourceIdentity = removal.source.identity)
+        {
+            expected.sizeBytes          = sizeof(expected);
+            expected.kind               = FILESYSTEM_BOUND_REGULAR_FILE;
+            expected.objectId           = sourceIdentity->objectId.data();
+            expected.objectIdBytes      = static_cast<uint32_t>(sourceIdentity->objectId.size());
+            expected.revisionId         = sourceIdentity->revisionId.data();
+            expected.revisionIdBytes    = static_cast<uint32_t>(sourceIdentity->revisionId.size());
+            expected.committedSizeBytes = removal.source.sizeBytes;
+        }
+        else
+        {
+            if (removal.source.corroboration.empty() || removal.source.corroboration.size() >= std::size(corroboration.identity))
+                return KeepChangedMoveCollision(removal);
+            corroboration.sizeBytes   = sizeof(corroboration);
+            corroboration.isDirectory = FALSE;
+            std::ranges::copy(removal.source.corroboration, corroboration.identity);
+        }
+
         const auto [deleteHr, receiptStatus, receipt] = InvokeNestedSourceDelete([&](FileSystemOptions& deleteOptions) noexcept
-        { return sourceFs.DeleteItem(sourcePath.c_str(), FILESYSTEM_FLAG_USE_RECYCLE_BIN, &deleteOptions, &task, cookie); });
+        {
+            return guardedRecycle->RecycleIfSourceUnchanged(sourcePath.c_str(),
+                                                            removal.source.identity ? &expected : nullptr,
+                                                            removal.source.identity ? nullptr : &corroboration,
+                                                            removal.source.lastWriteTime,
+                                                            &deleteOptions,
+                                                            &task,
+                                                            cookie);
+        });
         destinationPin                                = {};
         const bool removed  = receipt && receipt->outcomeKnown == TRUE && receipt->mutationCommitted == TRUE && receipt->originalStillPresent == FALSE;
         const bool retained = receipt && receipt->outcomeKnown == TRUE && receipt->mutationCommitted == FALSE && receipt->originalStillPresent == TRUE;
@@ -19389,6 +20754,8 @@ struct CrossFileSystemBridge
                                destinationPath);
             return unknown;
         }
+        if (retained && receiptStatus == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+            return KeepChangedMoveCollision(removal);
         if (retained && (flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) == 0)
         {
             if (IsVerifiedRecycleBinMissing(route.snapshot.providerId, receiptStatus))
@@ -19398,29 +20765,37 @@ struct CrossFileSystemBridge
         }
         if (removed)
         {
-            RecordCollisionSourceRemoved();
             if (receiptStatus == COPYENGINE_E_RECYCLE_FORCE_NUKE || deleteHr == COPYENGINE_E_RECYCLE_FORCE_NUKE)
-                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
-                                   deleteHr,
+            {
+                // The original is gone, but Windows did not honor the request for recoverable removal.
+                // Keep that receipt without counting a successful discard or trying deletion again.
+                sourceOnlyRemovalCommitted.store(true, std::memory_order_release);
+                NoteFailure(QualifiedItemFailurePhase::SourceCleanup, COPYENGINE_E_RECYCLE_FORCE_NUKE);
+                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                   COPYENGINE_E_RECYCLE_FORCE_NUKE,
                                    L"delete.recycle.destroyed",
                                    FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RECYCLE_DESTROYED},
                                    sourcePath,
                                    destinationPath);
-            else
-                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Info,
-                                   deleteHr,
-                                   L"bridge.move.discardSource",
-                                   L"The destination already holds the file; the source was moved to the Recycle Bin on request.",
-                                   sourcePath,
-                                   destinationPath);
+                return COPYENGINE_E_RECYCLE_FORCE_NUKE;
+            }
+            RecordCollisionSourceRemoved();
+            task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Info,
+                               deleteHr,
+                               L"bridge.move.discardSource",
+                               FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_RECYCLED},
+                               sourcePath,
+                               destinationPath);
             return S_OK;
         }
         const HRESULT retainedHr = FAILED(receiptStatus) ? receiptStatus : (FAILED(deleteHr) ? deleteHr : E_UNEXPECTED);
+        managedSourceRetained.store(true, std::memory_order_release);
+        managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
         NoteFailure(QualifiedItemFailurePhase::SourceCleanup, retainedHr);
         task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
                            retainedHr,
                            L"bridge.move.discardSource.recycleRefused",
-                           L"The source could not be moved to the Recycle Bin after the destination was found to hold the file.",
+                           FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN},
                            sourcePath,
                            destinationPath);
         return retainedHr;
@@ -19492,8 +20867,10 @@ struct CrossFileSystemBridge
         const auto guard = task.GuardLiveOutputBeforeInvalidation(sourcePath, FileOperations::MutationInterlockAccess::WriteSource);
         if (guard == Task::LiveOutputGuardDisposition::Cancel || CancelRequested())
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (guard == Task::LiveOutputGuardDisposition::Skip)
+            return keep(S_FALSE, IDS_FILEOPS_NOTE_SKIPPED_AT_REQUEST, FileOperationState::DiagnosticSeverity::Info, L"bridge.conflict.skip");
         VerifiedSmbDestinationPin destinationPin;
-        if (guard == Task::LiveOutputGuardDisposition::Skip || ! RevalidateMoveSourceRemoval(removal, &destinationPin))
+        if (! RevalidateMoveSourceRemoval(removal, &destinationPin))
             return KeepChangedMoveCollision(removal);
 
         HRESULT deleteHr = E_UNEXPECTED;
@@ -19511,8 +20888,7 @@ struct CrossFileSystemBridge
                 current.authority.boundObject->GetBasicInformation(&basic) != S_OK || basic.lastWriteTime != removal.source.lastWriteTime)
                 return KeepChangedMoveCollision(removal);
             Task::MoveCollisionFacts destinationFacts;
-            if (! ReadMoveCollisionFacts(destinationFs, destinationEndpoint, destinationPath, destinationFacts) || destinationFacts != removal.destination ||
-                (! destinationPin.file && ! SourceAndDestinationAreDistinctFiles(sourcePath, destinationPath, true)))
+            if (! ReadMoveCollisionFacts(destinationFs, destinationEndpoint, destinationPath, destinationFacts) || destinationFacts != removal.destination)
                 return KeepChangedMoveCollision(removal);
             if (CancelRequested())
                 return HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -19565,7 +20941,17 @@ struct CrossFileSystemBridge
         }
         if (disposition == FileOperations::ManagedCleanupAttemptDisposition::Retained)
         {
-            return keep(deleteHr, IDS_FILEOPS_NOTE_DISCARD_SOURCE_NOT_DELETED, kWarning, kKeptCategory);
+            const HRESULT retainedHr = FAILED(deleteHr) ? deleteHr : E_UNEXPECTED;
+            managedSourceRetained.store(true, std::memory_order_release);
+            managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
+            NoteFailure(QualifiedItemFailurePhase::SourceCleanup, retainedHr);
+            task.LogDiagnostic(kWarning,
+                               retainedHr,
+                               kKeptCategory,
+                               FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_NOT_DELETED},
+                               sourcePath,
+                               destinationPath);
+            return retainedHr;
         }
         const HRESULT unknownHr = FAILED(deleteHr) ? deleteHr : E_UNEXPECTED;
         managedCleanupIndeterminate.store(true, std::memory_order_release);
@@ -19582,7 +20968,7 @@ struct CrossFileSystemBridge
     // A created folder's identity snapshot, taken from the object its publication returned, which is released here: the
     // bridge holds no handle on a folder while its children copy (I35: a Samba server refuses every rename inside a folder
     // another handle holds with DELETE access, and every child's publication is such a rename). Empty when the provider
-    // gives no usable snapshot; the folder's restore then records the destination-keeps-no-timestamps note.
+    // gives no usable snapshot; the folder then contributes to the task's unrestored folder count.
     void RecordCreatedDirectoryIdentity(wil::com_ptr<IFileSystemBoundObject> published, std::vector<std::byte>& identity) noexcept
     {
         identity.clear();
@@ -19668,6 +21054,7 @@ struct CrossFileSystemBridge
                     // Directory shells run on the traversal owner; preserve this specific
                     // decision until the whole walk has completed without a failure.
                     ++skippedDirectoryConflictCount;
+                    skippedWork.fetch_add(1u, std::memory_order_relaxed);
                     rootDirectoryConflictSkipped = rootDirectoryConflictSkipped || sourcePath == rootSourcePath;
                     return S_FALSE;
                 }
@@ -19770,8 +21157,8 @@ struct CrossFileSystemBridge
     // A created folder's basic information, once its children have finished. The bridge holds no handle on the folder
     // meanwhile, so it binds the folder's path again, no-follow, and writes only through that bound object when it is a
     // directory whose identity snapshot is the one recorded at publication. A destination that cannot bind it again
-    // (Unsupported: a share without FileIdInfo) keeps the copy's times and the task notes once that the destination keeps
-    // no timestamps (I35 R5.4); a path that no longer names the created folder (renamed away, replaced, removed) is never
+    // (such as a share without FileIdInfo) keeps the copy's times and contributes to one note per task. A path that
+    // no longer names the created folder (renamed away, replaced, removed) is never
     // written, and the task warns that the folder's metadata was lost.
     void RestoreCreatedDirectoryMetadata(const std::wstring& sourcePath,
                                          const std::wstring& destinationPath,
@@ -19791,7 +21178,7 @@ struct CrossFileSystemBridge
         {
             // No created-directory identity on this route, or a destination that cannot bind a folder again: one
             // Information note per task (I35 R5.4), not a Warning per directory.
-            task.NoteDestinationKeepsNoMetadata();
+            task._metadataUnsupportedDirectories.fetch_add(1u, std::memory_order_relaxed);
             return;
         }
 
@@ -19799,16 +21186,17 @@ struct CrossFileSystemBridge
         // exists. This runs once per created folder, on the producer's thread for a folder whose children are all done
         // when its listing ends, so it stays a bind, a comparison and one write.
         const uint64_t restoreStartUs = PerfNowUs();
-        constexpr FileSystemBindFlags kRestoreBindFlags =
-            static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_PUBLICATION);
+        const FileSystemBindFlags restoreGrant =
+            FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint) ? FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA : FILESYSTEM_BIND_PUBLICATION;
+        const auto restoreBindFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | restoreGrant);
         wil::com_ptr<IFileSystemBoundObject> bound;
-        const HRESULT bindHr = destinationBinding ? destinationBinding->BindObject(destinationPath.c_str(), kRestoreBindFlags, bound.put())
+        const HRESULT bindHr = destinationBinding ? destinationBinding->BindObject(destinationPath.c_str(), restoreBindFlags, bound.put())
                                                   : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         if (bindHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || bindHr == E_NOTIMPL)
         {
             createdDirectoryRebindUnsupported.store(true, std::memory_order_release);
             Debug::Perf::Emit(L"fileops.bridge.created_directory.restore_unsupported", L"", PerfElapsedUs(restoreStartUs), 1u, 0u, bindHr);
-            task.NoteDestinationKeepsNoMetadata();
+            task._metadataUnsupportedDirectories.fetch_add(1u, std::memory_order_relaxed);
             return;
         }
         FileOperations::ObjectBindingResult rebound{};
@@ -19855,7 +21243,7 @@ struct CrossFileSystemBridge
         }
         else if (FAILED(hr))
         {
-            task.NoteDestinationKeepsNoMetadata();
+            task._metadataUnsupportedDirectories.fetch_add(1u, std::memory_order_relaxed);
         }
     }
 
@@ -19869,6 +21257,7 @@ struct CrossFileSystemBridge
         {
             ++skippedFileReparseCount;
         }
+        skippedWork.fetch_add(1u, std::memory_order_relaxed);
         if (isDirectory && isRoot)
         {
             rootDirectoryReparseSkipped = true;
@@ -20023,6 +21412,21 @@ struct CrossFileSystemBridge
         return std::nullopt;
     }
 
+    [[nodiscard]] HRESULT CancelPublishedVerification(const std::wstring& sourcePath,
+                                                      const std::wstring& destinationPath,
+                                                      ManagedSourceCleanupRecord& managedCleanupRecord) noexcept
+    {
+        constexpr HRESULT canceled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        StoreVerificationState(FileOperations::VerificationState::Canceled);
+        if (managedCleanupRecord.Pending())
+        {
+            MarkManagedSourceRetained(
+                sourcePath, destinationPath, canceled, FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_VERIFICATION_CANCELED});
+        }
+        managedCleanupRecord = {};
+        return canceled;
+    }
+
     [[nodiscard]] HRESULT VerifyPublishedContent(const std::wstring& sourcePath,
                                                  const std::wstring& destinationPath,
                                                  uint64_t expectedSizeBytes,
@@ -20090,18 +21494,7 @@ struct CrossFileSystemBridge
         }
         HRESULT hr = task.ReportVerificationProgress(sourcePath.c_str(), destinationPath.c_str(), expectedSizeBytes, 0u, 0u, true);
         if (FAILED(hr))
-        {
-            StoreVerificationState(FileOperations::VerificationState::Canceled);
-            if (managedCleanupRecord.Pending())
-            {
-                MarkManagedSourceRetained(sourcePath,
-                                          destinationPath,
-                                          HRESULT_FROM_WIN32(ERROR_CANCELLED),
-                                          FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_VERIFICATION_CANCELED});
-            }
-            managedCleanupRecord = {};
-            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        }
+            return CancelPublishedVerification(sourcePath, destinationPath, managedCleanupRecord);
 
         Common::Crypto::Blake3Digest destinationDigest{};
         bool proofAvailable    = false;
@@ -20222,18 +21615,7 @@ struct CrossFileSystemBridge
         }
 
         if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || hr == E_ABORT || CancelRequested())
-        {
-            StoreVerificationState(FileOperations::VerificationState::Canceled);
-            if (managedCleanupRecord.Pending())
-            {
-                MarkManagedSourceRetained(sourcePath,
-                                          destinationPath,
-                                          HRESULT_FROM_WIN32(ERROR_CANCELLED),
-                                          FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_VERIFICATION_CANCELED});
-            }
-            managedCleanupRecord = {};
-            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        }
+            return CancelPublishedVerification(sourcePath, destinationPath, managedCleanupRecord);
         if (! proofAvailable)
         {
             StoreVerificationState(FileOperations::VerificationState::Unavailable);
@@ -20270,18 +21652,7 @@ struct CrossFileSystemBridge
             ThrottleThreadSafe(transferredBytes + completedAfter);
             hr = task.ReportVerificationProgress(sourcePath.c_str(), destinationPath.c_str(), expectedSizeBytes, expectedSizeBytes, expectedSizeBytes, true);
             if (FAILED(hr))
-            {
-                StoreVerificationState(FileOperations::VerificationState::Canceled);
-                if (managedCleanupRecord.Pending())
-                {
-                    MarkManagedSourceRetained(sourcePath,
-                                              destinationPath,
-                                              HRESULT_FROM_WIN32(ERROR_CANCELLED),
-                                              FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_VERIFICATION_CANCELED});
-                }
-                managedCleanupRecord = {};
-                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-            }
+                return CancelPublishedVerification(sourcePath, destinationPath, managedCleanupRecord);
         }
 
 #ifdef ENABLE_TESTS
@@ -20466,16 +21837,567 @@ struct CrossFileSystemBridge
     // Raised before any bytes are read, so answering a conflict never re-transfers an
     // already-copied file. Outputs the per-file overwrite grants the copy should use.
     // S_FALSE = user chose Skip (caller records it and moves on).
+    [[nodiscard]] bool CanCollectDirectoryCopyCollisions(const std::wstring& sourcePath, const std::wstring& destinationPath, bool existingChain) const noexcept
+    {
+        if (! existingChain || task.GetOperation() != FILESYSTEM_COPY || task._sourcePaths.size() != 1u ||
+            ! FileOperations::IsLocalFileSystemEndpoint(sourceEndpoint) || ! FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint) ||
+            ! sourceBinding || ! destinationBinding)
+            return false;
+        unsigned long sourceAttributes         = 0u;
+        unsigned long destinationAttributes    = 0u;
+        constexpr unsigned long directoryShape = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        return sourceIo.GetAttributes(sourcePath.c_str(), &sourceAttributes) == S_OK && (sourceAttributes & directoryShape) == FILE_ATTRIBUTE_DIRECTORY &&
+               destinationIo.GetAttributes(destinationPath.c_str(), &destinationAttributes) == S_OK &&
+               (destinationAttributes & directoryShape) == FILE_ATTRIBUTE_DIRECTORY;
+    }
+
+    [[nodiscard]] static bool ReadDeferredCopyDirectory(const std::filesystem::path& directory,
+                                                        bool verifySpelling,
+                                                        std::vector<DeferredCopyDirectoryIdentity>& identities,
+                                                        std::vector<wil::unique_hfile>* pins) noexcept
+    {
+        const auto path    = Common::Paths::ToExtendedWin32Path(directory.native());
+        const DWORD share  = FILE_SHARE_READ | FILE_SHARE_WRITE | (pins == nullptr ? FILE_SHARE_DELETE : 0u);
+        const DWORD access = FILE_READ_ATTRIBUTES | (pins == nullptr ? 0u : FILE_LIST_DIRECTORY);
+        wil::unique_hfile handle(
+            CreateFileW(path.c_str(), access, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        FILE_ATTRIBUTE_TAG_INFO attributes{};
+        FILE_ID_INFO id{};
+        if (! handle || ! GetFileInformationByHandleEx(handle.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
+            (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY ||
+            ! GetFileInformationByHandleEx(handle.get(), FileIdInfo, &id, sizeof(id)) ||
+            std::ranges::all_of(id.FileId.Identifier, [](unsigned char part) noexcept { return part == 0u; }))
+            return false;
+        if (verifySpelling)
+        {
+            wil::unique_cotaskmem_string normalized;
+            if (wil::GetFinalPathNameByHandleW(handle.get(), normalized) != S_OK || ! normalized || path != normalized.get())
+                return false;
+        }
+        auto& observed  = identities.emplace_back();
+        observed.volume = id.VolumeSerialNumber;
+        std::ranges::copy(id.FileId.Identifier, observed.fileId.begin());
+        if (pins != nullptr)
+            pins->push_back(std::move(handle));
+        return true;
+    }
+
+    [[nodiscard]] static bool CanPinDeferredCopyDirectoryChain(const std::filesystem::path& parent) noexcept
+    {
+        const auto drive    = parent.root_name().native();
+        const auto relative = parent.relative_path();
+        return parent.is_absolute() && drive.size() == 2u && drive[1] == L':' && ! relative.empty() &&
+               std::distance(relative.begin(), relative.end()) <= kMaxDeferredCopyDirectoryDepth && GetDriveTypeW(parent.root_path().c_str()) == DRIVE_FIXED;
+    }
+
+    // Direct children store only their immediate parent facts. Mutating replay also pins the
+    // complete plain path because the provider publishes by path.
+    [[nodiscard]] static bool ReadDeferredCopyDirectoryChain(const std::filesystem::path& parent,
+                                                             bool fullChain,
+                                                             std::vector<DeferredCopyDirectoryIdentity>& identities,
+                                                             std::vector<wil::unique_hfile>* pins) noexcept
+    {
+        if (! parent.is_absolute())
+            return false;
+        if (! fullChain)
+            return ReadDeferredCopyDirectory(parent, true, identities, pins);
+
+        if (! CanPinDeferredCopyDirectoryChain(parent))
+            return false;
+
+        auto current = parent.root_path();
+        for (const auto& leaf : parent.relative_path())
+        {
+            if (leaf.empty() || leaf == L"." || leaf == L"..")
+                return false;
+            current /= leaf;
+            if (! ReadDeferredCopyDirectory(current, current == parent, identities, pins))
+                return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] static bool RevalidateDeferredCopyDirectoryChain(const DeferredCopyCollision& collision,
+                                                                   std::vector<wil::unique_hfile>* pins = nullptr) noexcept
+    {
+        std::vector<DeferredCopyDirectoryIdentity> observed;
+        observed.reserve(collision.directoryChain.size());
+        const auto readParent = [&](const std::wstring& path) noexcept
+        {
+            const auto directory = std::filesystem::path(path).parent_path();
+            if (collision.fullDirectoryChain || pins == nullptr)
+                return ReadDeferredCopyDirectoryChain(directory, collision.fullDirectoryChain, observed, pins);
+            std::vector<DeferredCopyDirectoryIdentity> fullChain;
+            if (! ReadDeferredCopyDirectoryChain(directory, true, fullChain, pins))
+                return false;
+            observed.push_back(fullChain.back());
+            return true;
+        };
+        return readParent(collision.sourcePath) && readParent(collision.destinationPath) && observed == collision.directoryChain;
+    }
+
+    [[nodiscard]] static bool HasCopyConflictRuleLocked(const Task& task, bool sourceLocked = false) noexcept
+    {
+        const auto& arbiter = task._conflictArbiter;
+        if (sourceLocked)
+        {
+            return std::ranges::any_of(arbiter.decisionCache, [](const auto& entry) noexcept {
+                return entry && entry->scope.bucket == ConflictBucket::SharingViolation && entry->action == ConflictAction::Skip;
+            });
+        }
+        return arbiter.presetPolicy != FileOperations::PresetCollisionPolicy::Ask ||
+               std::ranges::any_of(arbiter.policyGenerations, [](uint64_t generation) noexcept { return generation != 0u; }) ||
+               std::ranges::any_of(arbiter.decisionCache,
+                                   [](const auto& entry) noexcept { return entry && entry->scope.bucket == ConflictBucket::RegularFileExists; });
+    }
+
+    [[nodiscard]] static bool ReadDeferredCopyLockedSource(HANDLE file, const std::wstring& extendedPath, DeferredCopyLockedSource& proof) noexcept
+    {
+        FILE_ID_INFO id{};
+        FILE_BASIC_INFO basic{};
+        FILE_STANDARD_INFO standard{};
+        constexpr DWORD forbidden = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_ENCRYPTED |
+                                    FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+        wil::unique_cotaskmem_string normalized;
+        if (! GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id)) ||
+            std::ranges::all_of(id.FileId.Identifier, [](unsigned char part) noexcept { return part == 0u; }) ||
+            ! GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic)) || (basic.FileAttributes & forbidden) != 0u ||
+            ! GetFileInformationByHandleEx(file, FileStandardInfo, &standard, sizeof(standard)) || standard.Directory || standard.DeletePending ||
+            standard.NumberOfLinks != 1u || standard.EndOfFile.QuadPart < 0 || wil::GetFinalPathNameByHandleW(file, normalized) != S_OK || ! normalized ||
+            extendedPath != normalized.get())
+            return false;
+        proof.identity.volume = id.VolumeSerialNumber;
+        std::ranges::copy(id.FileId.Identifier, proof.identity.fileId.begin());
+        proof.revision   = {basic.CreationTime.QuadPart, basic.LastWriteTime.QuadPart, basic.ChangeTime.QuadPart, standard.EndOfFile.QuadPart};
+        proof.attributes = basic.FileAttributes;
+        return true;
+    }
+
+    [[nodiscard]] static bool DeferredCopyDestinationIsAbsent(const std::wstring& path) noexcept
+    {
+        const auto extended = Common::Paths::ToExtendedWin32Path(path);
+        WIN32_FIND_DATAW entry{};
+        const wil::unique_hfind found(FindFirstFileExW(extended.c_str(), FindExInfoBasic, &entry, FindExSearchNameMatch, nullptr, 0u));
+        // Callers hold the proved parent, so FILE_NOT_FOUND means a missing leaf.
+        return ! found && GetLastError() == ERROR_FILE_NOT_FOUND;
+    }
+
+    [[nodiscard]] static bool CaptureDeferredCopyParents(const std::wstring& sourcePath,
+                                                         const std::wstring& destinationPath,
+                                                         bool fullChain,
+                                                         std::vector<DeferredCopyDirectoryIdentity>& identities,
+                                                         std::vector<wil::unique_hfile>& pins) noexcept
+    {
+        const auto sourceParent      = std::filesystem::path(sourcePath).parent_path();
+        const auto destinationParent = std::filesystem::path(destinationPath).parent_path();
+        return CanPinDeferredCopyDirectoryChain(sourceParent) && CanPinDeferredCopyDirectoryChain(destinationParent) &&
+               ReadDeferredCopyDirectoryChain(sourceParent, fullChain, identities, &pins) &&
+               ReadDeferredCopyDirectoryChain(destinationParent, fullChain, identities, &pins);
+    }
+
+    [[nodiscard]] static bool CaptureDeferredCopyFilePair(const Task& task,
+                                                          IFileSystem& sourceFs,
+                                                          IFileSystem& destinationFs,
+                                                          const FileOperations::QualifiedEndpoint& sourceEndpoint,
+                                                          const FileOperations::QualifiedEndpoint& destinationEndpoint,
+                                                          IFileSystemObjectBinding* sourceBinding,
+                                                          IFileSystemObjectBinding* destinationBinding,
+                                                          const std::wstring& sourcePath,
+                                                          const std::wstring& destinationPath,
+                                                          Task::MoveCollisionFacts& source,
+                                                          Task::MoveCollisionFacts& destination,
+                                                          unsigned long& sourceAttributes) noexcept
+    {
+        return ReadMoveCollisionFacts(sourceFs, sourceEndpoint, sourcePath, source, &sourceAttributes) &&
+               (sourceAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u &&
+               ReadMoveCollisionFacts(destinationFs, destinationEndpoint, destinationPath, destination) && source.identity && destination.identity &&
+               ! source.identity->revisionId.empty() && ! destination.identity->revisionId.empty() &&
+               MoveCollisionHasMatchingNames(destinationEndpoint, sourcePath, destinationPath) &&
+               ProveDestructiveFileDistinctness(
+                   sourceEndpoint, destinationEndpoint, sourceBinding, destinationBinding, sourcePath, destinationPath, false, task);
+    }
+
+    [[nodiscard]] static uint64_t DeferredCopyPayloadBytes(const std::wstring& sourcePath,
+                                                           const std::wstring& destinationPath,
+                                                           const Task::MoveCollisionFacts& source,
+                                                           const Task::MoveCollisionFacts& destination,
+                                                           size_t directoryCapacity) noexcept
+    {
+        const auto identityBytes = [](const std::optional<FileOperations::ProviderIdentitySnapshot>& proof) noexcept -> size_t
+        { return proof ? proof->objectId.capacity() + proof->revisionId.capacity() + (proof->pathProfileId.capacity() + 1u) * sizeof(wchar_t) : 0u; };
+        return sizeof(DeferredCopyCollision) + RetainedPathBytes(sourcePath, destinationPath) + identityBytes(source.identity) +
+               identityBytes(destination.identity) + directoryCapacity * sizeof(DeferredCopyDirectoryIdentity);
+    }
+
+    [[nodiscard]] static std::optional<DeferredCopyCollision> CaptureSelectedCopyCollision(const Task& task,
+                                                                                           IFileSystem& sourceFs,
+                                                                                           IFileSystem& destinationFs,
+                                                                                           const FileOperations::TransferPlan& plan,
+                                                                                           const std::wstring& sourcePath,
+                                                                                           const std::wstring& destinationPath) noexcept
+    {
+        wil::com_ptr_nothrow<IFileSystemObjectBinding> sourceBinding;
+        wil::com_ptr_nothrow<IFileSystemObjectBinding> destinationBinding;
+        if (sourceFs.QueryInterface(IID_PPV_ARGS(sourceBinding.put())) != S_OK ||
+            destinationFs.QueryInterface(IID_PPV_ARGS(destinationBinding.put())) != S_OK || ! sourceBinding || ! destinationBinding)
+            return std::nullopt;
+
+        DeferredCopyCollision collision{.sourcePath = sourcePath, .destinationPath = destinationPath, .fullDirectoryChain = true};
+        std::vector<wil::unique_hfile> pins;
+        if (! CaptureDeferredCopyParents(sourcePath, destinationPath, true, collision.directoryChain, pins))
+            return std::nullopt;
+
+        const auto pinSingleName = [](const std::wstring& path, wil::unique_hfile& file, DeferredCopyLockedSource& proof) noexcept
+        {
+            const auto extended = Common::Paths::ToExtendedWin32Path(path);
+            file.reset(CreateFileW(extended.c_str(),
+                                   FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                                   FILE_SHARE_READ,
+                                   nullptr,
+                                   OPEN_EXISTING,
+                                   FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+                                   nullptr));
+            return file && ReadDeferredCopyLockedSource(file.get(), extended, proof);
+        };
+        wil::unique_hfile sourcePin;
+        wil::unique_hfile destinationPin;
+        DeferredCopyLockedSource sourceProof;
+        DeferredCopyLockedSource destinationProof;
+        if (! pinSingleName(sourcePath, sourcePin, sourceProof) || ! pinSingleName(destinationPath, destinationPin, destinationProof) ||
+            (destinationProof.attributes & FILE_ATTRIBUTE_READONLY) != 0u ||
+            ! CaptureDeferredCopyFilePair(task,
+                                          sourceFs,
+                                          destinationFs,
+                                          plan.sourceEndpoint,
+                                          plan.destinationEndpoint,
+                                          sourceBinding.get(),
+                                          destinationBinding.get(),
+                                          sourcePath,
+                                          destinationPath,
+                                          collision.source,
+                                          collision.destination,
+                                          collision.sourceAttributes))
+            return std::nullopt;
+        return collision;
+    }
+
+    [[nodiscard]] bool TryCollectDirectoryCopyCollision(const std::wstring& sourcePath,
+                                                        const std::wstring& destinationPath,
+                                                        bool sourceLocked                        = false,
+                                                        Task::PerItemCallbackCookie* nativeOwner = nullptr) noexcept
+    {
+        {
+            std::scoped_lock lock(task._conflictArbiter.mutex);
+            if (task._conflictArbiter.collectionLimit != Task::ConflictArbiter::CollectionLimit::NotReached || HasCopyConflictRuleLocked(task, sourceLocked))
+                return false; // Let the normal arbiter apply an existing rule immediately.
+        }
+
+        std::vector<DeferredCopyDirectoryIdentity> directoryChain;
+        std::vector<wil::unique_hfile> directoryPins;
+        const bool fullChain = sourceLocked || std::filesystem::path(sourcePath).parent_path() != std::filesystem::path(rootSourcePath);
+        if (! CaptureDeferredCopyParents(sourcePath, destinationPath, fullChain, directoryChain, directoryPins))
+            return false;
+
+        Task::MoveCollisionFacts source;
+        Task::MoveCollisionFacts destination;
+        unsigned long sourceAttributes = 0u;
+        std::optional<DeferredCopyLockedSource> lockedSource;
+        if (sourceLocked)
+        {
+            if (! DeferredCopyDestinationIsAbsent(destinationPath))
+                return false;
+            const auto path = Common::Paths::ToExtendedWin32Path(sourcePath);
+            const wil::unique_hfile probe(CreateFileW(path.c_str(),
+                                                      FILE_READ_ATTRIBUTES,
+                                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                      nullptr,
+                                                      OPEN_EXISTING,
+                                                      FILE_FLAG_OPEN_REPARSE_POINT,
+                                                      nullptr));
+            if (! probe || ! ReadDeferredCopyLockedSource(probe.get(), path, lockedSource.emplace()))
+                return false;
+            const wil::unique_hfile content(
+                ReOpenFile(probe.get(), FILE_READ_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_OPEN_REPARSE_POINT));
+            if (content || GetLastError() != ERROR_SHARING_VIOLATION)
+                return false;
+            DeferredCopyLockedSource current;
+            if (! ReadDeferredCopyLockedSource(probe.get(), path, current) || current != *lockedSource)
+                return false;
+        }
+        else
+        {
+            if (! CaptureDeferredCopyFilePair(task,
+                                              sourceFs,
+                                              destinationFs,
+                                              sourceEndpoint,
+                                              destinationEndpoint,
+                                              sourceBinding.get(),
+                                              destinationBinding.get(),
+                                              sourcePath,
+                                              destinationPath,
+                                              source,
+                                              destination,
+                                              sourceAttributes))
+                return false;
+        }
+
+        std::vector<std::pair<std::wstring_view, std::wstring_view>> ancestors;
+        if (fullChain)
+        {
+            std::wstring_view sourcePrefix(sourcePath);
+            std::wstring_view destinationPrefix(destinationPath);
+            do
+            {
+                sourcePrefix      = sourcePrefix.substr(0u, sourcePrefix.find_last_of(L"\\/"));
+                destinationPrefix = destinationPrefix.substr(0u, destinationPrefix.find_last_of(L"\\/"));
+                if (sourcePrefix.size() <= rootSourcePath.size() || destinationPrefix.size() <= rootDestinationPath.size())
+                    break;
+                ancestors.emplace_back(sourcePrefix, destinationPrefix);
+            } while (ancestors.size() < directoryChain.size());
+            if (sourcePrefix != rootSourcePath || destinationPrefix != rootDestinationPath)
+                return false;
+        }
+
+        std::vector<DeferredCopyDirectories::value_type*> directorySummaries;
+        directorySummaries.reserve(ancestors.size());
+        uint64_t bytes = DeferredCopyPayloadBytes(sourcePath, destinationPath, source, destination, directoryChain.capacity()) +
+                         directorySummaries.capacity() * sizeof(DeferredCopyDirectories::value_type*);
+        {
+            std::scoped_lock lock(task._conflictArbiter.mutex, deferredCopyMutex);
+            // A sibling can receive an answer while this worker is proving the collision.
+            if (task._conflictArbiter.collectionLimit != Task::ConflictArbiter::CollectionLimit::NotReached || HasCopyConflictRuleLocked(task, sourceLocked))
+                return false;
+            for (const auto& [sourceDirectory, destinationDirectory] : ancestors)
+            {
+                const auto existing = deferredCopyDirectories.find(sourceDirectory);
+                if (existing == deferredCopyDirectories.end())
+                {
+                    bytes += RetainedPathBytes(sourceDirectory, destinationDirectory) + sizeof(DeferredCopyDirectories::value_type) + 4u * sizeof(void*);
+                }
+                else if (existing->second.destinationPath != destinationDirectory)
+                {
+                    return false;
+                }
+            }
+            if (deferredCopyCollisions.size() < kMaxDeferredCopyCollisions && bytes <= kMaxDeferredCopyPathBytes - deferredCopyBytes)
+            {
+                for (const auto& [sourceDirectory, destinationDirectory] : ancestors)
+                {
+                    const auto summary = deferredCopyDirectories.try_emplace(std::wstring(sourceDirectory)).first;
+                    if (summary->second.destinationPath.empty())
+                        summary->second.destinationPath = destinationDirectory;
+                    ++summary->second.pendingFiles;
+                    directorySummaries.push_back(&*summary);
+                }
+                deferredCopyCollisions.push_back({.sourcePath         = sourcePath,
+                                                  .destinationPath    = destinationPath,
+                                                  .source             = std::move(source),
+                                                  .destination        = std::move(destination),
+                                                  .sourceAttributes   = sourceAttributes,
+                                                  .fullDirectoryChain = fullChain,
+                                                  .directoryChain     = std::move(directoryChain),
+                                                  .directorySummaries = std::move(directorySummaries),
+                                                  .lockedSource       = lockedSource});
+                deferredCopyBytes += bytes;
+                if (nativeOwner)
+                {
+                    nativeOwner->nativeDeferredCopy.store(this, std::memory_order_release);
+#ifdef ENABLE_TESTS
+                    task._debugNativeDeferredCopyCount.fetch_add(1u, std::memory_order_relaxed);
+#endif
+                }
+                return true;
+            }
+        }
+        ReportCollectionLimit(task, sourcePath, destinationPath);
+        return false;
+    }
+
+    void NoteDeferredCopyDirectoryWalkResult(std::wstring_view source, std::wstring_view destination, bool complete) noexcept
+    {
+        std::scoped_lock lock(deferredCopyMutex);
+        const auto summary = deferredCopyDirectories.find(source);
+        if (summary != deferredCopyDirectories.end() && summary->second.destinationPath == destination)
+            summary->second.walkCompleted = complete;
+    }
+
+    void SettleDeferredCopyDirectories(const DeferredCopyCollision& collision, HRESULT result) noexcept
+    {
+        // Replay runs after the workers retire or on the serial walker between children.
+        for (auto* const directory : collision.directorySummaries)
+        {
+            auto& summary = directory->second;
+            summary.settlementFailed |= result != S_OK;
+            if (--summary.pendingFiles == 0u && summary.walkCompleted && ! summary.settlementFailed)
+                ReportCompletedDirectory(directory->first, summary.destinationPath);
+        }
+    }
+
+    [[nodiscard]] HRESULT ResolveCollectedCopyCollision(const DeferredCopyCollision& collision,
+                                                        std::wstring& destinationPath,
+                                                        bool& overwriteGranted,
+                                                        wil::com_ptr<IFileSystemBoundObject>& expectedDestination,
+                                                        KeepBothName* keepBothName,
+                                                        bool* olderReplacementGranted,
+                                                        std::unique_ptr<Task::AcceptedMoveSourceRemoval>* sourceRemoval) noexcept
+    {
+        constexpr auto readFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_READ_REVISION);
+        const auto inspect       = [](const FileOperations::ObjectBindingResult& bound, FileSystemBasicInformation& basic) noexcept
+        {
+            basic.sizeBytes = sizeof(basic);
+            return bound.state == FileOperations::ObjectBindingState::Bound && bound.authority.kind == FILESYSTEM_BOUND_REGULAR_FILE &&
+                   ! bound.authority.identity.revisionId.empty() && bound.authority.boundObject->GetBasicInformation(&basic) == S_OK &&
+                   (basic.attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u;
+        };
+
+        auto observed = FileOperations::BindObjectAuthority(&destinationFs, destinationPath, destinationPathProfileId, readFlags);
+        FileSystemBasicInformation observedBasic{};
+        if (! inspect(observed, observedBasic))
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        observed.authority.boundObject.reset(); // Waiting for the answer carries comparison-only facts.
+        if (! RevalidateDeferredCopyDirectoryChain(collision))
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        // The metadata the user compares must describe the exact objects and revisions
+        // checked again after the answer. The arbiter must not reload either name to display it.
+        const ObservedConflictPair metadata{
+            MakeObservedConflictMetadata(collision.source.sizeBytes, collision.source.lastWriteTime, collision.sourceAttributes),
+            MakeObservedConflictMetadata(observed.authority.committedSizeBytes, observedBasic.lastWriteTime, observedBasic.attributes)};
+
+        const bool changed = observed.authority.identity != *collision.destination.identity ||
+                             observed.authority.committedSizeBytes != collision.destination.sizeBytes ||
+                             observedBasic.lastWriteTime != collision.destination.lastWriteTime;
+        if (changed && ! MoveCollisionHasMatchingNames(destinationEndpoint, collision.sourcePath, destinationPath))
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        // Keep the normal Move choices, but bind any removal to the same pair
+        // displayed here. Neither a cached rule nor a delayed answer owns a handle.
+        std::unique_ptr<Task::AcceptedMoveSourceRemoval> removal;
+        if (sourceCleanupPermitted && task.GetOperation() == FILESYSTEM_MOVE && sourceRemoval)
+        {
+            removal = CaptureMoveSourceRemoval(task, sourceFs, destinationFs, sourceEndpoint, destinationEndpoint, collision.sourcePath, destinationPath);
+            if (removal &&
+                (removal->source != collision.source || removal->destination.identity != observed.authority.identity ||
+                 removal->destination.sizeBytes != observed.authority.committedSizeBytes || removal->destination.lastWriteTime != observedBasic.lastWriteTime))
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        }
+        ConflictAction selectedPolicy = ConflictAction::None;
+        ConflictAction action         = ConflictAction::None;
+        if (collectedReplay && collectedReplay->retrying)
+        {
+            // Retry authorizes the already approved pair only. Resume below with the same
+            // live-output checks, source revalidation and pinned destination as the first attempt.
+            if (changed || ! collectedReplay->replacementPolicy || observedBasic.attributes != collectedReplay->destinationAttributes ||
+                destinationPath != collision.destinationPath || sourceCleanupPermitted || task.GetOperation() != FILESYSTEM_COPY ||
+                (task._state && task._state->MatchPublishedDestination(task, destinationPath) != FileOperations::PriorTaskOutput::None))
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            selectedPolicy = *collectedReplay->replacementPolicy;
+            action         = ConflictAction::Overwrite;
+        }
+        else
+        {
+            const auto* const item   = static_cast<const Task::PerItemCallbackCookie*>(cookie);
+            constexpr HRESULT exists = HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+            const auto question      = BeginConflictPrompt(task,
+                                                           item,
+                                                           ConflictBucket::RegularFileExists,
+                                                           exists,
+                                                           collision.sourcePath,
+                                                           destinationPath,
+                                                           false,
+                                                           0u,
+                                                           {.ignoreCachedDecision        = changed,
+                                                            .allowDestructiveReplacement = true,
+                                                            .exactExecutionPaths         = true,
+                                                            .allowDiscardSource          = removal != nullptr,
+                                                            .offeredSourceRemoval        = removal.get(),
+                                                            .remainingQuestions          = collision.remainingQuestions,
+                                                            .originalMoveDestination     = collision.admittedMoveDestination && ! changed,
+                                                            .observedPair                = &metadata});
+            selectedPolicy           = question.policy;
+            action = question.ownsPrompt ? WaitForConflictDecision(task, cookie, question.decisionScope, nullptr, &selectedPolicy).first : question.action;
+        }
+        if (action == ConflictAction::Cancel || CancelRequested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (action == ConflictAction::Skip)
+            return S_FALSE;
+
+        if (! RevalidateDeferredCopyDirectoryChain(collision))
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        Task::MoveCollisionFacts currentSource;
+        if (! ReadMoveCollisionFacts(sourceFs, sourceEndpoint, collision.sourcePath, currentSource) || currentSource != collision.source)
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+
+        if (action == ConflictAction::DiscardSource)
+        {
+            if (! sourceRemoval || ! removal)
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            // RemoveSourceAlreadyAtDestination rechecks both revisions, pins the destination,
+            // and requires its own permanent consent if guarded Recycle is unavailable.
+            *sourceRemoval = std::move(removal);
+            return S_OK;
+        }
+        if (action == ConflictAction::Overwrite)
+        {
+            switch (task.GuardLiveOutputBeforeInvalidation(destinationPath, FileOperations::MutationInterlockAccess::PublishDestination))
+            {
+                case Task::LiveOutputGuardDisposition::Skip: return S_FALSE;
+                case Task::LiveOutputGuardDisposition::Cancel: return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                case Task::LiveOutputGuardDisposition::RetryCurrentMutation: return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                case Task::LiveOutputGuardDisposition::Proceed: break;
+            }
+        }
+
+        // Local's DELETE binding excludes writes and other renames. Retain it through stage
+        // publication so the accepted destination revision cannot change during the copy.
+        std::vector<wil::unique_hfile> directoryPins;
+        if (! RevalidateDeferredCopyDirectoryChain(collision, &directoryPins))
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        constexpr auto replaceFlags =
+            static_cast<FileSystemBindFlags>(readFlags | FILESYSTEM_BIND_DELETE | FILESYSTEM_BIND_RENAME | FILESYSTEM_BIND_PUBLICATION);
+        auto current = FileOperations::BindObjectAuthority(
+            &destinationFs, destinationPath, destinationPathProfileId, action == ConflictAction::Overwrite ? replaceFlags : readFlags);
+        FileSystemBasicInformation currentBasic{};
+        if (! inspect(current, currentBasic))
+            return FAILED(current.status) ? current.status : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        if (current.authority.identity != observed.authority.identity || current.authority.committedSizeBytes != observed.authority.committedSizeBytes ||
+            currentBasic.attributes != observedBasic.attributes || currentBasic.lastWriteTime != observedBasic.lastWriteTime)
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+
+        if (action == ConflictAction::Overwrite)
+        {
+            if (collectedReplay && ! changed && ! collision.lockedSource && ! sourceCleanupPermitted && task.GetOperation() == FILESYSTEM_COPY &&
+                destinationPath == collision.destinationPath)
+            {
+                collectedReplay->replacementPolicy     = selectedPolicy;
+                collectedReplay->destinationAttributes = currentBasic.attributes;
+            }
+            overwriteGranted    = true;
+            expectedDestination = std::move(current.authority.boundObject);
+            if (olderReplacementGranted)
+                *olderReplacementGranted = selectedPolicy == ConflictAction::ReplaceOlder;
+            return S_OK;
+        }
+        if (action != ConflictAction::KeepBoth)
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        current.authority.boundObject.reset();
+        return SelectKeepBothDestination(collision.sourcePath, false, destinationPath, keepBothName);
+    }
+
     [[nodiscard]] HRESULT ValidateDestinationOverwritePolicy(const std::wstring& sourcePath,
                                                              std::wstring& destinationPath,
                                                              bool& overwriteGranted,
                                                              bool& replaceReadOnlyGranted,
                                                              bool& replaceLinkGranted,
                                                              wil::com_ptr<IFileSystemBoundObject>& expectedDestination,
-                                                             std::optional<FileSystemBasicInformation>& replaceExpectation,
+                                                             std::unique_ptr<FileSystemWriterReplacement::Observation>& replaceExpectation,
                                                              std::optional<FileSystemExpectedOccupant>* expectedOccupant     = nullptr,
-                                                             std::unique_ptr<Task::AcceptedMoveSourceRemoval>* sourceRemoval = nullptr) noexcept
+                                                             std::unique_ptr<Task::AcceptedMoveSourceRemoval>* sourceRemoval = nullptr,
+                                                             KeepBothName* keepBothName                                      = nullptr,
+                                                             bool* deferred                                                  = nullptr,
+                                                             const DeferredCopyCollision* replay                             = nullptr,
+                                                             bool* olderReplacementGranted                                   = nullptr) noexcept
     {
+        if (olderReplacementGranted)
+            *olderReplacementGranted = false;
         replaceExpectation.reset();
         if (sourceRemoval)
             sourceRemoval->reset();
@@ -20492,8 +22414,12 @@ struct CrossFileSystemBridge
 
         unsigned long destinationAttributes = 0;
         const HRESULT hrDestAttr            = destinationIo.GetAttributes(destinationPath.c_str(), &destinationAttributes);
+        if (replay && replay->lockedSource)
+            return hrDestAttr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? S_OK : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         if (FAILED(hrDestAttr))
         {
+            if (replay)
+                return IsMissingPathStatus(hrDestAttr) ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) : hrDestAttr;
             // A compatibility flag is not a replacement receipt for an absent name.
             // Keep exclusive/atomic-final publication enabled so a raced destination is
             // surfaced rather than treated as a pre-authorized overwrite.
@@ -20505,6 +22431,8 @@ struct CrossFileSystemBridge
 
         FileSystemBoundObjectKind destinationKind =
             (destinationAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u ? FILESYSTEM_BOUND_DIRECTORY : FILESYSTEM_BOUND_REGULAR_FILE;
+        if (replay && (destinationAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u)
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         if ((destinationAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
         {
             const HRESULT classificationHr = ClassifyExistingDestinationObject(destinationPath, destinationKind);
@@ -20535,7 +22463,7 @@ struct CrossFileSystemBridge
                                                                        ignoredExpectedDestination);
             if (keepBothRequested)
             {
-                return SelectKeepBothDestination(sourcePath, false, destinationPath);
+                return SelectKeepBothDestination(sourcePath, false, destinationPath, keepBothName);
             }
             if (directoryPrompt == S_FALSE || FAILED(directoryPrompt))
             {
@@ -20551,6 +22479,13 @@ struct CrossFileSystemBridge
 
         const bool readonlyCollision = (destinationAttributes & FILE_ATTRIBUTE_READONLY) != 0;
         const bool linkCollision     = destinationKind == FILESYSTEM_BOUND_LINK;
+        if (replay && ! readonlyCollision && ! linkCollision)
+        {
+            overwriteGranted       = false;
+            replaceReadOnlyGranted = false;
+            return ResolveCollectedCopyCollision(
+                *replay, destinationPath, overwriteGranted, expectedDestination, keepBothName, olderReplacementGranted, sourceRemoval);
+        }
         const bool alreadyAuthorized = overwriteGranted && (! readonlyCollision || replaceReadOnlyGranted) && (! linkCollision || replaceLinkGranted);
         if (alreadyAuthorized && destinationBinding)
         {
@@ -20562,12 +22497,17 @@ struct CrossFileSystemBridge
             // identity. Fall through to the same observed-facts prompt used by that route;
             // an ALLOW_OVERWRITE flag alone never authorizes a by-name replacement.
         }
+        if (deferred && ! readonlyCollision && ! linkCollision && TryCollectDirectoryCopyCollision(sourcePath, destinationPath))
+        {
+            *deferred = true;
+            return S_OK;
+        }
         // R3-1: on a route without object binding a compatibility flag is not a receipt for the
         // occupant; the user decides per object and the writer carries what they saw. The occupant
         // is read before the prompt so the decision applies to what the user was shown.
         overwriteGranted       = false;
         replaceReadOnlyGranted = false;
-        std::optional<FileSystemBasicInformation> occupantBeforePrompt;
+        std::unique_ptr<FileSystemWriterReplacement::Observation> occupantBeforePrompt;
         if (! destinationBinding)
         {
             CaptureReplaceExpectation(destinationPath, occupantBeforePrompt);
@@ -20593,9 +22533,10 @@ struct CrossFileSystemBridge
         bool discardRequested = false;
         // Raise a PER-FILE conflict instead of failing the whole bridge transfer. The
         // host serializes prompts and caches apply-to-all answers (Fairstream 1C/1D).
-        bool keepBothRequested        = false;
-        const HRESULT collisionStatus = linkCollision ? HRESULT_FROM_WIN32(ERROR_REPARSE_POINT_ENCOUNTERED)
-                                                      : HRESULT_FROM_WIN32(readonlyCollision ? ERROR_ACCESS_DENIED : ERROR_ALREADY_EXISTS);
+        bool keepBothRequested = false;
+        // This is a proved collision, not a failed open. The no-follow metadata
+        // selects the read-only question. A genuine access denial stays a refusal.
+        const HRESULT collisionStatus = HRESULT_FROM_WIN32(linkCollision ? ERROR_REPARSE_POINT_ENCOUNTERED : ERROR_ALREADY_EXISTS);
         const HRESULT promptHr        = PromptDestinationCollision(sourcePath,
                                                                    destinationPath,
                                                                    collisionStatus,
@@ -20606,14 +22547,15 @@ struct CrossFileSystemBridge
                                                                    expectedDestination,
                                                                    occupantForReplace.has_value(),
                                                                    removal.get(),
-                                                                   &discardRequested);
+                                                                   &discardRequested,
+                                                                   olderReplacementGranted);
         if (discardRequested)
             *sourceRemoval = std::move(removal);
         if (! keepBothRequested)
         {
             if (SUCCEEDED(promptHr) && promptHr != S_FALSE && overwriteGranted && ! expectedDestination)
             {
-                replaceExpectation = occupantBeforePrompt;
+                replaceExpectation = std::move(occupantBeforePrompt);
                 if (expectedOccupant != nullptr)
                 {
                     *expectedOccupant = occupantForReplace;
@@ -20621,7 +22563,7 @@ struct CrossFileSystemBridge
             }
             return promptHr;
         }
-        const HRESULT keepBothHr = SelectKeepBothDestination(sourcePath, false, destinationPath);
+        const HRESULT keepBothHr = SelectKeepBothDestination(sourcePath, false, destinationPath, keepBothName);
         expectedDestination.reset();
         return keepBothHr;
     }
@@ -20631,21 +22573,33 @@ struct CrossFileSystemBridge
     // R0-RC3: a replacement is conditional only on an occupant the host could read. No token means
     // no expectation, and PrepareStage then refuses the granted replacement instead of replacing
     // whatever is at the name at commit time.
-    void CaptureReplaceExpectation(const std::wstring& destinationPath, std::optional<FileSystemBasicInformation>& expectation) noexcept
+    void CaptureReplaceExpectation(const std::wstring& destinationPath, std::unique_ptr<FileSystemWriterReplacement::Observation>& expectation) noexcept
     {
         expectation.reset();
-        FileSystemBasicInformation occupant{};
-        occupant.sizeBytes = sizeof(occupant);
-        HRESULT hr         = destinationIo.GetFileBasicInformation(destinationPath.c_str(), &occupant);
+        auto occupant = std::unique_ptr<FileSystemWriterReplacement::Observation>(new (std::nothrow) FileSystemWriterReplacement::Observation{});
+        if (! occupant)
+            return;
+
+        // A provider with an identity and revision can return both from the same
+        // read as the prompt facts. Legacy implementations may require the exact
+        // basic prefix. Other errors must not downgrade a failed observation.
+        HRESULT hr = destinationIo.GetFileBasicInformation(destinationPath.c_str(), &occupant->basic);
+        if (hr == E_INVALIDARG)
+        {
+            occupant->basic = {.sizeBytes = sizeof(FileSystemBasicInformation)};
+            hr              = destinationIo.GetFileBasicInformation(destinationPath.c_str(), &occupant->basic);
+        }
 #ifdef ENABLE_TESTS
         if (ConsumeBridgeCounterForSelfTest(g_fileOpsBridgeFailNextDestinationBasicInfoCount, g_fileOpsBridgeFailNextDestinationBasicInfoAttempts))
         {
             hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         }
 #endif
-        if (SUCCEEDED(hr))
+        if (hr == S_OK && (occupant->basic.sizeBytes == sizeof(FileSystemBasicInformation) || occupant->basic.sizeBytes == sizeof(*occupant)))
         {
-            expectation = occupant;
+            if (occupant->revisionBytes == 0u)
+                occupant->basic.sizeBytes = sizeof(FileSystemBasicInformation);
+            expectation = std::move(occupant);
         }
     }
 
@@ -20660,9 +22614,11 @@ struct CrossFileSystemBridge
                                             bool overwriteGranted,
                                             bool replaceReadOnlyGranted,
                                             bool replaceLinkGranted,
+                                            bool olderReplacementGranted,
                                             wil::com_ptr<IFileSystemBoundObject>& publishedAuthority,
                                             bool& promoted,
-                                            bool& ownedStageCleanupAllowed) noexcept
+                                            bool& ownedStageCleanupAllowed,
+                                            bool* retryKeepBothName = nullptr) noexcept
     {
         return PublishOwnedStageAs(&ownedStage,
                                    {.sourcePath                     = sourcePath,
@@ -20672,6 +22628,7 @@ struct CrossFileSystemBridge
                                     .overwriteGranted               = overwriteGranted,
                                     .replaceReadOnlyGranted         = replaceReadOnlyGranted,
                                     .replaceLinkGranted             = replaceLinkGranted,
+                                    .olderReplacementGranted        = olderReplacementGranted,
                                     .deferOccupantChangedDiagnostic = true,
                                     .unknownCategory                = L"bridge.publication.unknown",
                                     .unknownMessage  = L"Publication outcome is unknown; destination and visible stage are retained for reconciliation.",
@@ -20679,7 +22636,8 @@ struct CrossFileSystemBridge
                                     .partialMessage  = L"Destination was published, but exact post-publication cleanup was incomplete."},
                                    publishedAuthority,
                                    promoted,
-                                   ownedStageCleanupAllowed);
+                                   ownedStageCleanupAllowed,
+                                   retryKeepBothName);
     }
 
     // R3-3: the one owner of an owned stage's exact PublishAs outcome, shared by the file, link,
@@ -20695,6 +22653,7 @@ struct CrossFileSystemBridge
         bool overwriteGranted                              = false;
         bool replaceReadOnlyGranted                        = false;
         bool replaceLinkGranted                            = false;
+        bool olderReplacementGranted                       = false;
         bool deferOccupantChangedDiagnostic                = false;
         std::wstring_view unknownCategory; // empty: no diagnostic for an unknown outcome
         std::wstring_view unknownMessage;
@@ -20707,7 +22666,8 @@ struct CrossFileSystemBridge
                                               const OwnedStagePublication& publication,
                                               wil::com_ptr<IFileSystemBoundObject>& publishedAuthority,
                                               bool& promoted,
-                                              bool& ownedStageCleanupAllowed) noexcept
+                                              bool& ownedStageCleanupAllowed,
+                                              bool* retryKeepBothName = nullptr) noexcept
     {
         if (ownedStage == nullptr)
         {
@@ -20812,6 +22772,10 @@ struct CrossFileSystemBridge
                 NoteFailure(QualifiedItemFailurePhase::FinalPublish, E_UNEXPECTED);
                 return E_UNEXPECTED;
             }
+            // The approved occupant was replaced even if post-publication cleanup failed.
+            // A final-writer commit alone cannot distinguish replacement from creation.
+            if (publication.olderReplacementGranted && publication.overwriteGranted && (publication.expectedDestination || expectedOccupantRoute))
+                task._confirmedOlderReplacementCount.fetch_add(1u, std::memory_order_relaxed);
             if (FAILED(publishHr))
             {
                 NoteFailure(publication.partialPhase, publishHr);
@@ -20834,6 +22798,12 @@ struct CrossFileSystemBridge
         {
             NoteFailure(QualifiedItemFailurePhase::FinalPublish, E_UNEXPECTED);
             return E_UNEXPECTED;
+        }
+        if (retryKeepBothName && publicationResult.originalStillPresent != FALSE && ! publication.overwriteGranted &&
+            (publishHr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) || publishHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)))
+        {
+            *retryKeepBothName = true;
+            return publishHr;
         }
         // I63 B2: a changed occupant goes back to the user as a new decision on the current occupant
         // (PumpAndPublishFile), as on the atomic-final writer route; it is not this item's recorded
@@ -20939,7 +22909,13 @@ struct CrossFileSystemBridge
             writeUs += PerfElapsedUs(writeStartUs);
             if (FAILED(hrWrite))
             {
-                NoteFailure(QualifiedItemFailurePhase::StageWrite, hrWrite);
+                // Defer this one failure until the exact private stage has been settled.
+                // A recovered write must not become the folder's first terminal failure.
+                if (collectedReplay && collectedReplay->replacementPolicy && ! collectedReplay->retrying &&
+                    (hrWrite == HRESULT_FROM_WIN32(ERROR_DISK_FULL) || hrWrite == HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL)))
+                    collectedReplay->writeFull = hrWrite;
+                else
+                    NoteFailure(QualifiedItemFailurePhase::StageWrite, hrWrite);
                 return hrWrite;
             }
             if (bytesWritten == 0)
@@ -21008,14 +22984,16 @@ struct CrossFileSystemBridge
 
         const std::wstring& sourcePath;
         std::wstring destinationPath; // owned: the destination policy may rename it (Keep Both)
+        KeepBothName keepBothName;
         State state = State::Admitted;
 
         // Admission grants and expectations.
-        bool overwriteGranted       = false;
-        bool replaceReadOnlyGranted = false;
-        bool replaceLinkGranted     = false;
+        bool olderReplacementGranted = false;
+        bool overwriteGranted        = false;
+        bool replaceReadOnlyGranted  = false;
+        bool replaceLinkGranted      = false;
         wil::com_ptr<IFileSystemBoundObject> expectedDestination;
-        std::optional<FileSystemBasicInformation> replaceExpectation;
+        std::unique_ptr<FileSystemWriterReplacement::Observation> replaceExpectation;
         // The occupant the user agreed to replace where the location cannot identify it (I63 B2).
         std::optional<FileSystemExpectedOccupant> expectedOccupant;
         // The user answered Delete source: the destination keeps its file, nothing is bound, staged or copied (I63 B4).
@@ -21056,6 +23034,7 @@ struct CrossFileSystemBridge
         std::vector<std::unique_ptr<Common::Crypto::ContentHasher>> writerProofHashers;
         wil::com_ptr<IFileWriterCommitSizeProof> commitSizeProof;
         wil::com_ptr<IFileSystemBoundMetadata> destinationStageMetadata;
+        uint32_t acceptedCopyLoss = 0u;
         FileSystemMetadataTransferResult metadataResult{};
 
         // Pump and proofs. `isMove` is captured when the pump starts: a later consent may release
@@ -21087,6 +23066,22 @@ struct CrossFileSystemBridge
     // then delegates exact final-name publication to PublishOwnedStage.
     // R3-1: a replacement refused because the occupant changed after the decision re-raises the
     // collision on the current occupant (bounded), so the user decides on what is really there.
+    [[nodiscard]] bool ConfirmCollectedReplacementRetry(const DeferredCopyCollision& collision, HRESULT full) noexcept
+    {
+        const auto* const item = static_cast<const Task::PerItemCallbackCookie*>(cookie);
+        const auto question    = BeginConflictPrompt(
+            task,
+            item,
+            ConflictBucket::DiskFull,
+            full,
+            collision.sourcePath,
+            collision.destinationPath,
+            true,
+            1u,
+            {.ignoreCachedDecision = true, .exactExecutionPaths = true, .remainingQuestions = collision.remainingQuestions, .retryAfterStageAbort = true});
+        return question.ownsPrompt && WaitForConflictDecision(task, cookie, question.decisionScope).first == ConflictAction::Retry && ! CancelRequested();
+    }
+
     HRESULT PumpAndPublishFile(const std::wstring& sourcePath,
                                std::wstring destinationPath,
                                std::byte* bufferIn,
@@ -21094,12 +23089,40 @@ struct CrossFileSystemBridge
                                uint64_t progressStreamId,
                                std::atomic<uint64_t>& overallCompletedBytes,
                                bool adoptFileSizeAsTotalWhenUnknown = false,
-                               bool publishSelectedLeafDiscovery    = false) noexcept
+                               bool publishSelectedLeafDiscovery    = false,
+                               bool* deferred                       = nullptr,
+                               const DeferredCopyCollision* replay  = nullptr) noexcept
     {
-        ReportFileWork(FileSystemFileWorkPhase::Begin, sourcePath, destinationPath, progressStreamId);
-        HRESULT finalStatus                         = E_UNEXPECTED;
+        bool fileWorkStarted = ! deferred;
+        if (fileWorkStarted)
+            ReportFileWork(FileSystemFileWorkPhase::Begin, sourcePath, destinationPath, progressStreamId);
+        HRESULT finalStatus = E_UNEXPECTED;
+        CollectedReplayFile recovery;
+        if (replay)
+            collectedReplay = &recovery;
         const auto terminal                         = wil::scope_exit([&] noexcept
         {
+            if (replay)
+                collectedReplay = nullptr;
+            if (deferred && *deferred)
+                return;
+            if (replay && FAILED(finalStatus))
+            {
+                const HRESULT destinationFailure  = recovery.destinationFailure;
+                const bool destinationUnavailable = FAILED(destinationFailure);
+                collectedReplayHalted             = recovery.retrying || destinationUnavailable || finalStatus == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) ||
+                                                    ownedStageCleanupIndeterminate.load(std::memory_order_acquire) ||
+                                                    destinationPublicationUnknown.load(std::memory_order_acquire);
+                if (destinationUnavailable)
+                    task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                       destinationFailure,
+                                       L"bridge.conflict.collectedDestinationUnavailable",
+                                       FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_COLLECTED_DESTINATION_UNAVAILABLE},
+                                       sourcePath,
+                                       destinationPath);
+            }
+            if (! fileWorkStarted)
+                ReportFileWork(FileSystemFileWorkPhase::Begin, sourcePath, destinationPath, progressStreamId);
             ReportFileWork(FileSystemFileWorkPhase::Terminal,
                            sourcePath,
                            destinationPath,
@@ -21115,18 +23138,70 @@ struct CrossFileSystemBridge
         uint64_t fileProgressHighWater = 0u;
         for (unsigned int attempt = 0u;; ++attempt)
         {
-            bool replaceRefused = false;
-            const HRESULT hr    = PumpAndPublishFileOnce(sourcePath,
-                                                         destinationPath,
-                                                         bufferIn,
-                                                         bufferBytesIn,
-                                                         progressStreamId,
-                                                         overallCompletedBytes,
-                                                         fileProgressHighWater,
-                                                         adoptFileSizeAsTotalWhenUnknown,
-                                                         publishSelectedLeafDiscovery,
-                                                         replaceRefused);
-            if (! replaceRefused || attempt >= kMaxReplaceRePrompts || CancelRequested())
+            if (! recovery.retrying)
+                recovery.replacementPolicy.reset();
+            bool replaceRefused  = false;
+            bool retrySourceOpen = false;
+            const HRESULT hr     = PumpAndPublishFileOnce(sourcePath,
+                                                          destinationPath,
+                                                          bufferIn,
+                                                          bufferBytesIn,
+                                                          progressStreamId,
+                                                          overallCompletedBytes,
+                                                          fileProgressHighWater,
+                                                          adoptFileSizeAsTotalWhenUnknown,
+                                                          publishSelectedLeafDiscovery,
+                                                          replaceRefused,
+                                                          retrySourceOpen,
+                                                          fileWorkStarted,
+                                                          attempt,
+                                                          deferred,
+                                                          replay);
+            if (deferred && *deferred)
+                return S_OK;
+            // Write failed on a private replacement. All handles and permits for that attempt
+            // have left scope. Only an exact abort can make a single manual retry safe.
+            if (replay && FAILED(recovery.writeFull))
+            {
+                if (hr == recovery.writeFull && recovery.stageRemoved && ! CancelRequested() &&
+                    ! ownedStageCleanupIndeterminate.load(std::memory_order_acquire) && ! destinationPublicationUnknown.load(std::memory_order_acquire))
+                {
+                    if (ConfirmCollectedReplacementRetry(*replay, hr))
+                    {
+                        recovery.retrying     = true;
+                        recovery.writeFull    = S_OK;
+                        recovery.stageRemoved = false;
+                        continue;
+                    }
+                    finalStatus = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                    return finalStatus;
+                }
+                NoteFailure(QualifiedItemFailurePhase::StageWrite, recovery.writeFull);
+                if (! recovery.stageRemoved && ownedStageCleanupIndeterminate.load(std::memory_order_acquire))
+                {
+                    // Preserve the writer's raw error. The unresolved private stage makes
+                    // this one leaf uncertain, not a second failed item in the folder.
+                    finalStatus = RecordWalkFailure(HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE));
+                    return hr;
+                }
+            }
+            // The attempt's scope guard has now settled its private stage. A changed
+            // occupant can be asked about again only after proven cleanup. Never hide
+            // an unresolved stage or publication behind another attempt's success.
+            if ((replaceRefused || retrySourceOpen) &&
+                (ownedStageCleanupIndeterminate.load(std::memory_order_acquire) || destinationPublicationUnknown.load(std::memory_order_acquire)))
+            {
+                finalStatus = RecordWalkFailure(HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE));
+                return finalStatus;
+            }
+            if (retrySourceOpen)
+            {
+                if (! CancelRequested())
+                    continue;
+                finalStatus = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                return finalStatus;
+            }
+            if (recovery.retrying || ! replaceRefused || attempt >= kMaxReplaceRePrompts || CancelRequested())
             {
                 if (replaceRefused && FAILED(hr) && ! CancelRequested())
                 {
@@ -21137,14 +23212,14 @@ struct CrossFileSystemBridge
                                        sourcePath,
                                        destinationPath);
                 }
-                finalStatus = hr;
-                return hr;
+                finalStatus = RecordWalkFailure(hr);
+                return finalStatus;
             }
         }
     }
 
     // Phase 1: the destination policy decision (grants and expectations). S_FALSE = user skip.
-    [[nodiscard]] HRESULT AdmitDestination(PublicationTransaction& txn) noexcept
+    [[nodiscard]] HRESULT AdmitDestination(PublicationTransaction& txn, bool* deferred, const DeferredCopyCollision* replay) noexcept
     {
         const HRESULT hrDestPolicy = ValidateDestinationOverwritePolicy(txn.sourcePath,
                                                                         txn.destinationPath,
@@ -21154,7 +23229,13 @@ struct CrossFileSystemBridge
                                                                         txn.expectedDestination,
                                                                         txn.replaceExpectation,
                                                                         &txn.expectedOccupant,
-                                                                        &txn.sourceRemoval);
+                                                                        &txn.sourceRemoval,
+                                                                        &txn.keepBothName,
+                                                                        deferred,
+                                                                        replay,
+                                                                        &txn.olderReplacementGranted);
+        if (deferred && *deferred)
+            return S_OK;
         if (FAILED(hrDestPolicy))
         {
             return hrDestPolicy;
@@ -21163,19 +23244,46 @@ struct CrossFileSystemBridge
         {
             // User chose Skip for this file: leave the destination untouched, count it so
             // the move keeps the source and the task ends PARTIAL.
-            RecordSkippedDestinationCollision(txn.sourcePath,
-                                              txn.destinationPath,
-                                              HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS),
-                                              L"bridge.conflict.skip",
-                                              L"Destination already exists; skipped on user request.");
+            if (deferred || replay)
+                CountSkippedDestinationCollision(); // The arbiter already records the answer or its replay aggregate.
+            else
+                RecordSkippedDestinationCollision(txn.sourcePath,
+                                                  txn.destinationPath,
+                                                  HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS),
+                                                  L"bridge.conflict.skip",
+                                                  L"Destination already exists; skipped on user request.");
             return S_FALSE;
         }
         txn.state = PublicationTransaction::State::Admitted;
         return S_OK;
     }
 
-    // Phase 2: exact source authority, metadata snapshot and its consents, the Move cleanup
-    // record, the source reader, and the sizes the transfer will be held to.
+    [[nodiscard]] HRESULT BindCopySourceAuthority(PublicationTransaction& txn, const DeferredCopyCollision* replay) noexcept
+    {
+        auto metadataFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA);
+        if (replay || (sourceCleanupPermitted && CanPinManagedFileEndpoints()))
+            metadataFlags = static_cast<FileSystemBindFlags>(metadataFlags | FILESYSTEM_BIND_READ_REVISION);
+        auto binding = FileOperations::BindObjectAuthority(&sourceFs, txn.sourcePath, sourcePathProfileId, metadataFlags);
+        if (replay && replay->lockedSource && binding.status == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION))
+            return binding.status;
+        if (replay && (! replay->source.identity || binding.state != FileOperations::ObjectBindingState::Bound ||
+                       binding.authority.identity != *replay->source.identity || binding.authority.committedSizeBytes != replay->source.sizeBytes))
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        if (binding.state == FileOperations::ObjectBindingState::Bound)
+        {
+            if (binding.authority.kind != FILESYSTEM_BOUND_REGULAR_FILE)
+                return HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+            txn.sourceMetadataAuthority = std::move(binding.authority);
+        }
+        else if (binding.state == FileOperations::ObjectBindingState::Unsupported)
+            txn.legacySourceReaderAllowed = true;
+        else
+            return FAILED(binding.status) ? binding.status : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+        return S_OK;
+    }
+
+    // Phase 2: the metadata snapshot and its consents, the Move cleanup record, the
+    // exact source reader and the sizes the transfer will be held to.
     [[nodiscard]] HRESULT BindSource(PublicationTransaction& txn, bool adoptFileSizeAsTotalWhenUnknown) noexcept
     {
         const std::wstring& sourcePath                                = txn.sourcePath;
@@ -21188,31 +23296,58 @@ struct CrossFileSystemBridge
         bool& retainSourceByConsent                                   = txn.retainSourceByConsent;
         ManagedSourceCleanupRecord& managedCleanupRecord              = txn.managedCleanupRecord;
 
+        const auto inspectionFailure = [&](HRESULT hr) noexcept -> HRESULT
         {
-            constexpr FileSystemBindFlags metadataFlags =
-                static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA);
-            FileOperations::ObjectBindingResult metadataBinding =
-                FileOperations::BindObjectAuthority(&sourceFs, sourcePath, sourcePathProfileId, metadataFlags);
-            if (metadataBinding.state == FileOperations::ObjectBindingState::Bound)
+            const HRESULT failure = FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            if (! IsCancellationStatus(failure))
+                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                   failure,
+                                   L"bridge.metadata.inspect",
+                                   FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_SOURCE_METADATA_UNAVAILABLE},
+                                   sourcePath,
+                                   destinationPath);
+            return failure;
+        };
+        std::optional<uint32_t> inspectedByName;
+        if (sourceMetadataAuthority.boundObject)
+        {
+            const HRESULT queryHr = sourceMetadataAuthority.boundObject->QueryInterface(IID_PPV_ARGS(sourceMetadata.addressof()));
+            if (queryHr != S_OK || ! sourceMetadata)
             {
-                if (metadataBinding.authority.kind != FILESYSTEM_BOUND_REGULAR_FILE)
-                {
-                    return HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
-                }
-                sourceMetadataAuthority = std::move(metadataBinding.authority);
-            }
-            else if (metadataBinding.state == FileOperations::ObjectBindingState::Unsupported)
-            {
-                legacySourceReaderAllowed = true;
-            }
-            else
-            {
-                return FAILED(metadataBinding.status) ? metadataBinding.status : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                if (queryHr != E_NOINTERFACE || FileOperations::IsLocalFileSystemEndpoint(sourceEndpoint))
+                    return FAILED(queryHr) ? queryHr : E_UNEXPECTED;
             }
         }
+        else if (legacySourceReaderAllowed && sourceUnidentifiedFacts)
+        {
+            // Neither Copy nor Move may open plaintext or recall a placeholder just because
+            // this location could not provide an object ID for the normal consent path.
+            uint32_t features{};
+            const HRESULT inspectHr = sourceUnidentifiedFacts->ReadUnidentifiedMetadataFeatures(sourcePath.c_str(), &options, &features);
+            if (inspectHr != S_OK)
+                return inspectionFailure(inspectHr);
+            if ((features & FILESYSTEM_METADATA_EFS) != 0u)
+                return HRESULT_FROM_WIN32(ERROR_ENCRYPTION_FAILED);
+            if ((features & FILESYSTEM_METADATA_PLACEHOLDER) != 0u)
+                return HRESULT_FROM_WIN32(ERROR_FILE_OFFLINE);
+            if (task._operation == FILESYSTEM_COPY && (features & kSecuritySignificantLoss) != 0u)
+            {
+                // The pathname reader transfers only unnamed data. Without an exact source
+                // binding we cannot preserve these classes or recheck consent to omit them.
+                const HRESULT failure = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                NoteFailure(QualifiedItemFailurePhase::SourceMetadataCopyByName, failure);
+                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                   failure,
+                                   L"bridge.metadata.copyByNameRefused",
+                                   FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_COPY_METADATA_BY_NAME},
+                                   sourcePath,
+                                   destinationPath);
+                return failure;
+            }
+            inspectedByName = features;
+        }
 
-        if (sourceMetadataAuthority.boundObject && SUCCEEDED(sourceMetadataAuthority.boundObject->QueryInterface(IID_PPV_ARGS(sourceMetadata.addressof()))) &&
-            sourceMetadata)
+        if (sourceMetadata)
         {
             const uint64_t inspectStartUs = PerfNowUs();
             const HRESULT snapshotHr      = sourceMetadata->GetMetadataSnapshot(&options, &sourceMetadataSnapshot);
@@ -21224,19 +23359,14 @@ struct CrossFileSystemBridge
                               sourceMetadataSnapshot.presentFeatures,
                               sourceMetadataSnapshot.logicalSizeBytes,
                               snapshotHr);
-            if (SUCCEEDED(snapshotHr))
+            // Once a provider has offered inspection, every failure leaves protection
+            // unassessed. Do not start a reader, a destination stage or a cleanup attempt.
+            if (snapshotHr != S_OK || sourceMetadataSnapshot.sizeBytes != sizeof(sourceMetadataSnapshot) ||
+                (sourceMetadataSnapshot.presentFeatures & ~sourceMetadataSnapshot.supportedFeatures) != 0u)
             {
-                hasSourceMetadataSnapshot = true;
+                return inspectionFailure(snapshotHr);
             }
-            else if (snapshotHr != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && snapshotHr != E_NOINTERFACE)
-            {
-                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
-                                   snapshotHr,
-                                   L"bridge.metadata.inspect",
-                                   L"Exact source metadata inspection failed; unsupported metadata is reported rather than assumed preserved.",
-                                   sourcePath,
-                                   destinationPath);
-            }
+            hasSourceMetadataSnapshot = true;
         }
         if (hasSourceMetadataSnapshot && (sourceMetadataSnapshot.presentFeatures & FILESYSTEM_METADATA_PLACEHOLDER) != 0u)
         {
@@ -21260,7 +23390,14 @@ struct CrossFileSystemBridge
             }
         }
 
-        HRESULT hr = PrepareManagedSourceAuthority(sourcePath, destinationPath, FILESYSTEM_BOUND_REGULAR_FILE, managedCleanupRecord);
+        FileSystemBasicInformation sourceBasic{};
+        sourceBasic.sizeBytes = sizeof(sourceBasic);
+        const bool regularSourceIsReadOnly =
+            AllowsReadOnlyMoveSourceCleanup() && sourceMetadataAuthority.boundObject &&
+            sourceMetadataAuthority.boundObject->GetBasicInformation(&sourceBasic) == S_OK &&
+            (sourceBasic.attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_READONLY;
+        HRESULT hr = PrepareManagedSourceAuthority(
+            sourcePath, destinationPath, FILESYSTEM_BOUND_REGULAR_FILE, managedCleanupRecord, regularSourceIsReadOnly, inspectedByName);
         if (FAILED(hr))
         {
             return hr;
@@ -21275,15 +23412,10 @@ struct CrossFileSystemBridge
                 return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
             }
         }
+        // A newly available binding must go through the full inspection and consent
+        // path on a fresh attempt. Never silently adopt it after a by-name inspection.
         if (managedCleanupRecord.armed && ! sourceMetadataAuthority.boundObject)
-        {
-            sourceMetadataAuthority = managedCleanupRecord.authority;
-            static_cast<void>(sourceMetadataAuthority.boundObject->QueryInterface(IID_PPV_ARGS(sourceMetadata.addressof())));
-            if (sourceMetadata && ! hasSourceMetadataSnapshot)
-            {
-                hasSourceMetadataSnapshot = SUCCEEDED(sourceMetadata->GetMetadataSnapshot(&options, &sourceMetadataSnapshot));
-            }
-        }
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         if (retainSourceByConsent && managedCleanupRecord.Pending())
         {
             MarkManagedSourceRetained(
@@ -21472,7 +23604,7 @@ struct CrossFileSystemBridge
                                        destinationPath);
                     return unsupportedHr;
                 }
-                if (! txn.replaceExpectation.has_value())
+                if (! txn.replaceExpectation)
                 {
                     // R0-RC3: the occupant the user agreed to replace could not be read; a replacement
                     // that cannot be conditioned on it is refused before the first byte.
@@ -21485,9 +23617,7 @@ struct CrossFileSystemBridge
                                        destinationPath);
                     return unsupportedHr;
                 }
-                FileSystemBasicInformation expected = txn.replaceExpectation.value();
-                expected.sizeBytes                  = sizeof(expected);
-                hr                                  = replacement->SetExpectedReplacement(&expected);
+                hr = replacement->SetExpectedReplacement(&txn.replaceExpectation->basic);
                 if (FAILED(hr))
                 {
                     replaceRefused = hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
@@ -21539,12 +23669,98 @@ struct CrossFileSystemBridge
             txn.ownedStageCleanupAllowed = true;
         }
 
+        if (txn.hasKnownFileTotalBytes)
+        {
+            wil::com_ptr<IFileWriterExpectedSize> expectedSizeWriter;
+            if (SUCCEEDED(writer->QueryInterface(IID_PPV_ARGS(expectedSizeWriter.addressof()))) && expectedSizeWriter)
+            {
+                hr = expectedSizeWriter->SetExpectedSize(txn.fileTotalBytes);
+                if (FAILED(hr))
+                {
+                    NoteFailure(QualifiedItemFailurePhase::StageWrite, hr);
+                    if (hr == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) && FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint))
+                        task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                           hr,
+                                           L"bridge.destination.fileTooLarge",
+                                           L"This file exceeds the destination volume's maximum file size.",
+                                           sourcePath,
+                                           destinationPath);
+                    return hr;
+                }
+            }
+        }
         if (txn.ownedStage)
         {
             static_cast<void>(txn.ownedStage->QueryInterface(IID_PPV_ARGS(txn.destinationStageMetadata.addressof())));
         }
         txn.state = PublicationTransaction::State::Staged;
         return S_OK;
+    }
+
+    // A final-only writer cannot carry these streams or attributes. Decide before
+    // opening it. With an owned stage we can instead use the actual transfer result.
+    [[nodiscard]] HRESULT ConfirmCopyMetadataLoss(PublicationTransaction& txn, uint32_t lossMask, HRESULT status) noexcept
+    {
+        if (task._operation != FILESYSTEM_COPY || lossMask == 0u)
+            return S_OK;
+        const auto consent = RequestBridgeConsent(FileOperations::DeferredConsentRisk::MetadataLoss,
+                                                  status,
+                                                  txn.sourcePath,
+                                                  txn.destinationPath,
+                                                  &txn.sourceMetadataAuthority,
+                                                  &txn.sourceMetadataSnapshot,
+                                                  lossMask);
+        RETURN_IF_FAILED(consent.status);
+        if (consent.action == ConflictAction::Skip)
+        {
+            skippedFileConflictCount.fetch_add(1u, std::memory_order_acq_rel);
+            skippedWork.fetch_add(1u, std::memory_order_relaxed);
+            return S_FALSE;
+        }
+        if (consent.action != ConflictAction::Proceed)
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        txn.acceptedCopyLoss = lossMask;
+        return S_OK;
+    }
+
+    [[nodiscard]] HRESULT ConfirmFinalWriterMetadataLoss(PublicationTransaction& txn) noexcept
+    {
+        if (task._operation != FILESYSTEM_COPY || ! txn.hasSourceMetadataSnapshot || ! txn.sourceMetadata)
+            return S_OK;
+
+        auto& snapshot                = txn.sourceMetadataSnapshot;
+        constexpr uint32_t preContent = FILESYSTEM_METADATA_EFS | FILESYSTEM_METADATA_SPARSE;
+        const bool priorQuestion      = (snapshot.presentFeatures & (preContent | FILESYSTEM_METADATA_PLACEHOLDER)) != 0u;
+        if (! priorQuestion && (snapshot.presentFeatures & kSecuritySignificantLoss) == 0u)
+            return S_OK;
+
+        // Only a private stage can report the actual transferred classes. A final writer
+        // needs fresh evidence on the same bound source after any wait, including a cached answer.
+        for (unsigned int attempt = 0u; attempt < 3u; ++attempt)
+        {
+            if (CancelRequested())
+                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+            const uint32_t mask    = snapshot.presentFeatures & kSecuritySignificantLoss;
+            const HRESULT decision = ConfirmCopyMetadataLoss(txn, mask, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+            if (decision != S_OK)
+                return decision;
+
+            FileSystemMetadataSnapshot current{};
+            current.sizeBytes  = sizeof(current);
+            const HRESULT read = txn.sourceMetadata->GetMetadataSnapshot(&options, &current);
+            if (read != S_OK || current.sizeBytes != sizeof(current) || (current.presentFeatures & ~current.supportedFeatures) != 0u)
+                return FAILED(read) ? read : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            if (current.logicalSizeBytes != snapshot.logicalSizeBytes || ((current.presentFeatures ^ snapshot.presentFeatures) & preContent) != 0u ||
+                (current.presentFeatures & ~snapshot.presentFeatures & FILESYSTEM_METADATA_PLACEHOLDER) != 0u ||
+                ((current.supportedFeatures ^ snapshot.supportedFeatures) & (preContent | kSecuritySignificantLoss | FILESYSTEM_METADATA_PLACEHOLDER)) != 0u)
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+
+            snapshot = current;
+            if ((current.presentFeatures & kSecuritySignificantLoss) == mask)
+                return S_OK;
+            txn.acceptedCopyLoss = 0u;
+        }
+        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     }
 
     // Phase 5: pre-content metadata (sparse, EFS) on the stage, with the deferred consents that
@@ -21624,7 +23840,10 @@ struct CrossFileSystemBridge
                     return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 }
             }
-            ReportMetadataOutcome(sourcePath, destinationPath, metadataResult, ! txn.destinationStageMetadata);
+            // A private stage can still be discarded. Its pre-content losses belong
+            // to the published file only, including after a disk-full retry.
+            if (! txn.useIdentityOwnedStage)
+                ReportMetadataOutcome(sourcePath, destinationPath, metadataResult, ! txn.destinationStageMetadata);
         }
         return S_OK;
     }
@@ -21661,16 +23880,6 @@ struct CrossFileSystemBridge
         if (queryCommitSizeProof)
         {
             static_cast<void>(writer->QueryInterface(IID_PPV_ARGS(txn.commitSizeProof.addressof())));
-        }
-
-        wil::com_ptr<IFileWriterExpectedSize> expectedSizeWriter;
-        if (SUCCEEDED(writer->QueryInterface(IID_PPV_ARGS(expectedSizeWriter.addressof()))) && expectedSizeWriter)
-        {
-            hr = expectedSizeWriter->SetExpectedSize(fileTotalBytes);
-            if (FAILED(hr))
-            {
-                return hr;
-            }
         }
 
         if (verificationRequested)
@@ -22077,6 +24286,8 @@ struct CrossFileSystemBridge
         hr = writer->Commit();
         if (FAILED(hr))
         {
+            if (collectedReplay)
+                NoteFailure(QualifiedItemFailurePhase::StageCommit, hr);
             // A refused replacement or an unexpected occupant is a known non-commit: nothing was published.
             const bool definitiveNonCommit = hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) || hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) ||
                                              hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
@@ -22155,9 +24366,14 @@ struct CrossFileSystemBridge
                     finalMetadata.firstFailure = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
                 }
             }
-            constexpr uint32_t kSecuritySignificantLoss =
-                FILESYSTEM_METADATA_MOTW | FILESYSTEM_METADATA_ALTERNATE_STREAMS | FILESYSTEM_METADATA_EXTENDED_ATTRIBUTES;
             const uint32_t securitySignificantLoss = finalMetadata.lostFeatures & kSecuritySignificantLoss;
+            if (useIdentityOwnedStage)
+            {
+                const HRESULT consentHr =
+                    ConfirmCopyMetadataLoss(txn, securitySignificantLoss, FAILED(finalMetadata.firstFailure) ? finalMetadata.firstFailure : S_FALSE);
+                if (consentHr != S_OK)
+                    return consentHr;
+            }
             if (managedCleanupRecord.Pending() && securitySignificantLoss != 0u)
             {
                 ConflictAction metadataAction = ConflictAction::RetainSource;
@@ -22168,7 +24384,8 @@ struct CrossFileSystemBridge
                                                                                sourcePath,
                                                                                destinationPath,
                                                                                &sourceMetadataAuthority,
-                                                                               &sourceMetadataSnapshot);
+                                                                               &sourceMetadataSnapshot,
+                                                                               securitySignificantLoss);
                     if (FAILED(consent.status))
                         return consent.status;
                     metadataAction = consent.action;
@@ -22183,21 +24400,23 @@ struct CrossFileSystemBridge
                     // The stage is unpublished. The transaction guard retires it, and the bridge
                     // counts the decision so the selected item reduces to Skipped.
                     skippedFileConflictCount.fetch_add(1u, std::memory_order_acq_rel);
+                    skippedWork.fetch_add(1u, std::memory_order_relaxed);
                     Debug::Perf::EmitValue(L"FileOps.Metadata.StageSkipped", securitySignificantLoss, S_FALSE);
                     return S_FALSE;
                 }
                 if (metadataAction == ConflictAction::RetainSource)
                 {
                     MarkManagedSourceRetained(
-                        sourcePath, destinationPath, S_FALSE, FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_SOURCE_SECURITY_METADATA});
-                    managedCleanupRecord = {};
+                        sourcePath, destinationPath, S_FALSE, FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_SOURCE_SECURITY_METADATA}, true);
+                    managedCleanupRecord                  = {};
+                    managedCleanupRecord.retainedByChoice = true;
                 }
                 else if (metadataAction != ConflictAction::Proceed)
                 {
                     return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 }
             }
-            ReportMetadataOutcome(sourcePath, destinationPath, finalMetadata, ! (txn.destinationStageMetadata && txn.ownedStage));
+            ReportMetadataOutcome(sourcePath, destinationPath, finalMetadata, ! (txn.destinationStageMetadata && txn.ownedStage), txn.acceptedCopyLoss);
         }
 
         const bool isMove                                         = txn.isMove;
@@ -22262,17 +24481,39 @@ struct CrossFileSystemBridge
 
         if (txn.useIdentityOwnedStage)
         {
-            hr = PublishOwnedStage(sourcePath,
-                                   destinationPath,
-                                   *txn.ownedStage,
-                                   txn.expectedDestination.get(),
-                                   txn.expectedOccupant.has_value() ? &txn.expectedOccupant.value() : nullptr,
-                                   txn.overwriteGranted,
-                                   txn.replaceReadOnlyGranted,
-                                   txn.replaceLinkGranted,
-                                   txn.publishedAuthority,
-                                   txn.promoted,
-                                   txn.ownedStageCleanupAllowed);
+#ifdef ENABLE_TESTS
+            // Hold the real, fully copied stage after choosing a free sibling. The fixture
+            // publishes an independent occupant there before the provider's no-replace call.
+            if (! txn.keepBothName.originalPath.empty())
+                g_fileOpsKeepBothPublicationPausePoint.Pause(10'000ull);
+#endif
+            for (;;)
+            {
+                bool retryKeepBothName = false;
+                hr                     = PublishOwnedStage(sourcePath,
+                                                           destinationPath,
+                                                           *txn.ownedStage,
+                                                           txn.expectedDestination.get(),
+                                                           txn.expectedOccupant.has_value() ? &txn.expectedOccupant.value() : nullptr,
+                                                           txn.overwriteGranted,
+                                                           txn.replaceReadOnlyGranted,
+                                                           txn.replaceLinkGranted,
+                                                           txn.olderReplacementGranted && txn.keepBothName.originalPath.empty(),
+                                                           txn.publishedAuthority,
+                                                           txn.promoted,
+                                                           txn.ownedStageCleanupAllowed,
+                                                           txn.keepBothName.originalPath.empty() ? nullptr : &retryKeepBothName);
+                if (! retryKeepBothName)
+                    break;
+                if (CancelRequested())
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+
+                // The exact owned stage still holds the committed bytes. Try another sibling
+                // under the same Keep Both choice without recopying or replacing the new occupant.
+                hr = SelectKeepBothDestination(sourcePath, false, txn.destinationPath, &txn.keepBothName);
+                if (FAILED(hr))
+                    return hr;
+            }
             if (FAILED(hr))
             {
                 return hr;
@@ -22282,6 +24523,8 @@ struct CrossFileSystemBridge
         {
             txn.promoted = true;
         }
+        if (txn.useIdentityOwnedStage && txn.hasSourceMetadataSnapshot && txn.sourceMetadata)
+            ReportMetadataOutcome(sourcePath, destinationPath, txn.metadataResult, ! txn.destinationStageMetadata);
         txn.state = PublicationTransaction::State::Published;
         ReportFilePublication(sourcePath, destinationPath);
         task.NoteLiveOutputPublished(destinationPath);
@@ -22389,32 +24632,46 @@ struct CrossFileSystemBridge
     {
         const std::wstring& sourcePath      = txn.sourcePath;
         const std::wstring& destinationPath = txn.destinationPath;
+        if (txn.managedCleanupRecord.armed && txn.publishedAuthority && CanPinManagedFileEndpoints())
+        {
+            auto destination = FileOperations::BindObjectAuthority(&destinationFs, destinationPath, destinationPathProfileId, kCleanupRevisionFlags);
+            BOOL same        = FALSE;
+            if (destination.state == FileOperations::ObjectBindingState::Bound && destination.authority.kind == FILESYSTEM_BOUND_REGULAR_FILE &&
+                ! destination.authority.identity.revisionId.empty() &&
+                txn.publishedAuthority->IsSameObject(destination.authority.boundObject.get(), &same) == S_OK && same != FALSE)
+                txn.managedCleanupRecord.publishedRevision = std::move(destination.authority);
+        }
 
         const uint64_t overallFinal   = overallCompletedBytes.load(std::memory_order_acquire);
         const uint64_t finalTotal     = txn.hasKnownFileTotalBytes ? txn.fileTotalBytes : txn.fileCompletedBytes;
         const uint64_t finalCompleted = txn.fileCompletedBytes;
 
-        HRESULT hr = ReportProgress(sourcePath,
-                                    destinationPath,
-                                    finalTotal,
-                                    finalCompleted,
-                                    overallFinal,
-                                    progressStreamId,
-                                    verificationRequested ? ProgressPhase::Verifying : ProgressPhase::Publishing);
-        if (FAILED(hr))
+        const HRESULT progressHr = ReportProgress(sourcePath,
+                                                  destinationPath,
+                                                  finalTotal,
+                                                  finalCompleted,
+                                                  overallFinal,
+                                                  progressStreamId,
+                                                  verificationRequested ? ProgressPhase::Verifying : ProgressPhase::Publishing);
+        if (FAILED(progressHr))
         {
-            return hr;
+            if (! task.IsCancellationOutcome(progressHr))
+                return progressHr;
+            // A writer digest already produced by the commit must still be recorded.
+            // Without one, Stop prevents any readback from beginning.
+            if (verificationRequested && ! txn.writerProofMatched.has_value())
+                return CancelPublishedVerification(sourcePath, destinationPath, txn.managedCleanupRecord);
         }
 
-        hr = VerifyPublishedContent(sourcePath,
-                                    destinationPath,
-                                    txn.fileTotalBytes,
-                                    txn.sourceDigest,
-                                    txn.publishedAuthority.get(),
-                                    bufferIn,
-                                    bufferBytesIn,
-                                    txn.managedCleanupRecord,
-                                    txn.writerProofMatched);
+        const HRESULT hr = VerifyPublishedContent(sourcePath,
+                                                  destinationPath,
+                                                  txn.fileTotalBytes,
+                                                  txn.sourceDigest,
+                                                  txn.publishedAuthority.get(),
+                                                  bufferIn,
+                                                  bufferBytesIn,
+                                                  txn.managedCleanupRecord,
+                                                  txn.writerProofMatched);
         if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || hr == E_ABORT)
         {
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -22427,8 +24684,40 @@ struct CrossFileSystemBridge
         {
             return S_FALSE;
         }
+        // Publish and all required verification are complete. A plain Copy has
+        // no source cleanup. A stopped Move retains its bound original.
+        if (FAILED(progressHr) && task.GetOperation() != FILESYSTEM_COPY)
+        {
+            if (sourceCleanupPermitted && task.GetOperation() == FILESYSTEM_MOVE && txn.managedCleanupRecord.armed &&
+                txn.managedCleanupRecord.authority.boundObject && task.CancelRequestedDurable())
+            {
+                txn.managedCleanupRecord.retainedAtCancel = true;
+                RecordPublishedLeafOutcome(progressHr, txn.managedCleanupRecord);
+            }
+            return progressHr;
+        }
         txn.state = PublicationTransaction::State::Verified;
         return S_OK;
+    }
+
+    void RecordPublishedLeafOutcome(HRESULT cleanupHr, const ManagedSourceCleanupRecord& cleanup) noexcept
+    {
+        if (FAILED(cleanupHr))
+        {
+            // Count a published leaf only when its required checks are complete
+            // and we have proof that the original was kept at Stop.
+            if (cleanup.retainedAtCancel)
+                copiedSourceRetainedWork.fetch_add(1u, std::memory_order_relaxed);
+            return;
+        }
+        if (task.GetOperation() != FILESYSTEM_MOVE || cleanup.removed)
+        {
+            completedWork.fetch_add(1u, std::memory_order_relaxed);
+            return;
+        }
+        copiedSourceRetainedWork.fetch_add(1u, std::memory_order_relaxed);
+        if (cleanup.retainedByChoice || (! sourceCleanupPermitted && task._copyOnlyMoveDisclosed))
+            intentionalSourceRetainedWork.fetch_add(1u, std::memory_order_relaxed);
     }
 
     // The exact Move source cleanup after publication.
@@ -22468,6 +24757,13 @@ struct CrossFileSystemBridge
                 }
             }
         }
+        if (txn.managedCleanupRecord.publishedRevision.boundObject)
+        {
+            // Drop this transaction's writable stage handles so a read pin can deny external changes.
+            txn.destinationStageMetadata.reset();
+            txn.publishedAuthority.reset();
+            txn.ownedStage.reset();
+        }
         return FinalizeManagedSourceCleanup(txn.sourcePath, txn.destinationPath, txn.managedCleanupRecord);
     }
 
@@ -22482,7 +24778,12 @@ struct CrossFileSystemBridge
                                    uint64_t& fileProgressHighWater,
                                    bool adoptFileSizeAsTotalWhenUnknown,
                                    bool publishSelectedLeafDiscovery,
-                                   bool& replaceRefused) noexcept
+                                   bool& replaceRefused,
+                                   bool& retrySourceOpen,
+                                   bool& fileWorkStarted,
+                                   unsigned int attempt,
+                                   bool* deferred,
+                                   const DeferredCopyCollision* replay) noexcept
     {
         replaceRefused = false;
         if (! bufferIn || bufferBytesIn == 0)
@@ -22508,6 +24809,7 @@ struct CrossFileSystemBridge
 
         // Announce this file before shared or connection capacity waits, so its wait is
         // never named after the previous file's publication.
+        if (fileWorkStarted)
         {
             const HRESULT hrAnnounce = ReportProgress(
                 sourcePath, destinationPath, 0u, 0u, overallCompletedBytes.load(std::memory_order_acquire), progressStreamId, ProgressPhase::Opening);
@@ -22517,8 +24819,59 @@ struct CrossFileSystemBridge
             }
         }
 
-        PublicationTransaction txn(sourcePath, std::move(destinationPath));
-        HRESULT hr = AdmitDestination(txn);
+        PublicationTransaction txn(sourcePath, fileWorkStarted ? std::move(destinationPath) : destinationPath);
+        HRESULT hr = AdmitDestination(txn, attempt == 0u ? deferred : nullptr, replay);
+        if (deferred && *deferred)
+            return S_OK;
+        if (hr == S_OK && ! txn.sourceRemoval)
+        {
+            hr = BindCopySourceAuthority(txn, replay);
+            if (deferred && replay && replay->lockedSource && hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION))
+            {
+                // This retry reached the real source open without starting file work or creating a stage.
+                *deferred = true;
+                return S_OK;
+            }
+            if (deferred && ! replay && hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION))
+            {
+                if (attempt == 0u && ! txn.overwriteGranted && ! txn.replaceReadOnlyGranted && ! txn.replaceLinkGranted && ! txn.expectedDestination &&
+                    ! txn.replaceExpectation && ! txn.expectedOccupant && txn.keepBothName.originalPath.empty() &&
+                    TryCollectDirectoryCopyCollision(sourcePath, txn.destinationPath, true))
+                {
+                    *deferred = true;
+                    return S_OK;
+                }
+
+                // Retry starts a fresh admission. Release the unused replacement authority before asking about the source lock.
+                txn.expectedDestination.reset();
+                const auto* item    = static_cast<const Task::PerItemCallbackCookie*>(cookie);
+                const auto question = BeginConflictPrompt(
+                    task, item, ConflictBucket::SharingViolation, hr, sourcePath, txn.destinationPath, true, attempt, {.exactExecutionPaths = true});
+                const auto action = question.ownsPrompt ? WaitForConflictDecision(task, cookie, question.decisionScope).first : question.action;
+                if (action == ConflictAction::Retry && ! CancelRequested())
+                {
+                    retrySourceOpen = true;
+                    return hr;
+                }
+                if (action == ConflictAction::Skip && ! CancelRequested())
+                {
+                    CountSkippedDestinationCollision();
+                    hr = S_FALSE;
+                }
+                else
+                    hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+            }
+        }
+        if (! fileWorkStarted)
+        {
+            ReportFileWork(FileSystemFileWorkPhase::Begin, sourcePath, destinationPath, progressStreamId);
+            fileWorkStarted = true;
+            if (hr == S_OK)
+            {
+                hr = ReportProgress(
+                    sourcePath, txn.destinationPath, 0u, 0u, overallCompletedBytes.load(std::memory_order_acquire), progressStreamId, ProgressPhase::Opening);
+            }
+        }
         if (hr != S_OK)
         {
             return hr;
@@ -22532,8 +24885,8 @@ struct CrossFileSystemBridge
         }
         // Resolve conflicts before taking capacity. A raced or existing name reserves the
         // shared budget exclusively; new names retain atomic no-replace publication.
-        const bool exclusive =
-            txn.overwriteGranted || txn.replaceReadOnlyGranted || txn.replaceLinkGranted || txn.expectedDestination || txn.replaceExpectation.has_value();
+        const bool exclusive = txn.overwriteGranted || txn.replaceReadOnlyGranted || txn.replaceLinkGranted || txn.expectedDestination ||
+                               static_cast<bool>(txn.replaceExpectation);
         ConnectionConcurrencyLimiter::Permit sharedPermit;
         wil::com_ptr<IUnknown> groupPermit;
         if (task._taskTransferBudget)
@@ -22542,7 +24895,7 @@ struct CrossFileSystemBridge
             if (FAILED(budgetHr) || ! groupPermit)
                 return FAILED(budgetHr) ? budgetHr : E_UNEXPECTED;
         }
-        else
+        else if (! reuseNativeTransferPermit)
         {
             sharedPermit = GetConnectionConcurrencyLimiter().AcquireTransfer(
                 exclusive, [&]() noexcept { return task._cancelled.load(std::memory_order_acquire) || task._stopToken.stop_requested(); });
@@ -22557,7 +24910,11 @@ struct CrossFileSystemBridge
         const auto cleanupStage    = wil::scope_exit([&] noexcept
         {
             if (! txn.promoted && txn.ownedStageCleanupAllowed && txn.ownedStage)
-                AbortOwnedStage(*txn.ownedStage, txn.stagePath, sourcePath, txn.destinationPath);
+            {
+                const bool removed = AbortOwnedStage(*txn.ownedStage, txn.stagePath, sourcePath, txn.destinationPath);
+                if (collectedReplay && FAILED(collectedReplay->writeFull) && txn.overwriteGranted && txn.useIdentityOwnedStage)
+                    collectedReplay->stageRemoved = removed;
+            }
         });
         const uint64_t activeFiles = task._bridgeActiveFileTransfers.fetch_add(1u, std::memory_order_acq_rel) + 1u;
         AtomicMax(task._bridgeMaxActiveFileTransfers, activeFiles);
@@ -22576,16 +24933,32 @@ struct CrossFileSystemBridge
         {
             return hr;
         }
-        hr = PrepareStage(txn, progressStreamId, replaceRefused);
-        if (FAILED(hr))
+        if (replay && ! txn.useIdentityOwnedStage)
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        // EFS and sparse expansion are considered before optional metadata loss.
+        // Final-only writers may expose the name as soon as they are opened.
+        if (! txn.useIdentityOwnedStage)
         {
-            return hr;
+            RETURN_IF_FAILED(TransferPreContentMetadata(txn));
+            hr = ConfirmFinalWriterMetadataLoss(txn);
+            if (hr != S_OK)
+                return hr;
         }
-        hr = TransferPreContentMetadata(txn);
-        if (FAILED(hr))
         {
-            return hr;
+            std::vector<wil::unique_hfile> directoryPins;
+            if (replay && (! RevalidateDeferredCopyDirectoryChain(*replay, &directoryPins) ||
+                           (replay->lockedSource && ! DeferredCopyDestinationIsAbsent(replay->destinationPath))))
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            const HRESULT stageHr = PrepareStage(txn, progressStreamId, replaceRefused);
+            if (FAILED(stageHr))
+            {
+                if (collectedReplay)
+                    NoteFailure(QualifiedItemFailurePhase::StageCreate, stageHr);
+                return stageHr;
+            }
         }
+        if (txn.useIdentityOwnedStage)
+            RETURN_IF_FAILED(TransferPreContentMetadata(txn));
         hr = Pump(txn, bufferIn, bufferBytesIn, progressStreamId, overallCompletedBytes, fileProgressHighWater);
         if (FAILED(hr))
         {
@@ -22621,7 +24994,37 @@ struct CrossFileSystemBridge
                                  overallCompletedBytes.load(std::memory_order_acquire),
                                  progressStreamId,
                                  ProgressPhase::Publishing);
-        hr = Publish(txn);
+        {
+            std::vector<wil::unique_hfile> directoryPins;
+            wil::unique_hfile sourcePin;
+            if (replay)
+            {
+                if (! RevalidateDeferredCopyDirectoryChain(*replay, &directoryPins) ||
+                    (replay->lockedSource && ! DeferredCopyDestinationIsAbsent(replay->destinationPath)))
+                    return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                // An armed Local Move already holds the exact DELETE binding with read-only
+                // sharing. A second non-delete-sharing pin would conflict with our own handle.
+                const auto& cleanup = txn.managedCleanupRecord;
+                if (cleanup.armed)
+                {
+                    if (! sourceCleanupPermitted || ! cleanup.authority.boundObject || ! replay->source.identity ||
+                        cleanup.authority.identity != *replay->source.identity)
+                        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                }
+                else
+                {
+                    const auto exactSource = Common::Paths::ToExtendedWin32Path(replay->sourcePath);
+                    sourcePin.reset(
+                        CreateFileW(exactSource.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                    if (! sourcePin || ! IsRegularConflictProbeFile(sourcePin.get()))
+                        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                }
+                Task::MoveCollisionFacts source;
+                if (! ReadMoveCollisionFacts(sourceFs, sourceEndpoint, replay->sourcePath, source) || source != replay->source)
+                    return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            }
+            hr = Publish(txn);
+        }
         if (FAILED(hr))
         {
             // I63 B2: nothing was published over an occupant that is no longer the one decided on;
@@ -22642,13 +25045,19 @@ struct CrossFileSystemBridge
         {
             return hr;
         }
-        return FinishCleanup(txn);
+        hr = FinishCleanup(txn);
+        RecordPublishedLeafOutcome(hr, txn.managedCleanupRecord);
+        return hr;
     }
 
     // publishSelectedLeafDiscovery is true only when this file IS the selected root. It is not
     // also controls adoption of this exact file size as the call total. Directory children leave
     // adoption off: their sizes belong to the walker's cumulative total, never to a single child.
-    HRESULT CopyFile(const std::wstring& sourcePath, std::wstring destinationPath, bool publishSelectedLeafDiscovery = false) noexcept
+    HRESULT CopyFile(const std::wstring& sourcePath,
+                     std::wstring destinationPath,
+                     bool publishSelectedLeafDiscovery   = false,
+                     bool* deferred                      = nullptr,
+                     const DeferredCopyCollision* replay = nullptr) noexcept
     {
         if (! buffer || bufferBytes == 0)
         {
@@ -22660,13 +25069,328 @@ struct CrossFileSystemBridge
             InitializeConnectionLimits(sourcePath, destinationPath);
         }
         std::atomic<uint64_t> overallCompletedBytes{completedBytes};
-        const HRESULT hr = PumpAndPublishFile(
-            sourcePath, destinationPath, buffer.get(), bufferBytes, 0, overallCompletedBytes, publishSelectedLeafDiscovery, publishSelectedLeafDiscovery);
+        const HRESULT hr = PumpAndPublishFile(sourcePath,
+                                              destinationPath,
+                                              buffer.get(),
+                                              bufferBytes,
+                                              0,
+                                              overallCompletedBytes,
+                                              publishSelectedLeafDiscovery,
+                                              publishSelectedLeafDiscovery,
+                                              deferred,
+                                              replay);
         if (SUCCEEDED(hr))
         {
             completedBytes = overallCompletedBytes.load(std::memory_order_acquire);
         }
         return hr;
+    }
+
+    void ReportCollectedCopyUnstartedResult(const DeferredCopyCollision& collision, HRESULT result) noexcept
+    {
+        ReportFileWork(FileSystemFileWorkPhase::Begin, collision.sourcePath, collision.destinationPath, 0u);
+        ReportFileWork(
+            FileSystemFileWorkPhase::Terminal, collision.sourcePath, collision.destinationPath, 0u, false, 0u, 0u, FileSystemFileWorkKind::RegularFile, result);
+    }
+
+    [[nodiscard]] static bool HasCollectedCopyCapSkipRule(Task& owner) noexcept
+    {
+        std::scoped_lock lock(owner._conflictArbiter.mutex);
+        return owner._conflictArbiter.collectionLimit != Task::ConflictArbiter::CollectionLimit::NotReached &&
+               std::ranges::any_of(owner._conflictArbiter.decisionCache, [](const auto& entry) noexcept {
+            return entry && entry->scope.bucket == ConflictBucket::RegularFileExists && entry->action == ConflictAction::Skip;
+        });
+    }
+
+    [[nodiscard]] static ConflictPromptBeginResult MatchCollectedCopyCapSkip(Task& owner,
+                                                                             const Task::PerItemCallbackCookie* item,
+                                                                             IFileSystem& from,
+                                                                             IFileSystem& to,
+                                                                             const FileOperations::QualifiedEndpoint& sourceRoute,
+                                                                             const FileOperations::QualifiedEndpoint& destinationRoute,
+                                                                             const DeferredCopyCollision& pending) noexcept
+    {
+        Task::MoveCollisionFacts source;
+        Task::MoveCollisionFacts destination;
+        unsigned long sourceAttributes      = 0u;
+        unsigned long destinationAttributes = 0u;
+        constexpr unsigned long invalid     = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        if (! RevalidateDeferredCopyDirectoryChain(pending) || ! ReadMoveCollisionFacts(from, sourceRoute, pending.sourcePath, source, &sourceAttributes) ||
+            source != pending.source || (sourceAttributes & invalid) != 0u ||
+            ! ReadMoveCollisionFacts(to, destinationRoute, pending.destinationPath, destination, &destinationAttributes) ||
+            destination != pending.destination || (destinationAttributes & (invalid | FILE_ATTRIBUTE_READONLY)) != 0u)
+            return {};
+
+        const ObservedConflictPair pair{MakeObservedConflictMetadata(source.sizeBytes, source.lastWriteTime, sourceAttributes),
+                                        MakeObservedConflictMetadata(destination.sizeBytes, destination.lastWriteTime, destinationAttributes)};
+        return BeginConflictPrompt(owner,
+                                   item,
+                                   ConflictBucket::RegularFileExists,
+                                   HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS),
+                                   pending.sourcePath,
+                                   pending.destinationPath,
+                                   false,
+                                   0u,
+                                   {.exactExecutionPaths = true, .cachedSkipOnly = true, .observedPair = &pair});
+    }
+
+    [[nodiscard]] HRESULT ApplyCollectedCopyCapSkipRule(bool& applied, Task::PerItemCallbackCookie* nativeOwner = nullptr) noexcept
+    {
+        if (applied || deferredCopyCollisions.empty() || ! HasCollectedCopyCapSkipRule(task))
+            return S_OK;
+
+        // Keep the settled entries in the bounded queue until final replay so
+        // the traversal keeps one record of each accepted or unanswered item.
+        applied                = true;
+        const auto* const item = static_cast<const Task::PerItemCallbackCookie*>(cookie);
+        for (auto& pending : deferredCopyCollisions)
+        {
+            if (pending.settled || pending.lockedSource)
+                continue;
+            task.WaitWhilePaused();
+            if (CancelRequested())
+                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+
+            const auto answer = MatchCollectedCopyCapSkip(task, item, sourceFs, destinationFs, sourceEndpoint, destinationEndpoint, pending);
+            if (answer.action == ConflictAction::Cancel)
+                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+            if (answer.action != ConflictAction::Skip)
+                continue;
+
+            pending.settled = true;
+            CountSkippedDestinationCollision();
+            if (nativeOwner)
+            {
+                // The worker has already reserved the Native leaf ID. Do not start
+                // another progress stream while its siblings are still copying.
+                std::scoped_lock lock(task._inFlightFilesMutex);
+                if (nativeOwner->nativeCopyWork)
+                {
+                    ++nativeOwner->nativeCopyWork->skipped;
+#ifdef ENABLE_TESTS
+                    task._debugNativeSettledSkips.fetch_add(1u, std::memory_order_relaxed);
+#endif
+                }
+            }
+            else
+                ReportCollectedCopyUnstartedResult(pending, S_FALSE);
+            SettleDeferredCopyDirectories(pending, S_FALSE);
+        }
+        return CancelRequested() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
+    }
+
+    [[nodiscard]] std::optional<HRESULT> RetryCollectedCopyLockedSource(DeferredCopyCollision& collision) noexcept
+    {
+        if (CancelRequested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        ++collision.lockedAttempts;
+        const auto stale = [&]() noexcept
+        {
+            constexpr HRESULT status = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            ReportCollectedCopyUnstartedResult(collision, status);
+            return RecordWalkFailure(status);
+        };
+        const auto path                = Common::Paths::ToExtendedWin32Path(collision.sourcePath);
+        const auto openUnchangedSource = [&](std::vector<wil::unique_hfile>& directoryPins) noexcept -> wil::unique_hfile
+        {
+            if (! RevalidateDeferredCopyDirectoryChain(collision, &directoryPins) || ! DeferredCopyDestinationIsAbsent(collision.destinationPath))
+                return {};
+
+            wil::unique_hfile probe(CreateFileW(path.c_str(),
+                                                FILE_READ_ATTRIBUTES,
+                                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                nullptr,
+                                                OPEN_EXISTING,
+                                                FILE_FLAG_OPEN_REPARSE_POINT,
+                                                nullptr));
+            DeferredCopyLockedSource current;
+            if (! probe || ! ReadDeferredCopyLockedSource(probe.get(), path, current) || current != *collision.lockedSource)
+                return {};
+            return probe;
+        };
+        Task::MoveCollisionFacts source;
+        {
+            std::vector<wil::unique_hfile> directoryPins;
+            const auto probe = openUnchangedSource(directoryPins);
+            if (! probe)
+                return stale();
+
+            const wil::unique_hfile content(ReOpenFile(probe.get(), GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT));
+            if (! content)
+            {
+                if (GetLastError() == ERROR_SHARING_VIOLATION)
+                    return std::nullopt;
+                return stale();
+            }
+            DeferredCopyLockedSource current;
+            if (! ReadDeferredCopyLockedSource(content.get(), path, current) || current != *collision.lockedSource ||
+                ! ReadMoveCollisionFacts(sourceFs, sourceEndpoint, collision.sourcePath, source) || ! source.identity || source.identity->revisionId.empty())
+                return stale();
+        }
+
+        // The temporary read and directory pins ended above. The ordinary copy path may
+        // still need metadata consent and must recheck the facts before writing.
+#ifdef ENABLE_TESTS
+        g_fileOpsCollectedCopyLockedRetryPausePoint.PauseUntil(5'000ull, [&]() noexcept { return CancelRequested(); });
+#endif
+        if (CancelRequested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        const DeferredCopyCollision attempt{.sourcePath         = collision.sourcePath,
+                                            .destinationPath    = collision.destinationPath,
+                                            .source             = std::move(source),
+                                            .fullDirectoryChain = collision.fullDirectoryChain,
+                                            .directoryChain     = collision.directoryChain,
+                                            .lockedSource       = collision.lockedSource};
+        bool stillLocked = false;
+        const HRESULT hr = CopyFile(attempt.sourcePath, attempt.destinationPath, false, &stillLocked, &attempt);
+        if (! stillLocked)
+            return hr;
+        if (CancelRequested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+
+        std::vector<wil::unique_hfile> directoryPins;
+        if (! openUnchangedSource(directoryPins))
+            return stale();
+        return std::nullopt;
+    }
+
+    [[nodiscard]] HRESULT ReplayCollectedDirectoryCopies() noexcept
+    {
+        if (deferredCopyCollisions.empty())
+            return S_OK;
+
+        // A cap answer may have resolved the entire batch. There is no write to fund.
+        if (std::ranges::all_of(deferredCopyCollisions, [](const auto& entry) noexcept { return entry.settled; }))
+            return S_FALSE;
+
+        // The parallel walk releases its workers and their buffers before this drain.
+        if (! buffer)
+        {
+            if (! bufferBudgetLease.Acquire(bufferBytes, task._cancelled, task._stopToken))
+                return CancelRequested() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : E_OUTOFMEMORY;
+            buffer.reset(new (std::nothrow) std::byte[bufferBytes]);
+            if (! buffer)
+            {
+                bufferBudgetLease.Reset();
+                return E_OUTOFMEMORY;
+            }
+        }
+
+        const size_t earlySkipped =
+            static_cast<size_t>(std::ranges::count_if(deferredCopyCollisions, [](const auto& entry) noexcept { return entry.settled; }));
+        bool skipped               = earlySkipped != 0u;
+        bool hadFailure            = false;
+        bool hadOversizedItem      = false;
+        const bool continueOnError = (flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) != 0u;
+        uint32_t remaining         = static_cast<uint32_t>(deferredCopyCollisions.size() - earlySkipped);
+        size_t remainingLocks =
+            static_cast<size_t>(std::ranges::count_if(deferredCopyCollisions, [](const auto& entry) noexcept { return entry.lockedSource.has_value(); }));
+        const auto settle = [&](DeferredCopyCollision& collision, HRESULT hr, bool continueOnFailure) noexcept -> HRESULT
+        {
+            collision.settled = true;
+            --remaining;
+            if (collision.lockedSource)
+                --remainingLocks;
+            SettleDeferredCopyDirectories(collision, hr);
+            if (hr == S_FALSE)
+                skipped = true;
+            else if (FAILED(hr))
+            {
+                if (hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+                {
+                    task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                       hr,
+                                       L"bridge.conflict.collectedItemChanged",
+                                       FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_ITEM_CHANGED},
+                                       collision.sourcePath,
+                                       collision.destinationPath);
+                }
+                if (collectedReplayHalted || IsTraversalResourceLimitStatus(hr) || task.IsCancellationOutcome(hr))
+                    return hr;
+                if (hr == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE))
+                    hadOversizedItem = true;
+                else if (continueOnFailure)
+                    hadFailure = true;
+                else
+                    return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+            }
+            return S_OK;
+        };
+        for (DeferredCopyCollision& collision : deferredCopyCollisions)
+        {
+            while (! collision.settled)
+            {
+                task.WaitWhilePaused();
+                if (CancelRequested())
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+
+                collision.remainingQuestions = remaining;
+                if (! collision.lockedSource)
+                {
+                    Task::MoveCollisionFacts source;
+                    HRESULT hr = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                    if (RevalidateDeferredCopyDirectoryChain(collision) && ReadMoveCollisionFacts(sourceFs, sourceEndpoint, collision.sourcePath, source) &&
+                        source == collision.source)
+                        hr = CopyFile(collision.sourcePath, collision.destinationPath, false, nullptr, &collision);
+                    else
+                    {
+                        ReportCollectedCopyUnstartedResult(collision, hr);
+                        static_cast<void>(RecordWalkFailure(hr));
+                    }
+                    RETURN_IF_FAILED(settle(collision, hr, continueOnError));
+                    continue;
+                }
+
+                const auto* item          = static_cast<const Task::PerItemCallbackCookie*>(cookie);
+                constexpr HRESULT sharing = HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION);
+                const auto question =
+                    BeginConflictPrompt(task,
+                                        item,
+                                        ConflictBucket::SharingViolation,
+                                        sharing,
+                                        collision.sourcePath,
+                                        collision.destinationPath,
+                                        true,
+                                        collision.lockedAttempts,
+                                        {.exactExecutionPaths = true, .remainingQuestions = remaining, .allowRetryAllLocked = remainingLocks > 1u});
+                const auto action = question.ownsPrompt ? WaitForConflictDecision(task, cookie, question.decisionScope).first : question.action;
+                if (CancelRequested())
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                if (action == ConflictAction::Retry)
+                {
+                    if (const auto hr = RetryCollectedCopyLockedSource(collision))
+                        RETURN_IF_FAILED(settle(collision, *hr, continueOnError));
+                    continue;
+                }
+                if (action == ConflictAction::RetryAllLocked)
+                {
+                    // Retrying never admits new records. Each outstanding lock gets one probe.
+                    for (auto& pending : deferredCopyCollisions)
+                    {
+                        if (pending.settled || ! pending.lockedSource)
+                            continue;
+                        task.WaitWhilePaused();
+                        if (const auto hr = RetryCollectedCopyLockedSource(pending))
+                            RETURN_IF_FAILED(settle(pending, *hr, true));
+                    }
+                    continue;
+                }
+                if (action != ConflictAction::Skip)
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                CountSkippedDestinationCollision();
+                ReportCollectedCopyUnstartedResult(collision, S_FALSE);
+                RETURN_IF_FAILED(settle(collision, S_FALSE, continueOnError));
+            }
+        }
+
+        deferredCopyCollisions.clear();
+        deferredCopyDirectories.clear();
+        deferredCopyBytes = 0u;
+        if (hadFailure)
+            return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+        if (hadOversizedItem)
+            return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+        return skipped ? S_FALSE : S_OK;
     }
 
     struct SemanticLinkPayload final
@@ -22797,7 +25521,9 @@ struct CrossFileSystemBridge
         {
             return hr;
         }
-        return FinalizeManagedSourceCleanup(record.sourcePath, record.destinationPath, record.cleanupRecord);
+        hr = FinalizeManagedSourceCleanup(record.sourcePath, record.destinationPath, record.cleanupRecord);
+        RecordPublishedLeafOutcome(hr, record.cleanupRecord);
+        return RecordWalkFailure(hr);
     }
 
     // A walker pushes its own frame for a directory namespace. The parallel producer also
@@ -22971,7 +25697,7 @@ struct CrossFileSystemBridge
         bool replaceReadOnlyGranted = false;
         bool replaceLinkGranted     = false;
         wil::com_ptr<IFileSystemBoundObject> expectedDestination;
-        std::optional<FileSystemBasicInformation> linkReplaceExpectation; // links are replaced only with bound authority
+        std::unique_ptr<FileSystemWriterReplacement::Observation> linkReplaceExpectation; // links are replaced only with bound authority
         HRESULT hr = ValidateDestinationOverwritePolicy(
             sourcePath, destinationPath, overwriteGranted, replaceReadOnlyGranted, replaceLinkGranted, expectedDestination, linkReplaceExpectation);
         if (FAILED(hr))
@@ -23065,40 +25791,83 @@ struct CrossFileSystemBridge
             }
             moveOptions.bandwidthLimitBytesPerSecond = bandwidthLimitBytesPerSecond.load(std::memory_order_acquire);
             auto* const item                         = static_cast<Task::PerItemCallbackCookie*>(cookie);
+            bool previouslyObservedSkip              = false;
+            if (item)
+            {
+                item->relocatingChildSource = sourcePath;
+                item->relocatedChildMutation.reset();
+                item->relocatedChildCompletionSeen = false;
+                previouslyObservedSkip             = item->explicitSkipObserved.exchange(false, std::memory_order_acq_rel);
+            }
             if (item && ! isDirectory && ! isReparse && FileOperations::IsLocalFileSystemEndpoint(sourceEndpoint) &&
                 FileOperations::QualifiedEndpointsReferToSameRoot(sourceEndpoint, destinationEndpoint))
                 item->nativeMoveCollisionEndpoint = &sourceEndpoint;
             const HRESULT hr = sourceFs.MoveItem(sourcePath.c_str(), destinationPath.c_str(), moveFlags, &moveOptions, &task, cookie);
+            std::optional<FileSystemItemMutationResult> receipt;
+            bool childSkip = false;
             if (item)
             {
+                receipt                     = std::move(item->relocatedChildMutation);
+                item->relocatingChildSource = {};
+                childSkip                   = item->explicitSkipObserved.load(std::memory_order_acquire);
+                item->explicitSkipObserved.store(previouslyObservedSkip || childSkip, std::memory_order_release);
                 item->nativeMoveCollisionEndpoint = nullptr;
                 if (auto removal = std::move(item->nativeSourceRemoval); removal && removal->nativeNonCommit && hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY))
                 {
                     const HRESULT removalHr = RemoveSourceAlreadyAtDestination(*removal);
                     if (removalHr == S_FALSE)
+                    {
                         item->explicitSkipObserved.store(true, std::memory_order_release);
-                    return removalHr;
+                    }
+                    if (removalHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && sourceOnlyRemovalChanged.load(std::memory_order_acquire))
+                    {
+                        static_cast<void>(RecordWalkFailure(removalHr));
+                        // Keep this directory and continue walking its other children. The selected root publishes the failure.
+                        return S_FALSE;
+                    }
+                    return RecordWalkFailure(removalHr);
                 }
             }
-            if (SUCCEEDED(hr))
+            if (receipt && receipt->outcomeKnown != FALSE && receipt->mutationCommitted != FALSE && receipt->originalStillPresent == FALSE &&
+                ! OwnedStageDispositionIsIndeterminate(GetOwnedStageDisposition(receipt.value())))
             {
                 anyDestinationPublished.store(true, std::memory_order_release);
-                return S_OK;
+                completedWork.fetch_add(1u, std::memory_order_relaxed);
+                return task.IsCancellationOutcome(hr) ? hr : S_OK;
             }
-            if (task.IsCancellationOutcome(hr))
+            if (! receipt || receipt->outcomeKnown == FALSE || receipt->mutationCommitted != FALSE || receipt->originalStillPresent == FALSE ||
+                OwnedStageDispositionIsIndeterminate(GetOwnedStageDisposition(receipt.value())))
             {
-                return hr;
+                destinationPublicationUnknown.store(true, std::memory_order_release);
+                managedCleanupIndeterminate.store(true, std::memory_order_release);
+                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                   hr,
+                                   L"bridge.renameMerge.unknown",
+                                   L"The provider did not establish the outcome of the child's rename.",
+                                   sourcePath,
+                                   destinationPath);
+                return RecordWalkFailure(HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE));
             }
-            if (hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY))
+            if (childSkip && (hr == S_FALSE || hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)))
             {
                 RecordSkippedDestinationCollision(
                     sourcePath, destinationPath, hr, L"bridge.renameMerge.skip", L"Skipped at its conflict prompt; the item stays in the source folder.");
                 return S_FALSE;
             }
+            if (task.IsCancellationOutcome(hr))
+                return hr;
+            if (SUCCEEDED(hr))
+                return RecordWalkFailure(E_UNEXPECTED);
             if (! IsProviderCollisionStatus(hr))
             {
                 NoteFailure(QualifiedItemFailurePhase::ProviderNative, hr);
-                return hr;
+                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                   hr,
+                                   L"bridge.renameMerge.failed",
+                                   L"The provider refused to rename the child and confirmed that the original was kept.",
+                                   sourcePath,
+                                   destinationPath);
+                return RecordWalkFailure(hr);
             }
             if (sourceIsRegularDirectory && IsRegularDirectoryObject(destinationFs, destinationIo, destinationPathProfileId, destinationPath))
             {
@@ -23118,7 +25887,7 @@ struct CrossFileSystemBridge
                 const HRESULT keepBothHr = SelectKeepBothDestination(sourcePath, sourceIsRegularDirectory, destinationPath);
                 if (FAILED(keepBothHr))
                 {
-                    return keepBothHr;
+                    return RecordWalkFailure(keepBothHr);
                 }
                 continue;
             }
@@ -23130,7 +25899,7 @@ struct CrossFileSystemBridge
             }
             if (FAILED(promptHr))
             {
-                return promptHr;
+                return RecordWalkFailure(promptHr);
             }
             uint32_t grantedFlags = FILESYSTEM_FLAG_ALLOW_OVERWRITE;
             if (replaceReadOnlyGranted)
@@ -23152,6 +25921,8 @@ struct CrossFileSystemBridge
     // run when the frame pops, in the order the former scope guards ran.
     struct SequentialDirectoryFrame final
     {
+        bool collectFileCollisions  = false;
+        bool hasDeferredDescendants = false;
         std::wstring sourcePath;
         std::wstring destinationPath;
         uint64_t depth = 0u;
@@ -23160,6 +25931,7 @@ struct CrossFileSystemBridge
         uint64_t retainedMetadataBytes     = 0u;
         bool metadataReserved              = false;
         bool hadChildFailure               = false;
+        bool hadOversizedChild             = false;
         bool hadRetainedChild              = false;
         uint64_t retentionGenerationBefore = 0u;
         BridgeChildNameSet registeredChildNames;
@@ -23515,6 +26287,8 @@ struct CrossFileSystemBridge
 
         frame.directoryMetadataCaptured = CaptureCreatedDirectoryMetadata(sourcePath, destinationPath, frame.createdDestination, frame.directoryBasicInfo);
         frame.started                   = true; // from here on the pop restores the created directory's metadata
+        const bool eligibleParent       = frame.walkRoot ? frame.depth == 0u && sourcePath == rootSourcePath : frame.collectFileCollisions;
+        frame.collectFileCollisions     = CanCollectDirectoryCopyCollisions(sourcePath, destinationPath, eligibleParent && ! frame.createdDestination);
 
         if (TryAdoptLookaheadListing(frame))
         {
@@ -23638,13 +26412,11 @@ struct CrossFileSystemBridge
         const std::wstring& sourcePath      = frame.sourcePath;
         const std::wstring& destinationPath = frame.destinationPath;
 
-        if (frame.hadChildFailure)
+        if (frame.hadChildFailure || frame.hadOversizedChild)
         {
-            MarkManagedSourceRetained(sourcePath,
-                                      destinationPath,
-                                      HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY),
-                                      FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_FOLDER_INCOMPLETE});
-            return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+            const HRESULT reason = HRESULT_FROM_WIN32(frame.hadChildFailure ? ERROR_PARTIAL_COPY : ERROR_FILE_TOO_LARGE);
+            MarkManagedSourceRetained(sourcePath, destinationPath, reason, FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_FOLDER_INCOMPLETE});
+            return reason;
         }
 
         if (frame.hadRetainedChild || managedSourceRetentionGeneration.load(std::memory_order_acquire) != frame.retentionGenerationBefore)
@@ -23664,7 +26436,7 @@ struct CrossFileSystemBridge
         {
             rootSourceRemoved.store(true, std::memory_order_release);
         }
-        if (cleanupHr == S_OK)
+        if (cleanupHr == S_OK && (frame.walkRoot || ! frame.hasDeferredDescendants))
             ReportCompletedDirectory(sourcePath, destinationPath);
         return cleanupHr;
     }
@@ -23674,6 +26446,11 @@ struct CrossFileSystemBridge
     HRESULT AcceptSequentialChildResult(SequentialDirectoryFrame& parent, HRESULT hr) noexcept
     {
         const bool continueOnError = (flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) != 0;
+        if (hr == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) && FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint))
+        {
+            parent.hadOversizedChild = true;
+            return S_OK;
+        }
         if (hr == S_FALSE)
         {
             parent.hadRetainedChild = true;
@@ -23729,7 +26506,8 @@ struct CrossFileSystemBridge
             return hr;
         }
 
-        HRESULT result = S_OK;
+        HRESULT result           = S_OK;
+        bool replayedCapSkipRule = false;
         while (! frames.empty())
         {
             SequentialDirectoryFrame& frame = *frames.back();
@@ -23779,7 +26557,9 @@ struct CrossFileSystemBridge
                 }
                 else
                 {
-                    childHr = CopyFile(childSource, childDest);
+                    bool deferred = false;
+                    childHr       = CopyFile(childSource, childDest, false, frame.collectFileCollisions ? &deferred : nullptr);
+                    frame.hasDeferredDescendants |= deferred;
                 }
 
                 if (traverseChildTree && SUCCEEDED(childHr))
@@ -23796,7 +26576,8 @@ struct CrossFileSystemBridge
                         unwind();
                         return hr;
                     }
-                    frames.back()->countedPending = countedPending;
+                    frames.back()->countedPending        = countedPending;
+                    frames.back()->collectFileCollisions = frame.collectFileCollisions && ! isReparse;
                     continue;
                 }
                 if (isDirectory)
@@ -23806,6 +26587,8 @@ struct CrossFileSystemBridge
                 }
 
                 hr = AcceptSequentialChildResult(frame, childHr);
+                if (SUCCEEDED(hr) && frame.collectFileCollisions)
+                    hr = ApplyCollectedCopyCapSkipRule(replayedCapSkipRule);
                 if (FAILED(hr))
                 {
                     unwind();
@@ -23816,16 +26599,30 @@ struct CrossFileSystemBridge
 
             if (! frameDone)
             {
+                if (frame.walkRoot && frame.collectFileCollisions && ! deferredCopyCollisions.empty())
+                {
+                    const HRESULT replayHr = ReplayCollectedDirectoryCopies();
+                    if (FAILED(replayHr))
+                    {
+                        unwind();
+                        return replayHr;
+                    }
+                    frame.hadRetainedChild = frame.hadRetainedChild || replayHr == S_FALSE;
+                }
                 frameResult = FinishSequentialDirectoryFrame(frame);
             }
 
             // Pop this frame and deliver its result to the parent frame (or return it for the root).
+            const bool hasDeferredDescendants = frame.hasDeferredDescendants;
+            if (hasDeferredDescendants && ! frame.walkRoot)
+                NoteDeferredCopyDirectoryWalkResult(frame.sourcePath, frame.destinationPath, frameResult == S_OK);
             PopSequentialDirectoryFrame(frames);
             if (frames.empty())
             {
                 result = frameResult;
                 break;
             }
+            frames.back()->hasDeferredDescendants |= hasDeferredDescendants;
             hr = AcceptSequentialChildResult(*frames.back(), frameResult);
             if (FAILED(hr))
             {
@@ -23870,6 +26667,7 @@ struct CrossFileSystemBridge
 
             std::atomic<uint64_t> outstanding{1u};
             std::atomic<bool> complete{true};
+            std::atomic<bool> hasDeferredDescendants{false};
             std::wstring sourcePath;
             std::wstring destinationPath;
             bool metadataCaptured = false;
@@ -23888,17 +26686,20 @@ struct CrossFileSystemBridge
             std::wstring destination;
             uint64_t retainedPathBytes = 0;
             std::shared_ptr<DirectoryCompletion> directory;
+            bool collectCollision = false;
         };
 
         std::deque<WorkItem> workItems;
         std::mutex workMutex;
         std::condition_variable workCv;
+        std::shared_ptr<DirectoryCompletion> collectedCopyRoot;
         size_t activeWorkItems = 0;
         std::atomic<uint64_t> overallCompletedBytes(completedBytes);
         std::atomic<bool> producerDone{false};
         std::atomic<uint64_t> fileStartedBeforeProducerDone{0};
         std::atomic<bool> stopRequested{false};
         std::atomic<bool> hadWorkerFailure{false};
+        std::atomic<bool> hadOversizedChild{false};
         std::atomic<HRESULT> firstFailure{S_OK};
         uint64_t directoryEnsureCount   = 0;
         uint64_t fileAdmissionCount     = 0;
@@ -23912,6 +26713,11 @@ struct CrossFileSystemBridge
 
         const auto recordWorkerFailure = [&](HRESULT failure) noexcept
         {
+            if (failure == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) && FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint))
+            {
+                hadOversizedChild.store(true, std::memory_order_release);
+                return;
+            }
             hadWorkerFailure.store(true, std::memory_order_release);
             const bool cancellation = failure == HRESULT_FROM_WIN32(ERROR_CANCELLED) || failure == E_ABORT;
             if (cancellation || ! continueOnError)
@@ -23954,9 +26760,12 @@ struct CrossFileSystemBridge
                     if (managedSourceRetentionGeneration.load(std::memory_order_acquire) != directory->retentionGenerationBefore)
                         directory->complete.store(false, std::memory_order_release);
                 }
-                if (directory->complete.load(std::memory_order_acquire))
+                const bool complete = directory->complete.load(std::memory_order_acquire);
+                if (directory->hasDeferredDescendants.load(std::memory_order_acquire) && directory->parent)
+                    NoteDeferredCopyDirectoryWalkResult(directory->sourcePath, directory->destinationPath, complete);
+                else if (complete)
                     ReportCompletedDirectory(directory->sourcePath, directory->destinationPath);
-                else if (directory->parent)
+                if (! complete && directory->parent)
                     directory->parent->complete.store(false, std::memory_order_release);
                 std::vector<std::byte>().swap(directory->createdDestinationIdentity);
                 if (directory->parkedMetadataBytes != 0u)
@@ -23966,7 +26775,9 @@ struct CrossFileSystemBridge
                     workCv.notify_all();
                 }
                 std::shared_ptr<DirectoryCompletion> parent = std::move(directory->parent);
-                directory                                   = std::move(parent);
+                if (parent && directory->hasDeferredDescendants.load(std::memory_order_acquire))
+                    parent->hasDeferredDescendants.store(true, std::memory_order_release);
+                directory = std::move(parent);
             }
         };
 
@@ -24075,8 +26886,18 @@ struct CrossFileSystemBridge
                     fileStartedBeforeProducerDone.fetch_add(1u, std::memory_order_acq_rel);
                 }
                 const uint64_t retentionBefore = managedSourceRetentionGeneration.load(std::memory_order_acquire);
-                const HRESULT hrItem =
-                    PumpAndPublishFile(item.source, item.destination, localBuffer.get(), localBufferBytes, progressStreamId, overallCompletedBytes);
+                bool deferred                  = false;
+                const HRESULT hrItem           = PumpAndPublishFile(item.source,
+                                                                    item.destination,
+                                                                    localBuffer.get(),
+                                                                    localBufferBytes,
+                                                                    progressStreamId,
+                                                                    overallCompletedBytes,
+                                                                    false,
+                                                                    false,
+                                                                    item.collectCollision ? &deferred : nullptr);
+                if (deferred && item.directory)
+                    item.directory->hasDeferredDescendants.store(true, std::memory_order_release);
                 if ((hrItem != S_OK || (sourceCleanupPermitted && managedSourceRetentionGeneration.load(std::memory_order_acquire) != retentionBefore)) &&
                     item.directory)
                     item.directory->complete.store(false, std::memory_order_release);
@@ -24187,8 +27008,9 @@ struct CrossFileSystemBridge
             bool entriesExhausted = false;
             BridgeChildNameSet registeredChildNames;
             std::shared_ptr<DirectoryCompletion> completion; // created once the directory is started
-            bool countedPending = false;                     // counted as unlisted by its parent's listing
-            bool listed         = false;
+            bool countedPending        = false;              // counted as unlisted by its parent's listing
+            bool listed                = false;
+            bool collectFileCollisions = false;
             ManagedSourceCleanupRecord sourceCleanup;
             uint64_t retentionGenerationBefore = 0u;
             uint64_t cleanupMetadataBytes      = 0u;
@@ -24379,6 +27201,14 @@ struct CrossFileSystemBridge
             frame.completion->sourceCleanup              = std::move(frame.sourceCleanup);
             frame.completion->retentionGenerationBefore  = frame.retentionGenerationBefore;
             frame.completion->cleanupMetadataBytes       = frame.cleanupMetadataBytes;
+            const bool eligibleParent                    = frame.depth == 0u ? currentSource == rootSourcePath : frame.collectFileCollisions;
+            frame.collectFileCollisions = CanCollectDirectoryCopyCollisions(currentSource, currentDest, eligibleParent && ! frame.createdDestination);
+            if (frame.depth == 0u && frame.collectFileCollisions)
+            {
+                // One hold covers all deferred files, without parking their directories in the work queue.
+                collectedCopyRoot = frame.completion;
+                collectedCopyRoot->outstanding.fetch_add(1u, std::memory_order_relaxed);
+            }
             if (producerFrames.size() >= 2u)
             {
                 ProducerDirectoryFrame& parentFrame = *producerFrames[producerFrames.size() - 2u];
@@ -24514,8 +27344,9 @@ struct CrossFileSystemBridge
                 if (enqueueChildFile)
                 {
                     WorkItem item{};
-                    item.source      = std::move(childSource);
-                    item.destination = std::move(childDest);
+                    item.source           = std::move(childSource);
+                    item.destination      = std::move(childDest);
+                    item.collectCollision = frame.collectFileCollisions && ! isReparse;
                     if (frame.completion)
                     {
                         frame.completion->outstanding.fetch_add(1u, std::memory_order_acq_rel);
@@ -24549,8 +27380,9 @@ struct CrossFileSystemBridge
                     }
                     else
                     {
-                        producerFrames.back()->countedPending = isDirectory;
-                        pushedChild                           = true;
+                        producerFrames.back()->countedPending        = isDirectory;
+                        producerFrames.back()->collectFileCollisions = frame.collectFileCollisions && ! isReparse;
+                        pushedChild                                  = true;
                     }
                 }
                 else if (isDirectory)
@@ -24716,6 +27548,22 @@ struct CrossFileSystemBridge
 
         completedBytes = overallCompletedBytes.load(std::memory_order_acquire);
 
+        HRESULT replayHr = S_OK;
+        if (collectedCopyRoot)
+        {
+            if (CancelRequested() || FAILED(firstFailure.load(std::memory_order_acquire)))
+                collectedCopyRoot->complete.store(false, std::memory_order_release);
+            else
+            {
+                replayHr = ReplayCollectedDirectoryCopies();
+                if (replayHr != S_OK)
+                    collectedCopyRoot->complete.store(false, std::memory_order_release);
+            }
+            releaseDirectory(std::move(collectedCopyRoot));
+        }
+        if (FAILED(replayHr))
+            return replayHr;
+
         const HRESULT failure = firstFailure.load(std::memory_order_acquire);
         if (CancelRequested() || failure == HRESULT_FROM_WIN32(ERROR_CANCELLED) || failure == E_ABORT)
         {
@@ -24731,6 +27579,8 @@ struct CrossFileSystemBridge
         {
             return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
         }
+        if (hadOversizedChild.load(std::memory_order_acquire))
+            return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
 
         return S_OK;
     }
@@ -24780,6 +27630,7 @@ struct CrossFileSystemBridge
     HRESULT RenameMergeDirectory(const std::wstring& sourcePath, const std::wstring& destinationPath) noexcept
     {
         rootVerificationNotApplicable = true;
+        walkedDirectory               = true;
         ++discoveredDirectories;
         const auto closeDiscoveryOnExit = wil::scope_exit([&]() noexcept { static_cast<void>(ReportDiscovery(0u, true)); });
         const HRESULT discoveryHr       = ReportDiscovery(0u, false);
@@ -24792,17 +27643,19 @@ struct CrossFileSystemBridge
         {
             return dirHr;
         }
-        if (dirHr == S_FALSE || skippedFileConflictCount.load(std::memory_order_acquire) > 0)
+        if (skippedWork.load(std::memory_order_acquire) > 0u)
         {
-            // A child stayed behind at its conflict prompt; the tree is not fully relocated.
+            terminalSkip = TerminalSkip::Descendant;
             return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
         }
-        return S_OK;
+        return dirHr;
     }
 
     // Traversal seam: classifies the root without following links, then owns discovery,
     // directory walking, deferred-link draining, and traversal-limit completion.
-    HRESULT TraverseAndPublishPath(const std::wstring& sourcePath, const std::wstring& destinationPath) noexcept
+    HRESULT TraverseAndPublishPath(const std::wstring& sourcePath,
+                                   const std::wstring& destinationPath,
+                                   const DeferredCopyCollision* selectedReplay = nullptr) noexcept
     {
         unsigned long attributes = sourceRootAttributesHint;
         const bool haveHint      = attributes != 0;
@@ -24818,6 +27671,13 @@ struct CrossFileSystemBridge
         {
             unsigned long refreshed = 0;
             const HRESULT hrAttr    = sourceIo.GetAttributes(sourcePath.c_str(), &refreshed);
+            if (task._paneTransferOptions)
+            {
+                if (hrAttr != S_OK)
+                    return FAILED(hrAttr) ? hrAttr : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                if ((refreshed & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u)
+                    return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            }
             if (SUCCEEDED(hrAttr))
             {
                 attributes = refreshed;
@@ -24837,8 +27697,25 @@ struct CrossFileSystemBridge
             rootDirectoryReparseInjected = true;
         }
 #endif
-        const bool isDirectory        = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        const bool isReparse          = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        const bool isDirectory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const bool isReparse   = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        if (selectedReplay)
+        {
+            Task::MoveCollisionFacts source;
+            if (isDirectory || isReparse || selectedReplay->sourcePath != sourcePath || selectedReplay->destinationPath != destinationPath ||
+                ! RevalidateDeferredCopyDirectoryChain(*selectedReplay) || ! ReadMoveCollisionFacts(sourceFs, sourceEndpoint, sourcePath, source) ||
+                source != selectedReplay->source)
+            {
+                constexpr HRESULT changed = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                                   changed,
+                                   L"bridge.conflict.collectedItemChanged",
+                                   FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_ITEM_CHANGED},
+                                   sourcePath,
+                                   destinationPath);
+                return RecordWalkFailure(changed);
+            }
+        }
         rootVerificationNotApplicable = isDirectory || isReparse;
         if (isDirectory)
         {
@@ -24891,13 +27768,14 @@ struct CrossFileSystemBridge
         }
         if (isDirectory)
         {
+            walkedDirectory = true;
             return finishDirectory(CopyDirectory(sourcePath, destinationPath));
         }
 
         // The selected root is one known regular file. Its exact size is not readable until the
         // source binds, so this root's byte total and its closure are published there, before any
         // writer, stage or payload work. The exit guard above stays the idempotent terminal fallback.
-        const HRESULT fileHr = CopyFile(sourcePath, destinationPath, true);
+        const HRESULT fileHr = CopyFile(sourcePath, destinationPath, true, nullptr, selectedReplay);
         if (fileHr == S_FALSE && skippedFileConflictCount.load(std::memory_order_acquire) > 0u)
         {
             // Single top-level file skipped at its conflict prompt.
@@ -24907,9 +27785,203 @@ struct CrossFileSystemBridge
         return fileHr;
     }
 };
+
+void ApplyNativeCopyCapSkip(Task::PerItemCallbackCookie& item) noexcept
+{
+    auto* const pending = item.nativeDeferredCopy.load(std::memory_order_acquire);
+    if (! pending || ! CrossFileSystemBridge::HasCollectedCopyCapSkipRule(pending->task))
+        return;
+
+    // Publication of the cap and every enqueue share the arbiter lock. Once
+    // capped, the list cannot grow. Claim it once before returning this answer
+    // to the provider, so a later question or Stop sees all matching skips.
+    if (item.nativeDeferredCopy.exchange(nullptr, std::memory_order_acq_rel))
+    {
+        bool applied = false;
+        static_cast<void>(pending->ApplyCollectedCopyCapSkipRule(applied, &item));
+    }
+}
+
+// The native walker owns discovery, directory completion and every independent
+// file. Only a proven untouched leaf can be handed to the normal bridge queue.
+// Construct that queue on the first refusal, never on a clear folder Copy.
+template <typename Factory> class NativeDeferredCopyFiles final : public IFileSystemDeferredCopyFiles
+{
+public:
+    NativeDeferredCopyFiles(Task::PerItemCallbackCookie& cookie, const Factory& create) noexcept : _cookie(cookie), _create(create)
+    {
+    }
+
+    NativeDeferredCopyFiles(const NativeDeferredCopyFiles&)            = delete;
+    NativeDeferredCopyFiles(NativeDeferredCopyFiles&&)                 = delete;
+    NativeDeferredCopyFiles& operator=(const NativeDeferredCopyFiles&) = delete;
+    NativeDeferredCopyFiles& operator=(NativeDeferredCopyFiles&&)      = delete;
+
+    BOOL STDMETHODCALLTYPE TryDeferCopyFile(const wchar_t* sourcePath, const wchar_t* destinationPath, HRESULT reason, void* cookie) noexcept override
+    {
+        const bool locked = reason == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION);
+        if (cookie != std::addressof(_cookie) || ! sourcePath || ! destinationPath || (! locked && reason != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)))
+            return FALSE;
+
+        std::call_once(_initialize, [&] { _bridge = _create(); });
+        if (! _bridge || _bridge->CancelRequested())
+            return FALSE;
+
+        const std::filesystem::path source(sourcePath);
+        const std::filesystem::path destination(destinationPath);
+        const auto leaf = source.filename();
+        // Keep metadata completion in the native traversal. Only an existing
+        // root has no directory attributes to restore after the deferred work.
+        if (source.parent_path().native() != _bridge->rootSourcePath || destination.parent_path().native() != _bridge->rootDestinationPath || leaf.empty() ||
+            leaf == L"." || leaf == L".." || leaf != destination.filename() || leaf.native().find_first_of(L":*?") != std::wstring::npos ||
+            ! _bridge->TryCollectDirectoryCopyCollision(source.native(), destination.native(), locked, &_cookie))
+            return FALSE;
+        return TRUE;
+    }
+
+    HRESULT STDMETHODCALLTYPE FinishDeferredCopyFiles(
+        HRESULT nativeStatus, uint64_t completedBytes, uint64_t nextLogicalLeafId, void* cookie, FileSystemItemMutationResult* receipt) noexcept override
+    {
+        if (cookie != std::addressof(_cookie) || ! receipt || receipt->sizeBytes != sizeof(*receipt) || ! _bridge || _bridge->deferredCopyCollisions.empty() ||
+            _finished)
+            return E_UNEXPECTED;
+        _finished = true;
+        _cookie.nativeDeferredCopy.store(nullptr, std::memory_order_release);
+        *receipt = FileSystemItemMutationResult{sizeof(*receipt), TRUE, FALSE, TRUE, FileSystemOwnedStageDisposition::NotCreated};
+
+        // Skip of a sibling need not interrupt the batch. A real failure, Stop,
+        // or unexplained partial result cannot be followed by another write.
+        constexpr HRESULT partial = HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+        if (FAILED(nativeStatus))
+        {
+            if (nativeStatus != partial || ! _cookie.explicitSkipObserved.load(std::memory_order_acquire))
+                return nativeStatus;
+            std::scoped_lock lock(_bridge->task._inFlightFilesMutex);
+            if (! _cookie.nativeCopyWork || _cookie.nativeCopyPendingLeaves != 0u || _cookie.nativeCopyWork->skipped == 0u ||
+                _cookie.nativeCopyWork->failed != 0u || _cookie.nativeCopyWork->indeterminate != 0u)
+                return nativeStatus;
+        }
+        if (_bridge->CancelRequested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (nextLogicalLeafId == 0u || nextLogicalLeafId > (std::numeric_limits<uint64_t>::max)() - CrossFileSystemBridge::kMaxDeferredCopyCollisions)
+            return HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
+
+        _bridge->nextLogicalLeafId = nextLogicalLeafId - 1u;
+        _bridge->completedBytes    = completedBytes;
+        const HRESULT replay       = _bridge->ReplayCollectedDirectoryCopies();
+        const bool published       = _bridge->anyDestinationPublished.load(std::memory_order_acquire);
+        const bool unknown         = _bridge->destinationPublicationUnknown.load(std::memory_order_acquire);
+        receipt->outcomeKnown      = published || ! unknown ? TRUE : FALSE;
+        receipt->mutationCommitted = published ? TRUE : FALSE;
+        const auto stage           = _bridge->ownedStageDisposition.load(std::memory_order_acquire);
+        if (unknown || stage == OwnedStageDisposition::Unknown || stage == OwnedStageDisposition::Owned)
+            receipt->ownedStageDisposition = FileSystemOwnedStageDisposition::Unknown;
+        else if (stage == OwnedStageDisposition::Retained)
+            receipt->ownedStageDisposition = FileSystemOwnedStageDisposition::Retained;
+        else if (stage == OwnedStageDisposition::RetainedIncomplete)
+            receipt->ownedStageDisposition = FileSystemOwnedStageDisposition::RetainedIncomplete;
+        else if (stage == OwnedStageDisposition::Removed)
+            receipt->ownedStageDisposition = FileSystemOwnedStageDisposition::Removed;
+        else if (stage == OwnedStageDisposition::Published)
+            receipt->ownedStageDisposition = FileSystemOwnedStageDisposition::Published;
+
+        if (_bridge->skippedWork.load(std::memory_order_acquire) != 0u)
+            _cookie.explicitSkipObserved.store(true, std::memory_order_release);
+        if (FAILED(replay))
+            return replay;
+        return replay == S_FALSE ? partial : nativeStatus;
+    }
+
+    [[nodiscard]] const CrossFileSystemBridge* FinishedBridge() const noexcept
+    {
+        return _finished ? _bridge.get() : nullptr;
+    }
+
+private:
+    Task::PerItemCallbackCookie& _cookie;
+    const Factory& _create;
+    std::once_flag _initialize;
+    std::unique_ptr<CrossFileSystemBridge> _bridge;
+    bool _finished = false;
+};
 } // namespace FolderWindowFileOperationsStateInternal
 
 #ifdef ENABLE_TESTS
+bool DebugFileOpsPublishedAliasForSelfTest(FolderWindow::FileOperationState::Task& task, const std::wstring& source, const std::wstring& alias) noexcept
+{
+    const UINT expectedDetail =
+        task._hasPublishedLiveOutput.load(std::memory_order_acquire) ? IDS_FILEOPS_CONFLICT_ALREADY_SAVED : IDS_FILEOPS_CONFLICT_POSSIBLE_OUTPUT;
+    const ObservedConflictPair observed{ReadConflictItemMetadata(task._fileSystem.get(), nullptr, source, true),
+                                        ReadConflictItemMetadata(task._fileSystem.get(), nullptr, alias, true)};
+    if (! observed.source.available || ! observed.destination.available)
+        return false;
+    for (const auto* pair : {static_cast<const ObservedConflictPair*>(nullptr), &observed})
+    {
+        const auto answer =
+            BeginConflictPrompt(task,
+                                nullptr,
+                                ConflictBucket::RegularFileExists,
+                                HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS),
+                                source,
+                                alias,
+                                false,
+                                0u,
+                                {.allowDestructiveReplacement = true, .exactExecutionPaths = true, .allowDiscardSource = true, .observedPair = pair});
+        if (! answer.ownsPrompt)
+            return false;
+        const auto clear = wil::scope_exit([&]() noexcept { ClearConflictPrompt(task); });
+        std::scoped_lock lock(task._conflictArbiter.mutex);
+        const auto& prompt     = task._conflictArbiter.prompt;
+        const auto actions     = std::span(prompt.actions).first(prompt.actionCount);
+        const bool safeActions = std::ranges::contains(actions, ConflictAction::Skip) && std::ranges::contains(actions, ConflictAction::Cancel) &&
+                                 std::ranges::all_of(actions, [](ConflictAction action) noexcept {
+            return action == ConflictAction::Skip || action == ConflictAction::Cancel || action == ConflictAction::KeepBoth;
+        });
+        if (! prompt.active || ! prompt.buttonsPublishable || prompt.applyToAllEligible || ! safeActions ||
+            prompt.consentDetail != LoadStringResource(nullptr, expectedDetail))
+            return false;
+    }
+    return true;
+}
+
+bool DebugFileOpsMoveCollisionNamesMatchForSelfTest(const std::wstring& source, const std::wstring& destination) noexcept
+{
+    FileOperations::QualifiedEndpoint endpoint;
+    endpoint.pathIdentity = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem();
+    return MoveCollisionHasMatchingNames(endpoint, source, destination);
+}
+
+bool DebugFileOpsChecksPinnedMoveDestinationForSelfTest(IFileSystem& local,
+                                                        const std::wstring& destination,
+                                                        const std::wstring& substitutedPin,
+                                                        bool byName) noexcept
+{
+    const FileOperations::QualifiedEndpoint endpoint{.pluginId = L"builtin/file-system", .profileId = L"local-win32"};
+    Task::MoveCollisionFacts accepted;
+    if (! ReadMoveCollisionFacts(local, endpoint, destination, accepted) || accepted.identity.has_value() == byName ||
+        (byName && accepted.corroboration.empty()))
+        return false;
+
+    const auto pin = [](const std::wstring& path) noexcept
+    {
+        return wil::unique_handle(CreateFileW(Common::Paths::ToExtendedWin32Path(path).c_str(),
+                                              FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                                              FILE_SHARE_READ,
+                                              nullptr,
+                                              OPEN_EXISTING,
+                                              FILE_FLAG_OPEN_REPARSE_POINT,
+                                              nullptr));
+    };
+    const auto wrongPin = pin(substitutedPin);
+    Task::MoveCollisionFacts reopenedDestination;
+    if (! wrongPin || ! ReadMoveCollisionFacts(local, endpoint, destination, reopenedDestination) || reopenedDestination != accepted ||
+        MatchesPinnedMoveCollisionDestination(wrongPin.get(), endpoint, accepted))
+        return false;
+
+    const auto exactPin = pin(destination);
+    return exactPin && MatchesPinnedMoveCollisionDestination(exactPin.get(), endpoint, accepted);
+}
+
 bool DebugProveLocalCollisionDistinctnessForSelfTest(const FileOperations::QualifiedEndpoint& sourceEndpoint,
                                                      const FileOperations::QualifiedEndpoint& destinationEndpoint,
                                                      IFileSystemObjectBinding& binding,
@@ -25291,7 +28363,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         return E_UNEXPECTED;
     }
 
-    const auto storeSourceMutationTruth = [&](size_t sourceIndex, HRESULT status, const std::optional<FileSystemItemMutationResult>& mutationResult) noexcept
+    const auto storeSourceMutationTruth =
+        [&](size_t sourceIndex, HRESULT status, const std::optional<FileSystemItemMutationResult>& mutationResult, bool explicitSkip = false) noexcept
     {
         std::scoped_lock lock(_sourceItemStatusMutex);
         if (_sourceItemResultBuilders.size() < _sourcePaths.size())
@@ -25302,6 +28375,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         {
             SourceItemResultBuilder& builder = _sourceItemResultBuilders[sourceIndex];
             builder.status                   = status;
+            builder.explicitSkipObserved     = explicitSkip;
             if (mutationResult.has_value())
             {
                 builder.mutation = _operation == FILESYSTEM_DELETE ? KeepDeleteItemCommitted(builder.mutation, mutationResult.value()) : mutationResult.value();
@@ -25329,8 +28403,10 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                               FileOperations::VerificationState verification,
                                               const FileOperations::ProviderIdentitySnapshot* retainedSourceIdentity,
                                               bool selectedRootVerificationNotApplicable,
-                                              std::optional<FileOperations::ConflictObservationReference> exactDeleteObservation,
-                                              bool sourceMissingBeforeMutation) noexcept
+                                              std::optional<FileOperations::ConflictObservationReference> terminalObservation,
+                                              bool sourceMissingBeforeMutation,
+                                              bool collectedReplayHalted,
+                                              std::optional<FileOperations::FileOperationWorkOutcomes> walkedOutcomes) noexcept
     {
         FileOperations::FileOperationItemResult result{};
         result.sourceIndex           = sourceIndex;
@@ -25338,6 +28414,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         result.verification          = verification;
         result.ownedStageDisposition = ownedStageDisposition;
         result.status                = status;
+        result.walkedOutcomes        = walkedOutcomes;
         if (sourceIndex < _sourcePaths.size())
         {
             result.finalSourcePath = _sourcePaths[sourceIndex].native();
@@ -25394,14 +28471,14 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
         if (cleanupIndeterminate)
         {
-            result.publication       = partialPublication.value_or(FileOperations::PublicationState::Unknown);
-            result.sourceDisposition = (sourceCleanupIndeterminate || result.publication == FileOperations::PublicationState::Published) &&
-                                               _operation == FILESYSTEM_MOVE && strategy != FileOperations::OperationStrategy::CopyOnly &&
-                                               ! managedSourceRetained
-                                           ? FileOperations::SourceDisposition::Unknown
-                                           : FileOperations::SourceDisposition::Retained;
-            result.completion        = FileOperations::ItemCompletion::Indeterminate;
-            result.status            = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+            result.publication = partialPublication.value_or(FileOperations::PublicationState::Unknown);
+            result.sourceDisposition =
+                (sourceCleanupIndeterminate || (result.publication == FileOperations::PublicationState::Published && ! managedSourceRetained)) &&
+                        _operation == FILESYSTEM_MOVE && strategy != FileOperations::OperationStrategy::CopyOnly
+                    ? FileOperations::SourceDisposition::Unknown
+                    : FileOperations::SourceDisposition::Retained;
+            result.completion = FileOperations::ItemCompletion::Indeterminate;
+            result.status     = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
         }
         else if (validMutation)
         {
@@ -25417,7 +28494,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                 result.publication = partialPublication.value();
         }
         else if (partialPublication.has_value() && FAILED(status) && ! IsCancellationOutcome(status) && ! skipped && ! partiallySkipped &&
-                 (partialPublication.value() == FileOperations::PublicationState::Unknown ||
+                 (collectedReplayHalted || partialPublication.value() == FileOperations::PublicationState::Unknown ||
                   partialPublication.value() == FileOperations::PublicationState::Published ||
                   result.ownedStageDisposition == FileOperations::OwnedStageDisposition::Retained ||
                   OwnedStageDispositionIsIndeterminate(result.ownedStageDisposition)))
@@ -25427,10 +28504,11 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             result.sourceDisposition = (_operation == FILESYSTEM_COPY || strategy == FileOperations::OperationStrategy::CopyOnly || managedSourceRetained)
                                            ? FileOperations::SourceDisposition::Retained
                                            : FileOperations::SourceDisposition::Unknown;
-            result.completion =
-                result.publication == FileOperations::PublicationState::Unknown || OwnedStageDispositionIsIndeterminate(result.ownedStageDisposition)
-                    ? FileOperations::ItemCompletion::Indeterminate
-                    : FileOperations::ItemCompletion::Failed;
+            result.completion        = result.publication == FileOperations::PublicationState::Unknown ||
+                                               OwnedStageDispositionIsIndeterminate(result.ownedStageDisposition) ||
+                                               (collectedReplayHalted && status == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE))
+                                           ? FileOperations::ItemCompletion::Indeterminate
+                                           : FileOperations::ItemCompletion::Failed;
             if (result.completion == FileOperations::ItemCompletion::Indeterminate)
                 result.status = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
         }
@@ -25544,8 +28622,18 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             // directory itself does not have a file-content verification axis.
             result.verification = FileOperations::VerificationState::NotApplicable;
         }
-        // Only the Recycle escalation's bound selected item supplies this reference.
-        result.conflictObservation = exactDeleteObservation;
+        // A stopped Delete can leave the root in place after removing children.
+        // Preserve the certified count once, alongside the root's terminal decision.
+        if (_operation == FILESYSTEM_DELETE && ! result.walkedOutcomes)
+        {
+            if (const auto removed = CompletedDeleteObjectCount(sourceIndex); removed && *removed != 0u)
+            {
+                auto work             = FileOperationItemResultReducer::ObserveWork(_operation, result);
+                work.completed        = *removed;
+                result.walkedOutcomes = work;
+            }
+        }
+        result.conflictObservation = terminalObservation;
         static_cast<void>(StoreTypedItemResult(std::move(result)));
     };
 
@@ -25730,7 +28818,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         request.sourcePath                  = sourcePath;
         request.itemIndex                   = sourceIndex;
         request.destinationRootId           = deletePlan.endpoint.rootId;
-        request.applyToAllEligible          = _sourcePaths.size() > 1u;
+        request.applyToAllEligible          = recycleStatus != COPYENGINE_E_RECYCLE_PATH_TOO_LONG && _sourcePaths.size() > 1u;
         request.itemCountKnown              = ! escalatesFolderTree;
         request.itemCount                   = escalatesFolderTree ? 0u : 1u;
         request.consentNote                 = std::move(consentNote);
@@ -26127,7 +29215,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         // offer the task-scoped choice; an item its cached grant already covers shows no prompt,
         // so it skips the walk instead of traversing the tree twice (here and in the delete).
         const bool knownUnavailable     = IsVerifiedRecycleBinMissing(deletePlan.endpoint.pluginId, recycleStatus);
-        const bool scopedChoiceEligible = ! knownUnavailable && _sourcePaths.size() > 1u;
+        const bool scopedChoiceEligible = ! knownUnavailable && recycleStatus != COPYENGINE_E_RECYCLE_PATH_TOO_LONG && _sourcePaths.size() > 1u;
         const bool recursiveDirectory   = deletePlan.recursive && current.authority.kind == FILESYSTEM_BOUND_DIRECTORY;
         bool factsKnown                 = ! recursiveDirectory;
         uint64_t factItemCount          = 1u;
@@ -26308,7 +29396,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             }
         }
         const HRESULT status = resolveRecycleEscalation(sourceIndex, perItemCookie, recycleStatus, sourcePath, mutation, exactDeleteObservation);
-        storeSourceMutationTruth(sourceIndex, status, mutation);
+        storeSourceMutationTruth(sourceIndex, status, mutation, status == S_FALSE);
         return status;
     };
 
@@ -26356,7 +29444,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                 {
                     perItemCookie->explicitSkipObserved.store(true, std::memory_order_release);
                 }
-                storeSourceMutationTruth(sourceIndex, S_FALSE, std::nullopt);
+                storeSourceMutationTruth(sourceIndex, S_FALSE, std::nullopt, true);
                 return S_FALSE;
             case LiveOutputGuardDisposition::Cancel: return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             case LiveOutputGuardDisposition::RetryCurrentMutation:
@@ -26658,9 +29746,47 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         wil::com_ptr_nothrow<IFileSystemDirectoryOperations> fileSystemDirOps;
         static_cast<void>(_fileSystem->QueryInterface(IID_PPV_ARGS(fileSystemDirOps.addressof())));
 
-        const bool useCrossFileSystemBridge = (selectedAdmission->destination->fileSystem != nullptr || hasManagedMovePlans || hasVerificationPlans ||
-                                               (selectedAdmission->interlock && selectedAdmission->interlock->parallelNewFiles)) &&
-                                              (_operation == FILESYSTEM_COPY || _operation == FILESYSTEM_MOVE);
+        bool useCrossFileSystemBridge = (selectedAdmission->destination->fileSystem != nullptr || hasManagedMovePlans || hasVerificationPlans ||
+                                         (selectedAdmission->interlock && selectedAdmission->interlock->parallelNewFiles)) &&
+                                        (_operation == FILESYSTEM_COPY || _operation == FILESYSTEM_MOVE);
+#ifdef ENABLE_TESTS
+        auto folderComparison =
+            _operation == FILESYSTEM_COPY && _sourcePaths.size() == 1u ? g_fileOpsLocalFolderComparisonForSelfTest.load(std::memory_order_acquire) : nullptr;
+        if (folderComparison && (folderComparison->source != _sourcePaths.front() || transferPlanBySourceIndex.empty() || useResolvedItems ||
+                                 selectedAdmission->destination->fileSystem || hasVerificationPlans || ! fileSystemIo))
+            folderComparison.reset();
+        if (folderComparison)
+        {
+            const auto* transfer = transferPlanBySourceIndex.front();
+            std::wstring target;
+            if (! transfer || transfer->strategy != FileOperations::OperationStrategy::Copy || ! transfer->explicitMappings.empty() ||
+                ! FileOperations::IsLocalFileSystemEndpoint(transfer->sourceEndpoint) ||
+                ! FileOperations::QualifiedEndpointsReferToSameRoot(transfer->sourceEndpoint, transfer->destinationEndpoint) ||
+                ! FileOperations::TryResolveTransferDestinationProviderPath(*transfer, 0u, target) || target != folderComparison->destination.native() ||
+                ! CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(_sourcePaths.front().parent_path()) ||
+                ! CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(destinationFolder) ||
+                ! IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transfer->sourceEndpoint.profileId, _sourcePaths.front().native()) ||
+                ! IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transfer->destinationEndpoint.profileId, target))
+                folderComparison.reset();
+        }
+        const uint64_t comparisonStart = folderComparison ? PerfNowUs() : 0u;
+        if (folderComparison)
+        {
+            useCrossFileSystemBridge |= folderComparison->requestBridge;
+            _debugDisableNativeCopyCollection = folderComparison->disableNativeCopyCollection;
+            folderComparison->usedBridge      = useCrossFileSystemBridge;
+        }
+        const auto recordComparison = wil::scope_exit([&]() noexcept
+        {
+            if (! folderComparison)
+                return;
+            folderComparison->executionUs        = PerfElapsedUs(comparisonStart);
+            folderComparison->concurrency        = _effectiveConcurrencyBudget.load(std::memory_order_acquire);
+            folderComparison->bridgeStageCreates = _perf.bridgeStageCreateCount.load(std::memory_order_acquire);
+            folderComparison->bridgePublications = _perf.bridgePublicationCount.load(std::memory_order_acquire);
+            folderComparison->measured.store(true, std::memory_order_release);
+        });
+#endif
         IFileSystem* const bridgeDestinationFileSystem =
             selectedAdmission->destination->fileSystem ? selectedAdmission->destination->fileSystem.get() : _fileSystem.get();
 
@@ -26765,6 +29891,25 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             const FileOperations::TransferPlan& plan = *transferPlanBySourceIndex[index];
             guard                                    = FileOperations::PrepareTransferMutationGuard(
                 _fileSystem.get(), effectiveDestinationFileSystem, plan.sourceEndpoint, plan.destinationEndpoint, plan.intent, sourcePath, destinationPath);
+            if (_paneTransferOptions)
+            {
+                // A stale pane hint cannot widen this file-only selection into recursion or a link.
+                if (guard.source.boundObject)
+                {
+                    if (guard.source.kind != FILESYSTEM_BOUND_REGULAR_FILE)
+                        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                    // A non-surrogate reparse point can report a regular kind. Check the same handle.
+                    FileSystemBasicInformation basic{};
+                    basic.sizeBytes       = sizeof(basic);
+                    const HRESULT basicHr = guard.source.boundObject->GetBasicInformation(&basic);
+                    if (basicHr != S_OK)
+                        return FAILED(basicHr) ? basicHr : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                    if ((basic.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u)
+                        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                }
+                else if (guard.state == FileOperations::TransferSafetyState::Unsupported)
+                    return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+            }
             if (guard.state == FileOperations::TransferSafetyState::SameObject && plan.intent == FileOperations::TransferIntent::Copy && guard.samePathText)
             {
                 samePathCopy = true;
@@ -27203,6 +30348,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         if (isTransferOperation && (! selectedAdmission->interlock || selectedAdmission->interlock->hasDataTransfers))
             _perItemMaxConcurrencyBudget = std::min(_perItemMaxConcurrencyBudget, FileOperations::GetSharedParallelTransferLimit());
         _perItemMaxConcurrency = std::min<unsigned int>(_perItemMaxConcurrencyBudget, static_cast<unsigned int>(_perItemTotalItems));
+        if (selectedAdmission->interlock && selectedAdmission->interlock->sharedDestinationNames)
+            _perItemMaxConcurrency = 1u;
         _effectiveConcurrencyBudget.store(_perItemMaxConcurrencyBudget, std::memory_order_release);
         _perItemCompletedItems      = 0;
         _perItemCompletedEntryCount = 0;
@@ -27474,6 +30621,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                 case QualifiedItemFailurePhase::Verification: return L"Verification";
                 case QualifiedItemFailurePhase::SourceCleanup: return L"SourceCleanup";
                 case QualifiedItemFailurePhase::ProviderNative: return L"ProviderNative";
+                case QualifiedItemFailurePhase::SourceMetadataCopyByName: return L"SourceMetadataCopyByName";
                 case QualifiedItemFailurePhase::None:
                 default: return L"None";
             }
@@ -27638,13 +30786,17 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             bool bridgeUnsupportedReparse                          = false;
             bool hostBridgeAttempt                                 = false;
             CrossFileSystemBridge::TerminalSkip bridgeTerminalSkip = CrossFileSystemBridge::TerminalSkip::None;
+            bool collectedReplayHalted                             = false;
             bool providerMutationAttempted                         = false;
+            bool nativeCopyWorkExpected                            = false;
             bool managedSourceRetained                             = false;
             bool managedCleanupIndeterminate                       = false;
             bool ownedStageCleanupIndeterminate                    = false;
             FileOperations::VerificationState verification         = FileOperations::VerificationState::NotRequested;
             bool verificationNotApplicableForSelectedRoot          = false;
             std::optional<FileOperations::PublicationState> bridgePublication;
+            std::wstring publishedRootPath;
+            std::optional<FileOperations::FileOperationWorkOutcomes> walkedOutcomes;
             QualifiedItemFailurePhase failurePhase      = QualifiedItemFailurePhase::None;
             HRESULT failureStatus                       = S_OK;
             uint32_t mutationAttemptFlags               = 0u;
@@ -27700,15 +30852,18 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
         // Serial and parallel scheduling differ, but strategy dispatch and provider mutation authority do not.
         // Keep the qualified plan as the single owner so a managed source-delete path cannot reappear in only one loop.
-        const auto executeQualifiedItemMutation = [&](size_t index,
-                                                      const FileOperations::TransferPlan* transferPlan,
-                                                      FileOperations::OperationStrategy itemStrategy,
-                                                      const std::wstring& sourceText,
-                                                      const std::wstring& destinationItemText,
-                                                      FileSystemFlags itemFlags,
-                                                      bool isDirectoryShell,
-                                                      PerItemCallbackCookie& cookie,
-                                                      FileOperationItemResultReducer::ExecutionPhase& executionPhase) noexcept -> QualifiedItemMutationResult
+        const auto executeQualifiedItemMutation =
+            [&](size_t index,
+                const FileOperations::TransferPlan* transferPlan,
+                FileOperations::OperationStrategy itemStrategy,
+                const std::wstring& sourceText,
+                const std::wstring& destinationItemText,
+                FileSystemFlags itemFlags,
+                bool isDirectoryShell,
+                PerItemCallbackCookie& cookie,
+                FileOperationItemResultReducer::ExecutionPhase& executionPhase,
+                const FileOperations::TransferMutationGuard& transferGuard,
+                const CrossFileSystemBridge::DeferredCopyCollision* selectedReplay) noexcept -> QualifiedItemMutationResult
         {
             QualifiedItemMutationResult result{};
             ConnectionCircuitBreaker& breaker = GetConnectionCircuitBreaker();
@@ -27781,7 +30936,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                   destinationCircuitBreakerConnectionId,
                                                   [&]() noexcept -> HRESULT
                 {
-                    if (useCrossFileSystemBridge)
+                    if (useCrossFileSystemBridge || selectedReplay != nullptr)
                     {
                         result.hostBridgeAttempt = true;
                         CrossFileSystemBridge bridge(*this,
@@ -27803,18 +30958,21 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                      transferPlan->destinationEndpoint,
                                                      managedMove,
                                                      transferPlan->options.verifyAfterCopy,
-                                                     transferPlan->destinationEndpoint.verificationHostReadback,
-                                                     transferPlan->destinationEndpoint.verificationProviderBlake3Proof,
-                                                     transferPlan->destinationEndpoint.verificationWriterDigestProof);
-                        executionPhase                            = FileOperationItemResultReducer::ExecutionPhase::MutationPossible;
-                        const HRESULT bridgeHr                    = bridge.TraverseAndPublishPath(sourceText, destinationItemText);
+                                                     CrossFileSystemBridge::TraversalOwner::Bridge);
+                        executionPhase         = FileOperationItemResultReducer::ExecutionPhase::MutationPossible;
+                        const HRESULT bridgeHr = bridge.TraverseAndPublishPath(sourceText, destinationItemText, selectedReplay);
+                        const auto bridgeWork  = bridge.ObserveWork();
+                        if (bridge.walkedDirectory || bridgeWork.copiedSourceRetained != 0u)
+                            result.walkedOutcomes = bridgeWork;
                         result.bridgeTerminalSkip                 = bridge.terminalSkip;
+                        result.collectedReplayHalted              = bridge.collectedReplayHalted;
                         result.bridgeSkippedDirectoryReparseCount = bridge.skippedDirectoryReparseCount + bridge.skippedFileReparseCount;
                         result.bridgeRootDirectoryReparseSkipped  = bridge.rootDirectoryReparseSkipped;
                         result.bridgeUnsupportedReparse           = bridge.unsupportedReparseEncountered;
-                        result.managedSourceRetained              = bridge.managedSourceRetained.load(std::memory_order_acquire);
-                        result.managedCleanupIndeterminate        = bridge.managedCleanupIndeterminate.load(std::memory_order_acquire);
-                        result.ownedStageCleanupIndeterminate     = bridge.ownedStageCleanupIndeterminate.load(std::memory_order_acquire);
+                        result.managedSourceRetained =
+                            bridge.managedSourceRetained.load(std::memory_order_acquire) || (managedMove && bridge.walkedDirectory && FAILED(bridgeHr));
+                        result.managedCleanupIndeterminate    = bridge.managedCleanupIndeterminate.load(std::memory_order_acquire);
+                        result.ownedStageCleanupIndeterminate = bridge.ownedStageCleanupIndeterminate.load(std::memory_order_acquire);
                         // Verification is a file axis. A selected directory remains NotApplicable;
                         // nested file verification still contributes progress and telemetry.
                         result.verification                             = bridge.verificationState.load(std::memory_order_acquire);
@@ -27824,10 +30982,50 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 ? FileOperations::PublicationState::Unknown
                                 : (bridge.anyDestinationPublished.load(std::memory_order_acquire) ? FileOperations::PublicationState::Published
                                                                                                   : FileOperations::PublicationState::NotPublished);
+                        // A source-only decision on a single leaf has its own outcome. A rejected
+                        // revalidation or a proved refusal is a noncommit, not a missing receipt.
+                        // A nested removal never describes the folder that contained it.
+                        const bool sourceRemoved        = bridge.sourceOnlyRemovalCommitted.load(std::memory_order_acquire);
+                        const bool sourceRemovalRefused = result.managedSourceRetained && FAILED(bridgeHr) &&
+                                                          bridge.failurePhase.load(std::memory_order_acquire) == QualifiedItemFailurePhase::SourceCleanup &&
+                                                          result.bridgePublication == FileOperations::PublicationState::NotPublished;
+                        // A replay can reject a changed destination before creating even a
+                        // private stage. Recheck the original before recording known retention.
+                        bool refusedBeforeMutation = false;
+                        if (selectedReplay && bridgeHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
+                            result.bridgePublication == FileOperations::PublicationState::NotPublished &&
+                            bridge.mutationAttemptFlags.load(std::memory_order_acquire) == 0u &&
+                            bridge.ownedStageDisposition.load(std::memory_order_acquire) == OwnedStageDisposition::NotCreated)
+                        {
+                            Task::MoveCollisionFacts original;
+                            refusedBeforeMutation = CrossFileSystemBridge::RevalidateDeferredCopyDirectoryChain(*selectedReplay) &&
+                                                    ReadMoveCollisionFacts(*_fileSystem, transferPlan->sourceEndpoint, sourceText, original) &&
+                                                    original == selectedReplay->source;
+                        }
+                        if (! bridge.walkedDirectory && ! result.managedCleanupIndeterminate && ! result.ownedStageCleanupIndeterminate &&
+                            ((managedMove && (sourceRemoved != sourceRemovalRefused)) || (refusedBeforeMutation && ! sourceRemoved)))
+                        {
+                            storeSourceMutationTruth(index,
+                                                     bridgeHr,
+                                                     FileSystemItemMutationResult{.sizeBytes            = sizeof(FileSystemItemMutationResult),
+                                                                                  .outcomeKnown         = TRUE,
+                                                                                  .mutationCommitted    = sourceRemoved ? TRUE : FALSE,
+                                                                                  .originalStillPresent = sourceRemoved ? FALSE : TRUE});
+                        }
+                        if (result.bridgePublication == FileOperations::PublicationState::Published && bridge.rootDestinationPath != destinationItemText)
+                            result.publishedRootPath = std::move(bridge.rootDestinationPath);
                         result.failurePhase          = bridge.failurePhase.load(std::memory_order_acquire);
                         result.failureStatus         = bridge.failureStatus.load(std::memory_order_acquire);
                         result.mutationAttemptFlags  = bridge.mutationAttemptFlags.load(std::memory_order_acquire);
                         result.ownedStageDisposition = bridge.ownedStageDisposition.load(std::memory_order_acquire);
+                        if (result.failurePhase == QualifiedItemFailurePhase::SourceMetadataCopyByName && ! bridge.walkedDirectory &&
+                            result.mutationAttemptFlags == 0u && result.bridgePublication == FileOperations::PublicationState::NotPublished)
+                        {
+                            storeSourceMutationTruth(index,
+                                                     bridgeHr,
+                                                     FileSystemItemMutationResult{
+                                                         sizeof(FileSystemItemMutationResult), TRUE, FALSE, TRUE, FileSystemOwnedStageDisposition::NotCreated});
+                        }
                         if (FAILED(bridgeHr) && result.failurePhase == QualifiedItemFailurePhase::None)
                         {
                             result.failurePhase  = QualifiedItemFailurePhase::ProviderNative;
@@ -27876,8 +31074,90 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                         if (! sharedPermit)
                             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                     }
+                    wil::com_ptr_nothrow<IFileSystemCopyWithMetadataConsent> copy;
+                    if (_operation == FILESYSTEM_COPY)
+                    {
+                        const HRESULT consentHr = _fileSystem->QueryInterface(IID_PPV_ARGS(copy.put()));
+                        if (consentHr != E_NOINTERFACE && (consentHr != S_OK || ! copy))
+                            return FAILED(consentHr) ? consentHr : E_UNEXPECTED;
+                    }
                     result.providerMutationAttempted = true;
                     executionPhase                   = FileOperationItemResultReducer::ExecutionPhase::MutationPossible;
+                    if (copy)
+                    {
+                        // Ordinary files and fresh names stay entirely native. Only the
+                        // Local implementation can offer proven untouched leaf refusals.
+                        const auto prepareReplay = [&]() noexcept -> std::unique_ptr<CrossFileSystemBridge>
+                        {
+                            if (! CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(sourceText) ||
+                                ! CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(destinationItemText))
+                                return {};
+                            auto replay = std::make_unique<CrossFileSystemBridge>(*this,
+                                                                                  *_fileSystem,
+                                                                                  *effectiveDestinationFileSystem,
+                                                                                  *fileSystemIo,
+                                                                                  *destinationFileSystemIo,
+                                                                                  destinationDirOps.get(),
+                                                                                  1u,
+                                                                                  1u,
+                                                                                  itemFlags,
+                                                                                  static_cast<void*>(&cookie),
+                                                                                  0u,
+                                                                                  sourceText.c_str(),
+                                                                                  destinationItemText.c_str(),
+                                                                                  FILE_ATTRIBUTE_DIRECTORY,
+                                                                                  reparsePointPolicy,
+                                                                                  transferPlan->sourceEndpoint,
+                                                                                  transferPlan->destinationEndpoint,
+                                                                                  false,
+                                                                                  false,
+                                                                                  CrossFileSystemBridge::TraversalOwner::LocalCopy);
+                            if (! replay->CanCollectDirectoryCopyCollisions(sourceText, destinationItemText, true))
+                                return {};
+                            return replay;
+                        };
+                        NativeDeferredCopyFiles pending(cookie, prepareReplay);
+                        const bool canDefer =
+#ifdef ENABLE_TESTS
+                            ! _debugDisableNativeCopyCollection &&
+#endif
+                            ! useResolvedItems && _sourcePaths.size() == 1u && ! transferPlan->options.verifyAfterCopy &&
+                            transferPlan->explicitMappings.empty() && (itemFlags == FILESYSTEM_FLAG_NONE || itemFlags == FILESYSTEM_FLAG_RECURSIVE) &&
+                            fileSystemIo && destinationFileSystemIo && effectiveDestinationFileSystem == _fileSystem.get() && (participant || sharedPermit) &&
+                            transferPlan->sourceEndpoint.pathIdentity && transferPlan->destinationEndpoint.pathIdentity &&
+                            FileOperations::IsLocalFileSystemEndpoint(transferPlan->sourceEndpoint) &&
+                            FileOperations::QualifiedEndpointsReferToSameRoot(transferPlan->sourceEndpoint, transferPlan->destinationEndpoint);
+                        NativeCopyMetadataConsent consent(*this, cookie, *transferPlan, canDefer ? &pending : nullptr);
+                        result.nativeCopyWorkExpected = true;
+                        {
+                            std::scoped_lock lock(_inFlightFilesMutex);
+                            cookie.nativeCopyWork.emplace();
+                            cookie.nativeCopyPendingLeaves = 0u;
+                            cookie.nativeCopyScopeReported = false;
+                        }
+                        const HRESULT copyHr = copy->CopyItemWithMetadataConsent(
+                            sourceText.c_str(), destinationItemText.c_str(), itemFlags, &options, this, &cookie, participant.get(), &consent);
+                        cookie.nativeDeferredCopy.store(nullptr, std::memory_order_release);
+                        {
+                            std::scoped_lock lock(_inFlightFilesMutex);
+                            if (cookie.nativeCopyScopeReported && cookie.nativeCopyPendingLeaves == 0u)
+                                result.walkedOutcomes = cookie.nativeCopyWork;
+                            cookie.nativeCopyWork.reset();
+                            cookie.nativeCopyPendingLeaves = 0u;
+                        }
+                        if (result.walkedOutcomes && ! cookie.explicitSkipObserved.load(std::memory_order_acquire))
+                            result.walkedOutcomes->skipped = 0u;
+                        if (const auto* replay = pending.FinishedBridge())
+                        {
+                            result.ownedStageCleanupIndeterminate = replay->ownedStageCleanupIndeterminate.load(std::memory_order_acquire);
+                            result.collectedReplayHalted          = replay->collectedReplayHalted;
+                            result.ownedStageDisposition          = replay->ownedStageDisposition.load(std::memory_order_acquire);
+                            result.mutationAttemptFlags           = replay->mutationAttemptFlags.load(std::memory_order_acquire);
+                            result.failurePhase                   = replay->failurePhase.load(std::memory_order_acquire);
+                            result.failureStatus                  = replay->failureStatus.load(std::memory_order_acquire);
+                        }
+                        return copyHr;
+                    }
                     if (cooperative)
                         return cooperative->CopyItemWithTaskBudget(
                             sourceText.c_str(), destinationItemText.c_str(), itemFlags, &options, this, &cookie, participant.get());
@@ -27909,7 +31189,31 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 #endif
                     FileSystemOptions options{};
                     InitializeFileSystemOptions(options, static_cast<void*>(&cookie));
-                    options.moveMode                 = FILESYSTEM_MOVE_NATIVE_ONLY;
+                    options.moveMode     = FILESYSTEM_MOVE_NATIVE_ONLY;
+                    const bool localRoot = FileOperations::IsLocalFileSystemEndpoint(transferPlan->sourceEndpoint) &&
+                                           FileOperations::QualifiedEndpointsReferToSameRoot(transferPlan->sourceEndpoint, transferPlan->destinationEndpoint);
+                    wil::com_ptr_nothrow<IFileSystemMoveWithExpectedSource> guardedMove;
+                    if (localRoot && transferGuard.state == FileOperations::TransferSafetyState::Ready &&
+                        transferGuard.source.kind == FILESYSTEM_BOUND_REGULAR_FILE && transferGuard.source.boundObject &&
+                        ! transferGuard.source.identity.objectId.empty() && sourceText.size() >= 3u && sourceText[1] == L':' && sourceText[2] == L'\\' &&
+                        ! NavigationLocation::EqualsNoCase(sourceText, destinationItemText))
+                    {
+                        const wchar_t drive[]{sourceText[0], L':', L'\\', L'\0'};
+                        if (GetDriveTypeW(drive) == DRIVE_FIXED)
+                        {
+                            FileSystemBasicInformation basic{};
+                            basic.sizeBytes       = sizeof(basic);
+                            const HRESULT basicHr = transferGuard.source.boundObject->GetBasicInformation(&basic);
+                            if (basicHr != S_OK)
+                                return FAILED(basicHr) ? basicHr : E_UNEXPECTED;
+                            if ((basic.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u)
+                            {
+                                const HRESULT interfaceHr = _fileSystem->QueryInterface(IID_PPV_ARGS(guardedMove.put()));
+                                if (interfaceHr != S_OK || ! guardedMove)
+                                    return FAILED(interfaceHr) ? interfaceHr : E_UNEXPECTED;
+                            }
+                        }
+                    }
                     result.providerMutationAttempted = true;
                     executionPhase                   = FileOperationItemResultReducer::ExecutionPhase::MutationPossible;
                     // The provider reports this selected root closed before it attempts the rename.
@@ -27920,14 +31224,26 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                     // ends up owning this root closes it once, the merge walk at its true end and
                     // every other outcome through the per-item scope guard.
                     cookie.deferDiscoveryClosure.store(true, std::memory_order_release);
-                    if (FileOperations::IsLocalFileSystemEndpoint(transferPlan->sourceEndpoint) &&
-                        FileOperations::QualifiedEndpointsReferToSameRoot(transferPlan->sourceEndpoint, transferPlan->destinationEndpoint))
+                    if (localRoot)
+                    {
                         cookie.nativeMoveCollisionEndpoint = &transferPlan->sourceEndpoint;
+                        if (transferGuard.source.boundObject && ! transferGuard.source.identity.objectId.empty())
+                            cookie.nativeMoveSourceIdentity = &transferGuard.source.identity;
+                    }
                     const auto resumeDiscoveryClosure = wil::scope_exit([&]() noexcept
                     {
                         cookie.deferDiscoveryClosure.store(false, std::memory_order_release);
                         cookie.nativeMoveCollisionEndpoint = nullptr;
+                        cookie.nativeMoveSourceIdentity    = nullptr;
                     });
+                    if (guardedMove)
+                        return guardedMove->MoveItemWithExpectedSource(sourceText.c_str(),
+                                                                       destinationItemText.c_str(),
+                                                                       itemFlags,
+                                                                       &options,
+                                                                       this,
+                                                                       static_cast<void*>(&cookie),
+                                                                       transferGuard.source.boundObject.get());
                     return _fileSystem->MoveItem(sourceText.c_str(), destinationItemText.c_str(), itemFlags, &options, this, static_cast<void*>(&cookie));
                 });
                 result.verification              = FileOperations::VerificationState::NotApplicable;
@@ -27935,9 +31251,24 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                 const bool acceptedSourceRemoval = sourceRemoval && sourceRemoval->nativeNonCommit && result.hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
                 if (! fileSystemIo)
                     return result;
+                const auto provedSelectedRootNonCommit = [&]() noexcept
+                {
+                    std::scoped_lock lock(_sourceItemStatusMutex);
+                    if (index >= _sourceItemResultBuilders.size())
+                        return false;
+                    const auto& builder = _sourceItemResultBuilders[index];
+                    return builder.status == result.hr && builder.mutation &&
+                           FileSystemRouteContract::ClassifyFailedMutation(true, result.hr, &builder.mutation.value()) ==
+                               FileSystemRouteContract::MutationClassification::RetryableNoCommit;
+                };
                 const bool directoryMerge =
-                    (result.hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) || result.hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)) &&
-                    IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transferPlan->sourceEndpoint.profileId, sourceText) &&
+                    ! _paneTransferOptions && (result.hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) || result.hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)) &&
+                    provedSelectedRootNonCommit() &&
+                    IsRegularDirectoryObject(*_fileSystem,
+                                             *fileSystemIo,
+                                             transferPlan->sourceEndpoint.profileId,
+                                             sourceText,
+                                             transferGuard.source.boundObject ? &transferGuard.source : nullptr) &&
                     IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transferPlan->destinationEndpoint.profileId, destinationItemText);
                 if (! acceptedSourceRemoval && ! directoryMerge)
                 {
@@ -27972,23 +31303,31 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                       transferPlan->destinationEndpoint,
                                                       true,
                                                       false,
-                                                      false,
-                                                      false,
-                                                      false,
-                                                      directoryMerge);
-                    executionPhase        = FileOperationItemResultReducer::ExecutionPhase::MutationPossible;
-                    const HRESULT mergeHr = acceptedSourceRemoval ? mergeBridge.RemoveSourceAlreadyAtDestination(*sourceRemoval)
-                                                                  : mergeBridge.RenameMergeDirectory(sourceText, destinationItemText);
-                    // The handoff can deliberately keep the selected source after fresh checks or a
-                    // Recycle refusal. Pair the known non-commit with that terminal Skip.
+                                                      directoryMerge ? CrossFileSystemBridge::TraversalOwner::RenameMerge
+                                                                     : CrossFileSystemBridge::TraversalOwner::SourceRemoval);
+                    executionPhase  = FileOperationItemResultReducer::ExecutionPhase::MutationPossible;
+                    HRESULT mergeHr = acceptedSourceRemoval ? mergeBridge.RemoveSourceAlreadyAtDestination(*sourceRemoval)
+                                                            : mergeBridge.RenameMergeDirectory(sourceText, destinationItemText);
+                    if (mergeHr == S_FALSE && mergeBridge.sourceOnlyRemovalChanged.load(std::memory_order_acquire))
+                        mergeHr = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                    // The root handoff returns S_FALSE when the user explicitly keeps the source.
                     if (acceptedSourceRemoval && mergeHr == S_FALSE)
                         cookie.explicitSkipObserved.store(true, std::memory_order_release);
-                    const bool anyChildRelocated       = mergeBridge.anyDestinationPublished.load(std::memory_order_acquire);
+                    const bool anyChildRelocated = mergeBridge.anyDestinationPublished.load(std::memory_order_acquire);
+                    if (directoryMerge)
+                    {
+                        result.hostBridgeAttempt  = true;
+                        result.bridgeTerminalSkip = mergeBridge.terminalSkip;
+                        result.walkedOutcomes     = mergeBridge.ObserveWork();
+                    }
                     result.managedSourceRetained       = mergeBridge.managedSourceRetained.load(std::memory_order_acquire);
                     result.managedCleanupIndeterminate = mergeBridge.managedCleanupIndeterminate.load(std::memory_order_acquire);
-                    result.bridgePublication = anyChildRelocated ? FileOperations::PublicationState::Published : FileOperations::PublicationState::NotPublished;
-                    result.failurePhase      = mergeBridge.failurePhase.load(std::memory_order_acquire);
-                    result.failureStatus     = mergeBridge.failureStatus.load(std::memory_order_acquire);
+                    result.bridgePublication =
+                        mergeBridge.destinationPublicationUnknown.load(std::memory_order_acquire)
+                            ? FileOperations::PublicationState::Unknown
+                            : (anyChildRelocated ? FileOperations::PublicationState::Published : FileOperations::PublicationState::NotPublished);
+                    result.failurePhase         = mergeBridge.failurePhase.load(std::memory_order_acquire);
+                    result.failureStatus        = mergeBridge.failureStatus.load(std::memory_order_acquire);
                     result.mutationAttemptFlags = mergeBridge.mutationAttemptFlags.load(std::memory_order_acquire);
                     if (FAILED(mergeHr) && result.failurePhase == QualifiedItemFailurePhase::None)
                     {
@@ -28063,6 +31402,190 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             std::atomic<bool> hadPartialFailure{false};
             std::atomic<HRESULT> firstFailure{S_OK};
 
+            struct DeferredSelectedFileCopy final
+            {
+                size_t index = 0u;
+                CrossFileSystemBridge::DeferredCopyCollision proof;
+            };
+            const auto selectedSourceFolder = _sourcePaths.empty() ? std::filesystem::path{} : _sourcePaths.front().parent_path();
+            const auto knownRegularLeaf     = [](unsigned long attributes) noexcept
+            { return attributes != 0u && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u; };
+            // The delayed replacement proof requires plain fixed-drive parents. Exclude
+            // other namespaces before an extra destination lookup for each selected leaf.
+            const auto* firstTransfer = transferPlanBySourceIndex.empty() ? nullptr : transferPlanBySourceIndex.front();
+            // Only homogeneous managed Move plans may join this queue. Never redirect a
+            // native rename, a resolved operation, or an agreed Copy-only transfer.
+            const bool collectMove        = hasManagedMovePlans && useCrossFileSystemBridge;
+            const auto selectedStrategy   = collectMove ? FileOperations::OperationStrategy::Managed : FileOperations::OperationStrategy::Copy;
+            const bool indexOccupiedNames = collectMove || ! useCrossFileSystemBridge;
+            const auto sourceAccess = collectMove ? FileOperations::MutationInterlockAccess::WriteSource : FileOperations::MutationInterlockAccess::ReadSource;
+            const bool eligibleSelectedFiles =
+                (_operation == FILESYSTEM_COPY || collectMove) && ! useResolvedItems && _sourcePaths.size() > 1u &&
+                _sourcePathAttributesHint.size() == _sourcePaths.size() && std::ranges::all_of(_sourcePathAttributesHint, knownRegularLeaf) &&
+                selectedAdmission->interlock && ! selectedAdmission->interlock->sharedDestinationNames &&
+                ! selectedAdmission->interlock->publishesUnderWriteSourceScopes && firstTransfer &&
+                FileOperations::IsLocalFileSystemEndpoint(firstTransfer->sourceEndpoint) &&
+                FileOperations::IsLocalFileSystemEndpoint(firstTransfer->destinationEndpoint) &&
+                CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(selectedSourceFolder) &&
+                CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(destinationFolder) &&
+                ! NavigationLocation::EqualsNoCase(selectedSourceFolder.native(), destinationFolderText) &&
+                std::ranges::all_of(_sourcePaths, [&](const auto& path) noexcept { return path.parent_path() == selectedSourceFolder; });
+            const auto leafName = [](std::wstring_view path) noexcept
+            {
+                const auto separator = path.find_last_of(L"\\/");
+                return separator == std::wstring_view::npos ? path : path.substr(separator + 1u);
+            };
+            const auto occupiedName   = [&](const FileOperations::MutationInterlockScope* scope) noexcept { return leafName(scope->providerPath); };
+            const auto occupiedLeaves = [&]() noexcept -> std::vector<const FileOperations::MutationInterlockScope*>
+            {
+                if (! eligibleSelectedFiles || ! indexOccupiedNames || ! selectedAdmission->interlock->scopes || ! fileSystemIo || ! destinationFileSystemIo ||
+                    effectiveDestinationFileSystem != _fileSystem.get() || firstTransfer->strategy != selectedStrategy ||
+                    ! firstTransfer->explicitMappings.empty() ||
+                    ! NavigationLocation::EqualsNoCase(firstTransfer->sourceEndpoint.instanceId, firstTransfer->destinationEndpoint.instanceId) ||
+                    ! std::ranges::all_of(transferPlanBySourceIndex, [&](const auto* plan) noexcept { return plan == firstTransfer; }))
+                    return {};
+
+                // Missing leaves have only a parent binding. Use the already admitted exact
+                // destination file bindings to index candidates without looking up absent names again.
+                const FileOperations::MutationInterlockAuthorityNode* sourceParent      = nullptr;
+                const FileOperations::MutationInterlockAuthorityNode* destinationParent = nullptr;
+                std::vector<const FileOperations::MutationInterlockScope*> leaves;
+                std::vector<const FileOperations::ProviderIdentitySnapshot*> destinationIdentities;
+                for (const auto& scope : *selectedAdmission->interlock->scopes)
+                {
+                    if (scope.conservativeIdentityDomain || ! scope.root)
+                        return {};
+                    const bool exactLeaf   = scope.root->retained.providerPath == scope.providerPath;
+                    const bool isSource    = scope.access == sourceAccess;
+                    const bool destination = scope.access == FileOperations::MutationInterlockAccess::PublishDestination;
+                    if ((! isSource && ! destination) || (isSource && ! exactLeaf) ||
+                        (exactLeaf && scope.root->retained.authority.kind != FILESYSTEM_BOUND_REGULAR_FILE))
+                        return {};
+
+                    const auto* parent = exactLeaf ? scope.root->parent.get() : scope.root.get();
+                    auto*& common      = isSource ? sourceParent : destinationParent;
+                    if (! parent || parent->retained.authority.kind != FILESYSTEM_BOUND_DIRECTORY || (common && common != parent))
+                        return {};
+                    common = parent;
+                    if (destination && exactLeaf)
+                    {
+                        leaves.push_back(&scope);
+                        destinationIdentities.push_back(&scope.root->retained.authority.identity);
+                    }
+                }
+                if (leaves.empty() || ! sourceParent || ! destinationParent)
+                    return {};
+
+                bool sameObject   = false;
+                bool sameRevision = false;
+                if (FileOperations::CrossCheckBoundObjectIdentity(
+                        sourceParent->retained.authority, destinationParent->retained.authority, sameObject, sameRevision) != S_OK ||
+                    sameObject)
+                    return {};
+
+                // Distinct parents do not exclude hard links between the selected sources and occupied targets.
+                constexpr auto objectId = &FileOperations::ProviderIdentitySnapshot::objectId;
+                std::ranges::sort(destinationIdentities, {}, objectId);
+                if (std::ranges::adjacent_find(destinationIdentities, {}, objectId) != destinationIdentities.end())
+                    return {};
+                if (collectMove)
+                {
+                    if (leaves.size() > CrossFileSystemBridge::kMaxDeferredCopyCollisions)
+                        return {};
+                    // A long name and a DOS alias (or two hard links) can consume the same
+                    // original. Keep this selection on its ordinary route in that case.
+                    std::vector<const FileOperations::ProviderIdentitySnapshot*> sources;
+                    sources.reserve(_sourcePaths.size());
+                    for (const auto& scope : *selectedAdmission->interlock->scopes)
+                        if (scope.access == sourceAccess)
+                            sources.push_back(&scope.root->retained.authority.identity);
+                    std::ranges::sort(sources, {}, objectId);
+                    if (sources.size() != _sourcePaths.size() || std::ranges::adjacent_find(sources, {}, objectId) != sources.end())
+                        return {};
+                }
+                if (std::ranges::any_of(*selectedAdmission->interlock->scopes, [&](const auto& scope) noexcept {
+                    return scope.access == sourceAccess &&
+                           std::ranges::binary_search(destinationIdentities, scope.root->retained.authority.identity.objectId, {}, objectId);
+                }))
+                    return {};
+                std::ranges::sort(leaves, {}, occupiedName);
+                return leaves;
+            }();
+            const bool collectSelectedFiles = eligibleSelectedFiles && (! indexOccupiedNames || ! occupiedLeaves.empty());
+            std::mutex deferredSelectedFilesMutex;
+            std::deque<DeferredSelectedFileCopy> deferredSelectedFiles;
+            uint64_t deferredSelectedFileBytes = 0u;
+            const auto tryCollectSelectedCopy  = [&](size_t index) noexcept -> bool
+            {
+                if (! collectSelectedFiles || index >= transferPlanBySourceIndex.size())
+                    return false;
+                const auto& source                                     = _sourcePaths[index].native();
+                const FileOperations::MutationInterlockScope* occupied = nullptr;
+                if (indexOccupiedNames)
+                {
+                    const auto name     = leafName(source);
+                    const auto position = std::ranges::lower_bound(occupiedLeaves, name, {}, occupiedName);
+                    if (position == occupiedLeaves.end() || occupiedName(*position) != name)
+                        return false;
+                    occupied = *position;
+                }
+                const auto* plan = transferPlanBySourceIndex[index];
+                if (! plan || plan->strategy != selectedStrategy || ! FileOperations::IsLocalFileSystemEndpoint(plan->sourceEndpoint) ||
+                    ! FileOperations::IsLocalFileSystemEndpoint(plan->destinationEndpoint))
+                    return false;
+                {
+                    std::scoped_lock lock(_conflictArbiter.mutex);
+                    if (CrossFileSystemBridge::HasCopyConflictRuleLocked(*this))
+                        return false;
+                }
+
+                WaitWhilePaused();
+                if (CancelRequestedDurable() || _stopToken.stop_requested())
+                    return false;
+                std::wstring target;
+                unsigned long attributes           = 0u;
+                constexpr unsigned long ineligible = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY;
+                if (FAILED(resolveTransferDestination(index, plan, target)) || std::filesystem::path(target).parent_path() != destinationFolder ||
+                    ! destinationFileSystemIo || destinationFileSystemIo->GetAttributes(target.c_str(), &attributes) != S_OK || (attributes & ineligible) != 0u)
+                    return false;
+
+                auto proof = CrossFileSystemBridge::CaptureSelectedCopyCollision(*this, *_fileSystem, *effectiveDestinationFileSystem, *plan, source, target);
+                if (! proof)
+                    return false;
+                // The admission owns the original file binding through replay. This single-parent,
+                // unique-name Local Move publishes fresh objects. Even beyond the live-output
+                // index, the still-bound original cannot be a file published by this task.
+                if (collectMove && occupied && occupied->providerPath == target && proof->destination.identity)
+                {
+                    const auto& original = occupied->root->retained.authority;
+                    // Admission binds metadata only. Replay checks both full collected revisions.
+                    const auto& observedTarget = *proof->destination.identity;
+                    proof->admittedMoveDestination =
+                        original.boundObject && ! original.identity.objectId.empty() && ! original.identity.pathProfileId.empty() &&
+                        original.identity.pathProfileId == observedTarget.pathProfileId && original.identity.objectId == observedTarget.objectId;
+                }
+                const uint64_t bytes = sizeof(size_t) + CrossFileSystemBridge::DeferredCopyPayloadBytes(
+                                                            source, target, proof->source, proof->destination, proof->directoryChain.capacity());
+                // Reserve an equal share of the byte cap for each possible managed Move
+                // collision. An unusually large proof stays inline and cannot force a spill.
+                if (collectMove && bytes > CrossFileSystemBridge::kMaxDeferredCopyPathBytes / occupiedLeaves.size())
+                    return false;
+                {
+                    std::scoped_lock lock(_conflictArbiter.mutex, deferredSelectedFilesMutex);
+                    if (CrossFileSystemBridge::HasCopyConflictRuleLocked(*this))
+                        return false;
+                    if (deferredSelectedFiles.size() < CrossFileSystemBridge::kMaxDeferredCopyCollisions &&
+                        bytes <= CrossFileSystemBridge::kMaxDeferredCopyPathBytes - deferredSelectedFileBytes)
+                    {
+                        deferredSelectedFiles.push_back({index, std::move(*proof)});
+                        deferredSelectedFileBytes += bytes;
+                        return true;
+                    }
+                }
+                CrossFileSystemBridge::ReportCollectionLimit(*this, source, target);
+                return false;
+            };
+
             struct QualifiedItemPolicyContext final
             {
                 QualifiedItemPolicyContext(const bool& useResolvedItemsValue,
@@ -28076,6 +31599,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                            decltype(ensureResolvedDestinationParent)& ensureDestinationParent,
                                            decltype(revalidateExactTransferGuard)& revalidateTransferGuard,
                                            decltype(executeQualifiedItemMutation)& executeMutation,
+                                           decltype(tryCollectSelectedCopy)& collectSelectedCopy,
                                            std::atomic<bool>& copyOnly,
                                            std::atomic<bool>& skipped,
                                            std::atomic<bool>& partialFailure,
@@ -28100,6 +31624,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                       ensureResolvedDestinationParent(ensureDestinationParent),
                       revalidateExactTransferGuard(revalidateTransferGuard),
                       executeQualifiedItemMutation(executeMutation),
+                      tryCollectSelectedCopy(collectSelectedCopy),
                       hadCopyOnly(copyOnly),
                       hadSkipped(skipped),
                       hadPartialFailure(partialFailure),
@@ -28132,6 +31657,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                 decltype(ensureResolvedDestinationParent)& ensureResolvedDestinationParent;
                 decltype(revalidateExactTransferGuard)& revalidateExactTransferGuard;
                 decltype(executeQualifiedItemMutation)& executeQualifiedItemMutation;
+                decltype(tryCollectSelectedCopy)& tryCollectSelectedCopy;
                 std::atomic<bool>& hadCopyOnly;
                 std::atomic<bool>& hadSkipped;
                 std::atomic<bool>& hadPartialFailure;
@@ -28159,6 +31685,19 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
                 [[nodiscard]] HRESULT Process(size_t index) noexcept override
                 {
+                    if (context.tryCollectSelectedCopy(index))
+                        return S_OK; // Scheduler progress only. The selected item has no receipt yet.
+                    return Process(index, nullptr);
+                }
+
+                [[nodiscard]] HRESULT Process(size_t index,
+                                              const CrossFileSystemBridge::DeferredCopyCollision* selectedReplay,
+                                              const ConflictPromptBeginResult* settledSkip = nullptr) noexcept
+                {
+                    if (settledSkip && (! selectedReplay || settledSkip->action != ConflictAction::Skip || ! settledSkip->fromCache))
+                        return E_UNEXPECTED;
+                    if (selectedReplay && ! settledSkip && (task.CancelRequestedDurable() || task._stopToken.stop_requested()))
+                        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                     const auto itemAdmission            = task.LoadSelectedAdmission();
                     auto& _bridgeTraversalLimitHitCount = task._bridgeTraversalLimitHitCount;
                     auto& _cancelled                    = task._cancelled;
@@ -28182,7 +31721,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                     auto& transferPlanBySourceIndex                        = context.transferPlanBySourceIndex;
                     auto& resolveTransferDestination                       = context.resolveTransferDestination;
                     auto& prepareExactTransferGuard                        = context.prepareExactTransferGuard;
-                    auto& useCrossFileSystemBridge                         = context.useCrossFileSystemBridge;
+                    const bool useCrossFileSystemBridge                    = context.useCrossFileSystemBridge || selectedReplay != nullptr;
                     auto& destinationFileSystemIo                          = context.destinationFileSystemIo;
                     auto& fileSystemIo                                     = context.fileSystemIo;
                     auto& ensureResolvedDestinationParent                  = context.ensureResolvedDestinationParent;
@@ -28218,10 +31757,11 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                             itemFlags = static_cast<FileSystemFlags>(itemFlags & ~FILESYSTEM_FLAG_USE_RECYCLE_BIN);
                     }
 
-                    bool itemSucceeded        = false;
-                    bool itemSkipped          = false;
-                    bool itemPartiallySkipped = false;
-                    bool itemPartiallyFailed  = false;
+                    bool itemSucceeded         = false;
+                    bool itemSkipped           = false;
+                    bool itemPartiallySkipped  = false;
+                    bool itemPartiallyFailed   = false;
+                    bool collectedReplayHalted = false;
                     std::wstring keepBothDestinationOverride;
                     std::wstring finalDestinationPath;
                     HRESULT finalItemStatus                             = E_PENDING;
@@ -28233,8 +31773,11 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                     FileOperations::VerificationState finalVerification = FileOperations::VerificationState::NotRequested;
                     bool finalSelectedRootVerificationNotApplicable     = false;
                     std::optional<FileOperations::PublicationState> finalPartialPublication;
+                    std::optional<FileOperations::FileOperationWorkOutcomes> finalWalkedOutcomes;
+                    bool finalNativeCopyWork = false;
                     std::optional<FileOperations::ProviderIdentitySnapshot> finalRetainedSourceIdentity;
                     std::optional<FileOperations::ConflictObservationReference> finalExactDeleteObservation;
+                    std::optional<FileOperations::ConflictObservationReference> finalCollisionObservation;
                     QualifiedItemFailurePhase finalFailurePhase      = QualifiedItemFailurePhase::None;
                     HRESULT finalFailureStatus                       = S_OK;
                     uint32_t finalMutationAttemptFlags               = 0u;
@@ -28275,6 +31818,20 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
                         for (;;)
                         {
+                            // A serial cap answer can settle earlier, unchanged pairs before dispatch
+                            // continues. Use the same progress and typed terminal path, without a write.
+                            if (settledSkip)
+                            {
+                                finalDestinationPath        = selectedReplay->destinationPath;
+                                finalRetainedSourceIdentity = selectedReplay->source.identity;
+                                finalCollisionObservation   = settledSkip->acceptedObservation;
+                                finalPartialPublication     = FileOperations::PublicationState::NotPublished;
+                                finalItemStatus             = S_FALSE;
+                                itemSkipped                 = true;
+                                hadSkipped.store(true, std::memory_order_release);
+                                break;
+                            }
+                            finalCollisionObservation.reset();
 #ifdef ENABLE_TESTS
                             auto& convergenceGate = FolderWindowFileOperationsStateInternal::g_fileOpsConflictConvergenceItemPausePoint;
                             if (convergenceGate.enabled.load(std::memory_order_acquire))
@@ -28326,6 +31883,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 guardHr == S_OK ? std::optional<FileOperations::ProviderIdentitySnapshot>(transferGuard.source.identity) : std::nullopt;
                             if (samePathCopy)
                             {
+                                if (selectedReplay)
+                                    return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
                                 IFileSystemIO* const targetIo = useCrossFileSystemBridge ? destinationFileSystemIo.get() : fileSystemIo.get();
                                 const bool sourceIsDirectory  = isDirectoryShell || (index < _sourcePathAttributesHint.size() &&
                                                                                      (_sourcePathAttributesHint[index] & FILE_ATTRIBUTE_DIRECTORY) != 0u);
@@ -28399,7 +31958,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
                             {
                                 std::scoped_lock lock(_progressMutex);
-                                _progressCompletedItems = (std::max)(_progressCompletedItems, _perItemCompletedItems);
+                                _progressCompletedItems = (std::max)(_progressCompletedItems, _perItemCompletedItems.load(std::memory_order_relaxed));
                                 const uint64_t mapped   = _perItemCompletedBytes + inFlightAggregate.completedBytes;
                                 _progressCompletedBytes = (std::max)(_progressCompletedBytes, mapped);
                                 PublishProgressCountersLocked(task);
@@ -28413,23 +31972,54 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                             // The executor crosses the phase only after its live-output,
                             // circuit-breaker and retained-source gates, at a mutating entry.
                             // The per-item phase stays conservative across later retries.
+                            cookie.readonlyBlockerPath.clear();
+                            cookie.readonlyBlockerKind = FileSystemFileWorkKind::None;
                             cookie.readonlyDeleteBlocked.store(false, std::memory_order_release);
-                            const QualifiedItemMutationResult mutationResult = executeQualifiedItemMutation(
-                                index, transferPlan, itemStrategy, sourceText, destinationItemText, itemFlags, isDirectoryShell, cookie, finalExecutionPhase);
-                            HRESULT itemHr                             = mutationResult.hr;
-                            bool readOnlyDeleteWasPartial              = false;
-                            bridgeUnsupportedReparse                   = mutationResult.bridgeUnsupportedReparse;
-                            finalDestinationPath                       = destinationItemText;
+                            const QualifiedItemMutationResult mutationResult = executeQualifiedItemMutation(index,
+                                                                                                            transferPlan,
+                                                                                                            itemStrategy,
+                                                                                                            sourceText,
+                                                                                                            destinationItemText,
+                                                                                                            itemFlags,
+                                                                                                            isDirectoryShell,
+                                                                                                            cookie,
+                                                                                                            finalExecutionPhase,
+                                                                                                            transferGuard,
+                                                                                                            selectedReplay);
+                            HRESULT itemHr                                   = mutationResult.hr;
+                            if (FAILED(itemHr) && ! task.IsCancellationOutcome(itemHr) && itemHr != HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
+                                ! cookie.explicitSkipObserved.load(std::memory_order_acquire))
+                                finalCollisionObservation = cookie.terminalCollisionDecision;
+                            bool readOnlyDeleteWasPartial = false;
+                            bridgeUnsupportedReparse      = mutationResult.bridgeUnsupportedReparse;
+                            finalDestinationPath          = destinationItemText;
+                            if (! mutationResult.publishedRootPath.empty())
+                                finalDestinationPath = mutationResult.publishedRootPath;
+                            else if (! cookie.actualPublishedDestinationPath.empty())
+                                finalDestinationPath = std::move(cookie.actualPublishedDestinationPath);
                             finalManagedSourceRetained                 = mutationResult.managedSourceRetained;
                             finalSourceCleanupIndeterminate            = mutationResult.managedCleanupIndeterminate;
                             finalCleanupIndeterminate                  = finalSourceCleanupIndeterminate || mutationResult.ownedStageCleanupIndeterminate;
                             finalVerification                          = mutationResult.verification;
                             finalSelectedRootVerificationNotApplicable = mutationResult.verificationNotApplicableForSelectedRoot;
                             finalPartialPublication                    = mutationResult.bridgePublication;
-                            finalFailurePhase                          = mutationResult.failurePhase;
-                            finalFailureStatus                         = mutationResult.failureStatus;
-                            finalMutationAttemptFlags                  = mutationResult.mutationAttemptFlags;
-                            finalOwnedStageDisposition                 = mutationResult.ownedStageDisposition;
+                            finalWalkedOutcomes                        = mutationResult.walkedOutcomes;
+                            collectedReplayHalted                      = mutationResult.collectedReplayHalted;
+                            finalNativeCopyWork                        = mutationResult.nativeCopyWorkExpected;
+                            const bool nativeCopyHasFailure            = mutationResult.nativeCopyWorkExpected &&
+                                                                         mutationResult.hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) &&
+                                                                         (! finalWalkedOutcomes || finalWalkedOutcomes->failed > 0u);
+                            if (mutationResult.nativeCopyWorkExpected && finalWalkedOutcomes && finalWalkedOutcomes->skipped == 0u &&
+                                ((finalWalkedOutcomes->completed == 0u && finalWalkedOutcomes->failed == 0u) ||
+                                 (! nativeCopyHasFailure && cookie.explicitSkipObserved.load(std::memory_order_acquire))))
+                            {
+                                // Keep a root-only result when the provider did not report independent work or a typed Skip.
+                                finalWalkedOutcomes.reset();
+                            }
+                            finalFailurePhase          = mutationResult.failurePhase;
+                            finalFailureStatus         = mutationResult.failureStatus;
+                            finalMutationAttemptFlags  = mutationResult.mutationAttemptFlags;
+                            finalOwnedStageDisposition = mutationResult.ownedStageDisposition;
                             // Recursive providers/bridge walkers may consume a child Skip and finish
                             // the selected root successfully. Decide that from the executor's own
                             // status: the source-kept rewrites below also produce S_FALSE, which must
@@ -28470,12 +32060,16 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                             }
                             else if (managedMove && mutationResult.managedSourceRetained && SUCCEEDED(itemHr))
                             {
-                                LogDiagnostic(DiagnosticSeverity::Warning,
-                                              S_FALSE,
-                                              L"move.managed.sourceKept",
-                                              L"Copied; source kept because exact managed-Move cleanup was unavailable or did not commit.",
-                                              sourceText,
-                                              destinationItemText);
+                                const auto work = mutationResult.walkedOutcomes.value_or(FileOperations::FileOperationWorkOutcomes{});
+                                if (work.intentionalSourceRetained == 0u || work.intentionalSourceRetained != work.copiedSourceRetained)
+                                {
+                                    LogDiagnostic(DiagnosticSeverity::Warning,
+                                                  S_FALSE,
+                                                  L"move.managed.sourceKept",
+                                                  L"Copied; source kept because exact managed-Move cleanup was unavailable or did not commit.",
+                                                  sourceText,
+                                                  destinationItemText);
+                                }
                                 hadCopyOnly.store(true, std::memory_order_release);
                                 itemHr = S_FALSE;
                             }
@@ -28505,6 +32099,36 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                             callTotalItems                                 = finishedCall.totalItems;
                             callDiscoveredBytes                            = cookie.lastDiscoveredBytes;
 
+                            // A stopped collection has already settled the current attempt. The
+                            // remaining leaves were never dispatched, and a root retry would replay
+                            // its earlier publications. Keep the cause even with Continue on error.
+                            if (collectedReplayHalted)
+                            {
+                                HRESULT noHalt = S_OK;
+                                task._collectedCopyReplayHaltStatus.compare_exchange_strong(noHalt, itemHr, std::memory_order_acq_rel);
+                                return itemHr;
+                            }
+
+                            if (_operation == FILESYSTEM_MOVE && itemHr == COPYENGINE_E_RECYCLE_FORCE_NUKE &&
+                                mutationResult.failurePhase == QualifiedItemFailurePhase::SourceCleanup)
+                                return itemHr; // Already removed. Never offer a retry or a second deletion.
+
+                            if (itemHr == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) && transferPlan != nullptr &&
+                                FileOperations::IsLocalFileSystemEndpoint(transferPlan->destinationEndpoint))
+                            {
+                                auto [diagnosticSource, diagnosticDestination] =
+                                    GetMostSpecificPathsForDiagnostics(task, &cookie, sourceText, destinationItemText);
+                                LogDiagnostic(DiagnosticSeverity::Error,
+                                              itemHr,
+                                              L"item.destination.fileTooLarge",
+                                              L"The destination volume cannot hold this file. The task continued with the remaining items.",
+                                              diagnosticSource,
+                                              diagnosticDestination);
+                                itemPartiallyFailed = true;
+                                hadPartialFailure.store(true, std::memory_order_release);
+                                break;
+                            }
+
                             // A bridge carries publication and owned-stage truth directly, not via
                             // a native provider receipt. Never replay an uncertain or committed
                             // primary, nor leave retained stage debt behind for a new attempt.
@@ -28514,9 +32138,10 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                             const bool bridgePublished = mutationResult.bridgePublication == FileOperations::PublicationState::Published;
                             // Only a terminal traversal witness establishes Skip-only partial work.
                             // Independent unknown publication or stage debt wins.
-                            const bool bridgeSkipOnly       = mutationResult.bridgeTerminalSkip != CrossFileSystemBridge::TerminalSkip::None;
-                            const bool bridgeUnsafeToReplay = mutationResult.hostBridgeAttempt && FAILED(itemHr) && ! task.IsCancellationOutcome(itemHr) &&
-                                                              (bridgeUnknown || bridgeStageDebt || (bridgePublished && ! bridgeSkipOnly));
+                            const bool bridgeSkipOnly = mutationResult.bridgeTerminalSkip != CrossFileSystemBridge::TerminalSkip::None;
+                            const bool bridgeUnsafeToReplay =
+                                mutationResult.hostBridgeAttempt && FAILED(itemHr) && ! task.IsCancellationOutcome(itemHr) &&
+                                (bridgeUnknown || bridgeStageDebt || (bridgePublished && ! bridgeSkipOnly) || (selectedReplay && ! bridgeSkipOnly));
                             if (bridgeUnsafeToReplay)
                             {
                                 if (continueOnError)
@@ -28528,7 +32153,19 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 return itemHr;
                             }
 
-                            if (FAILED(mutationResult.hr) && mutationResult.providerMutationAttempted)
+                            if (FAILED(itemHr) && mutationResult.failurePhase == QualifiedItemFailurePhase::SourceMetadataCopyByName &&
+                                itemHr == mutationResult.failureStatus)
+                            {
+                                // The bridge already recorded the exact refusal. A generic Retry
+                                // cannot make the source identifiable or transfer its metadata.
+                                if (! continueOnError)
+                                    return itemHr;
+                                itemPartiallyFailed = true;
+                                hadPartialFailure.store(true, std::memory_order_release);
+                                break;
+                            }
+
+                            if (FAILED(mutationResult.hr) && mutationResult.providerMutationAttempted && ! mutationResult.hostBridgeAttempt)
                             {
                                 const HRESULT receiptStatus = mutationResult.hr;
                                 std::optional<FileSystemItemMutationResult> receipt;
@@ -28674,8 +32311,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
                             const bool traversalLimitReached = traversalLimitReachedForCall(
                                 itemHr, traversalLimitGenerationBefore, _bridgeTraversalLimitHitCount.load(std::memory_order_acquire));
-                            const bool skipObserved =
-                                mutationResult.hostBridgeAttempt ? bridgeSkipOnly : cookie.explicitSkipObserved.load(std::memory_order_acquire);
+                            const bool skipObserved = mutationResult.hostBridgeAttempt
+                                                          ? bridgeSkipOnly
+                                                          : ! nativeCopyHasFailure && cookie.explicitSkipObserved.load(std::memory_order_acquire);
                             const QualifiedItemTerminalDisposition terminal =
                                 mutationResult.hostBridgeAttempt && mutationResult.bridgeTerminalSkip == CrossFileSystemBridge::TerminalSkip::Root
                                     ? QualifiedItemTerminalDisposition::Skipped
@@ -28698,14 +32336,16 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
                             if (terminal == QualifiedItemTerminalDisposition::Partial)
                             {
-                                itemSucceeded        = true;
-                                itemPartiallySkipped = true;
+                                finalCollisionObservation = cookie.terminalCollisionDecision;
+                                itemSucceeded             = true;
+                                itemPartiallySkipped      = true;
                                 hadSkipped.store(true, std::memory_order_release);
                                 break;
                             }
                             if (terminal == QualifiedItemTerminalDisposition::Skipped)
                             {
-                                itemSkipped = true;
+                                finalCollisionObservation = cookie.terminalCollisionDecision;
+                                itemSkipped               = true;
                                 hadSkipped.store(true, std::memory_order_release);
                                 break;
                             }
@@ -28810,10 +32450,13 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 break;
                             }
 
+                            if (mutationResult.managedSourceRetained && mutationResult.failurePhase == QualifiedItemFailurePhase::SourceCleanup)
+                                return itemHr;
+
                             const FileSystemOperation bucketOperation = _operation;
                             IFileSystemIO* const bucketFileSystemIo   = useCrossFileSystemBridge ? destinationFileSystemIo.get() : fileSystemIo.get();
-                            ConflictBucket bucket                     = ClassifyConflictBucket(
-                                bucketOperation, itemFlags, bucketFileSystemIo, itemHr, sourceText, destinationItemText, bridgeUnsupportedReparse);
+                            ConflictBucket bucket =
+                                ClassifyConflictBucket(bucketOperation, itemFlags, bucketFileSystemIo, itemHr, sourceText, bridgeUnsupportedReparse);
                             if (exactReadOnlyDeleteScope && cookie.readonlyDeleteBlocked.load(std::memory_order_acquire))
                                 bucket = ConflictBucket::ReadOnlyRegularFile;
                             if (bucket == ConflictBucket::RecycleFailed)
@@ -28853,6 +32496,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                             // A later provider-returned decision is a different prompt scope; the
                             // exact Recycle escalation reference cannot describe its result.
                             finalExactDeleteObservation.reset();
+                            finalCollisionObservation.reset();
                             ConflictPromptBeginResult promptBegin = BeginProviderReturnedConflictPrompt(
                                 task, &cookie, bucket, itemHr, sourceText, destinationItemText, allowRetry, attemptCount, false, allowReadOnlyDelete);
                             bucket                   = promptBegin.bucket;
@@ -28866,13 +32510,18 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                     task, &cookie, bucket, itemHr, sourceText, destinationItemText, allowRetry, attemptCount, true, allowReadOnlyDelete);
                             }
                             ConflictAction action = promptBegin.action;
+                            std::optional<FileOperations::ConflictObservationReference> observedCollision;
                             if (promptBegin.ownsPrompt)
                             {
-                                action = WaitForConflictDecision(task, &cookie, promptBegin.decisionScope).first;
+                                action = WaitForConflictDecision(task, &cookie, promptBegin.decisionScope, &observedCollision).first;
                             }
+                            if (task._sourcePaths.size() != 1u || cookie.sourceIsDirectory ||
+                                (bucket != ConflictBucket::RegularFileExists && bucket != ConflictBucket::ReadOnlyRegularFileExists))
+                                observedCollision.reset();
 
                             if (action == ConflictAction::Overwrite)
                             {
+                                finalCollisionObservation = observedCollision;
                                 if (bucketIndex < cachedModifierAttempts.size())
                                 {
                                     ++cachedModifierAttempts[bucketIndex];
@@ -28896,6 +32545,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
                             if (action == ConflictAction::ReplaceReadOnly)
                             {
+                                finalCollisionObservation = observedCollision;
                                 if (bucketIndex < cachedModifierAttempts.size())
                                 {
                                     ++cachedModifierAttempts[bucketIndex];
@@ -28944,13 +32594,19 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 }
                                 if (bucket == ConflictBucket::SharingViolation)
                                 {
-                                    Sleep(750);
+                                    // Wait on the same condition that RequestCancel wakes. Never
+                                    // start another provider call after the user stops the task.
+                                    std::unique_lock retryLock(task._pauseMutex);
+                                    if (task._pauseCv.wait_for(
+                                            retryLock, std::chrono::milliseconds(750), [&]() noexcept { return task.CancelRequestedDurable(); }))
+                                        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                                 }
                                 continue;
                             }
 
                             if (action == ConflictAction::Skip || action == ConflictAction::SkipAll)
                             {
+                                finalCollisionObservation = observedCollision;
                                 auto [diagnosticSource, diagnosticDestination] =
                                     GetMostSpecificPathsForDiagnostics(task, &cookie, sourceText, destinationItemText);
                                 task.RecordDiagnostic(DiagnosticSeverity::Info,
@@ -29006,11 +32662,12 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 _perItemCompletedBytes += bytesForItem;
                             }
 
-                            if (_perItemCompletedItems < std::numeric_limits<unsigned long>::max())
+                            const auto settled = _perItemCompletedItems.load(std::memory_order_relaxed);
+                            if (settled < std::numeric_limits<unsigned long>::max())
                             {
-                                ++_perItemCompletedItems;
+                                _perItemCompletedItems.store(settled + 1u, std::memory_order_relaxed);
                             }
-                            _progressCompletedItems = (std::max)(_progressCompletedItems, _perItemCompletedItems);
+                            _progressCompletedItems = (std::max)(_progressCompletedItems, _perItemCompletedItems.load(std::memory_order_relaxed));
                             const uint64_t mapped   = _perItemCompletedBytes + inFlightAggregate.completedBytes;
                             _progressCompletedBytes = (std::max)(_progressCompletedBytes, mapped);
                             PublishProgressCountersLocked(task);
@@ -29025,6 +32682,12 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                         finalFailurePhase  = finalVerification == FileOperations::VerificationState::Failed ? QualifiedItemFailurePhase::Verification
                                                                                                             : QualifiedItemFailurePhase::ProviderNative;
                         finalFailureStatus = typedStatus;
+                    }
+                    if (finalNativeCopyWork && itemSkipped && finalWalkedOutcomes && finalWalkedOutcomes->completed == 0u && finalWalkedOutcomes->skipped == 0u)
+                    {
+                        // The caller can resolve a no-publication native failure by explicitly
+                        // skipping the root. The failed attempt is not an additional item.
+                        finalWalkedOutcomes.reset();
                     }
                     storeQualifiedItemResult(index,
                                              itemStrategy,
@@ -29043,8 +32706,10 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                              finalVerification,
                                              finalRetainedSourceIdentity ? &finalRetainedSourceIdentity.value() : nullptr,
                                              finalSelectedRootVerificationNotApplicable,
-                                             finalExactDeleteObservation,
-                                             finalSourceMissingBeforeMutation);
+                                             finalExactDeleteObservation ? finalExactDeleteObservation : finalCollisionObservation,
+                                             finalSourceMissingBeforeMutation,
+                                             collectedReplayHalted,
+                                             finalWalkedOutcomes);
 
                     const uint64_t publicationValue = finalPartialPublication.has_value()
                                                           ? static_cast<uint64_t>(finalPartialPublication.value())
@@ -29081,6 +32746,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                          ensureResolvedDestinationParent,
                                                          revalidateExactTransferGuard,
                                                          executeQualifiedItemMutation,
+                                                         tryCollectSelectedCopy,
                                                          hadCopyOnly,
                                                          hadSkipped,
                                                          hadPartialFailure,
@@ -29124,11 +32790,43 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             }
             else
             {
-                // Providers that require serialized/task-thread execution keep that thread
-                // affinity; they invoke the same policy function without entering the scheduler.
+                // Only serial dispatch is quiescent between items. A cached Skip must
+                // settle matching earlier selections before another question can block them.
+                bool capSkipApplied       = false;
+                const auto settleCapSkips = [&]() noexcept -> HRESULT
+                {
+                    if (capSkipApplied || deferredSelectedFiles.empty() || ! CrossFileSystemBridge::HasCollectedCopyCapSkipRule(*this))
+                        return S_OK;
+                    capSkipApplied = true;
+                    for (auto& pending : deferredSelectedFiles)
+                    {
+                        WaitWhilePaused();
+                        if (CancelRequestedDurable() || _stopToken.stop_requested())
+                            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                        const auto& route = *transferPlanBySourceIndex[pending.index];
+                        PerItemCallbackCookie item{pending.index};
+                        item.operationFlags           = _flags;
+                        item.operationDestinationPath = pending.proof.destinationPath;
+                        const auto answer             = CrossFileSystemBridge::MatchCollectedCopyCapSkip(
+                            *this, &item, *_fileSystem, *effectiveDestinationFileSystem, route.sourceEndpoint, route.destinationEndpoint, pending.proof);
+                        if (answer.action == ConflictAction::Cancel)
+                            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                        if (answer.action != ConflictAction::Skip)
+                            continue;
+                        const HRESULT status = itemPolicy.Process(pending.index, &pending.proof, &answer);
+                        if (FAILED(status))
+                            return status;
+                        pending.proof.settled = true;
+                    }
+                    std::erase_if(deferredSelectedFiles, [](const auto& pending) noexcept { return pending.proof.settled; });
+                    return S_OK;
+                };
                 for (size_t index = 0; index < _sourcePaths.size(); ++index)
                 {
-                    const HRESULT itemHr = itemPolicy.Process(index);
+                    const auto previousPending = deferredSelectedFiles.size();
+                    HRESULT itemHr             = itemPolicy.Process(index);
+                    if (SUCCEEDED(itemHr) && previousPending != 0u && previousPending == deferredSelectedFiles.size())
+                        itemHr = settleCapSkips();
                     if (FAILED(itemHr))
                     {
                         firstFailure.store(itemHr, std::memory_order_release);
@@ -29136,6 +32834,26 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                     }
                 }
             }
+
+            // The workers can finish probing out of order. Ask in the user's selection
+            // order once all probes have joined, including after a parallel Copy.
+            std::ranges::sort(deferredSelectedFiles, {}, &DeferredSelectedFileCopy::index);
+            uint32_t remainingSelectedQuestions = static_cast<uint32_t>(deferredSelectedFiles.size());
+            for (auto& pending : deferredSelectedFiles)
+            {
+                if (FAILED(firstFailure.load(std::memory_order_acquire)) || CancelRequestedDurable() || _stopToken.stop_requested())
+                    break;
+                pending.proof.remainingQuestions = remainingSelectedQuestions--;
+                const HRESULT itemHr             = itemPolicy.Process(pending.index, &pending.proof);
+                if (FAILED(itemHr))
+                {
+                    firstFailure.store(itemHr, std::memory_order_release);
+                    break;
+                }
+            }
+            if (! deferredSelectedFiles.empty() && (CancelRequestedDurable() || _stopToken.stop_requested()) &&
+                SUCCEEDED(firstFailure.load(std::memory_order_acquire)))
+                firstFailure.store(HRESULT_FROM_WIN32(ERROR_CANCELLED), std::memory_order_release);
 
             ClearConflictPrompt(*this);
 
@@ -29474,7 +33192,7 @@ void FolderWindow::FileOperationState::Task::ReportMetadataOutcome(std::wstring_
     {
         if ((lost & feature.mask) != 0u)
         {
-            RecordDiagnostic(DiagnosticSeverity::Warning,
+            RecordDiagnostic((outcome.acceptedCopyLoss & feature.mask) != 0u ? DiagnosticSeverity::Info : DiagnosticSeverity::Warning,
                              status,
                              std::format(L"metadata.{}.lost", feature.name),
                              std::format(L"Destination did not preserve {} metadata.", feature.name),
@@ -29527,6 +33245,14 @@ void FolderWindow::FileOperationState::Task::RecordMetadataNotes() noexcept
         recordNote(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
                    L"metadata.basic.unsupported",
                    LocalizedDiagnosticText{IDS_FMT_FILEOPS_NOTE_METADATA_NOT_KEPT, destinationFolder});
+    }
+    const uint64_t folders = _metadataUnsupportedDirectories.exchange(0u, std::memory_order_acq_rel);
+    if (folders != 0u)
+    {
+        const auto count = static_cast<unsigned long>((std::min)(folders, static_cast<uint64_t>(std::numeric_limits<unsigned long>::max())));
+        recordNote(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                   L"metadata.directory.unsupported",
+                   LocalizedDiagnosticText{IDS_FMT_FILEOPS_NOTE_FOLDER_METADATA_NOT_RESTORED, count});
     }
 }
 

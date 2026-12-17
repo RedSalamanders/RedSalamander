@@ -87,6 +87,7 @@ constexpr uint32_t kPromptOptionVerify    = 0xF002u;
 constexpr uint32_t kPromptOptionExecution = 0xF003u;
 constexpr uint32_t kPromptOptionBandwidth = 0xF004u;
 constexpr uint32_t kPromptEditBandwidth   = 0xF005u;
+constexpr uint32_t kPromptOptionCollision = 0xF006u;
 
 [[nodiscard]] std::vector<RedSalamander::Ui::AlertOptionChoice> BuildFileOperationBandwidthChoices(uint64_t selectedLimit)
 {
@@ -668,7 +669,8 @@ public:
                                                        options.verificationAvailability == HOST_FILE_OPERATION_VERIFICATION_CHECK_DURING_OPERATION ||
                                                        options.verificationAvailability == HOST_FILE_OPERATION_VERIFICATION_NOT_APPLICABLE;
             if (options.sizeBytes < sizeof(HostFileOperationPromptOptions) || ! validPresentation || ! validLinkPolicy || ! validExecution ||
-                ! validVerificationAvailability || options.verifyAfterCopy > 1u || options.clipboardMoveConsumesCutList > 1u)
+                ! validVerificationAvailability || options.verifyAfterCopy > 1u || options.clipboardMoveConsumesCutList > 1u ||
+                options.collisionPolicy > HOST_FILE_OPERATION_COLLISION_REPLACE_OLDER)
             {
                 return E_INVALIDARG;
             }
@@ -2194,6 +2196,16 @@ private:
                 verifyLabel = LoadStringResource(nullptr, IDS_FILEOPS_CONFIRM_VERIFY_RUNTIME_CHECK);
             }
             addOption(kPromptOptionVerify, std::move(verifyLabel), std::move(verifyChoices), selectedVerify);
+            if (options.collisionPolicy != HOST_FILE_OPERATION_COLLISION_UNSPECIFIED)
+            {
+                addOption(kPromptOptionCollision,
+                          LoadStringResource(nullptr, IDS_FILEOPS_CONFIRM_COLLISION),
+                          {{HOST_FILE_OPERATION_COLLISION_ASK, LoadStringResource(nullptr, IDS_FILEOPS_CONFIRM_COLLISION_ASK)},
+                           {HOST_FILE_OPERATION_COLLISION_SKIP, LoadStringResource(nullptr, IDS_FILEOPS_CONFIRM_LINKS_SKIP)},
+                           {HOST_FILE_OPERATION_COLLISION_KEEP_BOTH, LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_KEEP_BOTH)},
+                           {HOST_FILE_OPERATION_COLLISION_REPLACE_OLDER, LoadStringResource(nullptr, IDS_FILEOPS_CONFIRM_COLLISION_REPLACE_OLDER)}},
+                          options.collisionPolicy);
+            }
             addOption(kPromptOptionExecution,
                       LoadStringResource(nullptr, IDS_FILEOPS_CONFIRM_START),
                       {{HOST_FILE_OPERATION_EXECUTION_QUEUE, LoadStringResource(nullptr, IDS_FILEOPS_BTN_MODE_QUEUE)},
@@ -2404,6 +2416,10 @@ private:
             if (const auto value = overlayWindow.GetOptionValue(kPromptOptionVerify); value.has_value())
             {
                 accepted.verifyAfterCopy = value.value() != 0u ? 1u : 0u;
+            }
+            if (const auto value = overlayWindow.GetOptionValue(kPromptOptionCollision); value.has_value())
+            {
+                accepted.collisionPolicy = static_cast<HostFileOperationCollisionPolicy>(value.value());
             }
             if (const auto value = overlayWindow.GetOptionValue(kPromptOptionExecution); value.has_value())
             {

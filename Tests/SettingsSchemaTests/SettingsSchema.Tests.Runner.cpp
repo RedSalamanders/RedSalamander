@@ -147,6 +147,18 @@ void TestRealSchema(const std::wstring& schemaPath, bool& success)
               parallel->defaultValue == L"4",
           L"shared transfers: schema exposes the File Operations control with default four",
           success);
+    constexpr std::array confirmationKeys{L"copy", L"move", L"paste", L"dragDrop", L"delete"};
+    for (size_t index = 0u; index < confirmationKeys.size(); ++index)
+    {
+        const auto* field = FindByPath(fields, std::format(L"confirmationSettings.confirmOn.{}", confirmationKeys[index]));
+        Check(field && field->paneName == L"Confirmation" && field->controlType == L"custom" && field->schemaType == L"boolean" &&
+                  field->defaultValue == L"false" && field->displayOrder == static_cast<int>((index + 1u) * 10u),
+              std::format(L"confirmation schema: {} is an ordered, off-by-default Boolean", confirmationKeys[index]).c_str(),
+              success);
+    }
+    Check(std::ranges::count_if(fields, [](const SettingField& field) noexcept { return field.paneName == L"Confirmation"; }) == 5,
+          L"confirmation schema: only the five supported fields appear in the Confirmation pane",
+          success);
     Check(funcBar != nullptr, L"real schema: anchor mainMenuSettings.functionBarVisible present", success);
     if (funcBar != nullptr)
     {
@@ -1825,6 +1837,72 @@ void TestFileOperationQueueDefaultSettings(bool& success)
           success);
 }
 
+void TestConfirmationSettingsPersistence(bool& success)
+{
+    using namespace Common::Settings;
+    const std::wstring appId = std::format(L"RedSalamanderConfirmation-{}-{}", GetCurrentProcessId(), GetTickCount64());
+    CleanupSettingsTestArtifacts(appId);
+    const auto cleanup = wil::scope_exit([&]() noexcept { CleanupSettingsTestArtifacts(appId); });
+    const auto path    = GetSettingsPath(appId);
+
+    constexpr std::array<std::string_view, 4> defaults{
+        R"json({"schemaVersion":16,"fileOperations":{"verifyAfterCopy":true}})json",
+        R"json({"schemaVersion":16,"fileOperations":{"verifyAfterCopy":true},"confirmations":[]})json",
+        R"json({"schemaVersion":16,"fileOperations":{"verifyAfterCopy":true},"confirmations":{"confirmOn":true}})json",
+        R"json({"schemaVersion":16,"fileOperations":{"verifyAfterCopy":true},"confirmations":{"confirmOn":{"copy":false,"unused":true}}})json",
+    };
+    Check(! HasNonDefaultConfirmationSettings(ConfirmationSettings{}), L"confirmation store: new values default to all off", success);
+    for (const auto fixture : defaults)
+    {
+        Settings loaded{};
+        Check(WriteTestBytes(path, fixture) && TryLoadSettingsNoRecovery(appId, loaded) == S_OK && ! loaded.confirmations && loaded.fileOperations &&
+                  loaded.fileOperations->verifyAfterCopy && ReadTestBytes(path) == fixture,
+              L"confirmation store: missing, malformed, or default-only values load as defaults without rewriting the profile",
+              success);
+    }
+
+    constexpr std::string_view mixedFixture =
+        R"json({"schemaVersion":16,"fileOperations":{"verifyAfterCopy":true},"futureConfirmationFixture":{"keep":true},"confirmations":{"unusedConfirmation":true,"confirmOn":{"copy":true,"move":"true","paste":1,"dragDrop":null,"delete":true,"unusedTarget":true}}})json";
+    const ConfirmationSettings mixedExpected{.confirmOn = {.copy = true, .deleteItems = true}};
+    Settings working{};
+    const bool loadedMixed = WriteTestBytes(path, mixedFixture) && TryLoadSettingsNoRecovery(appId, working) == S_OK && working.confirmations &&
+                             *working.confirmations == mixedExpected && working.fileOperations && working.fileOperations->verifyAfterCopy;
+    Check(loadedMixed, L"confirmation store: an invalid field does not disable valid Copy and Recycle settings", success);
+    if (! loadedMixed)
+    {
+        return;
+    }
+
+    const bool savedMixed = SaveSettings(appId, working) == S_OK;
+    const auto mixedBytes = ReadTestBytes(path);
+    Settings reloaded{};
+    Check(savedMixed && mixedBytes.find("\"delete\"") != std::string::npos && mixedBytes.find("\"deleteItems\"") == std::string::npos &&
+              mixedBytes.find("\"move\"") == std::string::npos && mixedBytes.find("\"paste\"") == std::string::npos &&
+              mixedBytes.find("\"dragDrop\"") == std::string::npos && mixedBytes.find("unusedConfirmation") == std::string::npos &&
+              mixedBytes.find("unusedTarget") == std::string::npos && TryLoadSettingsNoRecovery(appId, reloaded) == S_OK && reloaded.confirmations &&
+              *reloaded.confirmations == mixedExpected && reloaded.fileOperations && reloaded.fileOperations->verifyAfterCopy,
+          L"confirmation store: a partial selection round-trips with the JSON delete key and prunes disabled or unknown fields",
+          success);
+
+    const ConfirmationSettings allEnabled{.confirmOn = {.copy = true, .move = true, .paste = true, .dragDrop = true, .deleteItems = true}};
+    working.confirmations = allEnabled;
+    Settings allReloaded{};
+    Check(HasNonDefaultConfirmationSettings(allEnabled) && SaveSettings(appId, working) == S_OK && TryLoadSettingsNoRecovery(appId, allReloaded) == S_OK &&
+              allReloaded.confirmations && *allReloaded.confirmations == allEnabled,
+          L"confirmation store: all five enabled values round-trip",
+          success);
+
+    working.confirmations.emplace();
+    const bool savedDefaults = SaveSettings(appId, working) == S_OK;
+    const auto defaultBytes  = ReadTestBytes(path);
+    Settings reset{};
+    Check(savedDefaults && defaultBytes.find("\"confirmations\"") == std::string::npos &&
+              defaultBytes.find("\"futureConfirmationFixture\"") != std::string::npos && TryLoadSettingsNoRecovery(appId, reset) == S_OK &&
+              ! reset.confirmations && reset.fileOperations && reset.fileOperations->verifyAfterCopy,
+          L"confirmation store: restoring defaults removes the section and preserves unrelated known and opaque settings",
+          success);
+}
+
 void TestFileOperationCopyLinkPolicySettings(bool& success)
 {
     using namespace Common::Settings;
@@ -2248,6 +2326,7 @@ int wmain(int argc, wchar_t** argv)
     TestConnectionProfileIdentityGuards(success);
     TestFileOperationParallelLimitSettings(success);
     TestFileOperationQueueDefaultSettings(success);
+    TestConfirmationSettingsPersistence(success);
     TestFileOperationCopyLinkPolicySettings(success);
     TestVerifiedSmbDeleteSourceSettings(success);
 

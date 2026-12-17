@@ -6,6 +6,7 @@
 
 #include "ContentDigest.h"
 #include "FileSystemS3.Internal.h"
+#include "PlugInterfaces/FileSystemWriterReplacement.h"
 
 #include <algorithm>
 #include <atomic>
@@ -20,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -274,8 +276,9 @@ struct HttpResponse final
     int status = 200;
     std::vector<std::pair<std::string, std::string>> headers;
     std::vector<uint8_t> body;
-    bool headOnly = false; // send the body's Content-Length but no body (HEAD)
-    bool dripBody = false; // send the body in slow slices (bytes still flowing)
+    bool headOnly       = false; // send the body's Content-Length but no body (HEAD)
+    bool dripBody       = false; // send the body in slow slices (bytes still flowing)
+    bool dropConnection = false;
 };
 
 [[nodiscard]] std::string_view ReasonPhrase(int status) noexcept
@@ -294,6 +297,7 @@ struct HttpResponse final
         case 412: return "Precondition Failed";
         case 416: return "Range Not Satisfiable";
         case 500: return "Internal Server Error";
+        case 501: return "Not Implemented";
         default: return "Unknown";
     }
 }
@@ -379,6 +383,7 @@ struct StoredObject final
     std::string etag;
     std::string crc64NvmeBase64; // S3 reports the full-object CRC-64/NVME of stored content (R3-2 writer proof)
     std::chrono::sys_seconds modified{};
+    std::string versionId;
 };
 
 [[nodiscard]] std::string ComputeCrc64NvmeBase64(const std::vector<uint8_t>& bytes)
@@ -405,6 +410,20 @@ struct RequestRecord final
 class FakeS3Endpoint final
 {
 public:
+    enum class GuardedPublication
+    {
+        Copy,
+        LoseCopyReply,
+        LoseRelayReply,
+    };
+
+    enum class PublicationTarget
+    {
+        Replacement,
+        NewObject,
+        BackupPrefix,
+    };
+
     FakeS3Endpoint() = default;
     ~FakeS3Endpoint()
     {
@@ -426,17 +445,26 @@ public:
         _buckets.insert(std::move(bucket));
     }
 
-    void SeedObject(std::string_view bucket, std::string_view key, std::vector<uint8_t> bytes)
+    void SeedObject(
+        std::string_view bucket, std::string_view key, std::vector<uint8_t> bytes, std::string versionId = {}, std::chrono::sys_seconds modified = NowSeconds())
     {
         std::scoped_lock lock(_stateMutex);
         _buckets.insert(std::string(bucket));
-        StoreLocked(bucket, key, std::move(bytes));
+        StoreLocked(bucket, key, std::move(bytes), std::move(versionId), modified);
     }
 
     [[nodiscard]] bool HasObject(std::string_view bucket, std::string_view key) const
     {
         std::scoped_lock lock(_stateMutex);
         return _objects.contains(ObjectId(bucket, key));
+    }
+
+    [[nodiscard]] bool HasObjectWithPrefixAndBytes(std::string_view bucket, std::string_view keyPrefix, std::span<const uint8_t> bytes) const
+    {
+        std::scoped_lock lock(_stateMutex);
+        const auto prefix = ObjectId(bucket, keyPrefix);
+        return std::ranges::any_of(
+            _objects, [&](const auto& entry) noexcept { return entry.first.starts_with(prefix) && std::ranges::equal(entry.second.bytes, bytes); });
     }
 
     // The fixture holds the reply to `method` for `stallMs` (or until it stops): a server that
@@ -457,10 +485,30 @@ public:
         _dripTickMs       = tickMs;
     }
 
-    [[nodiscard]] size_t RequestCount(std::string_view method) const
+    [[nodiscard]] size_t RequestCount(std::string_view method, std::string_view path = {}, int status = 0) const
     {
         std::scoped_lock lock(_stateMutex);
-        return static_cast<size_t>(std::ranges::count_if(_requests, [&](const RequestRecord& record) noexcept { return record.method == method; }));
+        return static_cast<size_t>(std::ranges::count_if(_requests, [&](const RequestRecord& record) noexcept {
+            return record.method == method && (path.empty() || record.path == path) && (status == 0 || record.status == status);
+        }));
+    }
+
+    void RequireGuardedPublication(std::string_view bucket,
+                                   std::string_view key,
+                                   GuardedPublication publication,
+                                   PublicationTarget target = PublicationTarget::Replacement)
+    {
+        std::scoped_lock lock(_stateMutex);
+        _guardedPublicationId = ObjectId(bucket, key);
+        _guardedPublication   = publication;
+        _publicationTarget    = target;
+    }
+
+    void DropReplyAfterDelete(std::string_view bucket, std::string_view key, std::string replacementVersion = {})
+    {
+        std::scoped_lock lock(_stateMutex);
+        _dropDeleteReplyId             = ObjectId(bucket, key);
+        _replacementAfterDeleteVersion = std::move(replacementVersion);
     }
 
     // The last `maxEntries` requests as " [METHOD path -> status]" for failure messages.
@@ -531,13 +579,15 @@ private:
         return id;
     }
 
-    void StoreLocked(std::string_view bucket, std::string_view key, std::vector<uint8_t> bytes)
+    void StoreLocked(
+        std::string_view bucket, std::string_view key, std::vector<uint8_t> bytes, std::string versionId = {}, std::chrono::sys_seconds modified = NowSeconds())
     {
         StoredObject object;
         object.etag            = ComputeEtag(bytes);
         object.crc64NvmeBase64 = ComputeCrc64NvmeBase64(bytes);
-        object.modified        = NowSeconds();
+        object.modified        = modified;
         object.bytes           = std::move(bytes);
+        object.versionId       = std::move(versionId);
         _objects.insert_or_assign(ObjectId(bucket, key), std::move(object));
     }
 
@@ -751,18 +801,34 @@ private:
             }
             request.body.assign(buffer.begin(), buffer.begin() + static_cast<ptrdiff_t>(contentLength));
             buffer.erase(0, contentLength);
-            const std::string* contentEncoding = request.Header("content-encoding");
-            if (contentEncoding != nullptr && ToLowerAscii(*contentEncoding).find("aws-chunked") != std::string::npos)
+        }
+
+        // A checksum trailer can add aws-chunked payload framing inside HTTP chunked
+        // transport. Apply the content decoder after either HTTP body reader.
+        const std::string* contentEncoding = request.Header("content-encoding");
+        if (contentEncoding != nullptr && ToLowerAscii(*contentEncoding).find("aws-chunked") != std::string::npos)
+        {
+            std::optional<size_t> expectedSize;
+            if (const auto* length = request.Header("x-amz-decoded-content-length"))
             {
-                std::vector<uint8_t> decoded;
-                size_t consumed = 0u;
-                const std::string_view framed(reinterpret_cast<const char*>(request.body.data()), request.body.size());
-                if (! TryDecodeChunked(framed, decoded, consumed))
-                {
+                const auto* end   = length->data() + length->size();
+                const auto parsed = std::from_chars(length->data(), end, expectedSize.emplace());
+                if (parsed.ec != std::errc{} || parsed.ptr != end)
                     return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-                }
-                request.body = std::move(decoded);
             }
+            // A single chunk stream can serve both roles. Never parse already-decoded
+            // object bytes as chunk headers just because the payload resembles them.
+            if (chunked && expectedSize == request.body.size())
+                return S_OK;
+
+            if (request.body.empty())
+                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            std::vector<uint8_t> decoded;
+            size_t consumed = 0u;
+            const std::string_view framed(reinterpret_cast<const char*>(request.body.data()), request.body.size());
+            if (! TryDecodeChunked(framed, decoded, consumed) || consumed != framed.size() || (expectedSize && decoded.size() != *expectedSize))
+                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            request.body = std::move(decoded);
         }
         return S_OK;
     }
@@ -860,6 +926,8 @@ private:
                     _requests[recordIndex].status = response.status;
                 }
             }
+            if (response.dropConnection)
+                return;
             const HRESULT sendHr = SendResponse(socketValue, stopToken, response, dripBytes, dripMs);
             if (FAILED(sendHr) || request.closeAfter)
             {
@@ -1057,6 +1125,10 @@ private:
     static void AddObjectHeaders(HttpResponse& response, const StoredObject& object)
     {
         response.headers.emplace_back("ETag", object.etag);
+        if (! object.versionId.empty())
+        {
+            response.headers.emplace_back("x-amz-version-id", object.versionId);
+        }
         response.headers.emplace_back("x-amz-checksum-crc64nvme", object.crc64NvmeBase64);
         response.headers.emplace_back("x-amz-checksum-type", "FULL_OBJECT");
         response.headers.emplace_back("Last-Modified", Rfc1123(object.modified));
@@ -1171,7 +1243,7 @@ private:
         return response;
     }
 
-    [[nodiscard]] const StoredObject* ResolveCopySourceLocked(const HttpRequest& request, HttpResponse& failure) const
+    [[nodiscard]] const StoredObject* ResolveCopySourceLocked(const HttpRequest& request, HttpResponse& failure, bool requirePin = false) const
     {
         const std::string* copySource = request.Header("x-amz-copy-source");
         if (copySource == nullptr)
@@ -1179,8 +1251,11 @@ private:
             return nullptr;
         }
         std::string source = PercentDecode(*copySource);
-        if (const size_t versionCut = source.find('?'); versionCut != std::string::npos)
+        std::string versionId;
+        constexpr std::string_view versionParameter = "?versionId=";
+        if (const size_t versionCut = source.rfind(versionParameter); versionCut != std::string::npos)
         {
+            versionId = source.substr(versionCut + versionParameter.size());
             source.erase(versionCut);
         }
         if (! source.empty() && source.front() == '/')
@@ -1191,6 +1266,17 @@ private:
         if (it == _objects.end())
         {
             failure = MakeErrorResponse(404, "NoSuchKey", "The specified key does not exist.", source);
+            return nullptr;
+        }
+        if (! versionId.empty() && versionId != it->second.versionId)
+        {
+            failure = MakeErrorResponse(404, "NoSuchVersion", "The specified source version does not exist.", source);
+            return nullptr;
+        }
+        const auto* sourceMatch = request.Header("x-amz-copy-source-if-match");
+        if (requirePin && (versionId.empty() || sourceMatch == nullptr || StripQuotes(*sourceMatch) != StripQuotes(it->second.etag)))
+        {
+            failure = MakeErrorResponse(412, "PreconditionFailed", "A guarded copy requires the exact source version and ETag.", source);
             return nullptr;
         }
         if (auto failed = CheckPreconditions(request, &it->second, "x-amz-copy-source-if-match", "x-amz-copy-source-if-none-match"); failed.has_value())
@@ -1245,6 +1331,8 @@ private:
                     std::format("<?xml version=\"1.0\" encoding=\"UTF-8\"?><CopyPartResult><LastModified>{}</LastModified><ETag>{}</ETag></CopyPartResult>",
                                 Iso8601(NowSeconds()),
                                 XmlEscape(etag)));
+                if (! source->versionId.empty())
+                    response.headers.emplace_back("x-amz-copy-source-version-id", source->versionId);
                 return response;
             }
             partBytes              = request.body;
@@ -1255,32 +1343,61 @@ private:
             return response;
         }
 
-        const auto existing         = _objects.find(ObjectId(bucket, key));
+        const std::string objectId  = ObjectId(bucket, key);
+        const auto existing         = _objects.find(objectId);
         const StoredObject* current = existing == _objects.end() ? nullptr : &existing->second;
+        const bool guarded =
+            _publicationTarget == PublicationTarget::BackupPrefix ? objectId.starts_with(_guardedPublicationId) : objectId == _guardedPublicationId;
+        const bool copyObject = request.Header("x-amz-copy-source") != nullptr;
+        if (guarded)
+        {
+            if (_publicationTarget == PublicationTarget::Replacement)
+            {
+                const auto* destinationMatch = request.Header("if-match");
+                if (destinationMatch == nullptr || current == nullptr || StripQuotes(*destinationMatch) != StripQuotes(current->etag))
+                    return MakeErrorResponse(412, "PreconditionFailed", "A guarded overwrite requires the exact destination If-Match.", request.path);
+            }
+            else
+            {
+                const auto* destinationNoneMatch = request.Header("if-none-match");
+                if (destinationNoneMatch == nullptr || *destinationNoneMatch != "*")
+                    return MakeErrorResponse(412, "PreconditionFailed", "A create-only publication requires destination If-None-Match: *.", request.path);
+            }
+            if (! copyObject && _guardedPublication != GuardedPublication::LoseRelayReply)
+                return MakeErrorResponse(412, "PreconditionFailed", "Expected a guarded server-side copy.", request.path);
+        }
         if (auto failed = CheckPreconditions(request, current, "if-match", "if-none-match"); failed.has_value())
         {
             return std::move(failed.value());
         }
-        if (request.Header("x-amz-copy-source") != nullptr)
+        if (copyObject)
         {
             HttpResponse failure;
-            const StoredObject* source = ResolveCopySourceLocked(request, failure);
+            const StoredObject* source = ResolveCopySourceLocked(request, failure, guarded);
             if (source == nullptr)
             {
                 return failure;
             }
-            std::vector<uint8_t> copy = source->bytes;
+            if (guarded && _guardedPublication == GuardedPublication::LoseRelayReply)
+                return MakeErrorResponse(501, "NotImplemented", "This fixture disables server-side copy before publication.", request.path);
+            const std::string sourceVersionId = source->versionId;
+            std::vector<uint8_t> copy         = source->bytes;
             StoreLocked(bucket, key, std::move(copy));
-            const StoredObject& stored = _objects.at(ObjectId(bucket, key));
-            return MakeXmlResponse(
+            const StoredObject& stored = _objects.at(objectId);
+            HttpResponse response      = MakeXmlResponse(
                 200,
                 std::format("<?xml version=\"1.0\" encoding=\"UTF-8\"?><CopyObjectResult><LastModified>{}</LastModified><ETag>{}</ETag></CopyObjectResult>",
                             Iso8601(stored.modified),
                             XmlEscape(stored.etag)));
+            if (! sourceVersionId.empty())
+                response.headers.emplace_back("x-amz-copy-source-version-id", sourceVersionId);
+            response.dropConnection = guarded && _guardedPublication == GuardedPublication::LoseCopyReply;
+            return response;
         }
         StoreLocked(bucket, key, request.body);
         HttpResponse response = MakeEmptyResponse(200);
-        AddObjectHeaders(response, _objects.at(ObjectId(bucket, key)));
+        AddObjectHeaders(response, _objects.at(objectId));
+        response.dropConnection = guarded && _guardedPublication == GuardedPublication::LoseRelayReply;
         return response;
     }
 
@@ -1291,20 +1408,40 @@ private:
             _uploads.erase(request.Query("uploadId"));
             return MakeEmptyResponse(204);
         }
-        const auto existing = _objects.find(ObjectId(bucket, key));
+        const std::string objectId = ObjectId(bucket, key);
+        const bool dropReply       = objectId == _dropDeleteReplyId;
+        const auto existing        = _objects.find(objectId);
         if (existing != _objects.end())
         {
             if (auto failed = CheckPreconditions(request, &existing->second, "if-match", "if-none-match"); failed.has_value())
             {
                 return std::move(failed.value());
             }
-            _objects.erase(existing);
+            if (dropReply && ! _replacementAfterDeleteVersion.empty())
+            {
+                // Commit the removal, then publish another version with the same bytes and Last-Modified.
+                StoredObject replacement = std::move(existing->second);
+                replacement.versionId    = std::move(_replacementAfterDeleteVersion);
+                _objects.erase(existing);
+                _objects.emplace(objectId, std::move(replacement));
+            }
+            else
+            {
+                _objects.erase(existing);
+            }
         }
         else if (request.Header("if-match") != nullptr)
         {
             return MakeErrorResponse(412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold", request.path);
         }
-        return MakeEmptyResponse(204);
+        HttpResponse response = MakeEmptyResponse(204);
+        if (dropReply)
+        {
+            _dropDeleteReplyId.clear();
+            _replacementAfterDeleteVersion.clear();
+            response.dropConnection = true;
+        }
+        return response;
     }
 
     [[nodiscard]] HttpResponse PostLocked(const HttpRequest& request, const std::string& bucket, const std::string& key)
@@ -1393,6 +1530,11 @@ private:
     std::map<std::string, StoredObject> _objects;
     std::map<std::string, PendingUpload> _uploads;
     std::vector<RequestRecord> _requests;
+    std::string _guardedPublicationId;
+    GuardedPublication _guardedPublication = GuardedPublication::Copy;
+    PublicationTarget _publicationTarget   = PublicationTarget::Replacement;
+    std::string _dropDeleteReplyId;
+    std::string _replacementAfterDeleteVersion;
     std::string _stallMethod;
     unsigned int _stallMs    = 0u;
     size_t _dripBytesPerTick = 0u;
@@ -1434,13 +1576,14 @@ public:
     std::atomic<bool> abortRequested{false};
 };
 
-[[nodiscard]] std::string FixtureConfiguration(unsigned short port, unsigned int connectTimeoutMs, unsigned int requestTimeoutMs)
+[[nodiscard]] std::string FixtureConfiguration(unsigned short port, unsigned int connectTimeoutMs, unsigned int requestTimeoutMs, unsigned int maxKeys = 1000u)
 {
     return std::format(
-        R"({{"defaultRegion":"us-east-1","defaultEndpointOverride":"http://127.0.0.1:{}","useHttps":false,"verifyTls":false,"useVirtualAddressing":false,"anonymous":true,"connectTimeoutMs":{},"requestTimeoutMs":{}}})",
+        R"({{"defaultRegion":"us-east-1","defaultEndpointOverride":"http://127.0.0.1:{}","useHttps":false,"verifyTls":false,"useVirtualAddressing":false,"anonymous":true,"connectTimeoutMs":{},"requestTimeoutMs":{},"maxKeys":{}}})",
         port,
         connectTimeoutMs,
-        requestTimeoutMs);
+        requestTimeoutMs,
+        maxKeys);
 }
 } // namespace
 
@@ -1772,8 +1915,341 @@ extern "C" __declspec(dllexport) void __stdcall RedSalamanderS3StopFakeS3ForSelf
     delete fixture;
     WSACleanup();
 }
-// R0-RC4: SetExpectedReplacement with a zero host timestamp is refused instead of replacing the
-// object the writer observed when it opened.
+
+static void LogS3WireWitness(const FakeS3Endpoint& endpoint, const wchar_t* name, bool success) noexcept
+{
+    std::fwprintf(stderr, L"[S3] %ls: %ls\n", success ? L"PASS" : L"FAIL", name);
+    if (! success)
+    {
+        std::fwprintf(stderr, L"[S3] recent requests:%ls\n", endpoint.RequestLog(18u).c_str());
+    }
+}
+
+static void CheckS3WriterReplacementHandoff(FakeS3Endpoint& endpoint, FileSystemS3& fileSystem, unsigned int& passed, unsigned int& failed)
+{
+    constexpr auto path = L"/r0f/occupant.bin";
+    constexpr std::chrono::sys_seconds modified{std::chrono::seconds{1'700'000'000}};
+    struct Scenario
+    {
+        const wchar_t* label;
+        std::string_view originalVersion;
+        std::string_view replacementVersion;
+        uint8_t replacementByte;
+        bool afterAcceptance;
+    };
+    constexpr Scenario scenarios[]{
+        {L"same ETag, new VersionId before writer creation", "first-version", "second-version", 0x5Au, false},
+        {L"same timestamp, changed unversioned ETag before writer creation", {}, {}, 0x6Bu, false},
+        {L"same ETag, new VersionId before Commit", "first-version", "second-version", 0x5Au, true},
+    };
+
+    const auto check = [&](bool condition, const wchar_t* message) noexcept
+    {
+        if (! condition)
+            std::fwprintf(stderr, L"[S3] FAIL: %ls\n", message);
+        return DebugCheck(condition, message, passed, failed);
+    };
+
+    wil::com_ptr<IFileSystemIO> io;
+    if (! check(SUCCEEDED(fileSystem.QueryInterface(IID_PPV_ARGS(io.addressof()))) && io, L"S3 replacement fixture should expose IFileSystemIO"))
+        return;
+
+    for (const Scenario& scenario : scenarios)
+    {
+        const unsigned int failuresBefore = failed;
+        const auto report                 = wil::scope_exit([&]() noexcept { LogS3WireWitness(endpoint, scenario.label, failuresBefore == failed); });
+        const std::vector<uint8_t> originalBytes(64u, 0x5Au);
+        const std::vector<uint8_t> replacementBytes(64u, scenario.replacementByte);
+        endpoint.SeedObject("r0f", "occupant.bin", originalBytes, std::string(scenario.originalVersion), modified);
+        const auto swapOccupant = [&] { endpoint.SeedObject("r0f", "occupant.bin", replacementBytes, std::string(scenario.replacementVersion), modified); };
+
+        if (&scenario == &scenarios[0])
+        {
+            FileSystemBasicInformationWithSize metadata{};
+            check(io->GetFileBasicInformation(path, &metadata.basic) == S_OK && metadata.logicalSizeBytes == originalBytes.size(),
+                  L"S3 should return the collision size with the existing object metadata");
+            constexpr uint32_t sentinel = 0x13572468u;
+            struct FutureObservation
+            {
+                FileSystemWriterReplacement::Observation current;
+                uint32_t tail;
+            };
+            FutureObservation future{{}, sentinel};
+            auto& basic     = future.current.basic;
+            basic.sizeBytes = sizeof(FileSystemBasicInformation) - 1u;
+            check(io->GetFileBasicInformation(path, &basic) == E_INVALIDARG && future.current.objectBytes == 0u && future.current.revisionBytes == 0u &&
+                      future.tail == sentinel,
+                  L"S3 should reject a truncated basic prefix without touching the appended record");
+            basic.sizeBytes = sizeof(future);
+            check(io->GetFileBasicInformation(path, &basic) == S_OK && basic.sizeBytes == sizeof(future) && future.tail == sentinel &&
+                      FileSystemWriterReplacement::Matches(&basic, scenario.originalVersion, ComputeEtag(originalBytes)),
+                  L"S3 should fill a recognized observation prefix and preserve future bytes");
+        }
+
+        FileSystemWriterReplacement::Observation accepted{};
+        const uint32_t sizeBytes = accepted.basic.sizeBytes;
+        HRESULT hr               = io->GetFileBasicInformation(path, &accepted.basic);
+        if (! check(hr == S_OK && accepted.basic.sizeBytes == sizeBytes && accepted.basic.lastWriteTime != 0 &&
+                        FileSystemWriterReplacement::Matches(&accepted.basic, scenario.originalVersion, ComputeEtag(originalBytes)),
+                    L"S3 should capture the original version and ETag with the basic facts before consent"))
+            continue;
+
+        if (! scenario.afterAcceptance)
+            swapOccupant();
+        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr<IFileWriterExpectedReplacement> replacement;
+        hr = io->CreateFileWriter(path, FILESYSTEM_FLAG_ALLOW_OVERWRITE, writer.addressof());
+        if (SUCCEEDED(hr) && writer)
+            hr = writer->QueryInterface(IID_PPV_ARGS(replacement.addressof()));
+        if (! check(hr == S_OK && writer && replacement, L"S3 should create the expected-replacement writer"))
+            continue;
+
+        const size_t putsBefore    = endpoint.RequestCount("PUT");
+        hr                         = replacement->SetExpectedReplacement(&accepted.basic);
+        constexpr HRESULT mismatch = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        if (scenario.afterAcceptance)
+        {
+            if (! check(hr == S_OK, L"S3 must accept an unchanged replacement witness"))
+                continue;
+            const std::byte content{0x11};
+            unsigned long written = 0u;
+            if (! check(writer->Write(&content, 1u, &written) == S_OK && written == 1u, L"S3 should buffer the replacement byte"))
+                continue;
+            swapOccupant();
+        }
+        else
+        {
+            check(hr == mismatch, L"S3 must refuse a same-time replacement between consent and writer creation");
+        }
+
+        check(writer->Commit() == mismatch && endpoint.RequestCount("PUT") == putsBefore,
+              L"S3 must refuse publication after observing an unexpected destination revision");
+        FileSystemWriterReplacement::Observation current{};
+        hr = io->GetFileBasicInformation(path, &current.basic);
+        check(hr == S_OK && current.basic.lastWriteTime == accepted.basic.lastWriteTime &&
+                  FileSystemWriterReplacement::Matches(&current.basic, scenario.replacementVersion, ComputeEtag(replacementBytes)),
+              L"the same-time replacement must keep its own version and bytes");
+    }
+}
+
+static void CheckS3SameEtagLostDeleteRecovery(FakeS3Endpoint& endpoint, FileSystemS3& fileSystem, unsigned int& passed, unsigned int& failed)
+{
+    constexpr std::string_view bucket     = "r0f";
+    constexpr std::string_view removedKey = "journal-source/a.bin";
+    constexpr auto removedPath            = L"/r0f/journal-source/a.bin";
+    constexpr std::chrono::sys_seconds modified{std::chrono::seconds{1'700'000'000}};
+    const std::vector<uint8_t> sourceBytes{0xA1u, 0xA2u};
+    const std::vector<uint8_t> otherBytes{0xB1u, 0xB2u, 0xB3u};
+    const std::vector<uint8_t> priorDestinationBytes{0xC1u};
+    endpoint.SeedObject(bucket, removedKey, sourceBytes, "before-delete", modified);
+    endpoint.SeedObject(bucket, "journal-source/b.bin", otherBytes);
+    endpoint.SeedObject(bucket, "journal-destination/a.bin", priorDestinationBytes);
+    endpoint.RequireGuardedPublication(bucket, "journal-destination/a.bin", FakeS3Endpoint::GuardedPublication::Copy);
+
+    const auto check = [&](bool condition, const wchar_t* name) noexcept
+    {
+        LogS3WireWitness(endpoint, name, condition);
+        return DebugCheck(condition, name, passed, failed);
+    };
+    const std::string sameEtag = ComputeEtag(sourceBytes);
+    FileSystemWriterReplacement::Observation before{};
+    if (! check(fileSystem.GetFileBasicInformation(removedPath, &before.basic) == S_OK && before.basic.lastWriteTime != 0 &&
+                    FileSystemWriterReplacement::Matches(&before.basic, "before-delete", sameEtag),
+                L"lost DELETE fixture pinned the original version and ETag"))
+        return;
+
+    endpoint.DropReplyAfterDelete(bucket, removedKey, "after-delete");
+    const size_t deletesBefore = endpoint.RequestCount("DELETE");
+    FileSystemOptions options{};
+    options.sizeBytes    = sizeof(options);
+    constexpr auto flags = static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_ALLOW_OVERWRITE);
+    const HRESULT moveHr = fileSystem.MoveItem(L"/r0f/journal-source/", L"/r0f/journal-destination/", flags, &options, nullptr, nullptr);
+    if (moveHr != HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE))
+        std::fwprintf(stderr, L"[S3] lost DELETE Move returned 0x%08lX\n", static_cast<unsigned long>(moveHr));
+    check(endpoint.RequestCount("PUT", "/r0f/journal-destination/a.bin") == 1u && endpoint.RequestCount("PUT", "/r0f/journal-destination/a.bin", 200) == 1u &&
+              endpoint.RequestCount("GET", "/r0f/journal-source/a.bin") == 0u,
+          L"lost DELETE fixture published the first delivery through a single guarded CopyObject");
+    check(moveHr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && endpoint.RequestCount("DELETE") == deletesBefore + 1u,
+          L"lost DELETE reply remained indeterminate after one request");
+
+    FileSystemWriterReplacement::Observation after{};
+    check(fileSystem.GetFileBasicInformation(removedPath, &after.basic) == S_OK && after.basic.lastWriteTime == before.basic.lastWriteTime &&
+              FileSystemWriterReplacement::Matches(&after.basic, "after-delete", sameEtag) && endpoint.HasObject(bucket, "journal-source/b.bin"),
+          L"new same-ETag source version and unattempted source both survived");
+    check(endpoint.HasObjectWithPrefixAndBytes(bucket, "journal-destination/a.bin", sourceBytes) &&
+              endpoint.HasObjectWithPrefixAndBytes(bucket, "journal-destination/b.bin", otherBytes) &&
+              endpoint.HasObjectWithPrefixAndBytes(bucket, "journal-destination/.rs-bak-", priorDestinationBytes),
+          L"lost DELETE left both published destination objects and the overwritten destination backup");
+}
+
+static void CheckS3LostGuardedPublicationRecovery(FakeS3Endpoint& endpoint, FileSystemS3& fileSystem, unsigned int& passed, unsigned int& failed)
+{
+    using GuardedPublication          = FakeS3Endpoint::GuardedPublication;
+    constexpr std::string_view bucket = "r0f";
+    const std::vector<uint8_t> sourceBytes{0xD1u, 0xD2u, 0xD3u};
+    const std::vector<uint8_t> priorDestinationBytes{0xE1u, 0xE2u};
+    for (const auto publication : {GuardedPublication::LoseCopyReply, GuardedPublication::LoseRelayReply})
+    {
+        const bool relay                       = publication == GuardedPublication::LoseRelayReply;
+        const std::string destinationDirectory = relay ? "lost-relay/" : "lost-copy/";
+        const std::string sourceKey            = relay ? "lost-relay-src.bin" : "lost-copy-src.bin";
+        const std::string destinationKey       = destinationDirectory + "item.bin";
+        const std::string sourceRequest        = std::format("/{}/{}", bucket, sourceKey);
+        const std::string destinationRequest   = std::format("/{}/{}", bucket, destinationKey);
+        endpoint.SeedObject(bucket, sourceKey, sourceBytes, "pinned-original");
+        endpoint.SeedObject(bucket, destinationKey, priorDestinationBytes);
+        endpoint.RequireGuardedPublication(bucket, destinationKey, publication);
+
+        const auto check = [&](bool condition, const wchar_t* name) noexcept
+        {
+            LogS3WireWitness(endpoint, name, condition);
+            return DebugCheck(condition, name, passed, failed);
+        };
+        const size_t deletesBefore = endpoint.RequestCount("DELETE");
+        FileSystemOptions options{};
+        options.sizeBytes = sizeof(options);
+        const HRESULT hr  = fileSystem.MoveItem(
+            Utf16FromUtf8(sourceRequest).c_str(), Utf16FromUtf8(destinationRequest).c_str(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, &options, nullptr, nullptr);
+        check(hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && endpoint.RequestCount("DELETE") == deletesBefore,
+              relay ? L"lost guarded relay PUT reply stayed indeterminate without any DELETE"
+                    : L"lost guarded CopyObject reply stayed indeterminate without any DELETE");
+        check(endpoint.RequestCount("PUT", destinationRequest) == (relay ? 2u : 1u) && endpoint.RequestCount("PUT", destinationRequest, 200) == 1u &&
+                  (relay ? endpoint.RequestCount("PUT", destinationRequest, 501) == 1u && endpoint.RequestCount("GET", sourceRequest) >= 1u
+                         : endpoint.RequestCount("GET", sourceRequest) == 0u),
+              relay ? L"guarded relay sent exactly one conditional PUT after a definitive CopyObject refusal"
+                    : L"guarded CopyObject sent exactly one conditional request without retry or relay");
+        check(endpoint.HasObjectWithPrefixAndBytes(bucket, sourceKey, sourceBytes) &&
+                  endpoint.HasObjectWithPrefixAndBytes(bucket, destinationKey, sourceBytes) &&
+                  endpoint.HasObjectWithPrefixAndBytes(bucket, destinationDirectory + ".rs-bak-", priorDestinationBytes),
+              relay ? L"lost guarded relay PUT kept the source, committed destination, and previous destination backup"
+                    : L"lost guarded CopyObject kept the source, committed destination, and previous destination backup");
+    }
+}
+
+static void CheckS3LostCreateOnlyPublication(FakeS3Endpoint& endpoint, FileSystemS3& fileSystem, unsigned int& passed, unsigned int& failed)
+{
+    using GuardedPublication = FakeS3Endpoint::GuardedPublication;
+    using PublicationTarget  = FakeS3Endpoint::PublicationTarget;
+    struct MoveReceipt final : IFileSystemCallback
+    {
+        HRESULT status           = E_PENDING;
+        unsigned int questions   = 0u;
+        unsigned int completions = 0u;
+        std::optional<FileSystemItemMutationResult> result;
+
+        HRESULT STDMETHODCALLTYPE FileSystemProgress(FileSystemOperation,
+                                                     unsigned long,
+                                                     unsigned long,
+                                                     uint64_t,
+                                                     uint64_t,
+                                                     const wchar_t*,
+                                                     const wchar_t*,
+                                                     uint64_t,
+                                                     uint64_t,
+                                                     FileSystemOptions*,
+                                                     uint64_t,
+                                                     void*) noexcept override
+        {
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FileSystemItemCompleted(FileSystemOperation,
+                                                          unsigned long,
+                                                          const wchar_t*,
+                                                          const wchar_t*,
+                                                          HRESULT itemStatus,
+                                                          const FileSystemItemMutationResult* receipt,
+                                                          FileSystemOptions*,
+                                                          void*) noexcept override
+        {
+            status = itemStatus;
+            ++completions;
+            if (receipt)
+                result = *receipt;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FileSystemShouldCancel(BOOL* cancel, void*) noexcept override
+        {
+            *cancel = FALSE;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FileSystemIssue(FileSystemOperation,
+                                                  const wchar_t*,
+                                                  const wchar_t*,
+                                                  HRESULT,
+                                                  FileSystemIssueAction* action,
+                                                  IFileSystemBoundObject** expectedDestination,
+                                                  FileSystemOptions*,
+                                                  void*) noexcept override
+        {
+            ++questions;
+            *action              = FileSystemIssueAction::Cancel;
+            *expectedDestination = nullptr;
+            return S_OK;
+        }
+    };
+
+    struct Scenario
+    {
+        std::string_view folder;
+        GuardedPublication publication;
+        PublicationTarget target;
+    };
+    constexpr Scenario scenarios[]    = {{"lost-create-copy/", GuardedPublication::LoseCopyReply, PublicationTarget::NewObject},
+                                         {"lost-create-relay/", GuardedPublication::LoseRelayReply, PublicationTarget::NewObject},
+                                         {"lost-create-backup/", GuardedPublication::LoseCopyReply, PublicationTarget::BackupPrefix}};
+    constexpr std::string_view bucket = "r0f";
+    const std::vector<uint8_t> sourceBytes{0x71u, 0x72u};
+    const std::vector<uint8_t> priorDestinationBytes{0x73u, 0x74u, 0x75u};
+    for (const Scenario& scenario : scenarios)
+    {
+        const bool backup                    = scenario.target == PublicationTarget::BackupPrefix;
+        const bool relay                     = scenario.publication == GuardedPublication::LoseRelayReply;
+        const std::string sourceKey          = std::string(scenario.folder) + "source.bin";
+        const std::string destinationKey     = std::string(scenario.folder) + "destination.bin";
+        const std::string backupPrefix       = std::string(scenario.folder) + ".rs-bak-";
+        const std::string sourceRequest      = std::format("/{}/{}", bucket, sourceKey);
+        const std::string destinationRequest = std::format("/{}/{}", bucket, destinationKey);
+        endpoint.SeedObject(bucket, sourceKey, sourceBytes, "create-source");
+        if (backup)
+            endpoint.SeedObject(bucket, destinationKey, priorDestinationBytes, "prior-destination");
+        endpoint.RequireGuardedPublication(bucket, backup ? backupPrefix : destinationKey, scenario.publication, scenario.target);
+
+        const size_t putsBefore    = endpoint.RequestCount("PUT");
+        const size_t deletesBefore = endpoint.RequestCount("DELETE");
+        FileSystemOptions options{};
+        options.sizeBytes = sizeof(options);
+        MoveReceipt receipt;
+        const HRESULT hr = fileSystem.MoveItem(
+            Utf16FromUtf8(sourceRequest).c_str(), Utf16FromUtf8(destinationRequest).c_str(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, &options, &receipt, nullptr);
+        const auto check = [&](bool condition, const wchar_t* name) noexcept
+        {
+            LogS3WireWitness(endpoint, name, condition);
+            return DebugCheck(condition, name, passed, failed);
+        };
+        constexpr HRESULT incomplete = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+        check(hr == incomplete && receipt.status == incomplete && receipt.questions == 0u && receipt.completions == 1u && receipt.result &&
+                  receipt.result->outcomeKnown == FALSE &&
+                  receipt.result->ownedStageDisposition ==
+                      (backup ? FileSystemOwnedStageDisposition::Retained : FileSystemOwnedStageDisposition::NotApplicable),
+              backup ? L"lost create-only backup reply reports retained recovery debt without another question"
+                     : L"lost create-only destination reply completes once as indeterminate without a collision question");
+        check(endpoint.RequestCount("PUT") == putsBefore + (relay ? 2u : 1u) && endpoint.RequestCount("DELETE") == deletesBefore &&
+                  (backup ? endpoint.RequestCount("PUT", destinationRequest) == 0u
+                          : endpoint.RequestCount("PUT", destinationRequest, 200) == 1u &&
+                                (relay ? endpoint.RequestCount("PUT", destinationRequest, 501) == 1u && endpoint.RequestCount("GET", sourceRequest) >= 1u
+                                       : endpoint.RequestCount("GET", sourceRequest) == 0u)),
+              L"lost create-only reply must stop after the single attempted publication without DELETE or another fallback");
+        check(endpoint.HasObjectWithPrefixAndBytes(bucket, sourceKey, sourceBytes) &&
+                  endpoint.HasObjectWithPrefixAndBytes(bucket, destinationKey, backup ? priorDestinationBytes : sourceBytes) &&
+                  (! backup || endpoint.HasObjectWithPrefixAndBytes(bucket, backupPrefix, priorDestinationBytes)),
+              L"lost create-only reply must keep the original source and the actual destination or recovery bytes");
+    }
+}
+
+// R0-RC4 and I69 writer/recovery witnesses against a privately configured loopback instance.
 void RunS3ZeroTimestampReplaceSelfTests(unsigned int& passed, unsigned int& failed) noexcept
 {
     WSADATA winsockData{};
@@ -1838,6 +2314,10 @@ void RunS3ZeroTimestampReplaceSelfTests(unsigned int& passed, unsigned int& fail
                    passed,
                    failed);
         DebugCheck(endpoint.HasObject("r0f", "occupant.bin"), L"R0-RC4: the S3 occupant must survive the refused replace", passed, failed);
+        CheckS3WriterReplacementHandoff(endpoint, *fileSystem.get(), passed, failed);
+        CheckS3SameEtagLostDeleteRecovery(endpoint, *fileSystem.get(), passed, failed);
+        CheckS3LostGuardedPublicationRecovery(endpoint, *fileSystem.get(), passed, failed);
+        CheckS3LostCreateOnlyPublication(endpoint, *fileSystem.get(), passed, failed);
     }
     catch (const std::bad_alloc&)
     {
@@ -1890,7 +2370,7 @@ void RunS3DirectoryMarkerTransferSelfTests(unsigned int& passed, unsigned int& f
         {
             return;
         }
-        HRESULT hr = fileSystem->SetConfiguration(FixtureConfiguration(endpoint.Port(), 2'000u, 2'000u).c_str());
+        HRESULT hr = fileSystem->SetConfiguration(FixtureConfiguration(endpoint.Port(), 2'000u, 2'000u, 2u).c_str());
         if (! DebugCheck(SUCCEEDED(hr), L"S3 marker-transfer instance should accept the fixture configuration", passed, failed))
         {
             return;
@@ -1946,6 +2426,21 @@ void RunS3DirectoryMarkerTransferSelfTests(unsigned int& passed, unsigned int& f
         DebugCheck(destinationComplete("x/move-dst/tree"), L"S3 MoveItem must publish the marker and every leaf of the marked prefix", passed, failed);
         DebugCheck(! endpoint.HasObject(kBucket, "x/src/tree/") && ! endpoint.HasObject(kBucket, "x/src/tree/a.bin"),
                    L"S3 MoveItem must remove the marked source prefix once every object is published",
+                   passed,
+                   failed);
+
+        endpoint.SeedObject(kBucket, "x/lost-source/a.bin", std::vector<uint8_t>(4u, 0xA1u));
+        endpoint.SeedObject(kBucket, "x/lost-source/b.bin", std::vector<uint8_t>(8u, 0xB2u));
+        endpoint.DropReplyAfterDelete(kBucket, "x/lost-source/a.bin");
+        const size_t deleteRequests = endpoint.RequestCount("DELETE");
+        hr                          = fileSystem->MoveItem(L"/r0f-bucket/x/lost-source/", L"/r0f-bucket/x/lost-target/", kFlags, &options, nullptr, nullptr);
+        DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && endpoint.RequestCount("DELETE") == deleteRequests + 1u,
+                   L"S3 must issue one wire request for a source deletion whose successful reply is lost",
+                   passed,
+                   failed);
+        DebugCheck(! endpoint.HasObject(kBucket, "x/lost-source/a.bin") && endpoint.HasObject(kBucket, "x/lost-source/b.bin") &&
+                       endpoint.HasObject(kBucket, "x/lost-target/a.bin") && endpoint.HasObject(kBucket, "x/lost-target/b.bin"),
+                   L"S3 must retain both destination objects and stop admitting removals after a lost reply",
                    passed,
                    failed);
     }

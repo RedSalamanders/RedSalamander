@@ -398,6 +398,26 @@ struct FileOperationsSettings
 
 [[nodiscard]] COMMON_API bool HasNonDefaultFileOperationsSettings(const FileOperationsSettings& fileOperations) noexcept;
 
+struct ConfirmationTargets
+{
+    bool copy        = false;
+    bool move        = false;
+    bool paste       = false;
+    bool dragDrop    = false;
+    bool deleteItems = false;
+
+    [[nodiscard]] bool operator==(const ConfirmationTargets&) const noexcept = default;
+};
+
+struct ConfirmationSettings
+{
+    ConfirmationTargets confirmOn;
+
+    [[nodiscard]] bool operator==(const ConfirmationSettings&) const noexcept = default;
+};
+
+[[nodiscard]] COMMON_API bool HasNonDefaultConfirmationSettings(const ConfirmationSettings& confirmations) noexcept;
+
 struct CompareDirectoriesSettings
 {
     bool compareSize       = false;
@@ -908,6 +928,7 @@ struct Settings
     std::optional<MonitorSettings> monitor;
     std::optional<ConnectionsSettings> connections;
     std::optional<FileOperationsSettings> fileOperations;
+    std::optional<ConfirmationSettings> confirmations;
     std::optional<CompareDirectoriesSettings> compareDirectories;
     std::optional<HotPathsSettings> hotPaths;
     std::optional<SelectionMasksSettings> selectionMasks;

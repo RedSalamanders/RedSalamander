@@ -580,7 +580,7 @@ struct CurlSourceSizeCommitment final
 [[nodiscard]] HRESULT CurlPerformListAndParse(const ConnectionInfo& conn,
                                               std::wstring_view pluginPath,
                                               std::vector<FilesInformationCurl::Entry>& outEntries) noexcept;
-[[nodiscard]] HRESULT CurlPerformQuote(const ConnectionInfo& conn, const std::vector<std::string>& commands) noexcept;
+[[nodiscard]] HRESULT CurlPerformQuote(const ConnectionInfo& conn, const std::vector<std::string>& commands, bool* requestStarted = nullptr) noexcept;
 
 constexpr unsigned long kCallbackArenaBytes = 64u * 1024u;
 
@@ -974,16 +974,39 @@ struct CurlWriterPublicationMetrics final
 
 enum class CurlCleanupDebtKind : uint32_t
 {
-    None                     = 0u,
-    RetainedRollbackSibling  = 1u << 0u,
-    RetainedStagingSibling   = 1u << 1u,
-    PreservedDestinationTree = 1u << 2u,
+    None                      = 0u,
+    RetainedRollbackSibling   = 1u << 0u,
+    RetainedStagingSibling    = 1u << 1u,
+    PreservedDestinationTree  = 1u << 2u,
+    UnconfirmedStagingSibling = 1u << 3u,
 };
 
 [[nodiscard]] constexpr uint32_t CurlCleanupDebtMask(CurlCleanupDebtKind kind) noexcept
 {
     return static_cast<uint32_t>(kind);
 }
+
+struct CurlApprovedBackups final
+{
+    uint64_t count = 0u;
+    std::vector<std::wstring> paths;
+
+    void AddPath(std::wstring_view path)
+    {
+        constexpr size_t kMaxPaths     = 8u;
+        constexpr size_t kMaxPathUnits = 512u;
+        if (paths.size() < kMaxPaths && ! path.empty() && path.size() <= kMaxPathUnits &&
+            std::ranges::none_of(path, [](wchar_t ch) noexcept { return ch < L' ' || ch == 0x7f; }))
+            paths.emplace_back(path);
+    }
+
+    void Merge(const CurlApprovedBackups& other)
+    {
+        count += other.count;
+        for (const auto& path : other.paths)
+            AddPath(path);
+    }
+};
 
 struct CurlPublicationResult final
 {
@@ -995,6 +1018,7 @@ struct CurlPublicationResult final
     bool artifactsPreserved        = false;
     uint32_t cleanupDebtMask       = CurlCleanupDebtMask(CurlCleanupDebtKind::None);
     uint64_t cleanupDebtCount      = 0u;
+    CurlApprovedBackups approvedBackups;
 
     void RecordPrimaryFailure(HRESULT failureHr) noexcept
     {
@@ -1033,6 +1057,13 @@ struct CurlPublicationResult final
         }
     }
 
+    void RecordApprovedBackup(std::wstring_view path) noexcept
+    {
+        RecordCleanupDebt(CurlCleanupDebtKind::RetainedRollbackSibling, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+        ++approvedBackups.count;
+        approvedBackups.AddPath(path);
+    }
+
     void Merge(const CurlPublicationResult& other) noexcept
     {
         RecordPrimaryFailure(other.primaryMutationHr);
@@ -1050,14 +1081,16 @@ struct CurlPublicationResult final
         primaryCommitted          = primaryCommitted || other.primaryCommitted;
         immutableRollbackEligible = immutableRollbackEligible || other.immutableRollbackEligible;
         artifactsPreserved        = artifactsPreserved || other.artifactsPreserved;
+        approvedBackups.Merge(other.approvedBackups);
     }
 
     [[nodiscard]] HRESULT OperationResult() const noexcept
     {
         if (FAILED(primaryMutationHr))
         {
-            constexpr uint32_t kPartialMutationDebtMask =
-                CurlCleanupDebtMask(CurlCleanupDebtKind::RetainedRollbackSibling) | CurlCleanupDebtMask(CurlCleanupDebtKind::PreservedDestinationTree);
+            constexpr uint32_t kPartialMutationDebtMask = CurlCleanupDebtMask(CurlCleanupDebtKind::RetainedRollbackSibling) |
+                                                          CurlCleanupDebtMask(CurlCleanupDebtKind::PreservedDestinationTree) |
+                                                          CurlCleanupDebtMask(CurlCleanupDebtKind::UnconfirmedStagingSibling);
             return (cleanupDebtMask & kPartialMutationDebtMask) != 0u ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : primaryMutationHr;
         }
         if (FAILED(sourceDeletionHr))
@@ -1096,10 +1129,16 @@ public:
         {
             _artifactsPreserved.store(true, std::memory_order_release);
         }
+        if (result.approvedBackups.count != 0u)
+        {
+            std::scoped_lock lock(_approvedBackupsMutex);
+            _approvedBackups.Merge(result.approvedBackups);
+        }
     }
 
     [[nodiscard]] CurlPublicationResult Snapshot() const noexcept
     {
+        std::scoped_lock lock(_approvedBackupsMutex);
         return CurlPublicationResult{
             .primaryMutationHr         = static_cast<HRESULT>(_primaryMutationHr.load(std::memory_order_acquire)),
             .cleanupHr                 = static_cast<HRESULT>(_cleanupHr.load(std::memory_order_acquire)),
@@ -1109,6 +1148,7 @@ public:
             .artifactsPreserved        = _artifactsPreserved.load(std::memory_order_acquire),
             .cleanupDebtMask           = _cleanupDebtMask.load(std::memory_order_acquire),
             .cleanupDebtCount          = _cleanupDebtCount.load(std::memory_order_acquire),
+            .approvedBackups           = _approvedBackups,
         };
     }
 
@@ -1145,14 +1185,8 @@ private:
     std::atomic<bool> _artifactsPreserved{false};
     std::atomic<uint32_t> _cleanupDebtMask{CurlCleanupDebtMask(CurlCleanupDebtKind::None)};
     std::atomic<uint64_t> _cleanupDebtCount{0u};
-};
-
-// R3-1: the occupant the host showed the user before it granted a replacement (zero = unknown).
-// FTP/SFTP/SCP expose no object identity, so the last-write time reported by the same listing
-// dialect is the strongest revalidation available before the server-side rename.
-struct CurlReplaceExpectation final
-{
-    __int64 lastWriteTime = 0;
+    mutable std::mutex _approvedBackupsMutex;
+    CurlApprovedBackups _approvedBackups;
 };
 
 [[nodiscard]] CurlPublicationResult PublishCurlWriterTransaction(const ConnectionInfo& conn,
@@ -1160,7 +1194,6 @@ struct CurlReplaceExpectation final
                                                                  HANDLE file,
                                                                  uint64_t sizeBytes,
                                                                  bool allowOverwrite,
-                                                                 const CurlReplaceExpectation* replaceExpectation,
                                                                  CurlWriterPublicationMetrics& metrics) noexcept;
 
 inline constexpr Common::Files::DeleteOnCloseTemporaryFileOptions kCurlTemporaryFileOptions{
@@ -1239,7 +1272,10 @@ private:
 [[nodiscard]] HRESULT RemoteMkdir(const ConnectionInfo& conn, std::wstring_view path) noexcept;
 [[nodiscard]] HRESULT RemoteDeleteFile(const ConnectionInfo& conn, std::wstring_view path) noexcept;
 [[nodiscard]] HRESULT RemoteRemoveDirectory(const ConnectionInfo& conn, std::wstring_view path) noexcept;
-[[nodiscard]] HRESULT RemoteRename(const ConnectionInfo& conn, std::wstring_view sourcePath, std::wstring_view destinationPath) noexcept;
+[[nodiscard]] HRESULT RemoteRename(const ConnectionInfo& conn,
+                                   std::wstring_view sourcePath,
+                                   std::wstring_view destinationPath,
+                                   bool* requestStarted = nullptr) noexcept;
 
 [[nodiscard]] HRESULT EnsureDirectoryExists(const ConnectionInfo& conn, std::wstring_view directoryPath) noexcept;
 [[nodiscard]] HRESULT EnsureOverwriteTargetFile(const ConnectionInfo& conn, std::wstring_view destinationPath, bool allowOverwrite) noexcept;

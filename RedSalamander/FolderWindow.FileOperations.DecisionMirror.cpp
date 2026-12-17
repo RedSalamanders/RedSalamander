@@ -72,6 +72,8 @@ struct MirrorPrompt final
     uint8_t overlapProblem          = 0u;
     uint64_t overlapTaskId          = 0u;
     uint8_t repeatUnavailableReason = 0u;
+    bool removalOnly                = false;
+    uint32_t remainingQuestions     = 0u;
     bool readOnlyDeleteOffered      = false;
     bool sourceIsDirectory          = false;
     bool skipAllOffered             = false;
@@ -109,33 +111,35 @@ struct MirrorPrompt final
 [[nodiscard]] FileOperations::ConflictPromptTextFacts PromptTextFacts(const MirrorPrompt& prompt) noexcept
 {
     FileOperations::ConflictPromptTextFacts facts{};
-    facts.operation                 = prompt.operation;
-    facts.bucket                    = static_cast<uint8_t>(prompt.bucket);
-    facts.status                    = prompt.status;
-    facts.attemptCount              = prompt.attemptCount;
-    facts.overlapProblem            = prompt.overlapProblem;
-    facts.overlapTaskId             = prompt.overlapTaskId;
-    facts.repeatUnavailableReason   = prompt.repeatUnavailableReason;
-    facts.readOnlyDeleteOffered     = prompt.readOnlyDeleteOffered;
-    facts.sourceIsDirectory         = prompt.sourceIsDirectory;
-    facts.skipAllOffered            = prompt.skipAllOffered;
-    facts.repeatDeleteSourceOffered = prompt.applyToAllEligible && prompt.discardSourceOffered;
-    facts.sourcePath                = prompt.sourcePath;
-    facts.destinationPath           = prompt.destinationPath;
-    facts.sourceName                = prompt.sourceName;
-    facts.sourceParentPath          = prompt.sourceParentPath;
-    facts.destinationName           = prompt.destinationName;
-    facts.destinationParentPath     = prompt.destinationParentPath;
-    facts.consentDetail             = prompt.consentDetail;
-    facts.consentNote               = prompt.consentNote;
-    facts.factItemCountKnown        = prompt.factItemCountKnown;
-    facts.factItemCount             = prompt.factItemCount;
-    facts.factBytesKnown            = prompt.factBytesKnown;
-    facts.factBytes                 = prompt.factBytes;
-    facts.sourceItem                = prompt.sourceItem;
-    facts.destinationItem           = prompt.destinationItem;
-    facts.dateRelation              = prompt.dateRelation;
-    facts.sizeRelation              = prompt.sizeRelation;
+    facts.operation               = prompt.operation;
+    facts.bucket                  = static_cast<uint8_t>(prompt.bucket);
+    facts.status                  = prompt.status;
+    facts.removalOnly             = prompt.removalOnly;
+    facts.remainingQuestions      = prompt.remainingQuestions;
+    facts.attemptCount            = prompt.attemptCount;
+    facts.overlapProblem          = prompt.overlapProblem;
+    facts.overlapTaskId           = prompt.overlapTaskId;
+    facts.repeatUnavailableReason = prompt.repeatUnavailableReason;
+    facts.readOnlyDeleteOffered   = prompt.readOnlyDeleteOffered;
+    facts.sourceIsDirectory       = prompt.sourceIsDirectory;
+    facts.skipAllOffered          = prompt.skipAllOffered;
+    facts.discardSourceOffered    = prompt.discardSourceOffered;
+    facts.sourcePath              = prompt.sourcePath;
+    facts.destinationPath         = prompt.destinationPath;
+    facts.sourceName              = prompt.sourceName;
+    facts.sourceParentPath        = prompt.sourceParentPath;
+    facts.destinationName         = prompt.destinationName;
+    facts.destinationParentPath   = prompt.destinationParentPath;
+    facts.consentDetail           = prompt.consentDetail;
+    facts.consentNote             = prompt.consentNote;
+    facts.factItemCountKnown      = prompt.factItemCountKnown;
+    facts.factItemCount           = prompt.factItemCount;
+    facts.factBytesKnown          = prompt.factBytesKnown;
+    facts.factBytes               = prompt.factBytes;
+    facts.sourceItem              = prompt.sourceItem;
+    facts.destinationItem         = prompt.destinationItem;
+    facts.dateRelation            = prompt.dateRelation;
+    facts.sizeRelation            = prompt.sizeRelation;
     return facts;
 }
 
@@ -195,6 +199,7 @@ struct FolderWindow::FileOperationState::DecisionMirror final
     size_t shownOverflowActionCount    = 0u;
     FileSystemOperation shownOperation = FILESYSTEM_COPY;
     ConflictBucket shownBucket         = ConflictBucket::Unknown;
+    bool shownRemovalOnly              = false;
     bool shownApplyToAll               = false;
     // The engine's Apply-to-all value the overlay shows (the card's checkbox and the mirror's option are one
     // engine flag).
@@ -308,6 +313,8 @@ struct FolderWindow::FileOperationState::DecisionMirror final
         out.key                     = {task._taskId, prompt.generation};
         out.bucket                  = prompt.bucket;
         out.status                  = prompt.status;
+        out.removalOnly             = prompt.decisionScope.removalOnly;
+        out.remainingQuestions      = prompt.remainingQuestions;
         out.attemptCount            = prompt.attemptCount;
         out.overlapProblem          = prompt.overlapProblem;
         out.overlapTaskId           = prompt.overlapTaskId;
@@ -331,16 +338,17 @@ struct FolderWindow::FileOperationState::DecisionMirror final
         std::copy_n(prompt.primaryActions.begin(), out.primaryActionCount, out.primaryActions.begin());
         out.overflowActionCount = std::min(prompt.overflowActionCount, out.overflowActions.size());
         std::copy_n(prompt.overflowActions.begin(), out.overflowActionCount, out.overflowActions.begin());
-        out.defaultAction      = prompt.defaultAction;
-        out.escapeAction       = prompt.escapeAction;
-        out.applyToAllEligible = prompt.applyToAllEligible;
-        out.applyToAllOnlySkip = prompt.applyToAllOnlySkip;
-        out.applyToAllChecked  = prompt.applyToAllChecked;
-        out.factItemCountKnown = prompt.factItemCountKnown;
-        out.factItemCount      = prompt.factItemCount;
-        out.factBytesKnown     = prompt.factBytesKnown;
-        out.factBytes          = prompt.factBytes;
-        const auto itemFacts   = [](const Task::ConflictPromptState::ItemMetadata& metadata) noexcept
+        out.defaultAction        = prompt.defaultAction;
+        out.escapeAction         = prompt.escapeAction;
+        out.applyToAllEligible   = prompt.applyToAllEligible;
+        out.applyToAllOnlySkip   = prompt.applyToAllOnlySkip;
+        out.applyToAllChecked    = prompt.applyToAllChecked;
+        const auto selectedCount = task.GetPromptItemCountLocked();
+        out.factItemCountKnown   = selectedCount.has_value();
+        out.factItemCount        = selectedCount.value_or(0u);
+        out.factBytesKnown       = prompt.factBytesKnown;
+        out.factBytes            = prompt.factBytes;
+        const auto itemFacts     = [](const Task::ConflictPromptState::ItemMetadata& metadata) noexcept
         {
             return FileOperations::ConflictPromptItemFacts{
                 .available     = metadata.available,
@@ -678,7 +686,7 @@ struct FolderWindow::FileOperationState::DecisionMirror final
             const ConflictAction action = prompt.primaryActions[index];
             model.buttons.push_back(AlertButton{
                 .id      = kPrimaryButtonBase + static_cast<uint32_t>(action),
-                .label   = FileOperations::FormatConflictActionLabel(action, prompt.bucket, prompt.operation),
+                .label   = FileOperations::FormatConflictActionLabel(action, prompt.bucket, prompt.operation, prompt.removalOnly),
                 .primary = action == prompt.defaultAction,
                 .role    = action == ConflictAction::Cancel ? RedSalamander::Ui::AlertButtonRole::Cancel : RedSalamander::Ui::AlertButtonRole::Option,
             });
@@ -781,6 +789,7 @@ struct FolderWindow::FileOperationState::DecisionMirror final
         shownOverflowActionCount = prompt.overflowActionCount;
         shownOperation           = prompt.operation;
         shownBucket              = prompt.bucket;
+        shownRemovalOnly         = prompt.removalOnly;
         shownApplyToAll          = prompt.applyToAllEligible;
         shownApplyToAllChecked   = prompt.applyToAllChecked;
         tookFocus                = takeFocus;
@@ -996,7 +1005,7 @@ struct FolderWindow::FileOperationState::DecisionMirror final
             }
             previousGroup = group;
             DxUi::MenuFlyoutItem item{};
-            item.text      = FileOperations::FormatConflictActionLabel(shownOverflowActions[index], shownBucket, shownOperation);
+            item.text      = FileOperations::FormatConflictActionLabel(shownOverflowActions[index], shownBucket, shownOperation, shownRemovalOnly);
             item.commandId = kCommandBase + static_cast<int>(index);
             items.push_back(std::move(item));
             actions.push_back(shownOverflowActions[index]);
@@ -1029,7 +1038,11 @@ struct FolderWindow::FileOperationState::DecisionMirror final
             if (index < 0 || static_cast<size_t>(index) >= actions.size())
                 return;
             const FolderWindow::FileOperationPromptDispatchScope dispatch(Owner());
-            Submit(actions[static_cast<size_t>(index)], Placement::Overflow);
+            const ConflictAction action = actions[static_cast<size_t>(index)];
+            if (action == ConflictAction::DiscardSourceMatchingNames &&
+                (! FileOperations::ConfirmDiscardSourceMatchingNames(overlay->GetHwnd()) || lifetime.expired() || shown != key || ! OverlayShown()))
+                return;
+            Submit(action, Placement::Overflow);
         }));
     }
 

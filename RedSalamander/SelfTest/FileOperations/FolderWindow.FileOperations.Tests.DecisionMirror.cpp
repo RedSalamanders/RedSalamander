@@ -1094,6 +1094,225 @@ private:
     return true;
 }
 
+namespace
+{
+[[nodiscard]] HWND FindMatchingNameRulesMenu(HWND owner) noexcept
+{
+    if (! owner)
+        return nullptr;
+    for (HWND menu = FindWindowExW(nullptr, nullptr, L"DxUi_ContextMenu", nullptr); menu != nullptr;
+         menu      = FindWindowExW(nullptr, menu, L"DxUi_ContextMenu", nullptr))
+    {
+        if (GetWindowThreadProcessId(menu, nullptr) == GetCurrentThreadId() && GetWindow(menu, GW_OWNER) == owner && IsWindowVisible(menu) != FALSE)
+            return menu;
+    }
+    return nullptr;
+}
+
+[[nodiscard]] bool InvokeMatchingNameRule(HWND owner, const std::function<void()>& openRules, HostPromptResult answer) noexcept
+{
+    if (FindMatchingNameRulesMenu(owner))
+        return false;
+    const auto closeMenu     = wil::scope_exit([&]() noexcept
+    {
+        if (const HWND menu = FindMatchingNameRulesMenu(owner))
+            static_cast<void>(SendMessageW(menu, WM_KEYDOWN, VK_ESCAPE, 0));
+    });
+    const auto oldAnswer     = HostGetTestPromptResultOverride();
+    const auto restoreAnswer = wil::scope_exit([&]() noexcept { HostSetTestPromptResultOverride(oldAnswer); });
+    HostSetTestPromptResultOverride(answer);
+    const uint64_t before = HostGetTestPromptRequestCount();
+    openRules();
+    HWND menu        = nullptr;
+    const auto shown = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        menu = FindMatchingNameRulesMenu(owner);
+        return menu != nullptr;
+    },
+        {.timeout = SelfTest::Scale(kMirrorWait), .operationName = L"matching-name Collision rules menu"});
+    DxUi::ContextMenuPopupDebugState menuState{};
+    if (! shown.conditionMet || ! DxUi::DebugGetContextMenuPopupState(menu, menuState))
+        return false;
+    const auto label  = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_MATCHING_NAMES);
+    const auto choice = std::ranges::find(menuState.itemTexts, label);
+    D2D1_RECT_F bounds{};
+    if (label.empty() || choice == menuState.itemTexts.end() ||
+        ! DxUi::DebugGetContextMenuPopupItemRect(menu, static_cast<size_t>(choice - menuState.itemTexts.begin()), bounds))
+        return false;
+    const float scale  = static_cast<float>(GetDpiForWindow(menu)) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+    const LPARAM point = MAKELPARAM(static_cast<SHORT>(std::lround((bounds.left + bounds.right) * 0.5f * scale)),
+                                    static_cast<SHORT>(std::lround((bounds.top + bounds.bottom) * 0.5f * scale)));
+    static_cast<void>(SendMessageW(menu, WM_LBUTTONDOWN, MK_LBUTTON, point));
+    static_cast<void>(SendMessageW(menu, WM_LBUTTONUP, 0, point));
+    const auto asked = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept { return HostGetTestPromptRequestCount() > before; },
+                                                                     {.timeout = SelfTest::Scale(kMirrorWait), .operationName = L"matching-name warning"});
+    HostPromptDebugSnapshot warning{};
+    return asked.conditionMet && HostGetTestPromptRequestCount() - before == 1u && HostGetTestLastPromptDebugSnapshot(warning) &&
+           warning.targetWindow == owner && warning.scope == HOST_ALERT_SCOPE_WINDOW && warning.severity == HOST_ALERT_WARNING &&
+           warning.buttons == HOST_PROMPT_BUTTONS_OK_CANCEL && warning.defaultResult == HOST_PROMPT_RESULT_CANCEL &&
+           warning.title == LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES) &&
+           warning.message == LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_MATCHING_NAMES_WARNING);
+}
+
+[[nodiscard]] bool RunMatchingNameRuleSurfaceChecks(
+    SelfTestState& state, FolderWindow* folder, FolderWindow::FileOperationState* operations, const std::filesystem::path& root, bool paneMirror) noexcept
+{
+    using FileOps     = FolderWindow::FileOperationState;
+    using HitKind     = FileOperationsPopupInternal::PopupHitTest::Kind;
+    const auto reject = [paneMirror](std::wstring_view reason) noexcept
+    {
+        AppendLog(std::format(L"Move matching-name confirmation on {}: {}", paneMirror ? L"pane mirror" : L"task card", reason));
+        return false;
+    };
+    const auto source      = root / L"source" / L"album";
+    const auto destination = root / L"destination";
+    const auto target      = destination / source.filename();
+    const std::array names{L"a.bin", L"b.bin", L"c.bin"};
+    const std::string sourceBytes(24u, 's');
+    const std::string destinationBytes(41u, 'd');
+    if (! RecreateEmptyDirectory(source) || ! RecreateEmptyDirectory(target))
+        return reject(L"fixture folders unavailable");
+    std::wstring recycleRefusals;
+    for (const auto* name : names)
+    {
+        if (! SelfTest::WriteTextFile(source / name, sourceBytes) || ! SelfTest::WriteTextFile(target / name, destinationBytes))
+            return reject(L"fixture payloads unavailable");
+        if (! recycleRefusals.empty())
+            recycleRefusals.push_back(L'|');
+        recycleRefusals.append((source / name).native());
+    }
+    // The Local test provider refuses each named Recycle before reaching the Shell. Answer Keep source to every refusal.
+    const RedSalamander::TestSupport::ScopedEnvironmentVariable noRecycle(L"REDSALAMANDER_FILEOPS_RECYCLE_LONG_PATH", recycleRefusals);
+    DecisionMirrorCaseScope scope(state, folder, operations);
+    HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
+    if (! scope.ShowPane(FolderWindow::Pane::Left, source.parent_path(), L"album") || ! scope.ShowPane(FolderWindow::Pane::Right, target, L"a.bin"))
+        return reject(L"pane listings unavailable");
+    operations->DebugEnsurePopupVisibleForSelfTest();
+    const auto id = StartFileOperationAndGetId(operations,
+                                               FILESYSTEM_MOVE,
+                                               FolderWindow::Pane::Left,
+                                               FolderWindow::Pane::Right,
+                                               state.fsLocal,
+                                               {source},
+                                               destination,
+                                               FILESYSTEM_FLAG_NONE,
+                                               false,
+                                               0u,
+                                               FileOps::ExecutionMode::PerItem,
+                                               false,
+                                               state.fsLocal);
+    if (! id.has_value())
+        return reject(L"Move did not start");
+    const uint64_t taskId = *id;
+    scope.Track(taskId);
+    const HWND card    = operations->GetPopupHwndForSelfTest();
+    const auto surface = [&](uint64_t generation) noexcept -> HWND
+    {
+        if (! paneMirror)
+            return card;
+        const bool shown = scope.WaitMirror([&](const MirrorSnapshot& value) noexcept {
+            return value.visible && value.taskId == taskId && value.generation == generation;
+        }, L"matching-name decision on the pane");
+        return shown ? MirrorState(operations).overlay : nullptr;
+    };
+    const auto invokeCard = [&](HitKind kind, uint64_t generation, uint32_t data = 0u) noexcept
+    {
+        FileOperationsPopupInternal::PopupSelfTestInvoke invoke{};
+        invoke.kind             = kind;
+        invoke.taskId           = taskId;
+        invoke.data             = data;
+        invoke.promptGeneration = generation;
+        return InvokePopupSelfTest(card, invoke);
+    };
+    const auto click = [&](HWND window, uint64_t generation, MirrorAction action) noexcept
+    {
+        return paneMirror ? RedSalamander::Ui::DebugInvokeAlertOverlayButton(window, FileOps::DebugDecisionMirrorPrimaryButtonId(action))
+                          : invokeCard(HitKind::TaskConflictAction, generation, static_cast<uint32_t>(action));
+    };
+    const auto chooseRule = [&](HWND window, uint64_t generation, HostPromptResult answer) noexcept
+    {
+        return InvokeMatchingNameRule(window,
+                                      [&]() noexcept
+        {
+            if (paneMirror)
+                static_cast<void>(RedSalamander::Ui::DebugInvokeAlertOverlayButton(window, FileOps::DebugDecisionMirrorMoreButtonId()));
+            else
+                static_cast<void>(invokeCard(HitKind::TaskConflictMore, generation));
+        },
+                                      answer);
+    };
+
+    uint64_t generation = 0u;
+    std::vector<std::wstring> keptSources;
+    const auto keepSource = [&](std::wstring_view expectedSource = {}) noexcept
+    {
+        const auto refusal = scope.WaitPrompt(operations, taskId, MirrorBucket::RecycleFailed, generation);
+        if (! refusal || ! refusal->deferredConsent || refusal->status != COPYENGINE_E_RECYCLE_PATH_TOO_LONG ||
+            (! expectedSource.empty() && refusal->sourcePath != expectedSource) || ! PromptHasAction(*refusal, MirrorAction::PermanentDelete) ||
+            ! PromptHasAction(*refusal, MirrorAction::Skip) || std::ranges::find(keptSources, refusal->sourcePath) != keptSources.end())
+            return false;
+        generation = refusal->generation;
+        keptSources.push_back(refusal->sourcePath);
+        return SubmitOnCard(operations, taskId, generation, MirrorAction::Skip);
+    };
+    for (const bool acceptRule : {false, true})
+    {
+        const auto prompt = scope.WaitPrompt(operations, taskId, MirrorBucket::RegularFileExists, generation);
+        if (! prompt || ! prompt->applyToAllEligible || prompt->applyToAllChecked || ! PromptHasAction(*prompt, MirrorAction::DiscardSource))
+            return reject(L"fresh name collision did not offer unchecked Apply to all and one-shot Delete");
+        generation        = prompt->generation;
+        const HWND window = surface(generation);
+        if (! window)
+            return reject(L"collision did not reach its decision surface");
+        if (acceptRule)
+        {
+            if (! chooseRule(window, generation, HOST_PROMPT_RESULT_OK))
+                return reject(L"explicitly accepting the matching-name warning failed");
+        }
+        else
+        {
+            const bool toggled = paneMirror ? RedSalamander::Ui::DebugInvokeAlertOverlayOption(window, FileOps::DebugDecisionMirrorApplyToAllOptionId())
+                                            : invokeCard(HitKind::TaskConflictToggleApplyToAll, generation);
+            if (! toggled || ! chooseRule(window, generation, HOST_PROMPT_RESULT_CANCEL))
+                return reject(L"could not check Apply to all and cancel the matching-name warning");
+            const auto* task = operations->FindTask(taskId);
+            if (! task)
+                return reject(L"canceling the warning settled the Move");
+            {
+                const auto& arbiter = task->_conflictArbiter;
+                std::scoped_lock lock(arbiter.mutex);
+                const auto& stillWaiting = arbiter.prompt;
+                if (! stillWaiting.active || stillWaiting.generation != generation || ! stillWaiting.buttonsPublishable || ! stillWaiting.applyToAllChecked ||
+                    FileOperations::ConflictBroker::PendingLocked(arbiter, generation))
+                    return reject(L"canceling the warning did not preserve the checked, unanswered generation");
+            }
+            const uint64_t beforeDelete = HostGetTestPromptRequestCount();
+            if (! click(window, generation, MirrorAction::DiscardSource) || HostGetTestPromptRequestCount() != beforeDelete)
+                return reject(L"checked one-shot Delete did not submit directly");
+        }
+        if (! keepSource(prompt->sourcePath))
+            return reject(L"the chosen source removal did not ask a separate Recycle recovery question");
+    }
+    if (! keepSource())
+        return reject(L"the accepted rule did not consume the third collision and still ask its own Recycle recovery question");
+    const auto completed = scope.WaitCompleted(taskId);
+    if (! completed || completed->resultHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || completed->alreadyThereSourceRemovedCount != 0u)
+        return reject(L"the test did not settle with all sources kept");
+    wil::com_ptr<IFileSystemIO> io;
+    if (! state.fsLocal.try_query_to(io.put()))
+        return reject(L"Local readback unavailable");
+    for (const auto* name : names)
+    {
+        std::string observed;
+        if (! ReadFileTextFsIo(io, source / name, observed) || observed != sourceBytes || ! ReadFileTextFsIo(io, target / name, observed) ||
+            observed != destinationBytes)
+            return reject(L"a source or destination changed despite keeping all sources");
+    }
+    return true;
+}
+} // namespace
+
 // D-8.1 and the shared Apply-to-all flag on a Copy with several name collisions (one question per item): a run
 // of consecutive prompts flashes the popup's taskbar button once and keeps the status segment between them;
 // Apply to all on the mirror is the engine's flag the card's checkbox edits, and the answer carries it.
@@ -1252,6 +1471,11 @@ private:
     AppendLog(L"Decision mirror consecutive prompts: one flash and a steady status segment for a run of three questions; Apply to all on the "
               L"mirror is the card's engine flag in both directions (the card's toggle posts a pass, shown in place) and the answer applied it "
               L"to the remaining collisions.");
+    if (! RunMatchingNameRuleSurfaceChecks(state, folder, operations, root / L"matching-name-card", false) ||
+        ! RunMatchingNameRuleSurfaceChecks(state, folder, operations, root / L"matching-name-mirror", true))
+        return false;
+    AppendLog(L"Move matching-name confirmation: separately checked on the task card and pane mirror; warning Cancel kept the same generation, "
+              L"checked one-shot Delete asked again, and the explicit rule handled the final matching name with separate Recycle consent.");
     return true;
 }
 

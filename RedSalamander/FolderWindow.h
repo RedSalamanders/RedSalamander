@@ -571,6 +571,7 @@ public:
         uint64_t attributesChanged = 0u;
         uint64_t timesChanged      = 0u;
         uint64_t streamsRemoved    = 0u;
+        std::filesystem::path firstReadOnlyRestoreFailure;
         uint64_t failures          = 0u;
         HRESULT firstFailure       = S_OK;
         uint64_t progressTaskId    = 0u;
@@ -916,6 +917,7 @@ public:
         uint64_t changeCaseCompletedRenames = 0;
 
         // Change Attributes payload (Kind::ChangeAttributes)
+        std::shared_ptr<std::stop_source> changeAttributesStop;
         bool changeAttributesEnumerating = false;
         bool changeAttributesApplying    = false;
         std::filesystem::path changeAttributesCurrentPath;
@@ -939,8 +941,7 @@ public:
         std::wstring doneSummary;
     };
 
-    // Informational tasks are read-only task cards displayed in the File Operations popup for background work
-    // that isn't a file operation (e.g., Compare Directories scan/content progress).
+    // Background progress cards. A task may publish a stop source for its own Cancel button.
     [[nodiscard]] uint64_t CreateOrUpdateInformationalTask(const InformationalTaskUpdate& update) noexcept;
     void DismissInformationalTask(uint64_t taskId) noexcept;
 
@@ -1993,6 +1994,7 @@ private:
         std::optional<PendingNavigationToPaintMetric> pendingNavigationToPaintMetric;
 
         std::jthread changeCaseThread;
+        uint64_t changeAttributesTaskId = 0u;
         std::jthread changeAttributesThread;
         std::jthread makeFileListThread;
         bool selectionFolderBytesPending = false;

@@ -20,6 +20,34 @@ namespace
 using FileOperations::FileOperationPlan;
 using FileOperations::PlanRejectionBucket;
 
+[[nodiscard]] bool WantsOperationConfirmation(const Common::Settings::Settings* settings,
+                                              FileSystemOperation operation,
+                                              FolderView::FileOperationRequest::Origin origin = FolderView::FileOperationRequest::Origin::PaneCommand) noexcept
+{
+    if (! settings || ! settings->confirmations)
+    {
+        return false;
+    }
+
+    // One origin owns the optional prompt. A pasted Move does not also consume the Move preference.
+    const auto& targets = settings->confirmations->confirmOn;
+    using Origin        = FolderView::FileOperationRequest::Origin;
+    switch (origin)
+    {
+        case Origin::ClipboardPaste: return targets.paste;
+        case Origin::InternalDrop:
+        case Origin::ExternalDrop: return targets.dragDrop;
+        case Origin::PaneCommand:
+            return (operation == FILESYSTEM_COPY && targets.copy) || (operation == FILESYSTEM_MOVE && targets.move) ||
+                   (operation == FILESYSTEM_DELETE && targets.deleteItems);
+        case Origin::MoveFolderPicker:
+        case Origin::PackCleanup:
+        case Origin::UnpackCleanup:
+        case Origin::InlineF2: return false;
+    }
+    return false;
+}
+
 constexpr ULONGLONG kVerificationCapabilityUiBudgetMs = 300ull;
 #ifdef ENABLE_TESTS
 std::atomic<bool> g_forceVerificationCapabilityBudgetExceeded{false};
@@ -2291,6 +2319,37 @@ void FolderWindow::DismissInformationalTask(uint64_t taskId) noexcept
     _fileOperations->DismissInformationalTask(taskId);
 }
 
+FileOperations::OperationOptions FolderWindow::FileOperationState::CaptureOperationOptions(FileSystemOperation operation,
+                                                                                           const std::wstring& sourcePluginId,
+                                                                                           bool waitForOthers,
+                                                                                           uint64_t initialSpeedLimitBytesPerSecond) const noexcept
+{
+    FileOperations::OperationOptions options{};
+    if (_owner._settings)
+    {
+        if (operation == FILESYSTEM_COPY)
+        {
+            // Preserve/Skip is a Copy option. A Move relocates every link object as stored.
+            const auto policy  = FolderWindowFileOperationsStateInternal::GetCopyReparsePointPolicyFromSettings(*_owner._settings, sourcePluginId);
+            options.linkPolicy = policy == FolderWindowFileOperationsStateInternal::ReparsePointPolicy::Preserve ? FileOperations::LinkPolicy::Preserve
+                                                                                                                 : FileOperations::LinkPolicy::Skip;
+        }
+        if (_owner._settings->fileOperations.has_value())
+        {
+            options.verifyAfterCopy = _owner._settings->fileOperations->verifyAfterCopy;
+        }
+    }
+    options.executionMode                  = waitForOthers ? FileOperations::ExecutionMode::Queue : FileOperations::ExecutionMode::Parallel;
+    const uint64_t effectiveBandwidthLimit = initialSpeedLimitBytesPerSecond == 0u
+                                                 ? FolderWindowFileOperationsStateInternal::GetDefaultBandwidthLimitBytesPerSecondFromSettings(_owner._settings)
+                                                 : initialSpeedLimitBytesPerSecond;
+    if (effectiveBandwidthLimit != 0u)
+    {
+        options.bandwidthLimitBytesPerSecond = effectiveBandwidthLimit;
+    }
+    return options;
+}
+
 HRESULT FolderWindow::FileOperationState::AdmitOperation(FileSystemOperation operation,
                                                          FolderWindow::Pane sourcePane,
                                                          std::optional<FolderWindow::Pane> destinationPane,
@@ -2380,29 +2439,7 @@ HRESULT FolderWindow::FileOperationState::AdmitOperation(FileSystemOperation ope
         return reject(E_INVALIDARG, FileOperations::PlanRejectionBucket::MalformedEndpoint);
     }
 
-    FileOperations::OperationOptions options{};
-    if (_owner._settings)
-    {
-        if (operation == FILESYSTEM_COPY)
-        {
-            // Preserve/Skip is a Copy option. A Move relocates every link object as stored.
-            const auto policy  = FolderWindowFileOperationsStateInternal::GetCopyReparsePointPolicyFromSettings(*_owner._settings, sourcePluginId);
-            options.linkPolicy = policy == FolderWindowFileOperationsStateInternal::ReparsePointPolicy::Preserve ? FileOperations::LinkPolicy::Preserve
-                                                                                                                 : FileOperations::LinkPolicy::Skip;
-        }
-        if (_owner._settings->fileOperations.has_value())
-        {
-            options.verifyAfterCopy = _owner._settings->fileOperations->verifyAfterCopy;
-        }
-    }
-    options.executionMode                  = waitForOthers ? FileOperations::ExecutionMode::Queue : FileOperations::ExecutionMode::Parallel;
-    const uint64_t effectiveBandwidthLimit = initialSpeedLimitBytesPerSecond == 0u
-                                                 ? FolderWindowFileOperationsStateInternal::GetDefaultBandwidthLimitBytesPerSecondFromSettings(_owner._settings)
-                                                 : initialSpeedLimitBytesPerSecond;
-    if (effectiveBandwidthLimit != 0u)
-    {
-        options.bandwidthLimitBytesPerSecond = effectiveBandwidthLimit;
-    }
+    const auto options = CaptureOperationOptions(operation, sourcePluginId, waitForOthers, initialSpeedLimitBytesPerSecond);
 
     if (moveClipboardSequence.has_value())
     {
@@ -2502,7 +2539,8 @@ HRESULT FolderWindow::FileOperationState::AdmitOperation(FileSystemOperation ope
 
 HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConstruction construction,
                                                                   OperationAdmission& admissionOut,
-                                                                  std::chrono::steady_clock::time_point startedAt)
+                                                                  std::chrono::steady_clock::time_point startedAt,
+                                                                  std::stop_token stop)
 {
     const FileSystemOperation operation                                  = construction.operation;
     const FolderWindow::Pane sourcePane                                  = construction.sourcePane;
@@ -2569,7 +2607,8 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
             (flags & (FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_USE_RECYCLE_BIN)) != 0 || archiveCleanup->fileSystem.get() != fileSystem.get() ||
             archiveCleanup->pluginId != sourcePluginId || archiveCleanup->instanceContext != sourceInstanceContext ||
             archiveCleanup->sources.size() != sourcePaths.size() ||
-            (deleteOrigin == FileOperations::DeleteOrigin::PackCleanup && (! archiveCleanup->publishedArchive || ! *archiveCleanup->publishedArchive)))
+            (deleteOrigin == FileOperations::DeleteOrigin::PackCleanup && (! archiveCleanup->publishedArchive || ! *archiveCleanup->publishedArchive)) ||
+            (deleteOrigin == FileOperations::DeleteOrigin::UnpackCleanup && (! archiveCleanup->unpackOutputs || archiveCleanup->unpackOutputs->empty())))
         {
             return reject(E_INVALIDARG, FileOperations::PlanRejectionBucket::MissingDestructiveConsent);
         }
@@ -2590,6 +2629,8 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
     sourcePartitions.reserve(sourcePaths.size());
     for (size_t index = 0; index < sourcePaths.size(); ++index)
     {
+        if (stop.stop_requested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         const std::optional<FileSystemCapabilitiesV2> capabilities =
             TryGetCapabilities(fileSystem.get(), sourcePaths[index].native(), operation, sourcePluginId);
         if (! capabilities.has_value())
@@ -2669,6 +2710,8 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
             return reject(E_INVALIDARG, FileOperations::PlanRejectionBucket::MalformedEndpoint);
         }
 
+        if (stop.stop_requested())
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         const std::optional<FileSystemCapabilitiesV2> destinationCapabilities =
             TryGetCapabilities(effectiveDestinationFileSystem, destinationFolder.native(), operation, destinationPluginId);
         if (! destinationCapabilities.has_value())
@@ -2729,6 +2772,8 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
                 sourceCopyCapabilities.reserve(partition.capabilities.size());
                 for (size_t capabilityIndex = 0u; capabilityIndex < partition.capabilities.size(); ++capabilityIndex)
                 {
+                    if (stop.stop_requested())
+                        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                     const size_t originalIndex = partition.originalIndices[capabilityIndex];
                     std::optional<FileSystemCapabilitiesV2> sourceCopy =
                         TryGetCapabilities(fileSystem.get(), sourcePaths[originalIndex].native(), FILESYSTEM_COPY, sourcePluginId);
@@ -2750,6 +2795,8 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
                 copyPairQualified = true;
                 for (size_t capabilityIndex = 0u; capabilityIndex < partition.capabilities.size(); ++capabilityIndex)
                 {
+                    if (stop.stop_requested())
+                        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                     const FileSystemCapabilitiesV2& sourceCapabilities =
                         operation == FILESYSTEM_MOVE ? sourceCopyCapabilities[capabilityIndex] : partition.capabilities[capabilityIndex];
                     const bool itemCopyQualified =
@@ -2772,10 +2819,14 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
                     sameEndpoint ? destinationCapabilities->moveOperation &&
                                        std::ranges::all_of(partition.capabilities,
                                                            [](const FileSystemCapabilitiesV2& capabilities) noexcept { return capabilities.moveOperation; })
-                                 : std::ranges::all_of(partition.capabilities, [&](const FileSystemCapabilitiesV2& capabilities) noexcept {
-                    return CapabilityPairAllowsCrossFileSystemCopyMove(
-                        capabilities, sourcePluginId, destinationCapabilities.value(), destinationPluginId, FILESYSTEM_MOVE);
+                                 : std::ranges::all_of(partition.capabilities,
+                                                       [&](const FileSystemCapabilitiesV2& capabilities) noexcept
+                {
+                    return ! stop.stop_requested() && CapabilityPairAllowsCrossFileSystemCopyMove(
+                                                          capabilities, sourcePluginId, destinationCapabilities.value(), destinationPluginId, FILESYSTEM_MOVE);
                 });
+                if (stop.stop_requested())
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 const bool sourceBoundDelete =
                     ! sourceCopyCapabilities.empty() &&
                     std::ranges::all_of(partition.capabilities,
@@ -2829,6 +2880,8 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
             }
             for (size_t childIndex = 0; childIndex < partition.originalIndices.size(); ++childIndex)
             {
+                if (stop.stop_requested())
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 const size_t originalIndex              = partition.originalIndices[childIndex];
                 const std::filesystem::path& sourcePath = sourcePaths[originalIndex];
                 transfer.selectedItems.emplace_back(FileOperations::QualifiedSourceItem{.providerPath = sourcePath.native()});
@@ -2998,10 +3051,80 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
     {
         admission.capturedArchiveArtifactTouch = archiveCleanup->artifactTouch;
         admission.archiveOutputLease           = archiveCleanup->publishedArchive;
+        admission.archiveUnpackOutputLease     = archiveCleanup->unpackOutputs;
     }
 
     admissionOut = std::move(admission);
     return S_OK;
+}
+
+HRESULT FolderWindow::FileOperationState::Task::PreparePaneTransferAdmission() noexcept
+{
+    const auto selected = LoadSelectedAdmission();
+    if (! selected || ! selected->destination || selected->plans || ! _paneTransferOptions || ! _fileSystem)
+        return E_UNEXPECTED;
+    const auto& destination = *selected->destination;
+    OperationConstruction construction{};
+    construction.operation                  = _operation;
+    construction.sourcePane                 = _sourcePane;
+    construction.destinationPane            = destination.pane;
+    construction.fileSystem                 = _fileSystem;
+    construction.sourcePaths                = _sourcePaths;
+    construction.destinationFolder          = destination.folder;
+    construction.flags                      = _flags;
+    construction.options                    = *_paneTransferOptions;
+    construction.executionMode              = _executionMode;
+    construction.sourcePluginId             = _sourcePluginId;
+    construction.sourcePluginShortId        = _sourcePluginShortId;
+    construction.sourceInstanceContext      = _sourceInstanceContext;
+    construction.destinationPluginId        = destination.pluginId;
+    construction.destinationPluginShortId   = destination.pluginShortId;
+    construction.destinationInstanceContext = destination.instanceContext;
+
+    OperationAdmission admission{};
+    const HRESULT buildHr = BuildOperationAdmission(std::move(construction), admission, std::chrono::steady_clock::now(), _stopToken);
+    if (CancelRequestedDurable())
+        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (buildHr != S_OK)
+        return FAILED(buildHr) ? buildHr : E_UNEXPECTED;
+
+    const auto admissionStartedAt = std::chrono::steady_clock::now();
+    uint64_t payloadBytes         = 0u;
+    for (const auto& plan : admission.plans)
+        payloadBytes += PlanPayloadBytes(plan);
+    const auto finish = [&](HRESULT hr) noexcept
+    {
+        Debug::Perf::Emit(L"fileops.plan.admit_us",
+                          hr == S_OK ? L"accepted" : L"not-published",
+                          Debug::Perf::ElapsedUs(admissionStartedAt),
+                          static_cast<uint64_t>(_sourcePaths.size()),
+                          payloadBytes,
+                          hr);
+        return hr;
+    };
+
+    // The card and per-item receipts already describe this exact selection. A changed
+    // route must never regroup it or silently downgrade a requested Move to a Copy.
+    auto* transfer = admission.plans.size() == 1u ? std::get_if<FileOperations::TransferPlan>(&admission.plans.front()) : nullptr;
+    if (! transfer || transfer->sourceEndpoint.pluginId != _sourcePluginId || transfer->destinationEndpoint.pluginId != destination.pluginId ||
+        transfer->sourceEndpoint.profileId != L"local-win32" || transfer->destinationEndpoint.profileId != L"local-win32" ||
+        transfer->strategy == FileOperations::OperationStrategy::CopyOnly || ! transfer->explicitMappings.empty() ||
+        transfer->moveClipboardSequence.has_value() || transfer->destination.providerFolderPath != destination.folder.native() ||
+        ! std::ranges::equal(
+            transfer->selectedItems, _sourcePaths, [](const auto& item, const auto& path) noexcept { return item.providerPath == path.native(); }))
+        return finish(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+
+    const auto verification = PlannedVerificationAvailability(admission.plans);
+    if (verification == HOST_FILE_OPERATION_VERIFICATION_UNSUPPORTED || verification == HOST_FILE_OPERATION_VERIFICATION_NOT_APPLICABLE)
+        transfer->options.verifyAfterCopy = false;
+
+    std::optional<FileOperationArtifacts::TouchGuardReceipt> touch;
+    const HRESULT touchHr = PrepareArtifactTouchGuard(admission.plans, _fileSystem.get(), destination.fileSystem.get(), touch);
+    if (touchHr != S_OK || CancelRequestedDurable())
+        return finish(FAILED(touchHr) ? touchHr : HRESULT_FROM_WIN32(ERROR_CANCELLED));
+    StorePlans(std::make_shared<const FileOperations::FileOperationPlanGroup>(std::move(admission.plans)),
+               touch ? std::make_shared<const FileOperationArtifacts::TouchGuardReceipt>(std::move(*touch)) : nullptr);
+    return finish(S_OK);
 }
 
 HRESULT FolderWindow::FileOperationState::AdmitInlineRename(FolderWindow::Pane sourcePane,
@@ -4322,7 +4445,7 @@ HRESULT FolderWindow::StartFileOperationFromFolderView(Pane pane,
                                                       waitForOthers,
                                                       0,
                                                       std::nullopt,
-                                                      false,
+                                                      WantsOperationConfirmation(_settings, request.operation, request.origin),
                                                       std::move(destinationFileSystem),
                                                       &taskId,
                                                       {},
@@ -4575,7 +4698,7 @@ HRESULT FolderWindow::StartFileOperationForResolvedPaths(std::wstring_view sourc
                                            waitForOthers,
                                            0,
                                            std::nullopt,
-                                           requireConfirmation,
+                                           requireConfirmation || WantsOperationConfirmation(_settings, operation),
                                            nullptr,
                                            taskIdOut,
                                            {},
@@ -4794,7 +4917,7 @@ HRESULT FolderWindow::StartFileOperationForResolvedPathsToOtherPane(std::wstring
                                            waitForOthers,
                                            0,
                                            FileOperationState::ExecutionMode::PerItem,
-                                           false,
+                                           WantsOperationConfirmation(_settings, operation),
                                            std::move(destinationFileSystem),
                                            taskIdOut);
 }
@@ -5272,8 +5395,19 @@ void FolderWindow::CommandDelete(Pane pane)
     const uint64_t removalFocusToken = removalPathIdentity.has_value() ? state.folderView.BeginRemovalFocusTracking(paths, removalPathIdentity.value()) : 0u;
     uint64_t taskId                  = 0u;
     const FileOperationPromptDispatchScope promptDispatch(*this);
-    const HRESULT startHr = _fileOperations->AdmitOperation(
-        FILESYSTEM_DELETE, pane, std::nullopt, state.fileSystem, std::move(paths), {}, flags, waitForOthers, 0, std::nullopt, false, nullptr, &taskId);
+    const HRESULT startHr = _fileOperations->AdmitOperation(FILESYSTEM_DELETE,
+                                                            pane,
+                                                            std::nullopt,
+                                                            state.fileSystem,
+                                                            std::move(paths),
+                                                            {},
+                                                            flags,
+                                                            waitForOthers,
+                                                            0,
+                                                            std::nullopt,
+                                                            WantsOperationConfirmation(_settings, FILESYSTEM_DELETE),
+                                                            nullptr,
+                                                            &taskId);
     if (SUCCEEDED(startHr) && taskId != 0u && removalFocusToken != 0u)
     {
         _fileOperationRequestCompletionCallbacks.insert_or_assign(taskId,
@@ -5489,25 +5623,12 @@ void FolderWindow::CommandCopyToOtherPane(Pane sourcePane, bool withOptions)
         return;
     }
 
-    const FileSystemFlags flags = static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE);
-
-    const bool waitForOthers                        = withOptions ? _fileOperations->GetQueueNewTasks() : _fileOperations->ShouldQueueNewTask();
-    const bool contextSame                          = CompareStringOrdinal(src.pluginId.c_str(), -1, dest.pluginId.c_str(), -1, TRUE) == CSTR_EQUAL &&
-                                                      NavigationLocation::EqualsNoCase(src.instanceContext, dest.instanceContext);
-    wil::com_ptr<IFileSystem> destinationFileSystem = contextSame ? nullptr : dest.fileSystem;
+    // Preview covers the target path. Show it before even an instant rename can complete.
+    const bool showOptions =
+        withOptions || WantsOperationConfirmation(_settings, FILESYSTEM_COPY) || (dest.previewTabSelected && IsPreviewPaneOpenForSource(sourcePane));
     const FileOperationPromptDispatchScope promptDispatch(*this);
-    const HRESULT startHr = _fileOperations->AdmitOperation(FILESYSTEM_COPY,
-                                                            sourcePane,
-                                                            destPane,
-                                                            src.fileSystem,
-                                                            std::move(paths),
-                                                            dest.folderView.GetFolderPath().value(),
-                                                            flags,
-                                                            waitForOthers,
-                                                            0,
-                                                            FileOperationState::ExecutionMode::PerItem,
-                                                            withOptions,
-                                                            std::move(destinationFileSystem));
+    const HRESULT startHr =
+        _fileOperations->AdmitPaneTransfer(FILESYSTEM_COPY, sourcePane, std::move(paths), dest.folderView.GetFolderPath().value(), showOptions);
     ReportFileOperationAdmissionFailure(sourcePane, FILESYSTEM_COPY, startHr);
 }
 
@@ -5532,29 +5653,15 @@ void FolderWindow::CommandMoveToOtherPane(Pane sourcePane, bool withOptions)
         return;
     }
 
-    const FileSystemFlags flags = static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE);
-
-    const bool waitForOthers                        = withOptions ? _fileOperations->GetQueueNewTasks() : _fileOperations->ShouldQueueNewTask();
-    const bool contextSame                          = CompareStringOrdinal(src.pluginId.c_str(), -1, dest.pluginId.c_str(), -1, TRUE) == CSTR_EQUAL &&
-                                                      NavigationLocation::EqualsNoCase(src.instanceContext, dest.instanceContext);
-    wil::com_ptr<IFileSystem> destinationFileSystem = contextSame ? nullptr : dest.fileSystem;
+    // Preview covers the target path. Show it before even an instant rename can complete.
+    const bool showOptions =
+        withOptions || WantsOperationConfirmation(_settings, FILESYSTEM_MOVE) || (dest.previewTabSelected && IsPreviewPaneOpenForSource(sourcePane));
     const std::optional<FileSystemPathIdentity> removalPathIdentity = TryGetStablePathIdentity(src.fileSystem.get(), paths.front().native(), src.pluginId);
     const uint64_t removalFocusToken = removalPathIdentity.has_value() ? src.folderView.BeginRemovalFocusTracking(paths, removalPathIdentity.value()) : 0u;
     uint64_t taskId                  = 0u;
     const FileOperationPromptDispatchScope promptDispatch(*this);
-    const HRESULT startHr = _fileOperations->AdmitOperation(FILESYSTEM_MOVE,
-                                                            sourcePane,
-                                                            destPane,
-                                                            src.fileSystem,
-                                                            std::move(paths),
-                                                            dest.folderView.GetFolderPath().value(),
-                                                            flags,
-                                                            waitForOthers,
-                                                            0,
-                                                            FileOperationState::ExecutionMode::PerItem,
-                                                            withOptions,
-                                                            std::move(destinationFileSystem),
-                                                            &taskId);
+    const HRESULT startHr =
+        _fileOperations->AdmitPaneTransfer(FILESYSTEM_MOVE, sourcePane, std::move(paths), dest.folderView.GetFolderPath().value(), showOptions, &taskId);
     if (SUCCEEDED(startHr) && taskId != 0u && removalFocusToken != 0u)
     {
         _fileOperationRequestCompletionCallbacks.insert_or_assign(taskId,
@@ -5716,66 +5823,53 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
     const bool hasResolvedItems               = selectedAdmission->destination->resolvedItems.size() == task->_sourcePaths.size();
     const std::shared_ptr<const FileOperations::FileOperationPlanGroup> plans = selectedAdmission->plans;
 
-    const auto pathIdentityForIndex = [&](size_t index, bool destination) noexcept -> std::optional<FileSystemPathIdentity>
+    const auto pathIdentityForIndex = [&](size_t index, bool destination) noexcept -> const FileSystemPathIdentity*
     {
         if (! plans)
         {
-            return std::nullopt;
+            return nullptr;
         }
 
-        size_t currentIndex = 0u;
         for (const FileOperations::FileOperationPlan& plan : *plans)
         {
             if (const auto* transfer = std::get_if<FileOperations::TransferPlan>(&plan))
             {
-                for ([[maybe_unused]] const FileOperations::QualifiedSourceItem& item : transfer->selectedItems)
+                if (index < transfer->selectedItems.size())
                 {
-                    if (currentIndex == index)
-                    {
-                        return destination ? transfer->destinationEndpoint.pathIdentity : transfer->sourceEndpoint.pathIdentity;
-                    }
-                    ++currentIndex;
+                    const auto& identity = destination ? transfer->destinationEndpoint.pathIdentity : transfer->sourceEndpoint.pathIdentity;
+                    return identity ? &*identity : nullptr;
                 }
+                index -= transfer->selectedItems.size();
                 continue;
             }
             if (const auto* rename = std::get_if<FileOperations::RenamePlan>(&plan))
             {
-                for ([[maybe_unused]] const FileOperations::RenameStep& step : rename->finalMappings)
-                {
-                    if (currentIndex == index)
-                    {
-                        return rename->endpoint.pathIdentity;
-                    }
-                    ++currentIndex;
-                }
+                if (index < rename->finalMappings.size())
+                    return rename->endpoint.pathIdentity ? &*rename->endpoint.pathIdentity : nullptr;
+                index -= rename->finalMappings.size();
                 continue;
             }
             if (const auto* deletePlan = std::get_if<FileOperations::DeletePlan>(&plan))
             {
-                for ([[maybe_unused]] const FileOperations::QualifiedSourceItem& item : deletePlan->selectedItems)
-                {
-                    if (currentIndex == index)
-                    {
-                        return destination ? std::nullopt : deletePlan->endpoint.pathIdentity;
-                    }
-                    ++currentIndex;
-                }
+                if (index < deletePlan->selectedItems.size())
+                    return ! destination && deletePlan->endpoint.pathIdentity ? &*deletePlan->endpoint.pathIdentity : nullptr;
+                index -= deletePlan->selectedItems.size();
             }
         }
-        return std::nullopt;
+        return nullptr;
     };
 
     const auto resolvedProviderParentForIndex =
         [&](size_t index, const std::filesystem::path& path, bool destination) noexcept -> std::optional<std::filesystem::path>
     {
-        const std::optional<FileSystemPathIdentity> identity = pathIdentityForIndex(index, destination);
-        if (! identity.has_value())
+        const auto* identity = pathIdentityForIndex(index, destination);
+        if (! identity)
         {
             return std::nullopt;
         }
 
         std::wstring providerParentPath;
-        if (! TryGetFileSystemParentPath(identity.value(), path.native(), providerParentPath))
+        if (! TryGetFileSystemParentPath(*identity, path.native(), providerParentPath))
         {
             return std::nullopt;
         }
@@ -5825,27 +5919,16 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
                 {
                     return std::nullopt;
                 }
-                for (const FileOperations::RenameStep& step : rename->finalMappings)
+                if (index < currentIndex + rename->finalMappings.size())
                 {
-                    if (currentIndex == index)
-                    {
-                        return step.providerJoinedPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(step.providerJoinedPath);
-                    }
-                    ++currentIndex;
+                    const auto& step = rename->finalMappings[index - currentIndex];
+                    return step.providerJoinedPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(step.providerJoinedPath);
                 }
+                currentIndex += rename->finalMappings.size();
             }
         }
 
         return std::nullopt;
-    };
-
-    const auto resolvedRenameParentForIndex = [&](size_t index) noexcept -> std::optional<std::filesystem::path>
-    {
-        if (task->GetOperation() != FILESYSTEM_RENAME || index >= task->_sourcePaths.size())
-        {
-            return std::nullopt;
-        }
-        return resolvedProviderParentForIndex(index, task->_sourcePaths[index], false);
     };
 
     const auto isResolvedDirectoryShell = [&](size_t index) noexcept -> bool
@@ -5928,104 +6011,42 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
     PaneState& src            = sourcePane == Pane::Left ? _leftPane : _rightPane;
     DirectoryInfoCache& cache = DirectoryInfoCache::GetInstance();
 
-    const auto trimTrailingSeparators = [](std::wstring_view path) noexcept -> std::wstring_view
+    std::vector<const FileOperationItemOutcome*> outcomesByIndex(e.operation == FILESYSTEM_CREATE_DIRECTORY ? 1u : task->_sourcePaths.size());
+    for (const FileOperationItemOutcome& outcome : e.itemOutcomes)
     {
-        while (path.size() > 1u && (path.back() == L'\\' || path.back() == L'/'))
-        {
-            path.remove_suffix(1);
-        }
-        return path;
-    };
-
-    const auto foldersEqual = [&](const std::filesystem::path& left, const std::filesystem::path& right) noexcept -> bool
-    {
-        const std::wstring_view leftText  = trimTrailingSeparators(left.native());
-        const std::wstring_view rightText = trimTrailingSeparators(right.native());
-        return NavigationLocation::EqualsNoCase(leftText, rightText);
-    };
-
-    const auto forceRefreshIfShowingFolder = [&](PaneState& paneState, const std::filesystem::path& folder) noexcept
-    {
-        if (folder.empty())
-        {
-            return;
-        }
-
-        const auto paneFolder = paneState.folderView.GetFolderPath();
-        if (paneFolder.has_value() && foldersEqual(paneFolder.value(), folder))
-        {
-            paneState.folderView.ForceRefresh();
-        }
-    };
-
-    const auto forceRefreshVisibleFolder = [&](const std::filesystem::path& folder) noexcept
-    {
-        forceRefreshIfShowingFolder(_leftPane, folder);
-        forceRefreshIfShowingFolder(_rightPane, folder);
-    };
-
-    const auto forceRefreshVisibleSourceParents = [&]() noexcept
-    {
-        for (size_t index = 0; index < task->_sourcePaths.size(); ++index)
-        {
-            const auto parent = resolvedProviderParentForIndex(index, task->_sourcePaths[index], false);
-            if (parent.has_value() && ! parent.value().empty())
-            {
-                forceRefreshVisibleFolder(parent.value());
-            }
-        }
-    };
-
+        if (outcome.sourceIndex < outcomesByIndex.size())
+            outcomesByIndex[outcome.sourceIndex] = &outcome;
+    }
     const auto outcomeForIndex = [&](size_t index) noexcept -> const FileOperationItemOutcome*
-    {
-        const auto it =
-            std::ranges::find_if(e.itemOutcomes, [index](const FileOperationItemOutcome& outcome) noexcept { return outcome.sourceIndex == index; });
-        return it == e.itemOutcomes.end() ? nullptr : std::addressof(*it);
-    };
-    const auto sourceWasRemoved = [&](size_t index) noexcept
-    {
-        const FileOperationItemOutcome* const outcome = outcomeForIndex(index);
-        return outcome != nullptr && outcome->sourceDisposition == FileOperations::SourceDisposition::Removed;
-    };
-    const auto destinationNeedsRefresh = [&](size_t index) noexcept
-    {
-        const FileOperationItemOutcome* const outcome = outcomeForIndex(index);
-        return outcome == nullptr || outcome->publication == FileOperations::PublicationState::Published ||
-               outcome->publication == FileOperations::PublicationState::Unknown;
-    };
+    { return index < outcomesByIndex.size() ? outcomesByIndex[index] : nullptr; };
 
-    IFileSystem* const sourceFileSystem      = task->_fileSystem.get();
-    IFileSystem* const destinationFileSystem = selectedAdmission->destination->fileSystem ? selectedAdmission->destination->fileSystem.get() : sourceFileSystem;
+    const auto sameRoute =
+        [](std::wstring_view leftPlugin, std::wstring_view leftInstance, std::wstring_view rightPlugin, std::wstring_view rightInstance) noexcept
+    { return NavigationLocation::EqualsNoCase(leftPlugin, rightPlugin) && NavigationLocation::EqualsNoCase(leftInstance, rightInstance); };
+
     const DirectoryInfoCache::ContextKey sourceCacheContext =
         DirectoryInfoCache::MakeContextKey(task->_sourcePluginId, task->_sourcePluginShortId, task->_sourceInstanceContext);
     const DirectoryInfoCache::ContextKey destinationCacheContext = DirectoryInfoCache::MakeContextKey(
         selectedAdmission->destination->pluginId, selectedAdmission->destination->pluginShortId, selectedAdmission->destination->instanceContext);
-    const auto notifyDestinationParentsChanged = [&](IFileSystem* fileSystem) noexcept
+
+    bool refreshLeft                  = false;
+    bool refreshRight                 = false;
+    const auto scheduleVisibleRefresh = [&](bool sourceRoute, const FileSystemPathIdentity* identity, const std::filesystem::path& parent) noexcept
     {
-        if (fileSystem == nullptr)
-        {
+        if (parent.empty())
             return;
-        }
-
-        for (size_t index = 0; index < task->_sourcePaths.size(); ++index)
+        const auto paneMatches = [&](const PaneState& paneState) noexcept
         {
-            if (! destinationNeedsRefresh(index))
-            {
-                continue;
-            }
-            const auto destination = resolvedDestinationForIndex(index);
-            if (! destination.has_value())
-            {
-                continue;
-            }
-
-            const auto parent = resolvedProviderParentForIndex(index, destination.value(), true);
-            if (parent.has_value() && ! parent.value().empty())
-            {
-                cache.NotifyFolderContentsChanged(destinationCacheContext, parent.value());
-                forceRefreshVisibleFolder(parent.value());
-            }
-        }
+            const auto& pluginId = sourceRoute ? task->_sourcePluginId : selectedAdmission->destination->pluginId;
+            const auto& instance = sourceRoute ? task->_sourceInstanceContext : selectedAdmission->destination->instanceContext;
+            if (! paneState.fileSystem || ! sameRoute(paneState.pluginId, paneState.instanceContext, pluginId, instance))
+                return false;
+            const auto currentFolder = paneState.folderView.GetFolderPath();
+            return currentFolder &&
+                   (identity ? EquivalentPath(*identity, currentFolder->native(), parent.native()) : currentFolder->native() == parent.native());
+        };
+        refreshLeft  = refreshLeft || paneMatches(_leftPane);
+        refreshRight = refreshRight || paneMatches(_rightPane);
     };
 
     const auto forceRefreshPane = [&](PaneState& paneState)
@@ -6039,94 +6060,72 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
 
     {
         PaneState* dst = destinationPane.has_value() ? &(destinationPane.value() == Pane::Left ? _leftPane : _rightPane) : nullptr;
-        const bool sameContext =
-            destinationPane.has_value() &&
-            CompareStringOrdinal(task->_sourcePluginId.c_str(), -1, selectedAdmission->destination->pluginId.c_str(), -1, TRUE) == CSTR_EQUAL &&
-            NavigationLocation::EqualsNoCase(task->_sourceInstanceContext, selectedAdmission->destination->instanceContext);
 
-        switch (task->GetOperation())
+        switch (e.operation)
         {
             case FILESYSTEM_COPY:
-                if (destinationFileSystem != nullptr)
-                {
-                    cache.NotifyFolderContentsChanged(destinationCacheContext, selectedAdmission->destination->folder);
-                    notifyDestinationParentsChanged(destinationFileSystem);
-                }
-                forceRefreshVisibleFolder(selectedAdmission->destination->folder);
-                break;
             case FILESYSTEM_MOVE:
-                if (sameContext && sourceFileSystem != nullptr)
-                {
-                    for (size_t index = 0; index < task->_sourcePaths.size(); ++index)
-                    {
-                        if (isResolvedDirectoryShell(index) || ! sourceWasRemoved(index) || ! destinationNeedsRefresh(index))
-                        {
-                            continue;
-                        }
-                        if (const auto destination = resolvedDestinationForIndex(index); destination.has_value())
-                        {
-                            cache.NotifyPathMoved(sourceCacheContext, task->_sourcePaths[index], destination.value());
-                        }
-                    }
-                }
-                else
-                {
-                    if (sourceFileSystem != nullptr)
-                    {
-                        for (size_t index = 0; index < task->_sourcePaths.size(); ++index)
-                        {
-                            if (! isResolvedDirectoryShell(index) && sourceWasRemoved(index))
-                            {
-                                cache.NotifyPathDeleted(sourceCacheContext, task->_sourcePaths[index]);
-                            }
-                        }
-                    }
-                    if (destinationFileSystem != nullptr)
-                    {
-                        cache.NotifyFolderContentsChanged(destinationCacheContext, selectedAdmission->destination->folder);
-                        notifyDestinationParentsChanged(destinationFileSystem);
-                    }
-                }
-                forceRefreshVisibleSourceParents();
-                forceRefreshVisibleFolder(selectedAdmission->destination->folder);
-                break;
             case FILESYSTEM_DELETE:
-                if (sourceFileSystem != nullptr)
-                {
-                    for (size_t index = 0; index < task->_sourcePaths.size(); ++index)
-                    {
-                        if (sourceWasRemoved(index))
-                        {
-                            cache.NotifyPathDeleted(sourceCacheContext, task->_sourcePaths[index]);
-                        }
-                    }
-                }
-                forceRefreshVisibleSourceParents();
-                break;
             case FILESYSTEM_RENAME:
-                if (sourceFileSystem != nullptr)
+            {
+                const bool rename       = e.operation == FILESYSTEM_RENAME;
+                const auto& targetRoute = rename ? sourceCacheContext : destinationCacheContext;
+                const bool sameContext  = rename || sameRoute(task->_sourcePluginId,
+                                                              task->_sourceInstanceContext,
+                                                              selectedAdmission->destination->pluginId,
+                                                              selectedAdmission->destination->instanceContext);
+                std::unordered_set<std::filesystem::path> sourceParents;
+                std::unordered_set<std::filesystem::path> destinationParents;
+                for (size_t index = 0; index < task->_sourcePaths.size(); ++index)
                 {
-                    for (size_t index = 0; index < task->_sourcePaths.size(); ++index)
+                    const auto* outcome                  = outcomeForIndex(index);
+                    const bool skipped                   = outcome && outcome->completion == FileOperations::ItemCompletion::Skipped;
+                    const bool sourceRemoved             = outcome && outcome->sourceDisposition == FileOperations::SourceDisposition::Removed;
+                    const bool published                 = outcome && outcome->publication == FileOperations::PublicationState::Published;
+                    const bool destinationMayHaveChanged = ! outcome || published ||
+                                                           outcome->ownedStageDisposition == FileOperations::OwnedStageDisposition::RetainedIncomplete ||
+                                                           (! skipped && outcome->publication == FileOperations::PublicationState::Unknown);
+
+                    std::optional<std::filesystem::path> destination;
+                    if (e.operation != FILESYSTEM_DELETE && destinationMayHaveChanged)
                     {
-                        if (sourceWasRemoved(index) && destinationNeedsRefresh(index))
+                        if (outcome && ! outcome->finalDestinationPath.empty())
+                            destination = outcome->finalDestinationPath;
+                        else
+                            destination = resolvedDestinationForIndex(index);
+
+                        auto parent = destination ? resolvedProviderParentForIndex(index, *destination, true) : std::nullopt;
+                        if (! parent && ! rename && ! selectedAdmission->destination->folder.empty())
+                            parent = selectedAdmission->destination->folder;
+                        if (parent && ! parent->empty() && destinationParents.insert(*parent).second)
                         {
-                            if (const auto destination = resolvedDestinationForIndex(index); destination.has_value())
-                            {
-                                cache.NotifyPathMoved(sourceCacheContext, task->_sourcePaths[index], destination.value());
-                                if (const auto parent = resolvedRenameParentForIndex(index); parent.has_value())
-                                {
-                                    forceRefreshVisibleFolder(parent.value());
-                                }
-                            }
+                            cache.NotifyFolderContentsChanged(targetRoute, *parent);
+                            scheduleVisibleRefresh(rename, pathIdentityForIndex(index, true), *parent);
                         }
                     }
-                }
-                forceRefreshPane(src);
-                if (dst != nullptr)
-                {
-                    forceRefreshPane(*dst);
+
+                    if (e.operation == FILESYSTEM_COPY || (skipped && ! sourceRemoved && ! published))
+                        continue;
+                    const auto& source             = task->_sourcePaths[index];
+                    const bool notifySourceRemoval = sourceRemoved && ! isResolvedDirectoryShell(index);
+                    if (notifySourceRemoval)
+                    {
+                        if (sameContext && published && destination)
+                            cache.NotifyPathMoved(sourceCacheContext, source, *destination);
+                        else
+                            cache.NotifyPathDeleted(sourceCacheContext, source);
+                    }
+
+                    const auto parent = resolvedProviderParentForIndex(index, source, false);
+                    if (parent && ! parent->empty() && sourceParents.insert(*parent).second)
+                    {
+                        if (! notifySourceRemoval)
+                            cache.NotifyFolderContentsChanged(sourceCacheContext, *parent);
+                        scheduleVisibleRefresh(true, pathIdentityForIndex(index, false), *parent);
+                    }
                 }
                 break;
+            }
             case FILESYSTEM_CREATE_DIRECTORY:
             {
                 if (! plans || plans->size() != 1u)
@@ -6175,10 +6174,14 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
                 break;
         }
     }
+    if (refreshLeft)
+        _leftPane.folderView.ForceRefresh();
+    if (refreshRight)
+        _rightPane.folderView.ForceRefresh();
     const bool autoDismissSuccess = _fileOperations->GetAutoDismissSuccess();
     _fileOperations->RemoveTask(taskId);
-    if (autoDismissSuccess && IsAutoDismissableFileOperationCompletion(hr, warningCount, errorCount, partialOutcome))
+    if (autoDismissSuccess && ! partialOutcome && warningCount == 0u && errorCount == 0u)
     {
-        _fileOperations->DismissCompletedTask(taskId);
+        _fileOperations->DismissCompletedTask(taskId, true);
     }
 }

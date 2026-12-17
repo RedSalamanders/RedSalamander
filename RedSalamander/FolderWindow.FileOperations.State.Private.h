@@ -180,13 +180,13 @@ struct SelfTestPausePoint final
     }
 
     template <typename CancelPredicate>
-    void PauseForSource(std::wstring_view source, uint64_t taskId, ULONGLONG bailoutMs, CancelPredicate&& cancelled) noexcept
+    bool PauseForSource(std::wstring_view source, uint64_t taskId, ULONGLONG bailoutMs, CancelPredicate&& cancelled) noexcept
     {
         {
             std::scoped_lock lock(targetMutex);
             if (! enabled.load(std::memory_order_acquire) || targetClaimed || targetSource != source || taskId == 0u ||
                 (targetTask.load(std::memory_order_acquire) != 0u && targetTask.load(std::memory_order_relaxed) != taskId))
-                return;
+                return false;
             targetClaimed = true;
             targetTask.store(taskId, std::memory_order_release);
         }
@@ -195,6 +195,7 @@ struct SelfTestPausePoint final
             std::scoped_lock lock(targetMutex);
             targetClaimed = false;
         }
+        return true;
     }
 };
 
@@ -227,6 +228,7 @@ extern std::atomic<unsigned long> g_fileOpsBridgeUnderConsumeNextWriteCount;
 extern std::atomic<unsigned long> g_fileOpsBridgeUnderConsumeNextWriteAttempts;
 extern std::atomic<unsigned long> g_fileOpsBridgeOverReportNextWriteCount;
 extern std::atomic<unsigned long> g_fileOpsBridgeOverReportNextWriteAttempts;
+extern std::atomic<HRESULT> g_fileOpsBridgeNextWriteFailure;
 extern std::atomic<bool> g_fileOpsBridgeInjectHostileChildNames;
 extern std::atomic<unsigned long> g_fileOpsBridgeInjectHostileChildNameAttempts;
 extern std::atomic<unsigned long> g_fileOpsBridgeInjectFileReparseCount;
@@ -271,14 +273,17 @@ extern std::vector<FileOpsStoragePathConcurrencyOverride> g_fileOpsStoragePathCo
 extern SelfTestPausePoint g_fileOpsPostFinishedCompletionPausePoint;
 extern SelfTestPausePoint g_fileOpsFallbackWorkerReturnPausePoint;
 extern SelfTestPausePoint g_fileOpsBridgeMoveSourceCleanupPausePoint;
+extern SelfTestPausePoint g_fileOpsLostRemovalReplyPausePoint;
 extern std::atomic<ULONGLONG> g_fileOpsBridgeMoveSourceCleanupPauseBailoutMs;
 extern std::atomic<bool> g_fileOpsSameFileProbeSharingUnenforcedForSelfTest;
 extern SelfTestPausePoint g_fileOpsBridgeDirectoryRestorePausePoint;
 extern std::mutex g_fileOpsBridgeDirectoryRestorePauseMutex;
 extern std::wstring g_fileOpsBridgeDirectoryRestorePausePath;
 extern SelfTestPausePoint g_fileOpsBridgePublishedDestinationRetryPausePoint;
+extern SelfTestPausePoint g_fileOpsCollectedCopyLockedRetryPausePoint;
 extern SelfTestPausePoint g_fileOpsConflictMetadataPausePoint;
 extern SelfTestPausePoint g_fileOpsKeepBothNestedConflictPausePoint;
+extern SelfTestPausePoint g_fileOpsKeepBothPublicationPausePoint;
 extern SelfTestPausePoint g_fileOpsInlineRenameBeforeMutationPausePoint;
 extern SelfTestPausePoint g_fileOpsBatchRenameBeforeExecutionPausePoint;
 extern SelfTestPausePoint g_fileOpsBatchRenameBeforeMutationPausePoint;
@@ -293,6 +298,7 @@ extern SelfTestPausePoint g_fileOpsVerificationReadbackPausePoint;
 extern SelfTestPausePoint g_fileOpsSelectedLeafDiscoveryPublishedPausePoint;
 extern SelfTestPausePoint g_fileOpsBridgeOpenListingPausePoint;
 extern SelfTestPausePoint g_fileOpsPreparingBeforePublishPausePoint;
+extern SelfTestPausePoint g_fileOpsTransferInterlockPausePoint;
 extern SelfTestPausePoint g_fileOpsPackBeforePublishPausePoint;
 extern SelfTestPausePoint g_fileOpsUnpackBeforePublishPausePoint;
 extern SelfTestPausePoint g_fileOpsConflictConvergenceItemPausePoint;
@@ -439,12 +445,11 @@ void UpdateInFlightFileProgress(FolderWindow::FileOperationState::Task& task,
                                 ULONGLONG nowTick,
                                 bool discoveryOpenAtCallback) noexcept;
 void RemoveInFlightFileBySourcePath(FolderWindow::FileOperationState::Task& task, const wchar_t* sourcePath) noexcept;
-#ifdef ENABLE_TESTS
-// Exercise the actual decision/cancellation/deadline wait with an unadmitted private task.
 [[nodiscard]] std::pair<FolderWindow::FileOperationState::Task::ConflictAction, bool> WaitForConflictDecision(
     FolderWindow::FileOperationState::Task& task,
     const void* cookieKey,
     const FolderWindow::FileOperationState::Task::ConflictDecisionScope& decisionScope,
-    std::optional<FileOperations::ConflictObservationReference>* observation) noexcept;
-#endif
+    std::optional<FileOperations::ConflictObservationReference>* observation  = nullptr,
+    FolderWindow::FileOperationState::Task::ConflictAction* acceptedPolicy    = nullptr,
+    FolderWindow::FileOperationState::Task::PerItemCallbackCookie* nativeItem = nullptr) noexcept;
 } // namespace FolderWindowFileOperationsStateInternal

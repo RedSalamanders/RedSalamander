@@ -22,6 +22,7 @@
     "native x64 and ARM64 portable-launcher acceptance",
     "independent RedMonitor settings and legacy profile acceptance",
     "guarded settings save convergence",
-    "shared local crash retention and restart acceptance"
+    "shared local crash retention and restart acceptance",
+    "File Operations decisions and results on x64 and ARM64, including local, archive and remote-provider qualification (I69)"
   ]
 }

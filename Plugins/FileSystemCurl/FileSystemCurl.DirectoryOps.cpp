@@ -287,20 +287,24 @@ public:
         {
             return E_INVALIDARG;
         }
-        if (! HasFlag(_flags, FILESYSTEM_FLAG_ALLOW_OVERWRITE) || _committed)
+        if (! HasFlag(_flags, FILESYSTEM_FLAG_ALLOW_OVERWRITE) || _commitResult.has_value())
         {
             return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
         }
-        _replaceExpectation = CurlReplaceExpectation{.lastWriteTime = expected->lastWriteTime};
-        return S_OK;
+        // The interface supplies basic facts only. None of these transports exposes an
+        // immutable identity for the occupant that the host showed the user.
+        _replaceExpectationUnsupported = true;
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
 
     HRESULT STDMETHODCALLTYPE Commit() noexcept override
     {
-        if (_committed)
+        if (_commitResult.has_value())
         {
-            return S_OK;
+            return _commitResult.value();
         }
+        if (_replaceExpectationUnsupported)
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 
         if (! _file)
         {
@@ -320,8 +324,7 @@ public:
             return hr;
         }
 
-        const bool allowOverwrite                        = HasFlag(_flags, FILESYSTEM_FLAG_ALLOW_OVERWRITE);
-        const CurlReplaceExpectation* replaceExpectation = _replaceExpectation.has_value() ? &_replaceExpectation.value() : nullptr;
+        const bool allowOverwrite = HasFlag(_flags, FILESYSTEM_FLAG_ALLOW_OVERWRITE);
         CurlWriterPublicationMetrics publicationMetrics{};
         CurlPublicationAccumulator publicationAccumulator;
 
@@ -332,11 +335,14 @@ public:
                                           true,
                                           [&](const ResolvedLocation& resolved) noexcept
         {
-            const CurlPublicationResult attemptResult = PublishCurlWriterTransaction(
-                resolved.connection, resolved.remotePath, _file.get(), sizeBytes, allowOverwrite, replaceExpectation, publicationMetrics);
+            const CurlPublicationResult attemptResult =
+                PublishCurlWriterTransaction(resolved.connection, resolved.remotePath, _file.get(), sizeBytes, allowOverwrite, publicationMetrics);
             publicationAccumulator.Merge(attemptResult);
             return attemptResult.OperationResult();
         });
+        // A failed attempt can include an already committed rename with a lost reply.
+        // Calling Commit again must never replay it against the current destination.
+        _commitResult = hr;
 
         constexpr std::wstring_view detail = L"writer commit";
         Debug::Perf::Emit(L"FileOps.Curl.Writer.CommitUs", detail, publicationMetrics.commitUs, publicationMetrics.requestCount, sizeBytes, hr);
@@ -354,7 +360,6 @@ public:
             return hr;
         }
 
-        _committed = true;
         if (_owner)
         {
             _owner->NotifySyntheticPathCreated(_pluginPath);
@@ -373,9 +378,9 @@ private:
     FileSystemCurl::Settings _settings{};
     wil::com_ptr<IHostConnections> _hostConnections;
     std::wstring _pluginPath;
-    FileSystemFlags _flags = FILESYSTEM_FLAG_NONE;
-    bool _committed        = false;
-    std::optional<CurlReplaceExpectation> _replaceExpectation;
+    FileSystemFlags _flags              = FILESYSTEM_FLAG_NONE;
+    bool _replaceExpectationUnsupported = false;
+    std::optional<HRESULT> _commitResult;
 };
 
 class CurlStreamingReader final : public IFileReader, public IFileReaderOperationControl
@@ -1707,9 +1712,9 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::SupportsAtomicWriterCommit(const wchar
         return E_INVALIDARG;
     }
 
-    // The temp-file writer publishes with one server-side rename of a unique staged sibling, so
-    // the requested path appears atomically for FTP/SFTP/SCP. IMAP has no writer at all.
-    *supported = _protocol != FileSystemCurlProtocol::Imap ? TRUE : FALSE;
+    // A staged rename publishes a new file in one server operation. The host replacement
+    // contract also needs to identify the occupant observed at the decision boundary.
+    *supported = _protocol != FileSystemCurlProtocol::Imap && ! HasFlag(flags, FILESYSTEM_FLAG_ALLOW_OVERWRITE) ? TRUE : FALSE;
     return S_OK;
 }
 

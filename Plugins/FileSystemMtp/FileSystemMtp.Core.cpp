@@ -8,6 +8,7 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <stop_token>
 #include <system_error>
 #include <unordered_map>
 #include <unordered_set>
@@ -101,6 +102,14 @@ struct OverwriteJournalCacheState
 
 std::mutex g_overwriteJournalAbsentMutex;
 std::unordered_map<std::wstring, OverwriteJournalCacheState> g_overwriteJournalCacheStates;
+std::mutex g_activeJournalDevicesMutex;
+std::unordered_set<std::wstring> g_activeJournalDevices;
+thread_local std::stop_token g_currentBackendSession;
+
+[[nodiscard]] HRESULT CheckBackendSession() noexcept
+{
+    return g_currentBackendSession.stop_requested() ? HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED) : S_OK;
+}
 #if defined(ENABLE_TESTS)
 std::atomic_uint64_t g_overwriteJournalFilesystemProbes{0};
 #endif
@@ -350,6 +359,31 @@ HRESULT VerifyCommittedOverwrite(IMtpBackend& backend,
     return S_OK;
 }
 
+[[nodiscard]] HRESULT PublishVerifiedOverwriteTemp(IMtpBackend& backend,
+                                                   std::wstring_view tempPath,
+                                                   std::wstring_view destinationPath,
+                                                   std::wstring_view tempPersistentId) noexcept
+{
+    RETURN_IF_FAILED(CheckBackendSession());
+    RETURN_IF_FAILED(backend.RenameItem(tempPath, destinationPath, false, tempPersistentId));
+    RETURN_IF_FAILED(CheckBackendSession());
+
+    const std::wstring parent = ParentPath(destinationPath);
+    std::vector<MtpItem> items;
+    RETURN_IF_FAILED(backend.EnumerateDirectory(parent, items));
+    RETURN_IF_FAILED(CheckBackendSession());
+    bool foundPublishedTemp = false;
+    for (const MtpItem& item : items)
+    {
+        if (FileSystemMtpInternal::JoinPath(parent, item.name) != destinationPath)
+            continue;
+        if (foundPublishedTemp || item.persistentId != tempPersistentId)
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        foundPublishedTemp = true;
+    }
+    return foundPublishedTemp ? S_OK : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+}
+
 HRESULT CommitWriterOverwriteWithTempSwap(IMtpBackend& backend,
                                           std::wstring_view normalizedPath,
                                           std::wstring_view decidedDestinationPersistentId,
@@ -387,12 +421,13 @@ HRESULT CommitWriterOverwriteWithTempSwap(IMtpBackend& backend,
     bool clearJournal       = true;
     auto clearJournalOnExit = wil::scope_exit([&]() noexcept
     {
-        if (clearJournal)
+        if (clearJournal && SUCCEEDED(CheckBackendSession()))
         {
             ClearOverwriteJournalIntent(journalToken);
         }
     });
 
+    RETURN_IF_FAILED(CheckBackendSession());
     hr = backend.WriteFileFromHandle(tempPath, stagingFile, sizeBytes, false);
     if (FAILED(hr))
     {
@@ -403,7 +438,7 @@ HRESULT CommitWriterOverwriteWithTempSwap(IMtpBackend& backend,
     bool cleanupTemp = true;
     auto cleanup     = wil::scope_exit([&]() noexcept
     {
-        if (cleanupTemp)
+        if (cleanupTemp && SUCCEEDED(CheckBackendSession()))
         {
             static_cast<void>(backend.DeleteItem(tempPath, false));
         }
@@ -440,29 +475,30 @@ HRESULT CommitWriterOverwriteWithTempSwap(IMtpBackend& backend,
         return hr;
     }
 
-    cleanupTemp = false;
+    cleanupTemp  = false;
+    clearJournal = false;
     // R0c-OR3: the replaced object is deleted only when its live identity is the journaled one; a
     // different occupant at that name (a concurrent writer) refuses the commit with
     // ERROR_REVISION_MISMATCH and nothing is deleted.
+    RETURN_IF_FAILED(CheckBackendSession());
     hr = backend.DeleteItemByIdentity(normalizedPath, destinationPersistentId, false);
     if (FAILED(hr))
     {
         // R0c-OR2: the verified temp and its identified journal entry survive. The device may have
         // removed the original despite the reported failure; replay resolves the pair from live PUID
         // state (temp removed beside an intact original, committed when the original is gone).
-        clearJournal = false;
         Debug::Perf::EmitValue(L"mtp.overwrite.delete_original_failed", 1u, hr);
         return hr;
     }
 
-    hr = backend.RenameItem(tempPath, normalizedPath, false);
+    hr = PublishVerifiedOverwriteTemp(backend, tempPath, normalizedPath, tempPersistentId);
     if (FAILED(hr))
     {
-        clearJournal = false;
         Debug::Perf::EmitValue(L"mtp.overwrite.rename_temp_failed", 1u, hr);
         return hr;
     }
 
+    clearJournal = true;
     Debug::Perf::EmitValue(L"mtp.overwrite.temp_swap_committed", 1u, S_OK);
     return S_OK;
 }
@@ -492,6 +528,13 @@ HRESULT CommitDeviceSourceOverwriteWithTempSwap(IMtpBackend& backend,
         return hr;
     }
 
+    std::wstring sourcePersistentId;
+    if (moveSource)
+    {
+        backend.RefreshPathOccupancy(sourcePath);
+        RETURN_IF_FAILED(ReadPersistentIdFromItemProperties(backend, sourcePath, sourcePersistentId));
+    }
+
     OverwriteJournalToken journalToken;
     hr = RecordOverwriteJournalIntent(journalContext, sourcePath, destinationPath, tempPath, 0u, "device-source", journalToken);
     if (FAILED(hr))
@@ -502,7 +545,7 @@ HRESULT CommitDeviceSourceOverwriteWithTempSwap(IMtpBackend& backend,
     bool clearJournal       = true;
     auto clearJournalOnExit = wil::scope_exit([&]() noexcept
     {
-        if (clearJournal)
+        if (clearJournal && SUCCEEDED(CheckBackendSession()))
         {
             ClearOverwriteJournalIntent(journalToken);
         }
@@ -515,7 +558,8 @@ HRESULT CommitDeviceSourceOverwriteWithTempSwap(IMtpBackend& backend,
         return hr;
     }
 
-    hr = backend.CopyItem(sourcePath, tempPath, false);
+    RETURN_IF_FAILED(CheckBackendSession());
+    hr = backend.CopyItem(sourcePath, tempPath, false, sourcePersistentId);
     if (FAILED(hr))
     {
         Debug::Perf::EmitValue(L"mtp.overwrite.temp_copy_failed", 1u, hr);
@@ -525,7 +569,7 @@ HRESULT CommitDeviceSourceOverwriteWithTempSwap(IMtpBackend& backend,
     bool cleanupTemp = true;
     auto cleanup     = wil::scope_exit([&]() noexcept
     {
-        if (cleanupTemp)
+        if (cleanupTemp && SUCCEEDED(CheckBackendSession()))
         {
             static_cast<void>(backend.DeleteItem(tempPath, true));
         }
@@ -562,35 +606,40 @@ HRESULT CommitDeviceSourceOverwriteWithTempSwap(IMtpBackend& backend,
         return hr;
     }
 
-    cleanupTemp = false;
+    cleanupTemp  = false;
+    clearJournal = false;
     // R0c-OR3: identity-matched delete, never a path delete (see the writer path).
+    RETURN_IF_FAILED(CheckBackendSession());
     hr = backend.DeleteItemByIdentity(destinationPath, destinationPersistentId, false);
     if (FAILED(hr))
     {
         // R0c-OR2: retain the verified temp and its identified journal entry (see the writer path).
-        clearJournal = false;
         Debug::Perf::EmitValue(L"mtp.overwrite.delete_original_failed", 1u, hr);
         return hr;
     }
 
-    hr = backend.RenameItem(tempPath, destinationPath, false);
+    hr = PublishVerifiedOverwriteTemp(backend, tempPath, destinationPath, tempPersistentId);
     if (FAILED(hr))
     {
-        clearJournal = false;
         Debug::Perf::EmitValue(L"mtp.overwrite.rename_temp_failed", 1u, hr);
         return hr;
     }
 
+    clearJournal = true;
     Debug::Perf::EmitValue(L"mtp.overwrite.temp_swap_committed", 1u, S_OK);
     Debug::Perf::EmitValue(L"mtp.overwrite.device_source_temp_swap_committed", 1u, S_OK);
 
     if (moveSource)
     {
-        hr = backend.DeleteItem(sourcePath, true);
+        RETURN_IF_FAILED(CheckBackendSession());
+        hr = backend.DeleteItemByIdentity(sourcePath, sourcePersistentId, false);
         if (FAILED(hr))
         {
             Debug::Perf::EmitValue(L"mtp.transfer.move_fallback_delete_source_failed", 1u, hr);
-            return hr;
+            return hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) || hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
+                           hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)
+                       ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)
+                       : hr;
         }
     }
 
@@ -1411,6 +1460,7 @@ struct ExactJournalObject
 
 [[nodiscard]] HRESULT ReplayOverwriteJournal(IMtpBackend& backend, const OverwriteJournalContext& context) noexcept
 {
+    RETURN_IF_FAILED(CheckBackendSession());
     const OverwriteJournalCacheState cacheState = CaptureOverwriteJournalCacheState(context.deviceIdentity);
     if (cacheState.absent)
     {
@@ -1463,9 +1513,12 @@ struct ExactJournalObject
 
     ExactJournalObject exactObject;
     hr = FindExactJournalObject(backend, entry, exactObject);
+    RETURN_IF_FAILED(CheckBackendSession());
     if (FAILED(hr))
     {
         Debug::Perf::EmitValue(L"mtp.overwrite.journal_replay_failed", 1u, hr);
+        if (hr == HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED))
+            return hr;
         if (hr == HRESULT_FROM_WIN32(ERROR_INVALID_DATA))
         {
             return QuarantineOverwriteJournalIntent(token);
@@ -1487,6 +1540,8 @@ struct ExactJournalObject
 
     if (exactObject.path == entry.destinationPath)
     {
+        if (exactObject.destinationPathMatchCount != 1u || exactObject.destinationPuid != entry.tempPuid)
+            return QuarantineOverwriteJournalIntent(token);
         Debug::Perf::EmitValue(L"mtp.overwrite.journal_replay_completed_exact", 1u, S_OK);
         ClearOverwriteJournalIntent(token);
         return S_OK;
@@ -1504,6 +1559,7 @@ struct ExactJournalObject
         // R0c-OR3: replay removes the leftover temp (found by its journaled identity) only through
         // that identity as well, never by path.
         hr = backend.DeleteItemByIdentity(exactObject.path, entry.tempPuid, false);
+        RETURN_IF_FAILED(CheckBackendSession());
         if (SUCCEEDED(hr))
         {
             Debug::Perf::EmitValue(L"mtp.overwrite.journal_replay_temp_removed", 1u, S_OK);
@@ -1513,7 +1569,7 @@ struct ExactJournalObject
     }
     else
     {
-        hr = backend.RenameItem(exactObject.path, entry.destinationPath, false);
+        hr = PublishVerifiedOverwriteTemp(backend, exactObject.path, entry.destinationPath, entry.tempPuid);
         if (SUCCEEDED(hr))
         {
             Debug::Perf::EmitValue(L"mtp.overwrite.journal_replay_temp_committed", 1u, S_OK);
@@ -1523,6 +1579,8 @@ struct ExactJournalObject
     }
 
     Debug::Perf::EmitValue(L"mtp.overwrite.journal_replay_failed", 1u, hr);
+    if (hr == HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED))
+        return hr;
     const HRESULT retainHr = RetainOrQuarantineOverwriteJournal(context, token, entry, exactObject.matchCount);
     if (FAILED(retainHr))
     {
@@ -1976,6 +2034,11 @@ void QueueBackendCancel(std::shared_ptr<IMtpBackend> backend) noexcept
 
 namespace FileSystemMtpInternal
 {
+HRESULT CheckMtpBackendSession() noexcept
+{
+    return CheckBackendSession();
+}
+
 namespace
 {
 struct MtpDetachedBackendWorker
@@ -2172,6 +2235,7 @@ public:
             std::lock_guard lock(_state->mutex);
             _state->accepting = false;
             _state->stop      = true;
+            _state->sessionStop.request_stop();
             pending.swap(_state->queue);
         }
 
@@ -2188,8 +2252,9 @@ public:
         std::deque<QueuedCommand> pending;
         {
             std::lock_guard lock(_state->mutex);
-            _state->accepting  = false;
-            _state->stop       = true;
+            _state->accepting = false;
+            _state->stop      = true;
+            _state->sessionStop.request_stop();
             _state->exitStatus = exitStatus;
             pending.swap(_state->queue);
         }
@@ -2229,6 +2294,7 @@ private:
         std::shared_ptr<IMtpBackend> backend;
         std::mutex mutex;
         std::condition_variable cv;
+        std::stop_source sessionStop;
         std::deque<QueuedCommand> queue;
         std::shared_ptr<MtpBackendCommandStatus> exitStatus;
         bool accepting    = true;
@@ -2238,7 +2304,8 @@ private:
 
     static void WorkerMain(std::shared_ptr<State> state) noexcept
     {
-        const HRESULT coinitHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        g_currentBackendSession = state->sessionStop.get_token();
+        const HRESULT coinitHr  = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(coinitHr))
         {
             std::deque<QueuedCommand> pending;
@@ -2287,20 +2354,43 @@ private:
             }
             else
             {
+                bool ownsJournalTurn          = false;
+                const auto releaseJournalTurn = [&]() noexcept
+                {
+                    if (ownsJournalTurn)
+                    {
+                        std::lock_guard lock(g_activeJournalDevicesMutex);
+                        g_activeJournalDevices.erase(queued.recoveryDeviceIdentity);
+                        ownsJournalTurn = false;
+                    }
+                };
+                const auto release = wil::scope_exit([&]() noexcept { releaseJournalTurn(); });
                 if (! queued.recoveryDeviceIdentity.empty())
                 {
-                    const OverwriteJournalContext recoveryContext{
-                        .failWrites      = false,
-                        .mutatingCommand = queued.kind == MtpBackendCommandKind::Mutating,
-                        .deviceIdentity  = queued.recoveryDeviceIdentity,
-                    };
-                    hr = ReplayOverwriteJournal(*state->backend, recoveryContext);
+                    {
+                        std::lock_guard lock(g_activeJournalDevicesMutex);
+                        ownsJournalTurn = g_activeJournalDevices.insert(queued.recoveryDeviceIdentity).second;
+                    }
+                    hr = HRESULT_FROM_WIN32(ERROR_BUSY);
+                    if (ownsJournalTurn)
+                    {
+                        const OverwriteJournalContext recoveryContext{
+                            .failWrites      = false,
+                            .mutatingCommand = queued.kind == MtpBackendCommandKind::Mutating,
+                            .deviceIdentity  = queued.recoveryDeviceIdentity,
+                        };
+                        hr = ReplayOverwriteJournal(*state->backend, recoveryContext);
+                    }
                 }
                 else
                 {
                     hr = S_OK;
                 }
 
+                if (queued.kind == MtpBackendCommandKind::ReadOnly)
+                    releaseJournalTurn();
+                if (SUCCEEDED(hr))
+                    hr = CheckBackendSession();
                 if (SUCCEEDED(hr))
                 {
                     hr = queued.command(*state->backend);
@@ -2655,21 +2745,20 @@ HRESULT FileSystemMtp::RunBackendCommand(std::function<HRESULT(IMtpBackend&)> co
     MtpDetachedBackendWorker detachedWorker;
     {
         std::lock_guard lock(_stateMutex);
-        _disconnected = true;
         if (_backendWorker == backendWorker)
         {
+            _disconnected  = true;
             detachedWorker = backendWorker->DetachForQuarantine(HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED));
             _backendWorker.reset();
+            AbandonBackendSessionLocked(backend);
         }
-        AbandonBackendSessionLocked(backend);
     }
 
     constexpr HRESULT timedOutHr = HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
     Debug::Perf::EmitValue(L"mtp.device.watchdog_trips", 1u, timedOutHr);
-    QueueBackendCancel(backend);
-
     if (detachedWorker.worker.joinable())
     {
+        QueueBackendCancel(backend);
         std::lock_guard lock(MtpQuarantineMutex());
         MtpQuarantineCommands().emplace_back(std::move(detachedWorker.worker), std::move(detachedWorker.exitStatus));
     }
@@ -3089,7 +3178,7 @@ HRESULT FileSystemMtp::BuildFileSystemRouteDescriptor(const wchar_t* path, FileS
     descriptor.rootId                    = std::format(L"mtp-storage:{}:{}", deviceIdentity, storageIdentity);
     descriptor.availability              = FILESYSTEM_ROUTE_AVAILABLE;
     descriptor.cancellationRoute         = FILESYSTEM_CANCELLATION_PROVIDER_WATCHDOG;
-    descriptor.providerWatchdogTimeoutMs = 30'000u;
+    descriptor.providerWatchdogTimeoutMs = settings.commandTimeoutMs;
     descriptor.namespaceKind             = FILESYSTEM_NAMESPACE_PROVIDER_VIRTUAL_FOLDER;
     descriptor.componentComparison       = FILESYSTEM_ROUTE_COMPONENT_ORDINAL_CASE_SENSITIVE;
     descriptor.caseOnlyRename            = FILESYSTEM_ROUTE_CASE_ONLY_SUPPORTED;
@@ -4399,7 +4488,7 @@ std::string FileSystemMtp::BuildCapabilitiesJson(std::wstring_view path) const
   "links": {{ "preserveFileLink": false, "preserveDirectoryLink": false, "retargetInTree": false, "exactLinkRemoval": false }},
   "metadata": {{ "motw": "reported-loss", "alternateStreams": "reported-loss", "extendedAttributes": "reported-loss", "sparse": "reported-loss", "efs": "reported-loss" }},
   "verification": {{ "hostReadback": false, "providerProof": "none" }},
-  "cancellation": {{ "abort": false, "deadline": false, "routeClass": "providerWatchdog", "providerWatchdogTimeoutMs": 30000 }},
+  "cancellation": {{ "abort": false, "deadline": false, "routeClass": "providerWatchdog", "providerWatchdogTimeoutMs": {} }},
   "names": {{
     "pathTextStableIdentity": true,
     "comparison": "ordinalCaseSensitive",
@@ -4426,6 +4515,7 @@ std::string FileSystemMtp::BuildCapabilitiesJson(std::wstring_view path) const
         BoolText(write),
         settings.byteVerifyOnOverwrite,
         write ? R"(["*"])" : "[]",
+        settings.commandTimeoutMs,
         backendLiveWpd ? "wpd" : "fake");
 }
 

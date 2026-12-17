@@ -21,6 +21,7 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -165,6 +166,7 @@ struct ItemMetadata
     unsigned long attributes = 0;
     bool isFolder            = false;
     bool remoteReference     = false;
+    bool sizeKnown           = false;
     std::string sha256HashBase64;   // R3-2: file.hashes as Graph reports them for the stored content
     std::string sha1HashBase64;     //       (business/SharePoint: sha256Hash + quickXorHash,
     std::string quickXorHashBase64; //        personal: sha1Hash + quickXorHash)
@@ -2427,7 +2429,11 @@ void LogHttpResponseFailure(std::wstring_view method, std::wstring_view url, DWO
     {
         return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     }
-    if (statusCode == 429u || statusCode == 503u || statusCode == 504u)
+    if (statusCode == 429u)
+    {
+        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, 429);
+    }
+    if (statusCode == 503u || statusCode == 504u)
     {
         return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     }
@@ -3012,9 +3018,13 @@ void LogHttpResponseFailure(std::wstring_view method, std::wstring_view url, DWO
         itemOut.parentId      = TryGetJsonString(parentReference, "id").value_or(L"");
         itemOut.parentDriveId = TryGetJsonString(parentReference, "driveId").value_or(L"");
     }
-    if (const yyjson_val* remote = yyjson_obj_get(root, "remoteItem"); remote && ! yyjson_is_null(remote))
+    if (yyjson_val* const remote = yyjson_obj_get(root, "remoteItem"); remote && ! yyjson_is_null(remote))
         itemOut.remoteReference = true;
-    itemOut.sizeBytes      = TryGetJsonUInt(root, "size").value_or(0);
+    if (const auto size = TryGetJsonUInt(root, "size"))
+    {
+        itemOut.sizeBytes = *size;
+        itemOut.sizeKnown = true;
+    }
     itemOut.creationTime   = ParseIso8601FileTime(TryGetJsonString(root, "createdDateTime").value_or(L""));
     itemOut.lastWriteTime  = ParseIso8601FileTime(TryGetJsonString(root, "lastModifiedDateTime").value_or(L""));
     itemOut.lastAccessTime = itemOut.lastWriteTime;
@@ -4014,23 +4024,26 @@ void AddJsonScalarFields(yyjson_mut_doc* doc, yyjson_mut_val* fields, yyjson_val
 
 [[nodiscard]] HRESULT DeleteItemById(FileSystemMicrosoftDrive& fs, const DriveContext& context, std::wstring_view itemId) noexcept
 {
+    if (const HRESULT control = GraphOperationControlVerdict(); FAILED(control))
+        return control;
+
     HttpResponse response{};
-    HRESULT hr = SendGraphJsonRequest(fs, context, L"DELETE", BuildGraphItemByIdUrl(context, itemId), {}, {}, true, response);
-    if (FAILED(hr))
+    const HRESULT hr = SendGraphJsonRequest(fs, context, L"DELETE", BuildGraphItemByIdUrl(context, itemId), {}, {}, false, response);
+    if (FAILED(hr) || response.statusCode == 408u || response.statusCode >= 500u ||
+        (response.statusCode >= 200u && response.statusCode < 300u && response.statusCode != 204u))
     {
-        const HRESULT mutationHr = hr;
+        // A request can still commit after an unsuccessful reply or a GET that finds the old item.
         ItemMetadata reconciled{};
         const HRESULT reconcileHr = GetItemMetadataById(fs, context, itemId, reconciled);
-        return IsNotFoundStatus(reconcileHr) ? S_OK : mutationHr;
+        return IsNotFoundStatus(reconcileHr) ? S_OK : HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
     }
 
-    if (response.statusCode == 204u)
-    {
+    if (response.statusCode == 204u || response.statusCode == 404u)
         return S_OK;
-    }
+    if (response.statusCode == 429u)
+        return HRESULT_FROM_WIN32(ERROR_RETRY);
 
-    hr = HresultFromGraphError(response.statusCode, response.body);
-    return IsNotFoundStatus(hr) ? S_OK : hr;
+    return HresultFromGraphError(response.statusCode, response.body);
 }
 
 // One item this call discovered, as Graph already describes it on the metadata GET every mutation
@@ -4232,7 +4245,7 @@ struct MoveCommitResult
     const bool notFound          = IsNotFoundStatus(itemHr);
     const bool definitiveRefusal = notFound || itemHr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) || itemHr == HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY) ||
                                    itemHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || itemHr == HRESULT_FROM_WIN32(ERROR_INVALID_NAME) ||
-                                   itemHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) || itemHr == E_INVALIDARG;
+                                   itemHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) || itemHr == HRESULT_FROM_WIN32(ERROR_RETRY) || itemHr == E_INVALIDARG;
     if (FAILED(itemHr) && ! definitiveRefusal)
     {
         return nullptr;
@@ -5279,7 +5292,9 @@ public:
 
     HRESULT STDMETHODCALLTYPE SetExpectedSize(uint64_t sizeBytes) noexcept override
     {
-        if (_committed || _position != 0u)
+        if (FAILED(_failureStatus))
+            return _failureStatus;
+        if (_committed || _position != 0u || (_hasExpectedSize && sizeBytes != _expectedSize))
         {
             return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
         }
@@ -5309,7 +5324,7 @@ public:
             return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
         }
 
-        *sizeBytes = _position;
+        *sizeBytes = _publishedItem.sizeBytes;
         return S_OK;
     }
 
@@ -5326,6 +5341,8 @@ public:
         {
             return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
         }
+        if (FAILED(_failureStatus))
+            return _failureStatus;
         if (bytesToWrite == 0)
         {
             return S_OK;
@@ -5334,9 +5351,15 @@ public:
         {
             return E_POINTER;
         }
+        if (_hasExpectedSize && (_position > _expectedSize || bytesToWrite > _expectedSize - _position))
+        {
+            _failureStatus = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            return _failureStatus;
+        }
         if (_streaming)
         {
-            return WriteStreaming(buffer, bytesToWrite, bytesWritten);
+            _failureStatus = WriteStreaming(buffer, bytesToWrite, bytesWritten);
+            return _failureStatus;
         }
         if (! _tempFile)
         {
@@ -5346,18 +5369,20 @@ public:
         DWORD written = 0;
         if (WriteFile(_tempFile.get(), buffer, bytesToWrite, &written, nullptr) == 0)
         {
-            return HRESULT_FROM_WIN32(GetLastError());
+            _failureStatus = HRESULT_FROM_WIN32(GetLastError());
+            return _failureStatus;
         }
 
         _position += static_cast<uint64_t>(written);
-        *bytesWritten = written;
-        return written == bytesToWrite ? S_OK : HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
+        *bytesWritten  = written;
+        _failureStatus = written == bytesToWrite ? S_OK : HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
+        return _failureStatus;
     }
 
     HRESULT STDMETHODCALLTYPE Commit() noexcept override;
 
-    // R3-1: the occupant the host showed the user. Publication resolves that item again, refuses a
-    // changed or vanished occupant, and carries If-Match with its eTag.
+    // The basic writer approval cannot bind an upload to the observed item through
+    // final publication. Refuse the request before accepting any content.
     HRESULT STDMETHODCALLTYPE SetExpectedReplacement(const FileSystemBasicInformation* expected) noexcept override
     {
         if (! expected || expected->sizeBytes < sizeof(FileSystemBasicInformation))
@@ -5368,22 +5393,24 @@ public:
         {
             return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
         }
-        _expectedReplacement = *expected;
-        return S_OK;
+        _failureStatus = expected->lastWriteTime == 0 ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        return _failureStatus;
     }
 
 private:
-    [[nodiscard]] HRESULT ResolveReplaceOccupant(const DriveContext& context, std::wstring_view drivePath) noexcept;
-
     ~MicrosoftDriveFileWriter()
     {
-        if (! _streaming || ! _streamInitialized || _committed || _uploadUrl.empty() || _lastUploadStatus == 200u || _lastUploadStatus == 201u)
+        if (_committed || _publicationIndeterminate || _uploadUrl.empty())
         {
             return;
         }
 
+        // A private upload session can still be cleaned up after its owning transfer was canceled.
+        const auto* operationOptions = t_graphOperationOptions;
+        t_graphOperationOptions      = nullptr;
+        const auto restoreOptions    = wil::scope_exit([&]() noexcept { t_graphOperationOptions = operationOptions; });
         HttpResponse response{};
-        const HRESULT hr = SendPreauthenticatedUploadRequest(_streamSettings, L"DELETE", _uploadUrl, {}, nullptr, 0u, false, response);
+        const HRESULT hr = SendPreauthenticatedUploadRequest(_uploadSettings, L"DELETE", _uploadUrl, {}, nullptr, 0u, false, response);
         if (FAILED(hr) || (response.statusCode < 200u || response.statusCode >= 300u) && response.statusCode != 404u)
         {
             Debug::Warning(L"Microsoft Drive: upload-session cleanup failed. destination='{}' hr=0x{:08X} status={}.",
@@ -5446,6 +5473,12 @@ private:
     }
 
     [[nodiscard]] HRESULT FlushStreamingChunk() noexcept;
+    [[nodiscard]] HRESULT SendUploadFragment(std::span<const std::byte> bytes, uint64_t startOffset, uint64_t totalBytes, uint64_t& nextOffset) noexcept;
+    [[nodiscard]] HRESULT FinishPublicationResponse(HRESULT transportStatus,
+                                                    const HttpResponse& response,
+                                                    uint64_t expectedSize,
+                                                    bool sessionFragment) noexcept;
+    [[nodiscard]] HRESULT CommitValidated() noexcept;
     [[nodiscard]] HRESULT WriteStreaming(const void* buffer, unsigned long bytesToWrite, unsigned long* bytesWritten) noexcept;
     [[nodiscard]] HRESULT UploadSimple(const DriveContext& context, std::wstring_view drivePath, uint64_t fileSize, bool allowOverwrite) noexcept;
     [[nodiscard]] HRESULT UploadWithSession(const DriveContext& context, std::wstring_view drivePath, uint64_t fileSize, bool allowOverwrite) noexcept;
@@ -5458,18 +5491,17 @@ private:
     uint64_t _position      = 0;
     uint64_t _expectedSize  = 0;
     uint64_t _uploadedBytes = 0;
-    FileSystemMicrosoftDrive::Settings _streamSettings;
+    FileSystemMicrosoftDrive::Settings _uploadSettings;
     ValidatedPreauthenticatedUploadUrl _uploadUrl;
     std::vector<std::byte> _uploadBuffer;
     size_t _uploadChunkBytes = 0;
-    DWORD _lastUploadStatus  = 0;
+    HRESULT _failureStatus   = S_OK;
     bool _hasExpectedSize    = false;
     bool _streaming          = false;
-    std::optional<FileSystemBasicInformation> _expectedReplacement; // R3-1
-    std::wstring _replaceIfMatchETag;                               // R3-1: eTag of the occupant to replace
-    ItemMetadata _publishedItem;                                    // R3-2: the item Graph returned for the published content
-    bool _streamInitialized = false;
-    bool _committed         = false;
+    ItemMetadata _publishedItem; // R3-2: the item Graph returned for the published content
+    bool _streamInitialized        = false;
+    bool _publicationIndeterminate = false;
+    bool _committed                = false;
 };
 
 } // namespace FsMs
@@ -7264,7 +7296,7 @@ HRESULT STDMETHODCALLTYPE FileSystemMicrosoftDrive::GetFileBasicInformation(cons
     {
         return E_POINTER;
     }
-    if (info->sizeBytes != sizeof(FileSystemBasicInformation))
+    if (info->sizeBytes != sizeof(FileSystemBasicInformation) && info->sizeBytes != sizeof(FileSystemBasicInformationWithSize))
     {
         return E_INVALIDARG;
     }
@@ -7291,6 +7323,10 @@ HRESULT STDMETHODCALLTYPE FileSystemMicrosoftDrive::GetFileBasicInformation(cons
     info->lastAccessTime = item.lastAccessTime;
     info->lastWriteTime  = item.lastWriteTime;
     info->attributes     = item.attributes;
+    FileSystemBasicInformationWithSize::SetSizeIfRequested(
+        *info,
+        item.sizeKnown && ! item.remoteReference && (item.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u ? item.sizeBytes
+                                                                                                                                        : UINT64_MAX);
     return S_OK;
 }
 
@@ -7388,10 +7424,10 @@ HRESULT STDMETHODCALLTYPE FileSystemMicrosoftDrive::SupportsAtomicWriterCommit(c
         return E_INVALIDARG;
     }
 
-    // Graph publishes the requested name in one server-side step: a simple upload is a single PUT
-    // (If-None-Match: * without overwrite), and an upload session's item appears only when the
-    // session completes under the requested conflict behavior.
-    *supported = TRUE;
+    // An upload session can enforce creation under a fresh name. The current
+    // writer cannot condition its final range on the exact occupant approved
+    // before the upload. Keep ordinary create and Keep both available.
+    *supported = (requestedFlags & FILESYSTEM_FLAG_ALLOW_OVERWRITE) == 0u ? TRUE : FALSE;
     return S_OK;
 }
 
@@ -7577,15 +7613,6 @@ HRESULT MicrosoftDriveFileWriter::InitializeStreamingUpload() noexcept
             return reportFailure(L"target probe", hr);
         }
     }
-    if (_expectedReplacement.has_value())
-    {
-        hr = ResolveReplaceOccupant(context, normalizedPath);
-        if (FAILED(hr))
-        {
-            return reportFailure(L"target revision", hr);
-        }
-    }
-
     std::string bodyUtf8;
     hr = BuildJsonBodyForUploadSession(allowOverwrite, bodyUtf8);
     if (FAILED(hr))
@@ -7595,13 +7622,7 @@ HRESULT MicrosoftDriveFileWriter::InitializeStreamingUpload() noexcept
 
     HttpResponse sessionResponse{};
     auto clearSessionResponseBody = wil::scope_exit([&] { SecureClear(sessionResponse.body); });
-    std::vector<HttpHeader> sessionHeaders;
-    if (! _replaceIfMatchETag.empty())
-    {
-        sessionHeaders.push_back(HttpHeader{L"If-Match", _replaceIfMatchETag});
-    }
-    hr = SendGraphJsonRequest(
-        *_fileSystem, context, L"POST", BuildGraphCreateUploadSessionUrl(context, normalizedPath), bodyUtf8, sessionHeaders, false, sessionResponse);
+    hr = SendGraphJsonRequest(*_fileSystem, context, L"POST", BuildGraphCreateUploadSessionUrl(context, normalizedPath), bodyUtf8, {}, false, sessionResponse);
     if (FAILED(hr))
     {
         return reportFailure(L"create session transport", hr);
@@ -7617,8 +7638,8 @@ HRESULT MicrosoftDriveFileWriter::InitializeStreamingUpload() noexcept
         return reportFailure(L"session URL validation", hr, sessionResponse.statusCode);
     }
 
-    _streamSettings             = _fileSystem->SnapshotSettings();
-    const uint64_t chunkBytes64 = ComputeUploadChunkSizeBytes(_streamSettings);
+    _uploadSettings             = _fileSystem->SnapshotSettings();
+    const uint64_t chunkBytes64 = ComputeUploadChunkSizeBytes(_uploadSettings);
     if (chunkBytes64 == 0u || chunkBytes64 > static_cast<uint64_t>((std::numeric_limits<size_t>::max)()) ||
         chunkBytes64 > static_cast<uint64_t>((std::numeric_limits<unsigned long>::max)()))
     {
@@ -7626,8 +7647,101 @@ HRESULT MicrosoftDriveFileWriter::InitializeStreamingUpload() noexcept
     }
 
     _uploadChunkBytes = static_cast<size_t>(chunkBytes64);
-    _uploadBuffer.reserve(_uploadChunkBytes);
+    try
+    {
+        _uploadBuffer.reserve(static_cast<size_t>((std::min)(_expectedSize, chunkBytes64)));
+    }
+    catch (const std::bad_alloc&)
+    {
+        return E_OUTOFMEMORY;
+    }
     _streamInitialized = true;
+    return S_OK;
+}
+
+HRESULT MicrosoftDriveFileWriter::FinishPublicationResponse(HRESULT transportStatus,
+                                                            const HttpResponse& response,
+                                                            uint64_t expectedSize,
+                                                            bool sessionFragment) noexcept
+{
+    if (SUCCEEDED(transportStatus))
+    {
+        switch (response.statusCode)
+        {
+            case 200u:
+            case 201u:
+                if (ParseItemMetadata(response.body, _publishedItem) == S_OK && ! _publishedItem.isFolder && ! _publishedItem.remoteReference &&
+                    _publishedItem.sizeKnown && _publishedItem.sizeBytes == expectedSize)
+                {
+                    _publicationIndeterminate = false;
+                    return S_OK;
+                }
+                break;
+            case 202u:
+                if (sessionFragment)
+                    return S_FALSE; // The upload session must still prove that it needs a suffix.
+                break;
+            case 400u:
+            case 401u:
+            case 403u:
+            case 409u:
+            case 412u:
+            case 413u:
+            case 415u: _publicationIndeterminate = false; return HresultFromGraphError(response.statusCode, response.body);
+            default: break;
+        }
+    }
+    Debug::Perf::Emit(L"FileOps.MicrosoftDrive.UploadSessionFailure", L"publication outcome unknown", 0u, response.statusCode, 0u, transportStatus);
+    return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+}
+
+HRESULT MicrosoftDriveFileWriter::SendUploadFragment(std::span<const std::byte> bytes, uint64_t startOffset, uint64_t totalBytes, uint64_t& nextOffset) noexcept
+{
+    if (bytes.empty() || totalBytes < startOffset || bytes.size() > totalBytes - startOffset)
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+
+    const uint64_t endOffset                = startOffset + bytes.size() - 1u;
+    const bool isFinal                      = endOffset + 1u == totalBytes;
+    const std::array<HttpHeader, 3> headers = {
+        HttpHeader{L"Accept", L"application/json"},
+        HttpHeader{L"Content-Length", std::format(L"{}", bytes.size())},
+        HttpHeader{L"Content-Range", std::format(L"bytes {}-{}/{}", startOffset, endOffset, totalBytes)},
+    };
+    if (const HRESULT control = GraphOperationControlVerdict(); FAILED(control))
+        return control;
+    if (isFinal)
+        _publicationIndeterminate = true;
+    HttpResponse response{};
+    HRESULT hr = SendPreauthenticatedUploadRequest(_uploadSettings, L"PUT", _uploadUrl, headers, bytes.data(), bytes.size(), ! isFinal, response);
+    if (isFinal)
+    {
+        hr = FinishPublicationResponse(hr, response, totalBytes, true);
+        if (hr == S_OK)
+        {
+            nextOffset = totalBytes;
+            return S_OK;
+        }
+        if (FAILED(hr))
+            return hr;
+    }
+    else if (FAILED(hr))
+        return hr;
+    else if (response.statusCode == 200u || response.statusCode == 201u)
+    {
+        _publicationIndeterminate = true;
+        return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+    }
+    else if (response.statusCode != 202u)
+        return HresultFromGraphError(response.statusCode, response.body);
+
+    hr = ParseNextExpectedUploadOffset(response.body, totalBytes, nextOffset);
+    if (FAILED(hr) || nextOffset <= startOffset || nextOffset > endOffset + 1u || nextOffset >= totalBytes)
+        return HRESULT_FROM_WIN32(isFinal ? ERROR_IO_INCOMPLETE : ERROR_INVALID_DATA);
+    if (isFinal)
+    {
+        _publicationIndeterminate = false;
+        return HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
+    }
     return S_OK;
 }
 
@@ -7636,61 +7750,17 @@ HRESULT MicrosoftDriveFileWriter::FlushStreamingChunk() noexcept
     unsigned int partialAcknowledgements = 0u;
     while (! _uploadBuffer.empty())
     {
-        if (! _streamInitialized || _uploadedBytes > _expectedSize || _uploadBuffer.size() > (_expectedSize - _uploadedBytes))
-        {
+        if (! _streamInitialized)
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-        }
-
-        const uint64_t chunkSize                = static_cast<uint64_t>(_uploadBuffer.size());
-        const uint64_t endOffset                = _uploadedBytes + chunkSize - 1u;
-        const std::array<HttpHeader, 3> headers = {
-            HttpHeader{L"Accept", L"application/json"},
-            HttpHeader{L"Content-Length", std::format(L"{}", chunkSize)},
-            HttpHeader{L"Content-Range", std::format(L"bytes {}-{}/{}", _uploadedBytes, endOffset, _expectedSize)},
-        };
-
-        HttpResponse uploadResponse{};
-        HRESULT hr =
-            SendPreauthenticatedUploadRequest(_streamSettings, L"PUT", _uploadUrl, headers, _uploadBuffer.data(), _uploadBuffer.size(), true, uploadResponse);
-        if (FAILED(hr))
-        {
-            return hr;
-        }
-
-        const bool isFinal = endOffset + 1u == _expectedSize;
-        if (uploadResponse.statusCode == 200u || uploadResponse.statusCode == 201u)
-        {
-            if (! isFinal)
-            {
-                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-            }
-            static_cast<void>(ParseItemMetadata(uploadResponse.body, _publishedItem)); // R3-2: carries file.hashes
-            _lastUploadStatus = uploadResponse.statusCode;
-            _uploadedBytes += chunkSize;
-            _uploadBuffer.clear();
-            break;
-        }
-        if (uploadResponse.statusCode != 202u)
-        {
-            hr = HresultFromGraphError(uploadResponse.statusCode, uploadResponse.body);
-            Debug::Perf::Emit(L"FileOps.MicrosoftDrive.UploadSessionFailure", L"streaming chunk response", 0u, uploadResponse.statusCode, 0u, hr);
-            return hr;
-        }
 
         uint64_t nextOffset = 0u;
-        hr                  = ParseNextExpectedUploadOffset(uploadResponse.body, _expectedSize, nextOffset);
-        if (FAILED(hr) || nextOffset <= _uploadedBytes || nextOffset > endOffset + 1u)
-        {
-            return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-        }
-        if (nextOffset < endOffset + 1u && ++partialAcknowledgements > 16u)
-        {
-            return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-        }
-
+        const HRESULT hr    = SendUploadFragment(_uploadBuffer, _uploadedBytes, _expectedSize, nextOffset);
+        if (FAILED(hr))
+            return hr;
         const size_t acceptedBytes = static_cast<size_t>(nextOffset - _uploadedBytes);
-        _uploadedBytes             = nextOffset;
-        _lastUploadStatus          = uploadResponse.statusCode;
+        if (acceptedBytes < _uploadBuffer.size() && ++partialAcknowledgements > 16u)
+            return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+        _uploadedBytes = nextOffset;
         _uploadBuffer.erase(_uploadBuffer.begin(), _uploadBuffer.begin() + static_cast<std::ptrdiff_t>(acceptedBytes));
     }
     return S_OK;
@@ -7698,11 +7768,6 @@ HRESULT MicrosoftDriveFileWriter::FlushStreamingChunk() noexcept
 
 HRESULT MicrosoftDriveFileWriter::WriteStreaming(const void* buffer, unsigned long bytesToWrite, unsigned long* bytesWritten) noexcept
 {
-    if (! _hasExpectedSize || _position > _expectedSize || static_cast<uint64_t>(bytesToWrite) > (_expectedSize - _position))
-    {
-        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-    }
-
     HRESULT hr = InitializeStreamingUpload();
     if (FAILED(hr))
     {
@@ -7721,7 +7786,8 @@ HRESULT MicrosoftDriveFileWriter::WriteStreaming(const void* buffer, unsigned lo
         *bytesWritten += static_cast<unsigned long>(toCopy);
         _position += static_cast<uint64_t>(toCopy);
 
-        if (_uploadBuffer.size() == _uploadChunkBytes || _position == _expectedSize)
+        // The last PUT can publish under the final name. Only Commit may send it.
+        if (_uploadBuffer.size() == _uploadChunkBytes && _position < _expectedSize)
         {
             hr = FlushStreamingChunk();
             if (FAILED(hr))
@@ -7730,37 +7796,6 @@ HRESULT MicrosoftDriveFileWriter::WriteStreaming(const void* buffer, unsigned lo
             }
         }
     }
-    return S_OK;
-}
-
-// R3-1: the occupant the user agreed to replace must still be the item under the name, unchanged
-// since the decision; its eTag then conditions the upload.
-HRESULT MicrosoftDriveFileWriter::ResolveReplaceOccupant(const DriveContext& context, std::wstring_view drivePath) noexcept
-{
-    _replaceIfMatchETag.clear();
-    ItemMetadata occupant{};
-    const HRESULT hr = GetItemMetadata(*_fileSystem, context, drivePath, false, occupant);
-    if (IsNotFoundStatus(hr))
-    {
-        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
-    }
-    if (FAILED(hr))
-    {
-        return hr;
-    }
-    if (occupant.isFolder)
-    {
-        return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
-    }
-    // R0-RC4: the host's token for the occupant the user saw is its timestamp. A zero on either
-    // side leaves nothing to compare, so the replace is refused instead of pinning whoever is at
-    // the path now (the same fail-closed rule as the Dummy and Curl writers).
-    if (_expectedReplacement.has_value() &&
-        (_expectedReplacement->lastWriteTime == 0 || occupant.lastWriteTime == 0 || _expectedReplacement->lastWriteTime != occupant.lastWriteTime))
-    {
-        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
-    }
-    _replaceIfMatchETag = occupant.eTag;
     return S_OK;
 }
 
@@ -7782,33 +7817,22 @@ HRESULT MicrosoftDriveFileWriter::UploadSimple(const DriveContext& context, std:
     {
         headers.push_back(HttpHeader{L"If-None-Match", L"*"});
     }
-    if (! _replaceIfMatchETag.empty())
-    {
-        headers.push_back(HttpHeader{L"If-Match", _replaceIfMatchETag}); // R3-1
-    }
 
     HttpResponse response{};
-    hr = SendAuthenticatedGraphHttpRequest(_fileSystem->SnapshotSettings(),
-                                           L"PUT",
-                                           BuildGraphUploadContentUrl(context, drivePath),
-                                           accessToken.c_str(),
-                                           headers,
-                                           nullptr,
-                                           static_cast<size_t>(fileSize),
-                                           _tempFile.get(),
-                                           true,
-                                           response);
-    if (FAILED(hr))
-    {
-        return hr;
-    }
-
-    if (response.statusCode < 200u || response.statusCode >= 300u)
-    {
-        return HresultFromGraphError(response.statusCode, response.body);
-    }
-    static_cast<void>(ParseItemMetadata(response.body, _publishedItem)); // R3-2: carries file.hashes
-    return S_OK;
+    if (const HRESULT control = GraphOperationControlVerdict(); FAILED(control))
+        return control;
+    _publicationIndeterminate = true;
+    hr                        = SendAuthenticatedGraphHttpRequest(_fileSystem->SnapshotSettings(),
+                                                                  L"PUT",
+                                                                  BuildGraphUploadContentUrl(context, drivePath),
+                                                                  accessToken.c_str(),
+                                                                  headers,
+                                                                  nullptr,
+                                                                  static_cast<size_t>(fileSize),
+                                                                  _tempFile.get(),
+                                                                  false,
+                                                                  response);
+    return FinishPublicationResponse(hr, response, fileSize, false);
 }
 
 HRESULT MicrosoftDriveFileWriter::UploadWithSession(const DriveContext& context, std::wstring_view drivePath, uint64_t fileSize, bool allowOverwrite) noexcept
@@ -7822,13 +7846,7 @@ HRESULT MicrosoftDriveFileWriter::UploadWithSession(const DriveContext& context,
 
     HttpResponse sessionResponse{};
     auto clearSessionResponseBody = wil::scope_exit([&] { SecureClear(sessionResponse.body); });
-    std::vector<HttpHeader> sessionHeaders;
-    if (! _replaceIfMatchETag.empty())
-    {
-        sessionHeaders.push_back(HttpHeader{L"If-Match", _replaceIfMatchETag});
-    }
-    hr = SendGraphJsonRequest(
-        *_fileSystem, context, L"POST", BuildGraphCreateUploadSessionUrl(context, drivePath), bodyUtf8, sessionHeaders, false, sessionResponse);
+    hr = SendGraphJsonRequest(*_fileSystem, context, L"POST", BuildGraphCreateUploadSessionUrl(context, drivePath), bodyUtf8, {}, false, sessionResponse);
     if (FAILED(hr))
     {
         return hr;
@@ -7838,16 +7856,15 @@ HRESULT MicrosoftDriveFileWriter::UploadWithSession(const DriveContext& context,
         return HresultFromGraphError(sessionResponse.statusCode, sessionResponse.body);
     }
 
-    ValidatedPreauthenticatedUploadUrl uploadUrl{};
-    hr = ParseUploadUrl(sessionResponse.body, _fileSystem->Mode(), uploadUrl);
+    hr = ParseUploadUrl(sessionResponse.body, _fileSystem->Mode(), _uploadUrl);
     if (FAILED(hr))
     {
         return hr;
     }
 
-    const FileSystemMicrosoftDrive::Settings settings = _fileSystem->SnapshotSettings();
-    const uint64_t chunkBytes                         = ComputeUploadChunkSizeBytes(settings);
-    if (chunkBytes > static_cast<uint64_t>((std::numeric_limits<unsigned long>::max)()))
+    _uploadSettings           = _fileSystem->SnapshotSettings();
+    const uint64_t chunkBytes = ComputeUploadChunkSizeBytes(_uploadSettings);
+    if (chunkBytes == 0u || chunkBytes > static_cast<uint64_t>((std::numeric_limits<unsigned long>::max)()))
     {
         return HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
     }
@@ -7876,41 +7893,12 @@ HRESULT MicrosoftDriveFileWriter::UploadWithSession(const DriveContext& context,
             return HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
         }
 
-        const uint64_t endOffset                = offset + static_cast<uint64_t>(read) - 1ull;
-        const std::array<HttpHeader, 3> headers = {
-            HttpHeader{L"Accept", L"application/json"},
-            HttpHeader{L"Content-Length", std::format(L"{}", read)},
-            HttpHeader{L"Content-Range", std::format(L"bytes {}-{}/{}", offset, endOffset, fileSize)},
-        };
-
-        HttpResponse uploadResponse{};
-        hr = SendPreauthenticatedUploadRequest(settings, L"PUT", uploadUrl, headers, buffer.data(), read, true, uploadResponse);
+        const uint64_t endOffset = offset + static_cast<uint64_t>(read);
+        uint64_t nextOffset      = 0u;
+        hr                       = SendUploadFragment(std::span<const std::byte>(buffer.data(), read), offset, fileSize, nextOffset);
         if (FAILED(hr))
-        {
             return hr;
-        }
-
-        if (uploadResponse.statusCode == 200u || uploadResponse.statusCode == 201u)
-        {
-            if (endOffset + 1u != fileSize)
-            {
-                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-            }
-            static_cast<void>(ParseItemMetadata(uploadResponse.body, _publishedItem)); // R3-2: carries file.hashes
-            return S_OK;
-        }
-        if (uploadResponse.statusCode != 202u)
-        {
-            return HresultFromGraphError(uploadResponse.statusCode, uploadResponse.body);
-        }
-
-        uint64_t nextOffset = 0u;
-        hr                  = ParseNextExpectedUploadOffset(uploadResponse.body, fileSize, nextOffset);
-        if (FAILED(hr) || nextOffset <= offset || nextOffset > endOffset + 1u)
-        {
-            return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-        }
-        if (nextOffset < endOffset + 1u)
+        if (nextOffset < endOffset)
         {
             if (++partialAcknowledgements > 16u)
             {
@@ -7923,7 +7911,7 @@ HRESULT MicrosoftDriveFileWriter::UploadWithSession(const DriveContext& context,
         }
 
         offset = nextOffset;
-        if (offset != endOffset + 1u)
+        if (offset != endOffset)
         {
             LARGE_INTEGER position{};
             position.QuadPart = static_cast<LONGLONG>(offset);
@@ -7934,7 +7922,7 @@ HRESULT MicrosoftDriveFileWriter::UploadWithSession(const DriveContext& context,
         }
     }
 
-    return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    return S_OK;
 }
 
 HRESULT MicrosoftDriveFileWriter::Commit() noexcept
@@ -7943,23 +7931,29 @@ HRESULT MicrosoftDriveFileWriter::Commit() noexcept
     {
         return S_OK;
     }
+    if (FAILED(_failureStatus))
+        return _failureStatus;
+    _failureStatus = CommitValidated();
+    _committed     = _failureStatus == S_OK;
+    return _failureStatus;
+}
+
+HRESULT MicrosoftDriveFileWriter::CommitValidated() noexcept
+{
+    if (_hasExpectedSize && _position != _expectedSize)
+        return HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
     if (_streaming)
     {
-        if (! _hasExpectedSize || _position != _expectedSize)
-        {
-            return HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
-        }
         HRESULT hr = FlushStreamingChunk();
         if (FAILED(hr))
         {
             return hr;
         }
-        if (_uploadedBytes != _expectedSize || (_lastUploadStatus != 200u && _lastUploadStatus != 201u))
+        if (_uploadedBytes != _expectedSize)
         {
             return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
         }
 
-        _committed = true;
         return S_OK;
     }
     if (! _tempFile)
@@ -7994,29 +7988,17 @@ HRESULT MicrosoftDriveFileWriter::Commit() noexcept
             return hr;
         }
     }
-    if (_expectedReplacement.has_value())
-    {
-        hr = ResolveReplaceOccupant(context, normalizedPath);
-        if (FAILED(hr))
-        {
-            return hr;
-        }
-    }
-
     uint64_t fileSize = 0;
     hr                = GetFileSizeBytes(_tempFile.get(), fileSize);
     if (FAILED(hr))
     {
         return hr;
     }
+    if (fileSize != _position)
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
 
-    hr = (fileSize <= kGraphSimpleUploadMaxBytes) ? UploadSimple(context, normalizedPath, fileSize, allowOverwrite)
+    return fileSize <= kGraphSimpleUploadMaxBytes ? UploadSimple(context, normalizedPath, fileSize, allowOverwrite)
                                                   : UploadWithSession(context, normalizedPath, fileSize, allowOverwrite);
-    if (SUCCEEDED(hr))
-    {
-        _committed = true;
-    }
-    return hr;
 }
 
 FileSystemMicrosoftDrive::Settings FileSystemMicrosoftDrive::SnapshotSettings() const noexcept
@@ -10419,7 +10401,16 @@ void RunDebugCaseOnlyRenameSelfTest(unsigned int& passed, unsigned int& failed)
         graph.HasExactLeafName(L"/caseonly.txt", L"caseonly.txt"), L"Microsoft Drive case-only rename should update the stored leaf casing", passed, failed);
 }
 
-void RunDebugDeleteRetrySelfTest(unsigned int& passed, unsigned int& failed)
+void RunDebugGraphFailureMappingSelfTest(unsigned int& passed, unsigned int& failed)
+{
+    DebugCheck(HresultFromGraphError(429u, R"({"error":{"code":"tooManyRequests"}})") == MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, 429) &&
+                   HresultFromGraphError(503u, {}) == HRESULT_FROM_WIN32(ERROR_TIMEOUT) && HresultFromGraphError(504u, {}) == HRESULT_FROM_WIN32(ERROR_TIMEOUT),
+               L"the Graph generic error mapping should distinguish HTTP 429 from HTTP 503 and 504",
+               passed,
+               failed);
+}
+
+void RunDebugDeleteThrottleRefusalSelfTest(unsigned int& passed, unsigned int& failed)
 {
     wil::com_ptr<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
     if (! DebugCheck(static_cast<bool>(fs), L"debug selftest should allocate Microsoft Drive instance", passed, failed))
@@ -10437,11 +10428,16 @@ void RunDebugDeleteRetrySelfTest(unsigned int& passed, unsigned int& failed)
     DebugFlagScope noRetrySleep(g_debugMicrosoftDriveSuppressRetrySleepForSelfTest, true);
 
     const HRESULT hr = DeleteItemById(*fs, context, itemId);
-    DebugCheck(hr == S_OK, L"throttled DELETE should complete", passed, failed);
-    DebugCheck(graph.CountRequests(L"DELETE") == 2u, L"throttled DELETE should be attempted twice", passed, failed);
-    DebugCheck(graph.AllRequestsAllowedRetry(L"DELETE"), L"DELETE Graph mutations should enable retry handling", passed, failed);
-    DebugCheck(graph.CountItemIdGetRequests() == 0u, L"successful retried DELETE should not issue a reconciliation GET", passed, failed);
-    DebugCheck(! graph.Exists(L"/delete-me.txt", false), L"retried delete should remove the item", passed, failed);
+    FileSystemItemMutationResult receipt{};
+    DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_RETRY) && BuildRecycleMutationResult(hr, receipt) == &receipt && receipt.outcomeKnown == TRUE &&
+                   receipt.mutationCommitted == FALSE && receipt.originalStillPresent == TRUE && graph.HasItemId(itemId),
+               L"Graph throttle is a known refusal that leaves the accepted item present",
+               passed,
+               failed);
+    DebugCheck(graph.CountRequests(L"DELETE") == 1u && graph.AllRequestsDisallowedRetry(L"DELETE") && graph.CountItemIdGetRequests() == 0u,
+               L"a refused DELETE must not replay or reconcile a request Graph definitively throttled",
+               passed,
+               failed);
 }
 
 void RunDebugR0dRecycleDeleteSelfTest(unsigned int& passed, unsigned int& failed) noexcept
@@ -10485,10 +10481,10 @@ void RunDebugR0dRecycleDeleteSelfTest(unsigned int& passed, unsigned int& failed
                failed);
 }
 
-void RunDebugCommittedDeleteRetryNotFoundSelfTest(unsigned int& passed, unsigned int& failed) noexcept
+void RunDebugCommittedDeleteUnavailableSelfTest(unsigned int& passed, unsigned int& failed) noexcept
 {
     wil::com_ptr_nothrow<FileSystemMicrosoftDrive> fs = MakeDebugFileSystem();
-    if (! DebugCheck(static_cast<bool>(fs), L"committed DELETE retry selftest should allocate Microsoft Drive instance", passed, failed))
+    if (! DebugCheck(static_cast<bool>(fs), L"committed DELETE reconciliation selftest should allocate Microsoft Drive instance", passed, failed))
     {
         return;
     }
@@ -10504,13 +10500,11 @@ void RunDebugCommittedDeleteRetryNotFoundSelfTest(unsigned int& passed, unsigned
     DebugFlagScope noRetrySleep(g_debugMicrosoftDriveSuppressRetrySleepForSelfTest, true);
 
     const HRESULT hr = DeleteItemById(*fs, context, itemId);
-    DebugCheck(hr == S_OK, L"DELETE retry should treat itemNotFound after the first committed attempt as success", passed, failed);
-    DebugCheck(! graph.HasItemId(itemId), L"committed DELETE retry should leave the requested item absent", passed, failed);
-    DebugCheck(graph.CountRequests(L"DELETE") == 2u && graph.AllRequestsAllowedRetry(L"DELETE"),
-               L"committed DELETE retry should issue exactly the committed attempt and itemNotFound retry",
+    DebugCheck(hr == S_OK && ! graph.HasItemId(itemId), L"an unavailable response after commit can be reconciled by the absent stable ID", passed, failed);
+    DebugCheck(graph.CountRequests(L"DELETE") == 1u && graph.AllRequestsDisallowedRetry(L"DELETE") && graph.CountItemIdGetRequests() == 1u,
+               L"an ambiguous DELETE should use a read-only reconciliation and never reissue deletion",
                passed,
                failed);
-    DebugCheck(graph.CountItemIdGetRequests() == 0u, L"final itemNotFound retry response should not require a separate reconciliation GET", passed, failed);
 }
 
 void RunDebugAmbiguousBackupPatchReconciliationSelfTest(unsigned int& passed, unsigned int& failed) noexcept
@@ -10685,8 +10679,9 @@ void RunDebugAmbiguousDeleteReconciliationSelfTest(unsigned int& passed, unsigne
         DebugHttpRequestHookScope hook(DebugGraphHook, &graph);
 
         const HRESULT hr = DeleteItemById(*fs, context, itemId);
-        DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_WINHTTP_CONNECTION_ERROR) && graph.HasItemId(itemId),
-                   L"pre-commit DELETE transport failure should preserve the item and original failure",
+        FileSystemItemMutationResult receipt{};
+        DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && graph.HasItemId(itemId) && BuildRecycleMutationResult(hr, receipt) == nullptr,
+                   L"an item still present during DELETE reconciliation cannot prove the request won't commit later",
                    passed,
                    failed);
         DebugCheck(graph.CountRequests(L"DELETE") == 1u && graph.CountItemIdGetRequests() == 1u,
@@ -11586,9 +11581,42 @@ struct StreamingUploadDebugContext final
     uint64_t expectedBytes        = 0u;
     uint64_t receivedBytes        = 0u;
     unsigned int uploadPuts       = 0u;
+    unsigned int publishingPuts   = 0u;
     unsigned int cancelDeletes    = 0u;
+    DWORD finalStatus             = 201u;
     bool validRanges              = true;
+    bool publishingRetryAllowed   = false;
+    bool losePublicationReply     = false;
     bool invalidNextExpectedRange = false;
+    bool omitPublishedSize        = false;
+    std::optional<uint64_t> publishedSize;
+    bool omitOccupantETag        = false;
+    unsigned int sessionsCreated = 0u;
+};
+
+class CanceledUploadControl final : public IFileSystemOperationControl
+{
+public:
+    HRESULT STDMETHODCALLTYPE FileSystemShouldAbort(BOOL* abort, void*) noexcept override
+    {
+        if (abort == nullptr)
+            return E_POINTER;
+        *abort = TRUE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE FileSystemGetDiscoveryMode(FileSystemDiscoveryMode* mode, void*) noexcept override
+    {
+        if (mode == nullptr)
+            return E_POINTER;
+        *mode = FILESYSTEM_DISCOVERY_AHEAD;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE FileSystemReportDiscoveryProgress(const FileSystemDiscoveryProgress*, void*) noexcept override
+    {
+        return S_OK;
+    }
 };
 
 [[nodiscard]] HRESULT StreamingUploadDebugHook(void* cookie,
@@ -11596,7 +11624,7 @@ struct StreamingUploadDebugContext final
                                                std::wstring_view url,
                                                std::span<const HttpHeader> headers,
                                                std::string_view bodyUtf8,
-                                               [[maybe_unused]] bool allowRetry,
+                                               bool allowRetry,
                                                HttpResponse& responseOut) noexcept
 {
     auto* context = static_cast<StreamingUploadDebugContext*>(cookie);
@@ -11605,8 +11633,15 @@ struct StreamingUploadDebugContext final
         return E_POINTER;
     }
 
+    if (context->omitOccupantETag && OrdinalString::EqualsNoCase(method, L"GET"))
+    {
+        responseOut.statusCode = 200u;
+        responseOut.body       = R"json({"id":"replacement","size":4,"lastModifiedDateTime":"2024-01-02T03:04:05Z","file":{}})json";
+        return S_OK;
+    }
     if (OrdinalString::EqualsNoCase(method, L"POST") && url.find(L"createUploadSession") != std::wstring_view::npos)
     {
+        ++context->sessionsCreated;
         responseOut.statusCode = 200u;
         responseOut.body       = R"json({"uploadUrl":"https://my.microsoftpersonalcontent.com/personal/fixture/_api/upload?opaque=streaming-selftest"})json";
         return S_OK;
@@ -11618,6 +11653,22 @@ struct StreamingUploadDebugContext final
         responseOut.statusCode = 204u;
         return S_OK;
     }
+    const auto publish = [&]() noexcept -> HRESULT
+    {
+        ++context->publishingPuts;
+        context->publishingRetryAllowed = context->publishingRetryAllowed || allowRetry;
+        if (context->losePublicationReply)
+            return HRESULT_FROM_WIN32(ERROR_WINHTTP_CONNECTION_ERROR);
+        responseOut.statusCode = context->finalStatus;
+        responseOut.body       = context->omitPublishedSize
+                                     ? R"json({"id":"uploaded"})json"
+                                     : std::format(R"json({{"id":"uploaded","size":{}}})json", context->publishedSize.value_or(context->expectedBytes));
+        if (context->finalStatus == 202u && context->expectedBytes != 0u)
+            responseOut.body = std::format(R"json({{"nextExpectedRanges":["{}-"]}})json", context->expectedBytes - 1u);
+        return S_OK;
+    };
+    if (OrdinalString::EqualsNoCase(method, L"PUT") && url.ends_with(L":/content"))
+        return publish();
     if (! OrdinalString::EqualsNoCase(method, L"PUT") ||
         url != L"https://my.microsoftpersonalcontent.com/personal/fixture/_api/upload?opaque=streaming-selftest")
     {
@@ -11630,16 +11681,11 @@ struct StreamingUploadDebugContext final
     context->validRanges             = context->validRanges && FindDebugHeader(headers, L"Content-Range") == expectedRange;
     context->receivedBytes += bodyUtf8.size();
     ++context->uploadPuts;
-    responseOut.statusCode = context->receivedBytes == context->expectedBytes ? 201u : 202u;
-    if (responseOut.statusCode == 201u)
-    {
-        responseOut.body = R"json({"id":"uploaded"})json";
-    }
-    else
-    {
-        const uint64_t nextOffset = context->invalidNextExpectedRange ? context->expectedBytes - 1u : context->receivedBytes;
-        responseOut.body          = std::format(R"json({{"nextExpectedRanges":["{}-"]}})json", nextOffset);
-    }
+    if (context->receivedBytes == context->expectedBytes)
+        return publish();
+    responseOut.statusCode    = 202u;
+    const uint64_t nextOffset = context->invalidNextExpectedRange ? context->expectedBytes - 1u : context->receivedBytes;
+    responseOut.body          = std::format(R"json({{"nextExpectedRanges":["{}-"]}})json", nextOffset);
     return S_OK;
 }
 
@@ -11693,11 +11739,17 @@ void RunDebugWriterStreamsBeforeCommitSelfTest(unsigned int& passed, unsigned in
 
     const std::array<std::byte, 100> tail{};
     hr = writer->Write(tail.data(), static_cast<unsigned long>(tail.size()), &written);
-    DebugCheck(SUCCEEDED(hr) && written == tail.size(), L"streaming writer should upload the final short chunk", passed, failed);
+    DebugCheck(SUCCEEDED(hr) && written == tail.size() && context.publishingPuts == 0u,
+               L"streaming writer should hold the short final fragment until Commit",
+               passed,
+               failed);
     const unsigned int putsBeforeCommit = context.uploadPuts;
     hr                                  = writer->Commit();
-    DebugCheck(SUCCEEDED(hr), L"streaming writer Commit should only finalize an already uploaded object", passed, failed);
-    DebugCheck(context.uploadPuts == putsBeforeCommit, L"streaming writer Commit should not replay buffered file bytes", passed, failed);
+    DebugCheck(SUCCEEDED(hr), L"streaming writer Commit should publish the buffered final fragment", passed, failed);
+    DebugCheck(writer->Commit() == S_OK && context.uploadPuts == putsBeforeCommit + 1u && context.publishingPuts == 1u && ! context.publishingRetryAllowed,
+               L"streaming writer Commit should send the final fragment once without replaying prior bytes",
+               passed,
+               failed);
     DebugCheck(context.receivedBytes == context.expectedBytes && context.validRanges,
                L"streaming upload should send every byte once with contiguous Content-Range values",
                passed,
@@ -11763,6 +11815,148 @@ void RunDebugWriterStreamsBeforeCommitSelfTest(unsigned int& passed, unsigned in
     abandonedExpectedSize.reset();
     abandonedWriter.reset();
     DebugCheck(context.cancelDeletes == 1u, L"releasing an uncommitted streaming writer should cancel its upload session", passed, failed);
+
+    const auto createWriter = [&](uint64_t size) noexcept
+    {
+        wil::com_ptr<IFileWriter> candidate;
+        wil::com_ptr<IFileWriterExpectedSize> expected;
+        if (FAILED(fs->CreateFileWriter(L"/@conn:microsoft-drive-selftest/finalization.bin", FILESYSTEM_FLAG_ALLOW_OVERWRITE, candidate.put())) ||
+            ! candidate || FAILED(candidate->QueryInterface(IID_PPV_ARGS(expected.put()))) || ! expected || FAILED(expected->SetExpectedSize(size)))
+            candidate.reset();
+        return candidate;
+    };
+    for (const uint64_t size : {uint64_t{0u}, chunkBytes})
+    {
+        for (const bool extra : {false, true})
+        {
+            context = {.expectedBytes = size};
+            writer  = createWriter(size);
+            if (! DebugCheck(writer && writer->Write(chunk.data(), static_cast<unsigned long>(size), &written) == S_OK && written == size &&
+                                 context.publishingPuts == 0u && context.uploadPuts == 0u,
+                             L"zero-length and exact-chunk input must remain private before Commit",
+                             passed,
+                             failed))
+                return;
+            if (extra)
+            {
+                hr = writer->Write(chunk.data(), 1u, &written);
+                DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_INVALID_DATA) && written == 0u && writer->Commit() == hr && context.publishingPuts == 0u,
+                           L"extra bytes must fail immediately and leave no eligible publication",
+                           passed,
+                           failed);
+            }
+            else
+            {
+                DebugCheck(writer->Commit() == S_OK && writer->Commit() == S_OK && context.publishingPuts == 1u && ! context.publishingRetryAllowed,
+                           L"zero-length and exact-chunk input must each publish once during Commit",
+                           passed,
+                           failed);
+            }
+            writer.reset();
+            DebugCheck(context.cancelDeletes == (extra && size != 0u ? 1u : 0u), L"an overrun should cancel only an existing private session", passed, failed);
+        }
+    }
+
+    context = {.expectedBytes = chunkBytes};
+    writer  = createWriter(chunkBytes);
+    if (! DebugCheck(writer && writer->Write(tail.data(), static_cast<unsigned long>(tail.size()), &written) == S_OK &&
+                         writer->Commit() == HRESULT_FROM_WIN32(ERROR_HANDLE_EOF) && context.publishingPuts == 0u,
+                     L"Commit must reject a short declared stream before sending its final fragment",
+                     passed,
+                     failed))
+        return;
+    writer.reset();
+    DebugCheck(context.cancelDeletes == 1u, L"short input should discard its private session", passed, failed);
+
+    context = {.expectedBytes = chunkBytes};
+    writer  = createWriter(chunkBytes);
+    if (! DebugCheck(writer && writer->Write(chunk.data(), static_cast<unsigned long>(chunk.size()), &written) == S_OK,
+                     L"cancel fixture must stage its exact final fragment",
+                     passed,
+                     failed))
+        return;
+    {
+        CanceledUploadControl control;
+        FileSystemOptions options{};
+        options.sizeBytes        = sizeof(options);
+        options.operationControl = &control;
+        const GraphOperationOptionsScope canceled(&options);
+        DebugCheck(writer->Commit() == HRESULT_FROM_WIN32(ERROR_CANCELLED) && context.publishingPuts == 0u,
+                   L"cancel before final dispatch must leave the object unpublished",
+                   passed,
+                   failed);
+        writer.reset();
+    }
+    DebugCheck(context.cancelDeletes == 1u, L"cancel before final dispatch should discard the private session", passed, failed);
+
+    for (const DWORD finalStatus : {0u, 202u, 412u, 429u, 503u})
+    {
+        context = {.expectedBytes = chunkBytes, .finalStatus = finalStatus, .losePublicationReply = finalStatus == 0u};
+        writer  = createWriter(chunkBytes);
+        if (! DebugCheck(writer && writer->Write(chunk.data(), static_cast<unsigned long>(chunk.size()), &written) == S_OK,
+                         L"final status fixture must stage its exact final fragment",
+                         passed,
+                         failed))
+            return;
+        const bool unpublished = finalStatus == 202u || finalStatus == 412u;
+        const HRESULT expected = finalStatus == 202u   ? HRESULT_FROM_WIN32(ERROR_HANDLE_EOF)
+                                 : finalStatus == 412u ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH)
+                                                       : HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+        DebugCheck(writer->Commit() == expected && writer->Commit() == expected && context.publishingPuts == 1u && ! context.publishingRetryAllowed,
+                   L"an incomplete, refused or lost final reply must end publication without retry",
+                   passed,
+                   failed);
+        writer.reset();
+        DebugCheck(context.cancelDeletes == (unpublished ? 1u : 0u), L"session cleanup requires a definite unpublished result", passed, failed);
+    }
+
+    for (const bool omitSize : {false, true})
+    {
+        for (const uint64_t expectedBytes : {uint64_t{0u}, chunkBytes})
+        {
+            context = {.expectedBytes = expectedBytes, .omitPublishedSize = omitSize, .publishedSize = expectedBytes == 0u ? uint64_t{1u} : expectedBytes - 1u};
+            writer  = createWriter(expectedBytes);
+            if (! DebugCheck(writer && (expectedBytes == 0u || writer->Write(chunk.data(), static_cast<unsigned long>(chunk.size()), &written) == S_OK),
+                             L"publication size fixture must supply exactly the expected input",
+                             passed,
+                             failed))
+                return;
+
+            constexpr HRESULT unknown = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+            wil::com_ptr_nothrow<IFileWriterCommitSizeProof> proof;
+            uint64_t committedBytes = UINT64_MAX;
+            DebugCheck(writer->Commit() == unknown && writer->Commit() == unknown && context.publishingPuts == 1u && ! context.publishingRetryAllowed &&
+                           writer->QueryInterface(IID_PPV_ARGS(proof.put())) == S_OK && proof &&
+                           proof->GetCommittedSize(&committedBytes) == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) && committedBytes == 0u,
+                       L"a successful HTTP reply with missing or different service size cannot prove a committed write",
+                       passed,
+                       failed);
+            proof.reset();
+            writer.reset();
+            DebugCheck(context.cancelDeletes == 0u, L"an unproved successful reply must not trigger upload-session cancellation", passed, failed);
+        }
+    }
+
+    context = {.expectedBytes = chunkBytes, .omitOccupantETag = true};
+    writer  = createWriter(chunkBytes);
+    wil::com_ptr_nothrow<IFileWriterExpectedReplacement> replacement;
+    FileSystemBasicInformation expected{};
+    expected.sizeBytes            = sizeof(expected);
+    expected.lastWriteTime        = ParseIso8601FileTime(L"2024-01-02T03:04:05Z");
+    written                       = 0u;
+    BOOL create                   = FALSE;
+    BOOL replace                  = TRUE;
+    constexpr auto* target        = L"/@conn:microsoft-drive-selftest/finalization.bin";
+    constexpr HRESULT unsupported = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    DebugCheck(fs->SupportsAtomicWriterCommit(target, FILESYSTEM_FLAG_NONE, &create) == S_OK && create == TRUE &&
+                   fs->SupportsAtomicWriterCommit(target, FILESYSTEM_FLAG_ALLOW_OVERWRITE, &replace) == S_OK && replace == FALSE && writer &&
+                   expected.lastWriteTime > 0 && writer->QueryInterface(IID_PPV_ARGS(replacement.put())) == S_OK && replacement &&
+                   replacement->SetExpectedReplacement(&expected) == unsupported &&
+                   writer->Write(chunk.data(), static_cast<unsigned long>(chunk.size()), &written) == unsupported && written == 0u &&
+                   writer->Commit() == unsupported && context.sessionsCreated == 0u && context.publishingPuts == 0u,
+               L"Graph supports exclusive creation but never turns a timestamp approval into an overwrite session",
+               passed,
+               failed);
 }
 } // namespace
 
@@ -11790,9 +11984,10 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderMicrosoftDriveDe
     RunDebugCaseOnlyRenameSelfTest(*passed, *failed);
     RunDebugPublicRenameReceiptsSelfTest(*passed, *failed);
     RunDebugProbedRenameSelfTest(*passed, *failed);
-    RunDebugDeleteRetrySelfTest(*passed, *failed);
+    RunDebugGraphFailureMappingSelfTest(*passed, *failed);
+    RunDebugDeleteThrottleRefusalSelfTest(*passed, *failed);
     RunDebugR0dRecycleDeleteSelfTest(*passed, *failed);
-    RunDebugCommittedDeleteRetryNotFoundSelfTest(*passed, *failed);
+    RunDebugCommittedDeleteUnavailableSelfTest(*passed, *failed);
     RunDebugAmbiguousBackupPatchReconciliationSelfTest(*passed, *failed);
     RunDebugAmbiguousPrimaryPatchReconciliationSelfTest(*passed, *failed);
     RunDebugPreCommitPatchFailureSelfTest(*passed, *failed);

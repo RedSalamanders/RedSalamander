@@ -118,6 +118,7 @@ FileSystemS3::~FileSystemS3()
     {
         std::lock_guard lock(_stateMutex);
         _s3ClientsByCtxKey.clear();
+        _s3PublicationClientsByCtxKey.clear();
     }
     if (SUCCEEDED(_awsRuntimeStatus))
     {

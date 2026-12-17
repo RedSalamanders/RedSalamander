@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -155,12 +156,20 @@ struct S3ObjectRevision
 {
     std::string etag;
     std::string versionId;
-    std::string crc64NvmeBase64; // R3-2: full-object CRC-64/NVME S3 reported for the published object
+    std::string crc64NvmeBase64;        // R3-2: full-object CRC-64/NVME S3 reported for the published object
+    __int64 publishedLastWriteTime = 0; // For rollback and backup cleanup of mutable publications.
 
     [[nodiscard]] bool HasIdentity() const noexcept
     {
         return ! etag.empty() || ! versionId.empty();
     }
+};
+
+struct S3DestinationReplacement
+{
+    std::string_view etag;
+    // Checks the full current destination observation immediately before final publication.
+    std::function<HRESULT()> revalidate;
 };
 
 struct S3Location
@@ -276,6 +285,7 @@ template <typename Request> void ArmS3RequestControl(Request& request) noexcept
 
 template <typename AwsErrors> [[nodiscard]] HRESULT HresultFromAwsError(const Aws::Client::AWSError<AwsErrors>& err) noexcept
 {
+    using Aws::Client::CoreErrors;
     using Aws::Http::HttpResponseCode;
 
     if (const HRESULT control = FileSystemCheckOperationControl(S3CurrentOperationOptions()); FAILED(control))
@@ -288,14 +298,6 @@ template <typename AwsErrors> [[nodiscard]] HRESULT HresultFromAwsError(const Aw
     {
         return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     }
-    if (code == HttpResponseCode::FORBIDDEN)
-    {
-        return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
-    }
-    if (code == HttpResponseCode::UNAUTHORIZED)
-    {
-        return HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE);
-    }
     if (code == HttpResponseCode::REQUEST_TIMEOUT)
     {
         return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
@@ -305,33 +307,44 @@ template <typename AwsErrors> [[nodiscard]] HRESULT HresultFromAwsError(const Aw
         return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     }
 
-    const int errType = static_cast<int>(err.GetErrorType());
-    if (errType == static_cast<int>(Aws::Client::CoreErrors::NETWORK_CONNECTION))
+    // The SDK can identify a service error inside a response with a generic HTTP status.
+    const CoreErrors errType = static_cast<CoreErrors>(err.GetErrorType());
+    if (errType == CoreErrors::INVALID_ACCESS_KEY_ID || errType == CoreErrors::INVALID_SIGNATURE || errType == CoreErrors::SIGNATURE_DOES_NOT_MATCH ||
+        errType == CoreErrors::UNRECOGNIZED_CLIENT)
     {
-        return HRESULT_FROM_WIN32(ERROR_UNEXP_NET_ERR);
+        return HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE);
     }
-    if (errType == static_cast<int>(Aws::Client::CoreErrors::ENDPOINT_RESOLUTION_FAILURE))
+    if (errType == CoreErrors::THROTTLING || errType == CoreErrors::SLOW_DOWN || code == HttpResponseCode::TOO_MANY_REQUESTS)
     {
-        return HRESULT_FROM_WIN32(ERROR_BAD_NET_NAME);
+        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, 429);
     }
-    if (errType == static_cast<int>(Aws::Client::CoreErrors::REQUEST_TIMEOUT))
-    {
-        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-    }
-    if (errType == static_cast<int>(Aws::Client::CoreErrors::USER_CANCELLED))
-    {
-        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    }
-    if (errType == static_cast<int>(Aws::Client::CoreErrors::ACCESS_DENIED))
+    if (code == HttpResponseCode::FORBIDDEN)
     {
         return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
     }
-    if (errType == static_cast<int>(Aws::Client::CoreErrors::INVALID_ACCESS_KEY_ID) ||
-        errType == static_cast<int>(Aws::Client::CoreErrors::INVALID_SIGNATURE) ||
-        errType == static_cast<int>(Aws::Client::CoreErrors::SIGNATURE_DOES_NOT_MATCH) ||
-        errType == static_cast<int>(Aws::Client::CoreErrors::UNRECOGNIZED_CLIENT))
+    if (code == HttpResponseCode::UNAUTHORIZED)
     {
         return HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE);
+    }
+    if (errType == CoreErrors::NETWORK_CONNECTION)
+    {
+        return HRESULT_FROM_WIN32(ERROR_UNEXP_NET_ERR);
+    }
+    if (errType == CoreErrors::ENDPOINT_RESOLUTION_FAILURE)
+    {
+        return HRESULT_FROM_WIN32(ERROR_BAD_NET_NAME);
+    }
+    if (errType == CoreErrors::REQUEST_TIMEOUT)
+    {
+        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    }
+    if (errType == CoreErrors::USER_CANCELLED)
+    {
+        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    }
+    if (errType == CoreErrors::ACCESS_DENIED)
+    {
+        return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
     }
 
     return E_FAIL;
@@ -352,9 +365,17 @@ template <typename AwsErrors>
 }
 
 [[nodiscard]] Aws::Client::ClientConfiguration MakeClientConfig(const ResolvedAwsContext& ctx) noexcept;
-[[nodiscard]] std::shared_ptr<Aws::S3Crt::S3CrtClient> MakeS3Client(const ResolvedAwsContext& ctx) noexcept;
+enum class S3RequestRetries : uint8_t
+{
+    Bounded,
+    Disabled,
+};
+[[nodiscard]] std::shared_ptr<Aws::S3Crt::S3CrtClient> MakeS3Client(const ResolvedAwsContext& ctx,
+                                                                    S3RequestRetries retries = S3RequestRetries::Bounded) noexcept;
 [[nodiscard]] Aws::S3Tables::S3TablesClient MakeS3TablesClient(const ResolvedAwsContext& ctx) noexcept;
-[[nodiscard]] std::shared_ptr<Aws::S3Crt::S3CrtClient> GetS3Client(FileSystemS3& fs, const ResolvedAwsContext& ctx) noexcept;
+[[nodiscard]] std::shared_ptr<Aws::S3Crt::S3CrtClient> GetS3Client(FileSystemS3& fs,
+                                                                   const ResolvedAwsContext& ctx,
+                                                                   S3RequestRetries retries = S3RequestRetries::Bounded) noexcept;
 [[nodiscard]] HRESULT TryGetS3ObjectSummary(FileSystemS3& fs,
                                             const ResolvedAwsContext& bucketCtx,
                                             std::string_view bucket,
@@ -482,8 +503,9 @@ inline constexpr uint64_t kMultipartMinPartSizeBytes = 64ull * 1024ull * 1024ull
                                                 const S3MultipartUploadSession& session,
                                                 const std::vector<S3MultipartUploadedPart>& parts,
                                                 bool destinationMustNotExist,
-                                                S3ObjectRevision* destinationRevision = nullptr,
-                                                std::string_view ifMatchEtag          = {}) noexcept;
+                                                S3ObjectRevision* destinationRevision       = nullptr,
+                                                std::string_view ifMatchEtag                = {},
+                                                const S3DestinationReplacement* replacement = nullptr) noexcept;
 [[nodiscard]] HRESULT AbortS3MultipartUpload(FileSystemS3& fs, const S3MultipartUploadSession& session) noexcept;
 [[nodiscard]] HRESULT CopyS3ObjectServerSide(FileSystemS3& fs,
                                              const ResolvedAwsContext& destinationCtx,
@@ -494,10 +516,11 @@ inline constexpr uint64_t kMultipartMinPartSizeBytes = 64ull * 1024ull * 1024ull
                                              uint64_t sourceSizeBytes,
                                              const S3ObjectRevision& sourceRevision,
                                              bool destinationMustNotExist,
-                                             uint64_t* sourceIdentityProbeCount    = nullptr,
-                                             uint64_t* sourceIdentityProbeUs       = nullptr,
-                                             uint64_t* sourceConditionalReadCount  = nullptr,
-                                             S3ObjectRevision* destinationRevision = nullptr) noexcept;
+                                             uint64_t* sourceIdentityProbeCount          = nullptr,
+                                             uint64_t* sourceIdentityProbeUs             = nullptr,
+                                             uint64_t* sourceConditionalReadCount        = nullptr,
+                                             S3ObjectRevision* destinationRevision       = nullptr,
+                                             const S3DestinationReplacement* replacement = nullptr) noexcept;
 [[nodiscard]] HRESULT UploadS3ObjectFromFile(FileSystemS3& fs,
                                              const ResolvedAwsContext& ctx,
                                              std::string_view bucket,
@@ -505,7 +528,8 @@ inline constexpr uint64_t kMultipartMinPartSizeBytes = 64ull * 1024ull * 1024ull
                                              HANDLE file,
                                              uint64_t sizeBytes,
                                              bool destinationMustNotExist,
-                                             S3ObjectRevision* destinationRevision = nullptr) noexcept;
+                                             S3ObjectRevision* destinationRevision       = nullptr,
+                                             const S3DestinationReplacement* replacement = nullptr) noexcept;
 
 [[nodiscard]] HRESULT ListS3TableNamespaces(FileSystemS3& fs,
                                             const ResolvedAwsContext& ctx,

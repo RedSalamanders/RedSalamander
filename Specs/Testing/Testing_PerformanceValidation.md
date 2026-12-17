@@ -218,6 +218,32 @@ CPU, GPU or frame latency and does not authorize future growth.
   provider admitted; with per-path storage overrides (source NVMe 6, destination network share 2) it
   must budget 2, record the destination's storage kind and name a stall after the destination. It
   is skipped without an authorized alternate volume.
+- I69 `FileOps_CollectedCollisions` compares four Local copy scenarios on fresh fixtures.
+  Both folder scenarios and the verified selection use the bridge. With Verify off,
+  noncolliding selected files stay on the native Local route. At the first question,
+  require zero bridge stages for that selection. Replay only the deferred names on the bridge.
+  Run a folder merge and the same leaves selected individually, each with Verify off and
+  on. The routine comparison uses 30 files. Set `REDSALAMANDER_FILEOPS_COLLECTED_10K=1`
+  for 10,000. Ten names collide. Before answering the single question, check every
+  destination and its contents. Skip matching names, then check every original, every
+  resulting file and the exact completion and skip counts. The log separates time to
+  the first actionable question from time after the answer, excluding fixture setup and
+  in-question content checks. These elapsed times are diagnostic.
+  The same scale switch also runs two selected managed Moves and the four-worker
+  native merge with ten collisions. For both native and bridge folder Copy, lock ten
+  sources instead. Confirm the other 9,990 arrived first. Release the locks, choose
+  **Retry all locked** once, then verify all 10,000 copies and the originals.
+- In the same case, set `REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES=1` to compare
+  three paths on one fixed Local volume. Use ordinary F5 admission with Verify off. Compare
+  the original inline native walk, the same native walk with collection, and the bridge.
+  Use fresh 512-file merges with zero and ten occupied names in both forward and reverse order.
+  For both collecting paths, require 502 independent files before the first answer when ten names collide.
+  The `Local folder Copy pair` lines record the actual route, worker budget, elapsed and
+  execution time, stage and publication counts, number of questions, and files present
+  before the answer. Require the exact final names, contents, copied and skipped counts
+  on each run. Compare timing on the zero-conflict pairs. The collision trials include an
+  observation at the question. Join open counts separately by task ID. Check metadata,
+  links, cancellation and SMB independently before changing the default route.
 - I35 S6 small-file cost (`FileOps_SmallFileCopyCost`, family `FileOpsFamily_SmallFileCost`): a flat
   folder of `REDSALAMANDER_FILEOPS_SMALLFILE_COUNT` (default 2,000) files of 1 KiB copied from the
   test root on the Local provider's own route and through the host bridge (to the Dummy provider,

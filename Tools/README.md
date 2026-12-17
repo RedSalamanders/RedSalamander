@@ -364,6 +364,7 @@ worker, so it also runs without a desktop lease. The exact `FileOps_DeferredExit
 gates using owned windows. The exact `FileOps_ClearCompletedScope` case uses a private popup.
 The exact `C0_CurlCommittedMutationResponseLost` case uses a loopback FTP fixture and no desktop lease.
 The exact `FileOps_ProviderCapabilityMatrix` case uses owned providers and task controls.
+The exact `FileOps_CollectedCollisions` case uses owned Local files and direct Bridge Copy decisions without a desktop lease.
 The exact `FileOps_RepeatedNonClipboardCopyStorage` and `FileOps_RepeatedNonClipboardMoveStorage` cases use owned tasks and sandbox files without a desktop lease.
 The exact `FileOps_CopyOnlyMoveRetainsSourceWithoutDestinationProof` case uses an owned provider, synthetic task decisions and sandbox data.
 The exact `R0fGraph_FakeGraphReadWriteCreateRenameRecycle` case uses the owned Graph loopback fixture and the local sandbox.
