@@ -4,6 +4,12 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Show the destination when Preview covers the other pane. Keep large local file selections cancellable during preparation and recheck the selected destination before starting. Distinguish skipped files from failures and refresh the affected panes.
+  - Choose which routine file commands ask first in Preferences → Confirmation. Pick a conflict rule in Copy or Move options for one task. Cancel a pasted Move without losing the Cut list.
+  - During a Move, remove one conflicting source file or confirm a matching-name rule for regular files. Matching files can have different contents. Protect read-only originals, copied destinations and unpacked files during cleanup. Retain Cut recovery and make Change Attributes cancellable.
+  - Finish independent files before asking about conflicts on eligible copies and moves. Retry locked files together during a folder copy. Allow a single retry when a replacement runs out of space and its partial copy is safely removed. Ask before downloading online-only files or losing known download markers, other named streams or extended attributes. Stop the copy if a share cannot identify the file well enough to confirm the loss.
+  - Recheck each S3 delivery before removing its source. Keep recovery information when a cloud drive or portable device loses a reply during a Move. Show confirmed deletions even if you skip the rest of a folder.
+- Consolidated File Operations plans I18 and I64 into I69. The plan pairs expected results with disk checks for skipped, failed and uncertain operations. It covers locked files, queues, recovery and proposed settings. It follows Explorer for read-only Recycle and separates one-file source deletion from an explicit rule for same-name files during a Move. Implementation and runtime validation remain open.
 - The SQLite viewer reports initialization failures and releases its window cleanly after a failed open. Embedded viewers receive live Windows settings changes. Source-built portable ZIPs include DxUi's offline notices, and module provenance records the producer's native build policy.
   The PE viewer crash-control test preserves exact minidump and exception checks under AddressSanitizer.
 - Added a File Operations review and plan for safer transfers, clearer access errors and accurate results after user decisions. Explorer comparisons, implementation and live provider tests remain open.
