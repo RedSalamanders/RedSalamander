@@ -71,10 +71,8 @@ Key engineering specs for the current search stack and self-test contract:
 Use the `build.ps1` PowerShell script for easy building:
 
 ```powershell
-# One-time: install dependencies (writes to .build\vcpkg_installed\<platform>)
-Import-Module .\Tools\Modules\Build\VcpkgInstallSafety.psm1
-$vcpkg = Initialize-RSVcpkgToolContext -RepoRoot $PWD.Path
-.\vcpkg-install.ps1 -Platform x64 -VcpkgExe $vcpkg.Executable -VcpkgRoot $vcpkg.RegistryRoot
+# Prepare dependencies for the selected build profile
+.\restore.ps1 -Platform x64 -Configuration Release
 
 # Build entire solution in Debug configuration (default)
 .\build.ps1
@@ -440,8 +438,8 @@ $vcpkg = Initialize-RSVcpkgToolContext -RepoRoot $PWD.Path
 
 The installer pins each triplet to the Visual Studio installation and default MSVC toolset the
 build discovers. `build.ps1` validates the prepared inputs before compiling. MSBuild uses
-the repository's explicit link inputs and runtime staging manifest. Missing inputs report the
-preparation command. After an interrupted install, repeat the pinned install for the affected
+the repository's explicit link inputs and runtime staging manifest. Build failures print
+the matching `restore.ps1` command. After an interrupted install, repeat the pinned install for the affected
 platform with `-Clean -RepairInterrupted`. SDK admission retains its independent raw
 compiler-override checks.
 ### Adding New Libraries
