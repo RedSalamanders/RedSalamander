@@ -168,7 +168,7 @@ Describe 'Pinned cold-runner vcpkg provisioning' {
                 $installed = Join-Path $fixture.Consumer ('.build/vcpkg_installed/' + $platform.ToLowerInvariant() + '/' + $triplet)
                 if ($configuration -eq 'ASan Debug') {
                     Get-BootstrapFailure { Get-RSVcpkgBuildEnvironment -RepoRoot $fixture.Consumer -ToolRoot $tool -Platform $platform -Configuration $configuration -RuntimeOnly } |
-                        Should Match "vcpkg-install.ps1 -Platform $platform -Asan"
+                        Should Match ([regex]::Escape((Join-Path $installed 'include')))
                 }
                 foreach ($path in @('include','lib/manual-link','bin','debug/lib/manual-link','debug/bin')) {
                     [void][IO.Directory]::CreateDirectory((Join-Path $installed $path))
@@ -217,7 +217,7 @@ Describe 'Pinned cold-runner vcpkg provisioning' {
             $env:Path | Should Be $oldPath
             Remove-Item -LiteralPath (Join-Path $integration 'vcpkg.targets')
             [void][IO.Directory]::CreateDirectory((Join-Path $integration 'vcpkg.targets'))
-            Get-BootstrapFailure { Get-RSVcpkgBuildEnvironment -RepoRoot $root -ToolRoot $tool -Platform x64 -Configuration Release } | Should Match 'Initialize-RSVcpkgToolContext.*vcpkg-install.ps1 -Platform x64'
+            Get-BootstrapFailure { Get-RSVcpkgBuildEnvironment -RepoRoot $root -ToolRoot $tool -Platform x64 -Configuration Release } | Should Match ([regex]::Escape((Join-Path $integration 'vcpkg.targets')))
         } finally {
             $env:CL = $oldCL; $env:LINK = $oldLINK
         }

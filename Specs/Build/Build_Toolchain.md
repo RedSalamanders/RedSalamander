@@ -919,7 +919,8 @@ ARM64 also supplies the checked-in port overlay. The product preflight owns the 
 retains the selected baseline and executable identity checks before passing that option to vcpkg.
 Public build.ps1 consumes the selected platform's already prepared canonical tree. It checks
 the required include, library and runtime directories and verifies both Git pins through
-Initialize-RSVcpkgToolContext. Missing inputs report the pinned preparation command.
+Initialize-RSVcpkgToolContext. When dependency preparation or compilation fails, `build.ps1` prints a copyable
+`./restore.ps1` command for the selected platform and configuration alongside the original error.
 The installer can reuse a matching restore record. A clean repair uses the pinned installer
 with an explicit platform and `-Clean -RepairInterrupted`. The installer clears the shared
 dependency contamination marker under the platform lock after successful installation.

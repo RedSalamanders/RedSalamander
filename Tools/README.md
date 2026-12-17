@@ -9,7 +9,7 @@ and the PATH-only fallback. Dependency installation uses that same PATH-selected
 installation; a newer registered installation cannot silently replace it.
 Public `build.ps1` validates already prepared platform dependencies and the managed
 vcpkg pins, then binds the restored runtime path to both MSBuild launch paths and
-receipt metadata queries. Missing inputs report the pinned provisioning command.
+receipt metadata queries. A failed build prints the matching `restore.ps1` command.
 MSBuild takes its include and link inputs from the repository properties. SDK admission
 checks raw overrides before child binding clears ambient compiler and linker flags.
 Parent environment and existing lock order remain unchanged.

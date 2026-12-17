@@ -815,12 +815,10 @@ function Get-RSVcpkgBuildEnvironment {
     $include = Join-Path $tripletRoot 'include'
     $lib = Join-Path $tripletRoot $(if ($debug) { 'debug/lib' } else { 'lib' })
     $bin = Join-Path $tripletRoot $(if ($debug) { 'debug/bin' } else { 'bin' })
-    $asanArgument = if ($asan) { ' -Asan' } else { '' }
-    $prepareMessage = "Prepare the selected platform first: import Tools/Modules/Build/VcpkgInstallSafety.psm1, call Initialize-RSVcpkgToolContext -RepoRoot '$RepoRoot', then run ./vcpkg-install.ps1 -Platform $Platform$asanArgument -VcpkgExe <context.Executable> -VcpkgRoot <context.RegistryRoot>."
     if ($RuntimeOnly) {
         foreach ($path in @($include,$lib,$bin)) {
             if (-not (Test-Path -LiteralPath $path -PathType Container)) {
-                throw "Pinned vcpkg build input not found: $path. $prepareMessage"
+                throw "Pinned vcpkg build input not found: $path"
             }
         }
         return [ordered]@{ Path = $bin + [IO.Path]::PathSeparator + $env:Path }
@@ -832,7 +830,7 @@ function Get-RSVcpkgBuildEnvironment {
             @{ Path=$props; Type='Leaf' }, @{ Path=$targets; Type='Leaf' })) {
         $path = $inputPath.Path
         if (-not (Test-Path -LiteralPath $path -PathType $inputPath.Type)) {
-            throw "Pinned vcpkg build input not found: $path. $prepareMessage"
+            throw "Pinned vcpkg build input not found: $path"
         }
     }
     $linkPaths = @($lib)

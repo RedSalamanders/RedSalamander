@@ -6,9 +6,9 @@
     Optionally builds one ProjectName or an explicit ProjectNames union.
     Captures native artifacts and provenance, optionally produces a portable ZIP,
     and verifies those bytes before publishing a successful build receipt.
-    Requires the selected platform's prepared canonical vcpkg inputs. Use
-    Initialize-RSVcpkgToolContext and vcpkg-install.ps1 before building. Verifies
-    the tool/registry pins and binds the runtime search path only to child
+    Requires the selected platform's prepared canonical vcpkg inputs. Run
+    restore.ps1 for the selected platform and configuration before building.
+    Verifies the tool/registry pins and binds the runtime search path only to child
     MSBuild processes; it never falls back to the Visual Studio vcpkg root or
     installs packages inside a dependency lock.
 .PARAMETER Configuration
@@ -131,6 +131,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$restoreCommand = "./restore.ps1 -Platform $Platform -Configuration '$Configuration'"
+$restoreHint = "If dependencies need to be restored, run this command from the repository root.`n  $restoreCommand"
 if ($Analyze -and ($Clean -or $Rebuild -or $ProductionOnly -or $OfficialRelease -or
         $Zip -or $GenerateWingetManifest -or $CanonicalPackageDirectory -or $DxUiSdkInputDescriptor)) {
     throw '-Analyze requires a source build without Clean, Rebuild, SDK, packaging, or production/release actions.'
@@ -847,7 +849,10 @@ if ($Analyze) {
     Write-Host "MSVC analysis outputs: $analysisOutput" -ForegroundColor Cyan
     $analysisSourceBefore = Get-RSBuildSourceSnapshot -RepoRoot $SolutionDir
     $null = Invoke-MSBuild -MSBuildPath $msbuildPath -Arguments $analysisArguments -WorkingDirectory $SolutionDir
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host $restoreHint
+        exit $LASTEXITCODE
+    }
     $analysisSourceAfter = Get-RSBuildSourceSnapshot -RepoRoot $SolutionDir
     if ($analysisSourceAfter.SnapshotId -ne $analysisSourceBefore.SnapshotId) {
         throw 'Repository source changed during code analysis.'
@@ -1070,6 +1075,7 @@ function Assert-BuildOutputProcessNotRunning {
         Write-Host "========================================" -ForegroundColor Red
         Write-Host "Build Failed!" -ForegroundColor Red
         Write-Host "Exit code: $LASTEXITCODE" -ForegroundColor Red
+        Write-Host $restoreHint
         Write-Host "Build time: $($stopwatch.Elapsed.ToString('mm\:ss'))" -ForegroundColor Red
         Write-Host "========================================" -ForegroundColor Red
         exit $LASTEXITCODE
@@ -1302,6 +1308,7 @@ catch {
     Write-Host "Build Failed with Exception!" -ForegroundColor Red
     Write-Host "========================================" -ForegroundColor Red
     Write-Host "Error: $_" -ForegroundColor Red
+    Write-Host $restoreHint
     Write-Host "Build time: $($stopwatch.Elapsed.ToString('mm\:ss'))" -ForegroundColor Red
     exit 1
 }

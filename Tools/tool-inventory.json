@@ -2293,7 +2293,7 @@
       "visibility": "internal",
       "lifecycle": "active",
       "purpose": "Validate manifest floors and exact overrides plus vcpkg triplet names, confine install and merge paths to safe repository children, and pin every installed triplet to the discovered Visual Studio installation's default MSVC toolset through overlay triplets. Restore and bootstrap the exact tool/ports identities and expose process-local hosted integration for cold builds. Provisioning Git retains captured merged diagnostics and artifact delegation under its existing lock; the optional cat-file probe uses read-only capture and exact exit.",
-      "usage": "Import from governed installation and public build preparation. Public build.ps1 validates prepared platform inputs, verifies managed pins and applies the canonical child binding; package installation remains separate under its platform lock.",
+      "usage": "Import from governed installation and public build preparation. Public build.ps1 validates prepared platform inputs, verifies managed pins and applies the canonical child binding. Build failure guidance names the matching root restore command; package installation remains separate under its platform lock.",
       "usedBy": [
         "vcpkg-install.ps1",
         "build.ps1",
