@@ -167,6 +167,7 @@ FolderWindow is responsible for routing user-action errors to the most relevant 
   - **Filter Bar** below the folder view when enabled for that pane; it is a themed DxUi host, not a native `STATIC` label
   - **Status Bar** at the bottom when enabled for that pane
 - When preview mode is open, the opposite pane becomes a themed DxUi tabbed host. The tab strip is placed at the top of that pane, the `Preview` tab hides the host pane's normal navigation/filter/folder/status chrome, and the preview content fills the host pane down to the function bar or the bottom edge when the function bar is hidden.
+- On `WM_SETTINGCHANGE`, each preview content host refreshes its own DxUi controls and forwards the original message once to the live embedded viewer root. The host checks the current HWND, immediate parent, and viewer ownership marker before sending. Sending the message is the last operation that uses that viewer's state because the synchronous call can close or replace the preview.
 - When enabled, the application **Function Bar** is a visible child HWND laid out below the pane area; toggling chrome must keep its HWND visibility and layout in sync.
 
 ### Split Ratio

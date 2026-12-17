@@ -359,6 +359,15 @@ $allowedResidualDependencies = @(
     },
     @{
         Category      = 'Native visible control creation'
+        Path          = 'Tests\ViewerSqliteTests\ViewerSqlite.Tests.Runner.cpp'
+        LinePattern   = '^\s*wil::unique_hwnd previewParent\(CreateWindowExW\(0, L"STATIC", L"", WS_POPUP, 0, 0, 800, 600, nullptr, nullptr, nullptr, nullptr\)\);$'
+        Visibility    = 'test-only hidden SQLite preview parent'
+        Owner         = 'ViewerSqlite attachment-refusal tests'
+        Reason        = 'The owned hidden popup supplies a real parent for embedded viewer recovery and verifies child destruction and the close callback when the parent is released.'
+        ExitCondition = 'Replace when the attachment-refusal test can reuse a hidden preview parent with equivalent ownership and teardown coverage.'
+    },
+    @{
+        Category      = 'Native visible control creation'
         Path          = 'Tests\ProductUiTests\ProductUi.Tests.Runner.cpp'
         LinePattern   = 'wil::unique_hwnd messageWindow\(CreateWindowExW\(0u, L"STATIC", L"waiting", 0u, 0, 0, 0, 0, HWND_MESSAGE'
         Visibility    = 'test-only message-only pump window'

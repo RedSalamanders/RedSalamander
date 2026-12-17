@@ -469,6 +469,19 @@ bool FolderWindow::IsOwnedPreviewEmbeddedHwnd(const PaneState& host, const Viewe
     return GetPropW(hwnd, kPreviewViewerInstanceProperty) == reinterpret_cast<HANDLE>(const_cast<ViewerInstance*>(instance));
 }
 
+void FolderWindow::ForwardPreviewViewerSettingChange(Pane hostPane, HWND container, WPARAM wp, LPARAM lp) noexcept
+{
+    const PaneState& host          = hostPane == Pane::Left ? _leftPane : _rightPane;
+    const ViewerInstance* instance = host.previewViewerInstance;
+    if (host.hPreviewContent.get() != container || ! instance || ! IsOwnedPreviewEmbeddedHwnd(host, instance, instance->embeddedHwnd))
+    {
+        return;
+    }
+
+    // The viewer may close or switch the preview during this synchronous call.
+    SendMessageW(instance->embeddedHwnd, WM_SETTINGCHANGE, wp, lp);
+}
+
 bool FolderWindow::TryBindPreviewEmbeddedHwnd(PaneState& host, ViewerInstance& instance, HWND hwnd) noexcept
 {
     if (! host.hPreviewContent || ! hwnd || IsWindow(hwnd) == FALSE || GetParent(hwnd) != host.hPreviewContent.get() ||

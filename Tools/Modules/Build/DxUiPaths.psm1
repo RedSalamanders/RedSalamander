@@ -86,16 +86,28 @@ function Get-DxUiSourcePath {
     return Join-Path $DependencyRoot ('source/'+$Commit.Substring(0,16))
 }
 
-function Get-DxUiNativePolicyFields {
-    [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$RepoRoot)
-    $parts=foreach($relative in @('Build/NativeBuildPolicy.targets','Build/PinnedDxUiPolicy.targets')){
-        $relative+[char]10+[IO.File]::ReadAllText((Join-Path $RepoRoot $relative)).Replace([string][char]13,'')
+function Get-DxUiNativePolicyDigest {
+    param([string]$Root, [string[]]$Paths)
+    $parts = foreach ($relative in $Paths) {
+        $relative + "`n" + [IO.File]::ReadAllText((Join-Path $Root $relative)).Replace("`r", '')
     }
-    $sha=[Security.Cryptography.SHA256]::Create()
-    try{$digest=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($parts -join [string][char]10))))).Replace('-','').ToLowerInvariant()}
-    finally{$sha.Dispose()}
-    return [ordered]@{nativeBuildPolicy='Wall-noWX-DebugZI-ASanZi-ReleaseICF-v1';nativeBuildPolicySha256=$digest}
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($parts -join "`n"))))).Replace('-', '').ToLowerInvariant() }
+    finally { $sha.Dispose() }
 }
 
-Export-ModuleMember -Function Get-DxUiSourcePath,Initialize-DxUiOutputRoot,Read-DxUiResolvedOutputRoot,Get-DxUiNativePolicyFields
+function Get-DxUiNativePolicyFields {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$DxUiRoot)
+    # DxUi imports its own policy from its Directory.Build files. The consumer's
+    # forced import still contributes overrides even when its policy fallback is skipped.
+    return [ordered]@{
+        nativeBuildPolicy = 'Wall-noWX-DebugZI-ASanZi-ReleaseICF-v1'
+        nativeBuildPolicySha256 = Get-DxUiNativePolicyDigest -Root $RepoRoot -Paths @('Build/NativeBuildPolicy.targets', 'Build/PinnedDxUiPolicy.targets')
+        producerNativeBuildPolicySha256 = Get-DxUiNativePolicyDigest -Root $DxUiRoot -Paths @(
+            'Directory.Build.props', 'Directory.Build.targets', 'Build/NativeBuildPolicy.props',
+            'Build/NativeBuildPolicy.targets', 'Build/DxUi.AddressSanitizer.targets')
+    }
+}
+
+Export-ModuleMember -Function Get-DxUiSourcePath,Initialize-DxUiOutputRoot,Read-DxUiResolvedOutputRoot,Assert-DxUiOutputIdentity,Get-DxUiNativePolicyFields

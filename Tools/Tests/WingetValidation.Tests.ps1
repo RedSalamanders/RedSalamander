@@ -240,15 +240,19 @@ Describe 'Generated WinGet package manifest' {
         $minimumOsSource | Should Match 'TryGetWindowsBuildRevision'
         $minimumOsSource | Should Match 'CurrentVersion'
         $zipScript | Should Match 'Windows 11 build 22000\.2600'
-        [regex]::Matches($installerTemplate, '(?m)^  NestedInstallerFiles:\r?$').Count | Should Be 2
-        [regex]::Matches($installerTemplate, "(?m)^  - RelativeFilePath: 'RedLauncher\.exe'\r?\n    PortableCommandAlias: 'RedSalamander'\r?$").Count | Should Be 2
-        [regex]::Matches($installerTemplate, "(?m)^  - RelativeFilePath: 'red\.exe'\r?\n    PortableCommandAlias: 'red'\r?$").Count | Should Be 2
+        [regex]::Matches($installerTemplate, '(?m)^NestedInstallerFiles:\r?$').Count | Should Be 1
+        $installerTemplate | Should Match "(?m)^NestedInstallerFiles:\r?\n- RelativeFilePath: 'RedLauncher\.exe'\r?\n  PortableCommandAlias: 'RedSalamander'\r?\n- RelativeFilePath: 'red\.exe'\r?\n  PortableCommandAlias: 'red'\r?$"
         $installerTemplate | Should Match "(?m)^Commands:\r?\n- 'RedSalamander'\r?\n- 'red'\r?$"
     }
 
     It 'marks the launcher executables as launch files in installation metadata' {
-        [regex]::Matches($installerTemplate, "(?m)^    - RelativeFilePath: 'RedLauncher\.exe'\r?\n      FileType: launch\r?\n      DisplayName: 'RedSalamander'\r?$").Count | Should Be 2
-        [regex]::Matches($installerTemplate, "(?m)^    - RelativeFilePath: 'red\.exe'\r?\n      FileType: launch\r?\n      DisplayName: 'red'\r?$").Count | Should Be 2
+        [regex]::Matches($installerTemplate, '(?m)^InstallationMetadata:\r?$').Count | Should Be 1
+        $installerTemplate | Should Match "(?m)^InstallationMetadata:\r?\n  Files:\r?\n  - RelativeFilePath: 'RedLauncher\.exe'\r?\n    FileType: launch\r?\n    DisplayName: 'RedSalamander'\r?\n  - RelativeFilePath: 'red\.exe'\r?\n    FileType: launch\r?\n    DisplayName: 'red'\r?$"
+        $installerEntries = [regex]::Match($installerTemplate, '(?ms)^Installers:\r?\n(?<entries>.*?)^ManifestType: installer\r?$')
+        $installerEntries.Success | Should Be $true
+        $entries = $installerEntries.Groups['entries'].Value
+        [regex]::Matches($entries, '(?m)^- Architecture: (?:x64|arm64)\r?$').Count | Should Be 2
+        $entries | Should Not Match '(?m)^\s+(NestedInstallerFiles|InstallationMetadata|PortableCommandAlias|FileType):'
     }
 
     It 'binds the architecture hashes and configured release metadata' {

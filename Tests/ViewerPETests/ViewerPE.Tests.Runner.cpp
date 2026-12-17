@@ -1001,6 +1001,12 @@ struct ViewerHarnessDesktopIdentity final
 
 constexpr std::wstring_view kViewerHarnessBlockedChild{L"__Internal_ViewerHarnessBlockedChild"};
 constexpr std::wstring_view kViewerHarnessCrashChild{L"__Internal_ViewerHarnessCrashCapture"};
+#if defined(RS_ASAN_DEBUG_BUILD) || defined(__SANITIZE_ADDRESS__)
+// AddressSanitizer intercepts access violations before the harness can capture them.
+constexpr DWORD kViewerHarnessCrashProbeException = 0xE000CAFEu;
+#else
+constexpr DWORD kViewerHarnessCrashProbeException = EXCEPTION_ACCESS_VIOLATION;
+#endif
 
 // Unlike product CrashHandler, this test policy preopens marked-sandbox evidence handles,
 // captures only stacks/thread/unloaded-module metadata, and never resolves AppData, prompts,
@@ -1681,7 +1687,7 @@ struct ViewerHarnessCrashProbe final
         return false;
     }
 
-    const DWORD expectedExit = crashProbe ? EXCEPTION_ACCESS_VIOLATION : 0u;
+    const DWORD expectedExit = crashProbe ? kViewerHarnessCrashProbeException : 0u;
     Check(exitCode == expectedExit, std::format(L"{} fresh harness expected exit=0x{:08X}, actual=0x{:08X}", testName, expectedExit, exitCode), success);
     return exitCode == expectedExit;
 }
@@ -19093,9 +19099,9 @@ constexpr std::wstring_view kViewerTextGotoPromptInternalTestName = L"__Internal
     if (! Check(bytes.has_value() && bytes.value().size() == sizeof(record), L"Crash record has the fixed versioned extent", success))
         return false;
     std::memcpy(record.data(), bytes.value().data(), sizeof(record));
-    Check(record[0] == 0x5253564352415348ull && record[1] == 1u && record[2] == probe.processId && record[3] != 0u && record[4] == EXCEPTION_ACCESS_VIOLATION &&
-              record[5] != 0u && record[6] == 1u && record[7] == ERROR_SUCCESS,
-          L"Crash record preserves child/thread, original AV address/status and successful dump outcome",
+    Check(record[0] == 0x5253564352415348ull && record[1] == 1u && record[2] == probe.processId && record[3] != 0u &&
+              record[4] == kViewerHarnessCrashProbeException && record[5] != 0u && record[6] == 1u && record[7] == ERROR_SUCCESS,
+          L"Crash record preserves child/thread, original exception address/status and successful dump outcome",
           success);
     auto dumpName = recordPath.filename().native();
     dumpName.resize(dumpName.size() - std::wstring_view(L".exception.bin").size());
@@ -19130,7 +19136,7 @@ constexpr std::wstring_view kViewerTextGotoPromptInternalTestName = L"__Internal
     }
     if (! Check(exception.has_value(), L"Real dump contains the unhandled exception stream", success))
         return false;
-    Check(exception.value().ExceptionRecord.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && exception.value().ThreadId == record[3] &&
+    Check(exception.value().ExceptionRecord.ExceptionCode == kViewerHarnessCrashProbeException && exception.value().ThreadId == record[3] &&
               exception.value().ExceptionRecord.ExceptionAddress == record[5],
           L"Dump exception identity agrees with independently retained fatal record",
           success);
@@ -19331,7 +19337,7 @@ int wmain(int argc, wchar_t** argv)
     }
     if (filter == kViewerHarnessCrashChild)
     {
-        RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0u, nullptr);
+        RaiseException(kViewerHarnessCrashProbeException, EXCEPTION_NONCONTINUABLE, 0u, nullptr);
         return 3;
     }
     const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

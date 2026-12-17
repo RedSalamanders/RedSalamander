@@ -14,6 +14,7 @@
 #include "HostServices.h"
 #include "NavigationLocation.h"
 
+#include <memory>
 #include <netioapi.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
@@ -1351,21 +1352,21 @@ LRESULT FolderWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_SETFOCUS: OnSetFocus(); return 0;
         case WM_SETTINGCHANGE:
         {
-            const std::array<HWND, 8> childHosts{
-                _leftPane.hNavigationView.get(),
-                _rightPane.hNavigationView.get(),
-                _leftPane.hFilterBar.get(),
-                _rightPane.hFilterBar.get(),
-                _leftPane.hPreviewTabs.get(),
-                _rightPane.hPreviewTabs.get(),
-                _leftPane.hPreviewContent.get(),
-                _rightPane.hPreviewContent.get(),
+            const std::array<const wil::unique_hwnd*, 8> childHosts{
+                std::addressof(_leftPane.hNavigationView),
+                std::addressof(_rightPane.hNavigationView),
+                std::addressof(_leftPane.hFilterBar),
+                std::addressof(_rightPane.hFilterBar),
+                std::addressof(_leftPane.hPreviewTabs),
+                std::addressof(_rightPane.hPreviewTabs),
+                std::addressof(_leftPane.hPreviewContent),
+                std::addressof(_rightPane.hPreviewContent),
             };
-            for (const HWND childHost : childHosts)
+            for (const auto* childHost : childHosts)
             {
-                if (childHost && IsWindow(childHost) != FALSE)
+                if (const HWND child = childHost->get(); child && GetParent(child) == hwnd)
                 {
-                    SendMessageW(childHost, WM_SETTINGCHANGE, wp, lp);
+                    SendMessageW(child, WM_SETTINGCHANGE, wp, lp);
                 }
             }
             return 0;
@@ -1629,6 +1630,12 @@ LRESULT FolderWindow::HandlePaneDxHostMessage(HWND hwnd, UINT msg, WPARAM wp, LP
         }
 
         const LRESULT result = host.HandleMessage(hwnd, msg, wp, lp, handled);
+        if (msg == WM_SETTINGCHANGE && previewContent)
+        {
+            handled = true;
+            ForwardPreviewViewerSettingChange(pane, hwnd, wp, lp);
+            return result;
+        }
         if (msg == WM_SIZE)
         {
             if (previewContent)

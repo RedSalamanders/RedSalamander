@@ -1701,6 +1701,84 @@ bool Check(bool condition, std::wstring_view message, bool& success)
     return success;
 }
 
+struct SqliteAttachmentRefusalProbe
+{
+    SqliteAttachmentRefusalProbe() noexcept                                      = default;
+    SqliteAttachmentRefusalProbe(const SqliteAttachmentRefusalProbe&)            = delete;
+    SqliteAttachmentRefusalProbe& operator=(const SqliteAttachmentRefusalProbe&) = delete;
+    SqliteAttachmentRefusalProbe(SqliteAttachmentRefusalProbe&&)                 = delete;
+    SqliteAttachmentRefusalProbe& operator=(SqliteAttachmentRefusalProbe&&)      = delete;
+
+    DxUi::WindowHost blocker;
+    HWND window   = nullptr;
+    bool attached = false;
+#ifdef _DEBUG
+    LRESULT pendingAtDestroy = -1;
+#endif
+};
+
+thread_local SqliteAttachmentRefusalProbe* g_sqliteAttachmentRefusal = nullptr;
+
+LRESULT CALLBACK SqliteAttachmentRefusalHook(int code, WPARAM wp, LPARAM lp) noexcept
+{
+    if (code == HC_ACTION && g_sqliteAttachmentRefusal)
+    {
+        auto& probe         = *g_sqliteAttachmentRefusal;
+        const auto& message = *reinterpret_cast<const CWPSTRUCT*>(lp);
+        if (message.message == WM_CREATE && ! probe.window)
+        {
+            wchar_t name[128]{};
+            if (GetClassNameW(message.hwnd, name, static_cast<int>(std::size(name))) != 0 && std::wstring_view(name).starts_with(kViewerSqliteWindowClassName))
+            {
+                probe.window = message.hwnd;
+                // Attach from the test module first. DxUi refuses a second owner of the same native window.
+                probe.attached = probe.blocker.Attach(message.hwnd);
+            }
+        }
+        else if (message.message == WM_NCDESTROY && message.hwnd == probe.window)
+        {
+#ifdef _DEBUG
+            probe.pendingAtDestroy = SendMessageW(message.hwnd, WndMsg::kViewerSqliteDebugGetPendingAsyncWork, 0, 0);
+#endif
+            probe.blocker.Detach();
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+[[nodiscard]] bool CheckSqliteAttachmentRefusal(IViewer& viewer, const ViewerOpenContext& context, const ViewerClosedCounter& closeCounter) noexcept
+{
+    bool success = true;
+    SqliteAttachmentRefusalProbe probe;
+    HRESULT openHr = E_UNEXPECTED;
+    {
+        const wil::unique_hhook hook(SetWindowsHookExW(WH_CALLWNDPROC, SqliteAttachmentRefusalHook, nullptr, GetCurrentThreadId()));
+        Check(hook != nullptr, L"SQLite attach refusal hook is installed", success);
+        if (! hook)
+        {
+            return false;
+        }
+        g_sqliteAttachmentRefusal = &probe;
+        const auto clearProbe     = wil::scope_exit([]() noexcept { g_sqliteAttachmentRefusal = nullptr; });
+        openHr                    = viewer.Open(&context);
+    }
+    Check(probe.attached, L"SQLite attach refusal fixture takes ownership during WM_CREATE", success);
+    Check(openHr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), std::format(L"SQLite Open returns the attachment error (got 0x{:08X})", openHr), success);
+    Check(probe.window && IsWindow(probe.window) == FALSE, L"refused SQLite Open destroys the partial window", success);
+    Check(closeCounter.closedCount.load(std::memory_order_relaxed) == 0u, L"refused SQLite Open does not report ViewerClosed", success);
+#ifdef _DEBUG
+    Check(probe.pendingAtDestroy == 0, std::format(L"refused SQLite Open has no pending query or open work (got {})", probe.pendingAtDestroy), success);
+#endif
+    const ULONG refsWithProbe = viewer.AddRef();
+    viewer.Release();
+    Check(refsWithProbe == 2u, std::format(L"refused SQLite Open releases its window reference (got {})", refsWithProbe), success);
+    if (SUCCEEDED(openHr))
+    {
+        static_cast<void>(viewer.Close());
+    }
+    return success;
+}
+
 [[nodiscard]] bool TestViewerWindowUsesDxUiHostWithNoVisibleChildControls(const std::filesystem::path& databasePath) noexcept
 {
     bool success = true;
@@ -1781,6 +1859,32 @@ bool Check(bool condition, std::wstring_view message, bool& success)
     context.otherFiles            = otherFiles;
     context.otherFileCount        = static_cast<unsigned long>(std::size(otherFiles));
     context.focusedOtherFileIndex = 0u;
+
+    wil::unique_hwnd previewParent(CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 800, 600, nullptr, nullptr, nullptr, nullptr));
+    Check(previewParent != nullptr, L"hidden SQLite preview parent can be created", success);
+    if (! previewParent || ! CheckSqliteAttachmentRefusal(*viewer.get(), context, closeCounter))
+    {
+        return false;
+    }
+    context.flags       = VIEWER_OPEN_FLAG_EMBEDDED;
+    context.ownerWindow = previewParent.get();
+    if (! CheckSqliteAttachmentRefusal(*viewer.get(), context, closeCounter))
+    {
+        return false;
+    }
+
+    const HRESULT embeddedOpenHr = viewer->Open(&context);
+    const HWND embeddedWindow    = GetWindow(previewParent.get(), GW_CHILD);
+    Check(embeddedOpenHr == S_OK && embeddedWindow && WindowExposesNativeUiaProvider(embeddedWindow),
+          L"the same SQLite viewer reopens with a live embedded DxUi host",
+          success);
+    previewParent.reset();
+    Check(embeddedWindow && IsWindow(embeddedWindow) == FALSE && closeCounter.closedCount.load(std::memory_order_relaxed) == 1u,
+          L"destroying the preview parent retires the recovered embedded SQLite viewer and delivers one ViewerClosed callback",
+          success);
+    closeCounter.closedCount.store(0u, std::memory_order_relaxed);
+    context.flags       = VIEWER_OPEN_FLAG_NONE;
+    context.ownerWindow = nullptr;
 
     const HRESULT openHr = viewer->Open(&context);
     Check(SUCCEEDED(openHr), L"viewer window open succeeds", success);

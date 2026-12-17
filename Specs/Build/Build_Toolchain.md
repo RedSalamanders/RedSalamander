@@ -207,7 +207,7 @@ target. The pinned source states its own revision in `capabilities.json`, and th
 requires the two to match, before the library's own dependency restore: a pin that crosses a revision is adopted
 deliberately, by adapting the product to the revision's change notes (`CHANGELOG.md` and any pending `Changes/` notes in the library) and then updating the
 lock. `Tools/Update-DxUi.ps1` moves only the commit and leaves `apiRevision` alone.
-All DxUi-using production projects consume that pin: RedSalamander, RedConfigure, Monitor, Terminal
+All DxUi-using production projects consume that pin: RedSalamander, RedConfigure, Terminal
 and the viewer plugins. ProductUiTests, RedConfigureTests and PerformanceTests2 use the same imports.
 The old library and DxUiTests projects are retired. Shared implementation and control tests live
 in the canonical DxUi repository; product adapters and their regressions remain in this repository.
@@ -216,6 +216,10 @@ Consumers import `Build/RedSalamander.DxUi.props` and `.targets`; they never enu
 The root build restores the exact source with `Tools/Modules/Build/DxUiDependency.psm1`, or developers
 can use `Tools/Restore-DxUi.ps1` before an IDE build. Restore owns the repository/platform dependency
 lease, contains its native child processes and leaves sibling repositories unchanged.
+The source build identity records a separate `producerNativeBuildPolicySha256` for DxUi's `Directory.Build.props`,
+`Directory.Build.targets`, native policy includes, and ASan targets. RedSalamander's native targets and forced import
+remain in the consumer policy digest. The producer's `NativeBuildPolicyImported` marker selects its policy before
+the consumer fallback is reached. Both digests enter the archive fingerprint and the source module's provenance.
 Read-only source identity (HEAD, status and public-header tree) and post-checkout status use the existing
 contained `Invoke-RSStreamingProcess` boundary, never bare PowerShell native-command invocation.
 The private `Invoke-RSDxUiSourceGitCapture` projection resolves the first Git Application, forwards literal

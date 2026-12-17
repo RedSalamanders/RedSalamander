@@ -20,6 +20,7 @@
         "Build/RedSalamander.DxUi.props",
         "Build/RedSalamander.DxUi.targets",
         "Tools/Modules/Build/DxUiDependency.psm1",
+        "Tools/Modules/Build/DxUiPaths.psm1",
         "Directory.Build.props",
         ".github/workflows/qualify.yml",
         ".github/workflows/publish.yml",
@@ -317,11 +318,11 @@
       "path": "Specs/Installer/Installer_PortableZip.md",
       "status": "VERIFIED_MATCH",
       "contractOwner": "portable ZIP packaging pipeline",
-      "implementationAnchors": ["Installer/zip/build-zip.ps1", "Installer/zip/VcRuntime.ps1", "RuntimeDependencies.props"],
-      "testAnchors": ["Tools/Tests/BuildReproducibility.Tests.ps1", "Tools/Tests/RedSalamanderPluginDeployment.Tests.ps1"],
+      "implementationAnchors": ["Installer/zip/build-zip.ps1", "Installer/zip/VcRuntime.ps1", "RuntimeDependencies.props", "Tools/Modules/Build/DxUiDependency.psm1", "Tools/Modules/Packaging/PortablePackageSmoke.psm1"],
+      "testAnchors": ["Tools/Tests/BuildReproducibility.Tests.ps1", "Tools/Tests/RedSalamanderPluginDeployment.Tests.ps1", "Tools/Tests/DxUiDependency.Tests.ps1"],
       "siblingSpecs": ["Specs/Installer/WingetIntegration.md", "Specs/Terminal/Terminal_EmbeddedPlugin.md"],
       "reviewedSections": ["all normative sections"],
-      "reviewerNote": "Compared clean staging, shared runtime-dependency manifest consumption, obsolete-output removal, VC runtime inclusion, plugin/runtime payloads, archive naming, and clean-extraction smoke behavior with packager and deployment tests.",
+      "reviewerNote": "Compared clean staging, shared runtime-dependency manifest consumption, obsolete-output removal, VC runtime inclusion, plugin/runtime payloads, archive naming, and clean-extraction smoke behavior with packager and deployment tests. The 2026-12-15 comparison links the producer's offline DxUi notice inventory to the shipped source build and checks notice hashes after extraction.",
       "discrepancyIds": []
     },
     {
@@ -401,7 +402,7 @@
       "testAnchors": ["Tests/ViewerSqliteTests/ViewerSqlite.Tests.Runner.cpp", "Tools/Tests/ViewerChromeSourceContracts.Tests.ps1"],
       "siblingSpecs": ["Specs/Plugins/Plugins_ViewerPlugins.md", "Specs/UI/UI_DxUiSharedGrid.md"],
       "reviewedSections": ["all normative sections"],
-      "reviewerNote": "Compared safe open/read-only database behavior, schema/table/query model, paging internal to the viewer, Grid publication, cancellation/errors, resource limits, theme/DPI, and teardown with engine/UI source and focused tests.",
+      "reviewerNote": "Compared safe open/read-only database behavior, schema/table/query model, paging internal to the viewer, Grid publication, cancellation/errors, resource limits, theme/DPI, and teardown with engine/UI source and focused tests. The 2026-12-15 review covers attachment refusal, the native window reference, and reopening the same viewer in both modes.",
       "discrepancyIds": []
     },
     {
@@ -630,11 +631,11 @@
       "path": "Specs/UI/UI_FolderWindow.md",
       "status": "VERIFIED_MATCH",
       "contractOwner": "dual-pane FolderWindow",
-      "implementationAnchors": ["RedSalamander/FolderWindow.cpp", "RedSalamander/FolderWindow.Layout.cpp", "RedSalamander/FolderWindow.Interaction.cpp", "RedSalamander/FolderWindow.FileSystem.Navigation.cpp"],
-      "testAnchors": ["RedSalamander/SelfTest/Commands/Commands.Tests.ViewCommands.cpp", "RedSalamander/SelfTest/Commands/Commands.Tests.Navigation.cpp"],
+      "implementationAnchors": ["RedSalamander/FolderWindow.cpp", "RedSalamander/FolderWindow.Layout.cpp", "RedSalamander/FolderWindow.Interaction.cpp", "RedSalamander/FolderWindow.FileSystem.Navigation.cpp", "RedSalamander/FolderWindow.Viewers.cpp"],
+      "testAnchors": ["RedSalamander/SelfTest/Commands/Commands.Tests.ViewCommands.cpp", "RedSalamander/SelfTest/Commands/Commands.Tests.Navigation.cpp", "RedSalamander/SelfTest/Commands/Commands.Tests.Settings.cpp"],
       "siblingSpecs": ["Specs/UI/UI_FolderView.md", "Specs/UI/UI_NavigationView.md", "Specs/FileSystem/FileSystem_FileOperations.md"],
       "reviewedSections": ["all normative sections"],
-      "reviewerNote": "Compared pane ownership/layout/focus, paths/navigation/history, status and function bars, command/menu routing, viewers and file operations, settings/placement, posted payload teardown, DPI/theme/UIA, and provider transitions with source and command tests. Historical and future plan material was removed. The 2026-11-30 Rename review covers the Files menu and shortcut eligibility for the scheduled probed interface.",
+      "reviewerNote": "Compared pane ownership/layout/focus, paths/navigation/history, status and function bars, command/menu routing, viewers and file operations, settings/placement, posted payload teardown, DPI/theme/UIA, and provider transitions with source and command tests. Historical and future plan material was removed. The 2026-11-30 Rename review covers the Files menu and shortcut eligibility for the scheduled probed interface. The 2026-12-15 review covers system settings forwarding through both panes to the owned embedded ViewerText root and its native file-combo host.",
       "resolution": "PROPOSAL_LEAK_RESOLVED",
       "discrepancyIds": []
     },

@@ -17442,6 +17442,69 @@ struct StoredZipDeclaredEntryForCommandSelfTest
     return state.failure.empty();
 }
 
+struct PreviewSettingChangeProbe
+{
+    HWND viewer               = nullptr;
+    HWND combo                = nullptr;
+    WPARAM action             = 0;
+    LPARAM section            = 0;
+    uint32_t viewerDeliveries = 0;
+    uint32_t comboDeliveries  = 0;
+};
+
+thread_local PreviewSettingChangeProbe* g_previewSettingChangeProbe = nullptr;
+
+LRESULT CALLBACK TrackPreviewSettingChange(int code, WPARAM wp, LPARAM lp) noexcept
+{
+    if (code == HC_ACTION && g_previewSettingChangeProbe)
+    {
+        auto& probe         = *g_previewSettingChangeProbe;
+        const auto& message = *reinterpret_cast<const CWPSTRUCT*>(lp);
+        if (message.message == WM_SETTINGCHANGE && message.wParam == probe.action && message.lParam == probe.section)
+        {
+            if (message.hwnd == probe.viewer)
+            {
+                ++probe.viewerDeliveries;
+            }
+            else if (message.hwnd == probe.combo)
+            {
+                ++probe.comboDeliveries;
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+void RequireEmbeddedTextSettingsRoute(HWND mainWindow, HWND viewerWindow, CaseState& state) noexcept
+{
+    HWND comboWindow = nullptr;
+    for (HWND child = GetWindow(viewerWindow, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
+    {
+        if (GetPropW(child, L"RS.ViewerText.FileComboHostState"))
+        {
+            comboWindow = child;
+            break;
+        }
+    }
+    const wil::unique_hhook hook(SetWindowsHookExW(WH_CALLWNDPROC, TrackPreviewSettingChange, nullptr, GetCurrentThreadId()));
+    state.Require(viewerWindow && comboWindow && hook, L"Settings routing needs a live embedded ViewerText root and its native DxUi file combo host.");
+    if (! viewerWindow || ! comboWindow || ! hook)
+    {
+        return;
+    }
+
+    constexpr wchar_t section[] = L"Mouse";
+    PreviewSettingChangeProbe probe{
+        .viewer = viewerWindow, .combo = comboWindow, .action = SPI_SETMOUSEHOVERTIME, .section = reinterpret_cast<LPARAM>(section)};
+    g_previewSettingChangeProbe = &probe;
+    const auto clearProbe       = wil::scope_exit([]() noexcept { g_previewSettingChangeProbe = nullptr; });
+    SendMessageW(mainWindow, WM_SETTINGCHANGE, probe.action, probe.section);
+    state.Require(probe.viewerDeliveries == 1u && probe.comboDeliveries == 1u,
+                  std::format(L"Expected one settings message each at the ViewerText root and file combo host, got {} and {}.",
+                              probe.viewerDeliveries,
+                              probe.comboDeliveries));
+}
+
 [[nodiscard]] bool TestPaneViewOptionsPreviewUsesBuiltInEmbeddedViewerWhenAssociationsAreEmpty(HWND mainWindow, CaseState& state) noexcept
 {
     using namespace std::chrono_literals;
@@ -17468,6 +17531,7 @@ struct StoredZipDeclaredEntryForCommandSelfTest
     state.Require(SelfTest::EnsureDirectory(leftRoot), L"Failed to create built-in preview source folder.");
     state.Require(SelfTest::EnsureDirectory(rightRoot), L"Failed to create built-in preview host folder.");
     state.Require(TestWriteTinyBmpFile(leftRoot / L"builtin-image-preview.bmp"), L"Failed to create built-in image preview fixture.");
+    state.Require(SelfTest::WriteTextFile(leftRoot / L"source.txt", "left pane text preview"), L"Failed to create left text preview fixture.");
     state.Require(SelfTest::WriteTextFile(rightRoot / L"host.txt", "host"), L"Failed to create built-in preview host fixture.");
     if (! state.failure.empty())
     {
@@ -17522,7 +17586,7 @@ struct StoredZipDeclaredEntryForCommandSelfTest
     g_folderWindow.SetFolderPath(FolderWindow::Pane::Right, rightRoot);
     state.Require(WaitForPanePath(FolderWindow::Pane::Left, leftRoot, SelfTest::Scale(3000ms)), L"Failed to set left pane path for built-in preview test.");
     state.Require(WaitForPanePath(FolderWindow::Pane::Right, rightRoot, SelfTest::Scale(3000ms)), L"Failed to set right pane path for built-in preview test.");
-    state.Require(WaitForPaneItems(FolderWindow::Pane::Left, {L"builtin-image-preview.bmp"}, SelfTest::Scale(3000ms)),
+    state.Require(WaitForPaneItems(FolderWindow::Pane::Left, {L"builtin-image-preview.bmp", L"source.txt"}, SelfTest::Scale(3000ms)),
                   L"Left pane contents not ready for built-in preview test.");
     state.Require(WaitForPaneItems(FolderWindow::Pane::Right, {L"host.txt"}, SelfTest::Scale(3000ms)),
                   L"Right pane contents not ready for built-in preview test.");
@@ -17559,6 +17623,38 @@ struct StoredZipDeclaredEntryForCommandSelfTest
     state.Require(snapshot.previewedPath.filename() == L"builtin-image-preview.bmp", L"Built-in preview should load the focused file.");
     state.Require(g_folderWindow.GetFocusedFolderViewHwnd() == expectedFocus,
                   L"Built-in embedded preview should not take keyboard focus from the source pane.");
+
+    for (const auto sourcePane : {FolderWindow::Pane::Left, FolderWindow::Pane::Right})
+    {
+        if (! state.failure.empty())
+        {
+            break;
+        }
+        state.Require(CloseActivePreviewPaneForSelfTest(SelfTest::Scale(1500ms)), L"Failed to close preview before testing settings routing.");
+        const auto* path = sourcePane == FolderWindow::Pane::Left ? L"source.txt" : L"host.txt";
+        state.Require(g_folderWindow.DebugFocusItemByDisplayName(sourcePane, path), L"Failed to select the text preview fixture.");
+        g_folderWindow.SetActivePane(sourcePane);
+        FocusFolderViewPane(sourcePane);
+        state.Require(DebugDispatchShortcutCommand(mainWindow, L"cmd/pane/viewOptions/togglePreviewPane"), L"Failed to open text preview.");
+        snapshot                = {};
+        const auto textDeadline = std::chrono::steady_clock::now() + SelfTest::Scale(5000ms);
+        while (std::chrono::steady_clock::now() < textDeadline)
+        {
+            PumpPendingMessages();
+            if (g_folderWindow.DebugGetPreviewPaneSnapshot(snapshot) && snapshot.active && snapshot.sourcePane == sourcePane &&
+                snapshot.previewViewerPluginId == L"builtin/viewer-text" && snapshot.previewEmbeddedViewerHwnd)
+            {
+                break;
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        state.Require(snapshot.active && snapshot.sourcePane == sourcePane && snapshot.previewViewerPluginId == L"builtin/viewer-text",
+                      L"Failed to publish the embedded text viewer in the opposite pane.");
+        if (state.failure.empty())
+        {
+            RequireEmbeddedTextSettingsRoute(mainWindow, snapshot.previewEmbeddedViewerHwnd, state);
+        }
+    }
 
     return state.failure.empty();
 }

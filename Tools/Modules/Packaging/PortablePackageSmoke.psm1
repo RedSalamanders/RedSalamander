@@ -178,6 +178,8 @@ function Test-RSPortablePackage {
 
         [string]$ReferenceRuntimeRoot,
 
+        [object[]]$DxUiSourceNotices = @(),
+
         [switch]$SkipExecution
     )
 
@@ -198,6 +200,14 @@ function Test-RSPortablePackage {
 
     try {
         Expand-Archive -LiteralPath $ZipPath -DestinationPath $extractRoot
+
+        foreach ($notice in $DxUiSourceNotices) {
+            $path = Join-Path $extractRoot $notice.path
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $notice.sha256) {
+                throw "Portable DxUi source notice is missing or does not match its pinned input: $($notice.path)"
+            }
+        }
 
         $requiredPackageFiles = @(
             'RedLauncher.exe',

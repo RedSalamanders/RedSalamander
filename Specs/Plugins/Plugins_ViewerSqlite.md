@@ -25,8 +25,11 @@ This specification applies to:
 
 ## Window Contract
 
-- `ViewerSqlite` MUST open as a top-level viewer window following the shared viewer-window contract in `Specs/Plugins/Plugins_ViewerPlugins.md`.
+- `ViewerSqlite` MUST support standalone top-level windows and embedded previews following the shared viewer-window contract in `Specs/Plugins/Plugins_ViewerPlugins.md`.
 - The visible shell MUST be fully DX-hosted.
+- The DxUi host MUST attach before the viewer builds controls or queues database work. If attachment is refused, `Open`
+  returns the failure through native window destruction. The partial HWND releases its window reference without issuing
+  `ViewerClosed`. Successfully opened windows issue one close notification when destroyed. The same viewer instance can be reopened after a refusal.
 - The window exposes:
   - an `Other Files` filename combo box that is enabled when more than one peer file is available,
   - a table selector combo box,
