@@ -40,6 +40,18 @@ enum class FileOperationCountNoun : uint8_t
                                                                  const NonRevertableFileOperationPromptCounts& counts,
                                                                  const FileSystemPathIdentity* sourceIdentity) noexcept;
 
+// Display only. The folder and provider context are borrowed from the same
+// admission. Never feed their combined display text back into a file operation.
+struct FileOperationConfirmationDestination final
+{
+    std::wstring_view folder;
+    const FileSystemPathIdentity* identity = nullptr;
+    std::wstring_view pluginShortId{};
+    std::wstring_view instanceContext{};
+
+    [[nodiscard]] std::wstring Format() const noexcept;
+};
+
 [[nodiscard]] bool ConfirmNonRevertableFileOperation(HWND owner,
                                                      IFileSystem* fileSystem,
                                                      FileSystemOperation operation,
@@ -49,10 +61,9 @@ enum class FileOperationCountNoun : uint8_t
 [[nodiscard]] bool ConfirmNonRevertableFileOperation(HWND owner,
                                                      FileSystemOperation operation,
                                                      const std::vector<std::filesystem::path>& sourcePaths,
-                                                     const std::filesystem::path& destinationFolder,
+                                                     const FileOperationConfirmationDestination& destination,
                                                      const NonRevertableFileOperationPromptCounts& counts,
-                                                     HostFileOperationPromptOptions* options           = nullptr,
-                                                     std::wstring_view confirmationMessage             = {},
-                                                     const FileSystemPathIdentity* sourceIdentity      = nullptr,
-                                                     const FileSystemPathIdentity* destinationIdentity = nullptr,
-                                                     std::wstring_view appendedNotice                  = {}) noexcept;
+                                                     HostFileOperationPromptOptions* options      = nullptr,
+                                                     std::wstring_view confirmationMessage        = {},
+                                                     const FileSystemPathIdentity* sourceIdentity = nullptr,
+                                                     std::wstring_view appendedNotice             = {}) noexcept;

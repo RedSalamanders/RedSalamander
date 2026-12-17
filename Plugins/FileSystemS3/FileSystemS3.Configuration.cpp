@@ -78,6 +78,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::SetConfiguration(const char* configurati
     _configurationJson = std::move(nextConfiguration);
     _s3BucketRegionByName.clear();
     _s3ClientsByCtxKey.clear();
+    _s3PublicationClientsByCtxKey.clear();
     _writableDirectoryValidationTicks.clear();
     _s3TableBucketArnByName.clear();
     return S_OK;

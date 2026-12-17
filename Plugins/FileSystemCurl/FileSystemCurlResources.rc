@@ -13,4 +13,7 @@ BEGIN
     IDS_FILESYSTEMCURL_IMAP_DESCRIPTION "IMAP virtual mail file system."
     IDS_FILESYSTEMCURL_CLEANUP_DEBT_TITLE "Remote cleanup required"
     IDS_FILESYSTEMCURL_CLEANUP_DEBT_MESSAGE "The operation finished but could not safely remove {0} recovery item(s). Review and remove only backup or staging items that you can identify."
+    IDS_FILESYSTEMCURL_APPROVED_BACKUPS_TITLE "Remote backups"
+    IDS_FILESYSTEMCURL_APPROVED_BACKUPS_MESSAGE "The approved replacement left {0} backup item(s) in the destination connection."
+    IDS_FILESYSTEMCURL_MORE_BACKUPS_MESSAGE "Review the destination folders for {0} additional backup item(s)."
 END

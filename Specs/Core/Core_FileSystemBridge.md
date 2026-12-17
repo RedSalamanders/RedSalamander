@@ -269,10 +269,15 @@ no-follow and retains that exact authority across the prompt. Overwrite, Replace
 Replace link return it with the decision; the provider consumes it once through `PublishAs` or
 `RenameIfUnchanged`. If the provider cannot bind that authority, Replace link is withheld, and
 Overwrite/Replace read-only are offered only when the destination's atomic-final writer accepts
-the overwrite flag (R3-1): the bridge reads the occupant no-follow before the prompt, creates the
-writer with the granted flags, passes that occupant through `IFileWriterExpectedReplacement`
-before the first byte, and the provider replaces only that occupant (`ERROR_REVISION_MISMATCH`
-otherwise, nothing published). A binding provider that opens an occupant it cannot identify may
+the overwrite flag. Strip task overwrite flags before probing and opening a writer.
+Grant replacement only for this observed occupant. A new or private name is create-only.
+Read the [observation](../Plugins/Plugins_VirtualFileSystem.md#4a-ifilewriter-interface-optional)
+before the prompt. Carry it through `IFileWriterExpectedReplacement` before the first byte.
+Google Drive and S3 check the original identity and revision at writer creation and
+again before publication. A mismatch returns `ERROR_REVISION_MISMATCH` without publishing.
+The [S3](../FileSystem/FileSystem_S3.md) service condition still permits a same-ETag race.
+OneDrive and SharePoint upload writers decline replacement capability.
+A binding provider that opens an occupant it cannot identify may
 offer the same two actions through `IFileSystemExpectedOccupantPublication` (I63 B2): the bridge
 asks the provider for the occupant's facts before the prompt, keeps them with the decision, copies
 into an identity-owned stage, and the provider renames that stage over the occupant only while

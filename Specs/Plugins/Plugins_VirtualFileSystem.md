@@ -958,6 +958,27 @@ and publishes through the returned exact stage authority; it never falls back to
 pathname. FileSystemDummy implements the atomic-final route because its writer buffers privately
 and commits one complete node while holding the provider mutex.
 
+For a conflict question the host may instead pass the exact `FileSystemBasicInformationWithSize`
+record to `GetFileBasicInformation`. The basic prefix covers the whole request in `sizeBytes`.
+Initialize `logicalSizeBytes` to `UINT64_MAX` (unknown). A supporting provider supplies a
+known regular-file size, including zero, from the same observation as the date. S3, Google
+Drive and Microsoft Drive support this request. A strict prefix-only provider can reject
+the record with `E_INVALIDARG` before I/O, then receive the basic prefix. Never open a
+reader or request file contents to fill this field. Do not send this display record to a
+writer. It carries no authority for a mutation.
+
+For a conditional overwrite, the host requests the [replacement observation](../../Common/PlugInterfaces/FileSystemWriterReplacement.h)
+when reading the destination before the decision. Its first member is `FileSystemBasicInformation`.
+The leading size covers the full allocation. An exact-prefix provider can reject that size
+with `E_INVALIDARG` and receive the basic request. Other observation failures grant no replacement.
+A supporting provider returns its opaque object and revision bytes with the same metadata read.
+The combined limit is 4 KiB. Missing required facts or overflow prevent approval. Keep the
+observation for this item only and pass its original prefix to `IFileWriterExpectedReplacement`
+before writing. The provider compares both fields with its writer-open observation, then
+rechecks that revision before publishing. A mismatch refuses the replacement. Discard the
+observation on Skip, a different name or a fresh question. Never write these tokens to logs.
+The [S3](../FileSystem/FileSystem_S3.md) contract describes the remaining same-ETag race.
+
 `IFileSystemDirectFinalCreateWriter` is a separate optional capability for a destination that can
 create a new final-path file exclusively but cannot promise atomic publication. The host queries
 `SupportsDirectFinalCreate(path, flags, &supported)` with the final path and effective flags. It may
@@ -1375,6 +1396,76 @@ for identity-less locations (I35 R7.3, D-7.3). The host also uses the file form 
 Managed Move at such a location (I63 B7): it resolves the facts before the copy opens the file and
 deletes after the destination's publication proof.
 
+Optional `IFileSystemGuardedRecycle` (`886ee749-06ad-430d-83a3-5107e92b47ae`) is a single-file
+Local provider extension for Move's Delete source decision. `RecycleIfSourceUnchanged` borrows the
+accepted regular-file object snapshot and last-write time, or the Local provider's corroboration
+for a one-file decision on an identity-less route. The matching-name rule requires stable object
+and revision identities at both ends. The host retains its verified destination pin while the
+Recycle call runs.
+
+After reporting the last pre-delete progress callback, the single-item Shell sink resolves the
+actual `IShellItem` file-system path and rechecks the accepted source with a no-follow open.
+An unavailable or changed witness refuses the operation with `ERROR_REVISION_MISMATCH` and an
+explicit no-mutation receipt. The host keeps the replacement and bypasses permanent-delete
+escalation. On success the comparison proves the source at the callback boundary. The Shell
+performs its own subsequent mutation, so a change after callback return can still race it.
+
+Optional `IFileSystemCopyWithMetadataConsent` (`6d5bd8b2-1418-4c38-84f3-ac4089b44150`) allows the
+host to use the same typed metadata decision on an ordinary Native Local Copy. It accepts the
+existing cooperative task budget when available and borrows `IFileSystemCopyMetadataConsent`
+until the one selected item and all its recursive workers finish. Its loss decisions cover only known
+loss of Mark of the Web, other named streams, or extended attributes. `Zone.Identifier` counts
+only as Mark of the Web. `S_OK` accepts that loss for the observed file, `S_FALSE` skips the file,
+and `ERROR_CANCELLED` cancels the call. The Local walker emits the regular skipped-leaf event and
+continues independent siblings after a Skip. A private overwrite stage is removed before reporting
+Skip or Cancel, or reports the existing uncertain cleanup outcome if retraction cannot be proved.
+
+For Native Copy, retain [recall-on-open from directory enumeration](https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants).
+Use the walker's entry or an exact lookup for one selected file. Check recall-on-data-access
+there and on the bound object. Request [no recall](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+on the initial open. If the listing indicates a download, request only metadata access.
+Release the transfer permit and call `ConfirmCopyHydration` before reading content or
+creating an output or stage. Only `S_OK` permits a download. Reacquire the permit,
+check the name still refers to the same regular file and its size still matches,
+then reopen that object for content. Without the callback, report `ERROR_FILE_OFFLINE`. A download decision
+never authorizes a metadata loss, overwrite or source removal.
+
+For an eligible Local folder merge, `DeferredCopyFiles()` may also supply a borrowed
+`IFileSystemDeferredCopyFiles` sink. A null result keeps all questions inline. Only the
+original walk may offer an untouched ordinary file directly inside the existing root.
+`TryDeferCopyFile` may run concurrently. It receives the item cookie, both paths and
+one of two proven refusals, a writable plain destination already exists or sharing
+denied the source read before opening it. Release transfer permits and file handles
+first. Do not offer retries, new directories, links, replacement grants, completed work,
+uncertain outcomes or anything needing cleanup.
+
+Only `TRUE` transfers that leaf. End its native attempt with a `Deferred` terminal
+event and no publication, Skip, failure or completed bytes. The native walk continues.
+When the list fills, one matching Skip rule may settle an accepted file without
+another transfer. Count that Skip exactly once even if a later question is canceled.
+After joining workers, call `FinishDeferredCopyFiles` once if any leaf was accepted.
+Pass the original status, completed bytes and first unused logical leaf ID. The host
+reuses that traversal's discovery and budget. It returns the combined status and
+mutation facts for the handed-off work only. Merge those facts with all earlier native
+publications and any cleanup still pending before reporting the item. Signal completion
+of the root directory only if all its work completed. Never restart that walk.
+
+On the direct-final route the provider queries flags on the actual destination parent before
+creating the final name. If flags identify a missing capability, it checks the bound source for
+the affected metadata and asks only for the proven class. On Proceed it rechecks the source
+binding and metadata and confirms the destination parent identity and capabilities while keeping
+the parent pinned through final-name creation. On the overwrite route a proven loss observed on
+the private stage can enter the same decision before publication. Proceed rechecks the source
+binding and stage facts. EFS preparation, protected content and publication verification retain
+their own gates. Loss identified only after final-name creation stays in the ordinary item
+receipt. The host can report it against the retained destination.
+
+`ReportCopyMetadataConsent` sends the actual loss bits that were expressly accepted on every
+affected object in the selected item. An unapproved occurrence anywhere in that item removes
+its class from that report. The ordinary V3 receipt continues to report all losses. Existing
+caller interfaces, call options, mutation-receipt sizes, and the behavior of Copy calls without
+this optional decision interface stay compatible.
+
 The pinned-tree scale selftest temporarily sets the actual Local provider to manual Delete concurrency 8,
 verifies the typed route, and restores and verifies the original provider configuration after its workers
 are quiet. It uses the canonical selftest setter so the host configuration mirror and dirty tracking follow
@@ -1406,6 +1497,16 @@ Optional `IFileSystemObjectBinding`
 - reader/basic-information read and exact-object basic-information write through the binding;
 - conditional `PublishAs`, `RenameIfUnchanged`, and `DeleteIfUnchanged`;
 - `AbortOwnedObject` only for the exact exclusively created object.
+
+On Local, metadata-only and ordinary Delete bindings request no recall and do not
+request file data. Content, revision checks and the separate Move cleanup grant
+retain their original requirements. The no-recall flag applies to the Local open.
+It makes no guarantee about a sync service or Shell Recycle.
+
+The host and Local classify `AbortOwnedObject` through `FileSystemClassifyOwnedStageAbort`.
+Removal needs `S_OK` and an exact-size, known receipt confirming the mutation and the original's
+absence. A known non-commit with the object still present means retained. Treat truncated,
+contradictory or unconfirmed removal replies as unknown. Only confirmed removal clears cleanup debt.
 
 An exact bound object may additionally expose `IFileSystemBoundMetadata`
 (`145b7908-1876-4c76-9900-88961d43f2ab`). `GetMetadataSnapshot` reports a bounded per-object feature
@@ -1524,6 +1625,31 @@ uses its ordinary strict sharing mode, which protects the compared file against
 data writes or replacement until mutation. The host opts into revision capture
 for an individual binding.
 
+`FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP` is a top-level bind grant for the built-in Local provider.
+The host uses it with `FILESYSTEM_BIND_DELETE` for the bound read-only regular original on an
+explicit Move between separately qualified local volumes. It is unavailable to Recycle, Delete,
+replacement, directory and link removal, and cleanup by name. The provider requests attribute
+write access only on the read-only route and applies the grant to the exact no-follow handle.
+The host verifies publication and any requested readback, then checks the exact source and
+published revisions while retaining a read pin on the destination through source disposition.
+Read-only cleanup uses extended disposition. Legacy disposition may temporarily clear the
+read-only attribute on the same single-link file when extended disposition is unsupported.
+Access denial from extended disposition ends the attempt. If legacy disposition fails, the
+provider restores the attribute through its retained handle and reports a restoration failure.
+After a known non-commit, a removal retry reopens the verified destination with the same pin and
+checks both revisions again. When either check or the pin fails, the source is retained.
+
+`FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA` is a top-level bind grant for the built-in Local
+provider. The caller combines it with `FILESYSTEM_BIND_NO_FOLLOW` and `FILESYSTEM_BIND_READ_METADATA`
+only. This opens a plain directory with `FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES` and permits
+`IFileSystemBoundObject::SetBasicInformation` on the bound handle. It grants no Delete, Rename, or
+publication authority. For Bridge Copy, the host rebinds each newly created Local folder after its
+children finish and compares its bound identity with the identity recorded at creation before
+restoring its basic information. A missing, changed, or unidentifiable directory receives no write.
+A file or reparse point at the old name returns `ERROR_DIRECTORY` for this grant. Only a
+plain folder that opens but lacks identity can return `ERROR_NOT_SUPPORTED` for the identity
+check. A changed entry cannot disable restoration of other folders.
+
 Local bound directories expose the optional `IFileSystemBoundDirectory` interface. It visits
 exact immediate names with their attribute flags, including hidden names, on the retained directory
 object. The directory needs a `FILESYSTEM_BIND_READ_CONTENT` or `FILESYSTEM_BIND_PIN_DIRECTORY` grant.
@@ -1570,6 +1696,29 @@ persistent identity alone does not reject a just-created stage, but failure to r
 authority returns `ERROR_NOT_SUPPORTED` before an unsafe publish/cleanup route is selected. Direct
 Local file, link, and directory stage paths report every `AbortOwnedObject` result; they never
 discard cleanup failure merely because final publication is exactly NotPublished.
+
+Optional `IFileSystemMoveWithExpectedSource` (`c7c5b988-1495-4cda-ac32-5b5dff603186`) lends
+a regular file's existing no-follow source binding to one native Move call. The host uses
+this entry for an ordinary drive-letter file on fixed Local storage when both endpoints
+share a root, both names are distinct beyond casing and exact identity is available.
+Use the normal discovery, issue and single item-completion callbacks. Bind the current
+file with read-attributes and delete access, sharing reads and writes but excluding
+other renames. Confirm identity and plain-file shape on that handle and use it for the
+rename. Repeat the check on each attempted name. A mismatch refuses the attempt.
+Never fall back to moving a path after a guarded refusal. A regular file cannot be
+reclassified as a directory merge. Compare the observed source against the admitted
+identity before a source-only removal decision. New names require no-replace.
+No existing method, options size or mutation-receipt layout changes.
+
+After a failed handle rename, check each name once against the held identity. Success
+requires the expected object at the target, no longer at the original name and no
+definitive collision. Check exact spelling for a case-only change. A second hard link
+does not prove a rename. With the original still present, a collision is a known
+refusal. A lost reply with both names matching remains indeterminate. The
+[Windows rename rules](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/87f86c9b-6c2a-4803-84b7-131a74a434fa)
+treat an arriving hard link to the same file differently from a new occupant. No-replace
+protects a different object, but the file system can accept a rename onto the same file
+and remove the old link. Do not promise a collision for that last-instant alias.
 
 The same name-surrogate test is mandatory at the Local Native Move collision boundary. A destination
 with `FILE_ATTRIBUTE_REPARSE_POINT` is a Destination link only when its tag is a name surrogate;
@@ -3261,6 +3410,10 @@ Skipped, Failed or Canceled disposition; it never reverses a previous publicatio
 Finalizing, Publishing and Verifying describe active work separately from byte completion. A
 whole-scope replay that cannot preserve previous leaf identity emits `CountsUnavailable`; copied
 count certainty cannot recover during that task. Root results remain the separate item-result API.
+A new supported call starts a separate traversal, even if it reuses a callback cookie,
+worker ID, leaf ID and path. Discard its predecessor's size sample for that scope.
+A worker slot controls placement only. A retired row cannot supply the new file's
+completion state, transferred bytes or publication count.
 
 Regular files, including hard-linked files, contribute their payload bytes. Preserved file-shaped
 semantic links contribute one discovered/published file and zero transferred payload bytes;
@@ -3291,6 +3444,17 @@ actual completed files, folders and bytes through partial deletion, cancellation
 Owned-stage cleanup, source cleanup and other suppressed nested calls never inflate the selected
 operation's user-visible counts. Mutation authority and operation-control pause/cancel remain
 separate from these observational events.
+
+`DirectorySkipped` reports a single accepted decision in a Local Copy walk. In a supported
+directory scope it carries the ordinary directory kind, both paths, `Skipped`, `S_FALSE`,
+no logical leaf ID, unknown size and zero byte counters. Emit it once where the serial
+or parallel walker consumes the decision. It adds no files, completed folders or bytes.
+A parent propagating the child's partial result must not ask about that same decision again.
+
+`ReplacedExpectedFile` is an optional observation after `Published` on the same regular
+file before `Terminal`. Local reports it when the committed stage replaced the expected
+occupant. It adds no bytes or files to the publication totals. A host may count a policy
+replacement only once, on a matching approval and leaf. Ignore early, stale or duplicate reports.
 
 `ReadOnlyDeleteBlocked` is an observation of an actual read-only refusal from an opened item;
 it reports no successful work and authorizes no attribute change. An exact retained host Delete

@@ -1,3 +1,151 @@
+[[nodiscard]] bool RunFileOpsCompletionRefreshChecks(SelfTestState& state) noexcept
+{
+    using Pane        = FolderWindow::Pane;
+    using State       = FolderWindow::FileOperationState;
+    const auto reject = [](std::wstring_view reason) noexcept
+    {
+        AppendLog(std::format(L"File-operation completion refresh: {}", reason));
+        return false;
+    };
+
+    const auto root   = state.tempRoot / L"same-folder-completion-refresh";
+    const auto source = root / L"original.txt";
+    if (! RecreateEmptyDirectory(root) || ! WriteFilledTestFile(source, 4099u, 0xA7u))
+        return reject(L"owned file fixture unavailable");
+    const auto removeFixture = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+
+    Common::Settings::Settings settings{};
+    wil::unique_hwnd privateHost(
+        CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 640, 480, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+    FolderWindow folder;
+    folder.SetSettings(&settings);
+    if (! privateHost || ! folder.Create(privateHost.get(), 0, 0, 640, 480) || FAILED(folder.SetFileSystemPluginForPane(Pane::Left, kPluginIdLocal)) ||
+        FAILED(folder.SetFileSystemPluginForPane(Pane::Right, kPluginIdLocal)))
+        return reject(L"hidden Local panes unavailable");
+
+    auto* operations = folder.DebugGetFileOperationState();
+    const auto left  = folder.GetFileSystem(Pane::Left);
+    const auto right = folder.GetFileSystem(Pane::Right);
+    if (! operations || ! left || ! right)
+        return reject(L"hidden file-operation routes unavailable");
+    folder.SetFolderPath(Pane::Left, root);
+    folder.SetFolderPath(Pane::Right, root);
+    const auto listed = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+        return folder.DebugHasItemDisplayName(Pane::Left, source.filename().native()) &&
+               folder.DebugHasItemDisplayName(Pane::Right, source.filename().native());
+    }, {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"both Local panes display the fixture"});
+    if (! listed.conditionMet)
+        return reject(listed.timeoutDiagnostic);
+
+    folder.SetPaneSelectionByDisplayNamePredicate(Pane::Left, [](std::wstring_view name) noexcept { return name == L"original.txt"; });
+    if (! folder.DebugIsItemSelected(Pane::Left, L"original.txt"))
+        return reject(L"the original file could not be selected");
+    const uint64_t leftBefore  = folder.DebugGetForceRefreshCount(Pane::Left);
+    const uint64_t rightBefore = folder.DebugGetForceRefreshCount(Pane::Right);
+
+    std::optional<FolderWindow::FileOperationCompletedEvent> completion;
+    const uint64_t subscription = folder.AddFileOperationCompletedCallback([&](const FolderWindow::FileOperationCompletedEvent& event) { completion = event; });
+    const auto unsubscribe      = wil::scope_exit([&]() noexcept { folder.RemoveFileOperationCompletedCallback(subscription); });
+    const auto drain            = wil::scope_exit([&]() noexcept { static_cast<void>(CancelOutstandingSelfTestOperations(operations)); });
+    uint64_t taskId             = 0u;
+    const HRESULT admitted      = operations->AdmitOperation(
+        FILESYSTEM_COPY, Pane::Left, Pane::Right, left, {source}, root, FILESYSTEM_FLAG_NONE, false, 0u, State::ExecutionMode::PerItem, false, right, &taskId);
+    if (admitted != S_OK || taskId == 0u)
+        return reject(std::format(L"same-folder Copy was refused with 0x{:08X}", static_cast<unsigned long>(admitted)));
+    const auto finished = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        return completion && ! operations->FindTask(taskId) && folder.DebugHasItemDisplayName(Pane::Left, L"original (2).txt") &&
+               folder.DebugHasItemDisplayName(Pane::Right, L"original (2).txt");
+    },
+        {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"Keep Both completion appears in both panes"});
+    if (! finished.conditionMet)
+        return reject(finished.timeoutDiagnostic);
+
+    const uint64_t leftRefreshes  = folder.DebugGetForceRefreshCount(Pane::Left) - leftBefore;
+    const uint64_t rightRefreshes = folder.DebugGetForceRefreshCount(Pane::Right) - rightBefore;
+    if (completion->hr != S_OK || completion->itemOutcomes.size() != 1u ||
+        completion->itemOutcomes.front().finalDestinationPath != root / L"original (2).txt" || leftRefreshes != 1u || rightRefreshes != 1u ||
+        ! folder.DebugIsItemSelected(Pane::Left, L"original.txt"))
+        return reject(std::format(L"expected one refresh per pane and the original selection, got left={} right={}", leftRefreshes, rightRefreshes));
+
+    const auto sourceFolder      = root / L"move-source";
+    const auto destinationFolder = root / L"move-destination";
+    const auto moveSource        = sourceFolder / L"collision.txt";
+    const auto moveDestination   = destinationFolder / L"collision.txt";
+    if (! WriteFilledTestFile(moveSource, 31u, 0x47u) || ! WriteFilledTestFile(moveDestination, 53u, 0x68u))
+        return reject(L"owned skipped Move collision unavailable");
+    folder.SetFolderPath(Pane::Left, sourceFolder);
+    folder.SetFolderPath(Pane::Right, destinationFolder);
+    const auto listedMove = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        return CurrentPanePathEquals(&folder, Pane::Left, sourceFolder) && CurrentPanePathEquals(&folder, Pane::Right, destinationFolder) &&
+               folder.DebugHasItemDisplayName(Pane::Left, L"collision.txt") && folder.DebugHasItemDisplayName(Pane::Right, L"collision.txt");
+    },
+        {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"both Local panes display their collision"});
+    if (! listedMove.conditionMet)
+        return reject(listedMove.timeoutDiagnostic);
+    folder.SetPaneSelectionByDisplayNamePredicate(Pane::Left, [](std::wstring_view name) noexcept { return name == L"collision.txt"; });
+    if (! folder.DebugIsItemSelected(Pane::Left, L"collision.txt"))
+        return reject(L"the Move source could not be selected");
+
+    completion.reset();
+    taskId                         = 0u;
+    const uint64_t moveLeftBefore  = folder.DebugGetForceRefreshCount(Pane::Left);
+    const uint64_t moveRightBefore = folder.DebugGetForceRefreshCount(Pane::Right);
+    const HRESULT moveAdmitted     = operations->AdmitOperation(FILESYSTEM_MOVE,
+                                                                Pane::Left,
+                                                                Pane::Right,
+                                                                left,
+                                                                {moveSource},
+                                                                destinationFolder,
+                                                                FILESYSTEM_FLAG_NONE,
+                                                                false,
+                                                                0u,
+                                                                State::ExecutionMode::PerItem,
+                                                                false,
+                                                                right,
+                                                                &taskId);
+    if (moveAdmitted != S_OK || taskId == 0u)
+        return reject(std::format(L"colliding Move was refused with 0x{:08X}", static_cast<unsigned long>(moveAdmitted)));
+    bool submittedSkip = false;
+    bool refusedSkip   = false;
+    const auto skipped = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        if (auto* task = operations->FindTask(taskId); task && ! submittedSkip)
+        {
+            if (const auto prompt = TryGetConflictPromptCopy(task))
+            {
+                submittedSkip = PromptHasAction(*prompt, State::Task::ConflictAction::Skip) &&
+                                task->SubmitConflictDecision(prompt->generation, State::Task::ConflictAction::Skip, false);
+                refusedSkip   = ! submittedSkip;
+            }
+        }
+        return refusedSkip || (completion && ! operations->FindTask(taskId));
+    },
+        {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"a skipped Move settles without mutation"});
+    if (! skipped.conditionMet)
+        return reject(skipped.timeoutDiagnostic);
+
+    std::error_code fileError;
+    const auto sourceSize = std::filesystem::file_size(moveSource, fileError);
+    if (fileError || sourceSize != 31u)
+        return reject(L"Skip changed the Move source");
+    const auto destinationSize = std::filesystem::file_size(moveDestination, fileError);
+    if (fileError || destinationSize != 53u)
+        return reject(L"Skip changed the existing destination");
+    const uint64_t skippedLeftRefreshes  = folder.DebugGetForceRefreshCount(Pane::Left) - moveLeftBefore;
+    const uint64_t skippedRightRefreshes = folder.DebugGetForceRefreshCount(Pane::Right) - moveRightBefore;
+    if (! submittedSkip || ! completion || completion->hr != S_FALSE || completion->itemOutcomes.size() != 1u ||
+        completion->itemOutcomes.front().completion != FileOperations::ItemCompletion::Skipped || skippedLeftRefreshes != 0u || skippedRightRefreshes != 0u ||
+        ! folder.DebugIsItemSelected(Pane::Left, L"collision.txt"))
+        return reject(std::format(L"expected no refresh on Skip and the source selection, got left={} right={}", skippedLeftRefreshes, skippedRightRefreshes));
+
+    return true;
+}
+
 [[nodiscard]] bool RunFileOpsSameObjectBytePreservationChecks(SelfTestState& state) noexcept
 {
     using State       = FolderWindow::FileOperationState;
@@ -15,6 +163,8 @@
     RedSalamander::TestSupport::ScopedWindowActivationBlocker blocker;
     if (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! blocker.Start())
         return reject(L"no-activation guard unavailable");
+    if (! RunFileOpsCompletionRefreshChecks(state))
+        return false;
     const HWND foreground            = GetForegroundWindow();
     const HWND originalPopup         = operations->GetPopupHwndForSelfTest();
     const auto sourceFileSystem      = folder->GetFileSystem(FolderWindow::Pane::Left);

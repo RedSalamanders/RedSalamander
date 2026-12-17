@@ -12,4 +12,7 @@ BEGIN
     IDS_FILESYSTEMCURL_IMAP_DESCRIPTION "Systém súborov virtuálnej pošty IMAP."
     IDS_FILESYSTEMCURL_CLEANUP_DEBT_TITLE "Vyžaduje sa vzdialené vyčistenie"
     IDS_FILESYSTEMCURL_CLEANUP_DEBT_MESSAGE "Operácia sa skončila, ale {0} položiek obnovy nebolo možné bezpečne odstrániť. Skontrolujte a odstráňte iba záložné alebo pracovné položky, ktoré dokážete identifikovať."
+    IDS_FILESYSTEMCURL_APPROVED_BACKUPS_TITLE "Vzdialené zálohy"
+    IDS_FILESYSTEMCURL_APPROVED_BACKUPS_MESSAGE "Schválené nahradenie zanechalo v cieľovom pripojení {0} záložných položiek."
+    IDS_FILESYSTEMCURL_MORE_BACKUPS_MESSAGE "V cieľových priečinkoch skontrolujte ďalších {0} záložných položiek."
 END

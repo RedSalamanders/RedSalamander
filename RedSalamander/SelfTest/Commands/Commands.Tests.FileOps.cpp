@@ -6192,10 +6192,14 @@ public:
     HRESULT STDMETHODCALLTYPE GetFileBasicInformation(const wchar_t*, FileSystemBasicInformation* info) noexcept override
     {
         ++basicInformationCallCount;
+        if (strictPrefix && info && info->sizeBytes != sizeof(FileSystemBasicInformation))
+            return E_INVALIDARG;
         if (SUCCEEDED(basicInformationResult) && info && info->sizeBytes >= sizeof(FileSystemBasicInformation))
         {
             info->attributes    = attributes;
             info->lastWriteTime = lastWriteTime;
+            if (sizeBytes)
+                FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, *sizeBytes);
         }
         return basicInformationResult;
     }
@@ -6210,6 +6214,8 @@ public:
         return E_NOTIMPL;
     }
 
+    bool strictPrefix = false;
+    std::optional<uint64_t> sizeBytes;
     HRESULT basicInformationResult     = S_OK;
     HRESULT attributesResult           = S_OK;
     unsigned long attributes           = FILE_ATTRIBUTE_NORMAL;
@@ -6223,6 +6229,7 @@ public:
     ConflictMetadataIoProbe probe;
     probe.attributes    = FILE_ATTRIBUTE_DIRECTORY;
     probe.lastWriteTime = 123456789;
+    probe.sizeBytes     = 17u;
 
     FileOpsConflictMetadataDebugResult metadata{};
     state.Require(DebugReadFileOpsConflictMetadataForSelfTest(&probe, L"/metadata-probe", metadata), L"Basic-information metadata probe should succeed.");
@@ -6232,6 +6239,27 @@ public:
                               probe.attributesCallCount));
     state.Require(metadata.isDirectory && metadata.attributes == FILE_ATTRIBUTE_DIRECTORY && metadata.lastWriteTime == probe.lastWriteTime,
                   L"Basic-information metadata should populate attributes and last-write time.");
+    state.Require(! metadata.sizeKnown, L"A folder must not acquire a file payload size.");
+    probe.attributes = FILE_ATTRIBUTE_NORMAL;
+    for (const uint64_t expected : {0ull, 0x1'0000'0001ull})
+    {
+        probe.sizeBytes                 = expected;
+        probe.basicInformationCallCount = 0u;
+        state.Require(DebugReadFileOpsConflictMetadataForSelfTest(&probe, L"/sized-file", metadata) && metadata.sizeKnown && metadata.sizeBytes == expected &&
+                          metadata.lastWriteTime == probe.lastWriteTime && probe.basicInformationCallCount == 1u && probe.attributesCallCount == 0u,
+                      L"File size and timestamp must come from the same observation, including zero and files larger than 4 GiB.");
+    }
+    probe.sizeBytes.reset();
+    for (const bool strict : {false, true})
+    {
+        probe.strictPrefix              = strict;
+        probe.basicInformationCallCount = 0u;
+        state.Require(DebugReadFileOpsConflictMetadataForSelfTest(&probe, L"/unsized-file", metadata) && ! metadata.sizeKnown &&
+                          metadata.lastWriteTime == probe.lastWriteTime && probe.basicInformationCallCount == (strict ? 2u : 1u) &&
+                          probe.attributesCallCount == 0u,
+                      L"A prefix-only provider must preserve the date without inventing a zero length.");
+    }
+    probe.strictPrefix = false;
 
     probe.basicInformationResult    = E_NOTIMPL;
     probe.attributes                = FILE_ATTRIBUTE_ARCHIVE;
@@ -6873,6 +6901,8 @@ public:
         unsigned long long folderCount;
         std::wstring expectedSource;
         std::wstring expectedDestination;
+        std::wstring_view pluginShortId{};
+        std::wstring_view instanceContext{};
     };
 
     for (const wchar_t* culture : {L"en-US", L"fr-FR"})
@@ -6906,6 +6936,11 @@ public:
              0u,
              L"\\\\server\\share\\",
              L"\\\\server\\other\\"},
+            {L"qualified connection", {L"C:\\in.txt"}, L"/@conn:work/Out", &local, &slash, 0u, L"C:\\in.txt", L"sftp:/@conn:work/Out/", L"sftp"},
+            {L"qualified provider spelling", {L"C:\\in.txt"}, L"bucket/Out\\key", &local, &slash, 0u, L"C:\\in.txt", L"s3:bucket/Out\\key/", L"s3"},
+            {L"mounted provider", {L"C:\\in.txt"}, L"/Out", &local, &slash, 0u, L"C:\\in.txt", L"provider:mount|/Out/", L"provider", L"mount"},
+            {L"opaque provider root", {L"C:\\in.txt"}, L"/", &local, nullptr, 0u, L"C:\\in.txt", L"sftp:/", L"sftp"},
+            {L"local pane", {L"C:\\in.txt"}, L"D:\\Target", &local, &local, 0u, L"C:\\in.txt", L"D:\\Target\\", L"file"},
             {L"S3 slash key",
              {L"bucket/Pr\u00E9parations/fichier.txt"},
              L"bucket/Sauvegardes",
@@ -6973,8 +7008,14 @@ public:
             for (const auto operation : {FILESYSTEM_COPY, FILESYSTEM_MOVE})
             {
                 HostResetTestPromptRequestCount();
-                const bool accepted = ConfirmNonRevertableFileOperation(
-                    mainWindow, operation, test.sources, test.destination, counts, nullptr, {}, test.sourceIdentity, test.destinationIdentity);
+                const FileOperationConfirmationDestination destination{
+                    .folder          = test.destination.native(),
+                    .identity        = test.destinationIdentity,
+                    .pluginShortId   = test.pluginShortId,
+                    .instanceContext = test.instanceContext,
+                };
+                const bool accepted =
+                    ConfirmNonRevertableFileOperation(mainWindow, operation, test.sources, destination, counts, nullptr, {}, test.sourceIdentity);
                 HostPromptDebugSnapshot prompt{};
                 const std::wstring expectedMessage =
                     FormatStringResource(nullptr,
@@ -7029,6 +7070,275 @@ public:
     return state.failure.empty();
 }
 
+[[nodiscard]] bool TestLargeRoutinePaneTransferPreparation(
+    HWND mainWindow, CaseState& state, FolderWindow::FileOperationState& fileOps, const std::filesystem::path& root, bool& preserveRootOnIncomplete) noexcept
+{
+    using namespace std::chrono_literals;
+    using Pane                     = FolderWindow::Pane;
+    constexpr size_t selectionSize = 128u;
+    const auto sourceDir           = root / L"large-src";
+    const auto copyDir             = root / L"large-copy";
+    const auto moveDir             = root / L"large-move";
+    const auto staleTargetDir      = root / L"large-stale-target";
+    const auto swapTargetDir       = root / L"large-swap-target";
+    const auto parkedTargetDir     = root / L"large-parked-target";
+    const auto navigatedDir        = root / L"large-browse";
+    const std::wstring leftPlugin(g_folderWindow.GetFileSystemPluginId(Pane::Left));
+    const std::wstring rightPlugin(g_folderWindow.GetFileSystemPluginId(Pane::Right));
+    const auto restorePlugins = wil::scope_exit([&]() noexcept
+    {
+        static_cast<void>(g_folderWindow.SetFileSystemPluginForPane(Pane::Left, leftPlugin));
+        static_cast<void>(g_folderWindow.SetFileSystemPluginForPane(Pane::Right, rightPlugin));
+    });
+    if (! state.Require(SUCCEEDED(g_folderWindow.SetFileSystemPluginForPane(Pane::Left, L"builtin/file-system")) &&
+                            SUCCEEDED(g_folderWindow.SetFileSystemPluginForPane(Pane::Right, L"builtin/file-system")) && SelfTest::EnsureDirectory(sourceDir) &&
+                            SelfTest::EnsureDirectory(copyDir) && SelfTest::EnsureDirectory(moveDir) && SelfTest::EnsureDirectory(staleTargetDir) &&
+                            SelfTest::EnsureDirectory(swapTargetDir) && SelfTest::EnsureDirectory(navigatedDir),
+                        L"Create isolated folders on the same Local provider for large routine transfers."))
+        return false;
+
+    std::vector<std::filesystem::path> expectedSources;
+    const auto payload = [](size_t index) { return std::format("large pane transfer bytes for item {}", index); };
+    for (size_t index = 0; index < selectionSize; ++index)
+    {
+        expectedSources.push_back(sourceDir / std::format(L"plain-{:03}.txt", index));
+        if (! state.Require(SelfTest::WriteTextFile(expectedSources.back(), payload(index)),
+                            std::format(L"Seed large-selection source {}.", expectedSources.back().native())))
+            return false;
+    }
+    const auto exactContents = [&](const std::filesystem::path& folder, bool expectFiles) noexcept
+    {
+        std::error_code ec;
+        size_t count = 0u;
+        for (auto entry = std::filesystem::directory_iterator(folder, ec); ! ec && entry != std::filesystem::directory_iterator{}; entry.increment(ec))
+            ++count;
+        if (ec || count != (expectFiles ? selectionSize : 0u))
+            return false;
+        for (size_t index = 0u; expectFiles && index < selectionSize; ++index)
+        {
+            if (! TextFileEqualsForFileOpsPrompt(folder / expectedSources[index].filename(), payload(index)))
+                return false;
+        }
+        return true;
+    };
+    const auto wait = [](const auto& predicate, std::wstring_view description) noexcept
+    { return RedSalamander::TestSupport::PumpMessagesUntil(predicate, {.timeout = SelfTest::Scale(10s), .operationName = description}); };
+    const auto paneAt = [](Pane pane, const std::filesystem::path& folder) noexcept
+    {
+        const auto current = g_folderWindow.GetCurrentPath(pane);
+        return current.has_value() && OrdinalString::EqualsNoCasePath(*current, folder);
+    };
+    const auto loadSources = [&](const std::filesystem::path& folder) noexcept
+    {
+        g_folderWindow.SetFolderPath(Pane::Left, folder);
+        const auto ready = wait(
+            [&]() noexcept
+        {
+            return paneAt(Pane::Left, folder) && std::ranges::all_of(expectedSources, [](const auto& path) {
+                return g_folderWindow.DebugHasItemDisplayName(Pane::Left, path.filename().native());
+            });
+        },
+            L"large routine source selection");
+        return state.Require(ready.conditionMet, ready.timeoutDiagnostic);
+    };
+    if (! loadSources(sourceDir))
+        return false;
+
+    uint64_t taskId = 0u;
+    std::optional<FolderWindow::FileOperationCompletedEvent> completion;
+    const uint64_t completionToken = g_folderWindow.AddFileOperationCompletedCallback([&](const FolderWindow::FileOperationCompletedEvent& event) noexcept
+    {
+        if (event.taskId == taskId)
+            completion = event;
+    });
+    const auto removeCallback      = wil::scope_exit([&]() noexcept { g_folderWindow.RemoveFileOperationCompletedCallback(completionToken); });
+    HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
+    const auto clearOverride = wil::scope_exit([]() noexcept { HostClearTestPromptResultOverride(); });
+
+    enum class Scenario
+    {
+        Cancel,
+        Navigate,
+        DestinationChanged,
+        SourceChanged
+    };
+    for (const auto& [command, operation, target, scenario] :
+         std::array{std::tuple{IDM_PANE_COPY_TO_OTHER, FILESYSTEM_COPY, copyDir, Scenario::Cancel},
+                    std::tuple{IDM_PANE_COPY_TO_OTHER, FILESYSTEM_COPY, copyDir, Scenario::Navigate},
+                    std::tuple{IDM_PANE_MOVE_TO_OTHER, FILESYSTEM_MOVE, swapTargetDir, Scenario::DestinationChanged},
+                    std::tuple{IDM_PANE_MOVE_TO_OTHER, FILESYSTEM_MOVE, moveDir, Scenario::Navigate},
+                    std::tuple{IDM_PANE_COPY_TO_OTHER, FILESYSTEM_COPY, staleTargetDir, Scenario::SourceChanged}})
+    {
+        const bool sourceChanged      = scenario == Scenario::SourceChanged;
+        const bool destinationChanged = scenario == Scenario::DestinationChanged;
+        const bool cancel             = scenario == Scenario::Cancel;
+        const auto& lookupSource      = sourceChanged ? moveDir : sourceDir;
+        auto expectedSelection        = expectedSources;
+        if (sourceChanged)
+        {
+            if (! loadSources(lookupSource))
+                return false;
+            for (auto& path : expectedSelection)
+                path = lookupSource / path.filename();
+        }
+        g_folderWindow.SetFolderPath(Pane::Right, target);
+        const auto targetReady = wait([&]() noexcept { return paneAt(Pane::Right, target); }, L"large routine destination pane");
+        if (! state.Require(targetReady.conditionMet, targetReady.timeoutDiagnostic))
+            return false;
+        FocusFolderViewPane(Pane::Left);
+        g_folderWindow.SetPaneSelectionByDisplayNamePredicate(Pane::Left, [](std::wstring_view name) noexcept { return name.starts_with(L"plain-"); }, true);
+        const auto selected = g_folderWindow.DebugGetPaneCommandTargetPathsForSelfTest(Pane::Left);
+        if (! state.Require(std::ranges::is_permutation(selected, expectedSelection), L"The real pane command must target all and only the 128 fixture files."))
+            return false;
+        auto& preparing = FolderWindowFileOperationsStateInternal::g_fileOpsPreparingBeforePublishPausePoint;
+        if (! state.Require(preparing.ArmForSource(selected.front().native()), L"Arm the preparation barrier for the pane command's actual first source."))
+            return false;
+
+        taskId = 0u;
+        completion.reset();
+        std::vector<FolderWindow::FileOperationState::Task*> tasks;
+        fileOps.CollectTasks(tasks);
+        std::unordered_set<uint64_t> priorIds;
+        for (const auto* task : tasks)
+            priorIds.insert(task->GetId());
+        const auto cancelOnFailure = wil::scope_exit([&]() noexcept
+        {
+            if (! completion && taskId != 0u)
+            {
+                if (auto* task = fileOps.FindTask(taskId))
+                    task->RequestCancel();
+            }
+            preparing.Release();
+            if (! completion)
+            {
+                const auto drained = wait([&]() noexcept { return ! fileOps.HasActiveOperations(); }, L"drain failed large routine pane transfer");
+                if (! drained.conditionMet)
+                    preserveRootOnIncomplete = true;
+            }
+            if ((sourceChanged || destinationChanged) && completion)
+                fileOps.DismissCompletedTask(taskId);
+        });
+        HostResetTestPromptRequestCount();
+        SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(command, 0), 0);
+        fileOps.CollectTasks(tasks);
+        const auto admitted = std::ranges::find_if(tasks, [&](const auto* task) { return ! priorIds.contains(task->GetId()); });
+        if (! state.Require(admitted != tasks.end(), L"The routine pane command must directly publish an active Preparing task."))
+            return false;
+        taskId            = (*admitted)->GetId();
+        const auto paused = wait([&]() noexcept { return preparing.HasEnteredForTask(taskId); }, L"large routine pane transfer enters Preparing");
+        if (! state.Require(paused.conditionMet, paused.timeoutDiagnostic))
+            return false;
+        auto* task       = fileOps.FindTask(taskId);
+        const auto plans = task ? task->LoadPlans() : nullptr;
+        if (! state.Require(task && task->GetLifecyclePhase() == FileOperations::TaskLifecyclePhase::Preparing && (! plans || plans->empty()) &&
+                                exactContents(lookupSource, true) && exactContents(target, false) && preparing.HasEnteredForTask(taskId),
+                            L"The published task must be Preparing before plan construction, with every original byte and an empty destination."))
+            return false;
+
+        const auto& staleSource                     = selected.front();
+        const auto displaced                        = root / L"large-displaced-original.txt";
+        const auto marker                           = staleSource / L"replacement-marker.txt";
+        constexpr std::string_view replacementBytes = "replacement directory must stay untouched";
+        const auto destinationMarker                = target / L"replacement-marker.txt";
+        if (destinationChanged)
+        {
+            std::error_code ec;
+            std::filesystem::rename(target, parkedTargetDir, ec);
+            if (! state.Require(! ec && SelfTest::EnsureDirectory(target) && SelfTest::WriteTextFile(destinationMarker, replacementBytes) &&
+                                    preparing.HasEnteredForTask(taskId),
+                                L"Replace the captured target with a different regular directory while Preparing is paused."))
+                return false;
+        }
+        else if (sourceChanged)
+        {
+            std::error_code ec;
+            std::filesystem::rename(staleSource, displaced, ec);
+            if (! state.Require(! ec && SelfTest::EnsureDirectory(staleSource) && SelfTest::WriteTextFile(marker, replacementBytes) &&
+                                    preparing.HasEnteredForTask(taskId),
+                                L"Replace the selected file with a marked directory before releasing the Preparing task."))
+                return false;
+        }
+        else if (cancel)
+        {
+            task->RequestCancel();
+        }
+        else
+        {
+            g_folderWindow.SetFolderPath(Pane::Right, navigatedDir);
+            const auto navigated = wait([&]() noexcept { return paneAt(Pane::Right, navigatedDir); }, L"navigate away while Preparing");
+            if (! state.Require(navigated.conditionMet && preparing.HasEnteredForTask(taskId),
+                                L"The owner must be able to navigate the right pane while plan construction is held."))
+                return false;
+        }
+        preparing.Release();
+
+        const auto finished = wait([&]() noexcept { return completion.has_value(); }, L"large routine pane transfer terminal callback");
+        if (! state.Require(finished.conditionMet, finished.timeoutDiagnostic))
+            return false;
+        constexpr HRESULT changedHr = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        const HRESULT expectedHr    = cancel ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : destinationChanged ? changedHr : S_OK;
+        const bool resultMatches =
+            sourceChanged ? completion->hr == changedHr || completion->hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : completion->hr == expectedHr;
+        if (! state.Require(resultMatches && completion->operation == operation && std::ranges::is_permutation(completion->sourcePaths, expectedSelection) &&
+                                HostGetTestPromptRequestCount() == 0u && completion->destinationFolder &&
+                                OrdinalString::EqualsNoCasePath(*completion->destinationFolder, target),
+                            std::format(L"The large routine command must report its exact selection and outcome without a generic prompt (hr=0x{:08X}).",
+                                        static_cast<unsigned long>(completion->hr))))
+            return false;
+        if (destinationChanged)
+        {
+            std::error_code ec;
+            std::filesystem::directory_iterator entry(target, ec), end;
+            const bool markerOnly       = ! ec && entry != end && entry->path() == destinationMarker && entry.increment(ec) == end && ! ec &&
+                                          TextFileEqualsForFileOpsPrompt(destinationMarker, replacementBytes);
+            const bool refusedEveryFile = completion->itemOutcomes.size() == selectionSize && std::ranges::all_of(completion->itemOutcomes,
+                                                                                                                  [](const auto& item)
+            {
+                return item.status == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && item.completion == FileOperations::ItemCompletion::Failed &&
+                       item.publication == FileOperations::PublicationState::NotAttempted &&
+                       item.sourceDisposition == FileOperations::SourceDisposition::Retained;
+            });
+            if (! state.Require(refusedEveryFile && markerOnly && exactContents(parkedTargetDir, false) && exactContents(sourceDir, true),
+                                L"Refuse the replaced destination before dispatch, leaving both folders and every original source byte untouched."))
+                return false;
+            continue;
+        }
+        if (sourceChanged)
+        {
+            const auto receipt     = std::ranges::find_if(completion->itemOutcomes, [&](const auto& item) {
+                return item.sourceIndex < completion->sourcePaths.size() && completion->sourcePaths[item.sourceIndex] == staleSource;
+            });
+            const auto original    = std::ranges::find(expectedSelection, staleSource);
+            const DWORD attributes = GetFileAttributesW(staleSource.c_str());
+            const bool plainReplacement =
+                attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY;
+            const DWORD destinationAttributes = GetFileAttributesW((target / staleSource.filename()).c_str());
+            const bool destinationAbsent      = destinationAttributes == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+            if (! state.Require(receipt != completion->itemOutcomes.end() && receipt->status == changedHr &&
+                                    receipt->completion == FileOperations::ItemCompletion::Failed &&
+                                    receipt->publication == FileOperations::PublicationState::NotAttempted && destinationAbsent && plainReplacement &&
+                                    TextFileEqualsForFileOpsPrompt(marker, replacementBytes) && original != expectedSelection.end() &&
+                                    TextFileEqualsForFileOpsPrompt(displaced, payload(static_cast<size_t>(original - expectedSelection.begin()))),
+                                L"Refuse the changed source without a write, preserving both the replacement directory's bytes and the displaced original."))
+                return false;
+            continue;
+        }
+        if (cancel && ! state.Require(completion->itemOutcomes.size() == selectionSize && std::ranges::all_of(completion->itemOutcomes,
+                                                                                                              [](const auto& item)
+        {
+            return item.publication == FileOperations::PublicationState::NotAttempted &&
+                   item.sourceDisposition == FileOperations::SourceDisposition::Retained && item.completion == FileOperations::ItemCompletion::Canceled;
+        }),
+                                      L"Every source must receive a terminal canceled receipt without an attempted publication."))
+            return false;
+        if (! state.Require(exactContents(sourceDir, operation == FILESYSTEM_COPY) && exactContents(target, ! cancel) && exactContents(navigatedDir, false) &&
+                                (cancel || paneAt(Pane::Right, navigatedDir)) && (operation != FILESYSTEM_MOVE || exactContents(copyDir, true)),
+                            L"Cancel must keep every original byte. Copy and Move must use the captured destination and leave the newly browsed folder empty."))
+            return false;
+    }
+    return true;
+}
+
 [[nodiscard]] bool TestFileOperationsRoutineAndWithOptionsPaneCommands(HWND mainWindow, CaseState& state) noexcept
 {
     using namespace std::chrono_literals;
@@ -7046,13 +7356,27 @@ public:
     const std::filesystem::path destDir           = root / L"dst";
     constexpr std::wstring_view kArtifactCopyName = L"copy.0123456789abcdef0123456789abcdef.rs-bak";
     constexpr std::wstring_view kArtifactMoveName = L"move.fedcba9876543210fedcba9876543210.rs-bak";
-    const std::array<std::wstring_view, 8> sourceNames{
+    constexpr std::wstring_view kBulkMoveFolder   = L"matching-name-folder";
+    const auto bulkSource                         = sourceDir / kBulkMoveFolder;
+    const auto bulkDestination                    = destDir / kBulkMoveFolder;
+    struct CollisionPair final
+    {
+        std::wstring_view name;
+        std::string_view sourceBytes;
+        std::string_view destinationBytes;
+    };
+    constexpr std::array kBulkMovePairs{CollisionPair{L"alpha.bin", "source A", "target A"},
+                                        CollisionPair{L"beta.bin", "source B", "target B"},
+                                        CollisionPair{L"nested\\gamma.bin", "source C has different contents and size", "target C"}};
+    const std::array<std::wstring_view, 10> sourceNames{
         L"options-copy.txt",
         L"options-move.txt",
         L"routine-copy.txt",
         L"routine-move.txt",
         L"accepted-options-copy.txt",
         L"accepted-options-move.txt",
+        L"accepted-preview-copy.txt",
+        L"accepted-preview-move.txt",
         kArtifactCopyName,
         kArtifactMoveName,
     };
@@ -7060,23 +7384,38 @@ public:
     bool preserveRootOnIncomplete = false;
     std::error_code cleanupError;
     std::filesystem::remove_all(root, cleanupError);
+    const auto cleanupRoot = wil::scope_exit([&]() noexcept
+    {
+        std::error_code ec;
+        if (! preserveRootOnIncomplete)
+            std::filesystem::remove_all(root, ec);
+    });
     state.Require(SelfTest::EnsureDirectory(sourceDir) && SelfTest::EnsureDirectory(destDir), L"Failed to create routine/options pane-transfer directories.");
     for (const std::wstring_view name : sourceNames)
     {
         state.Require(SelfTest::WriteTextFile(sourceDir / name, "pane-transfer-options"),
                       std::format(L"Failed to create routine/options pane-transfer fixture '{}'.", name));
     }
+    auto oldDestinationTime = std::filesystem::file_time_type::clock::now() - 24h;
+    for (const auto& pair : kBulkMovePairs)
+    {
+        const auto source      = bulkSource / pair.name;
+        const auto destination = bulkDestination / pair.name;
+        if (! state.Require(SelfTest::EnsureDirectory(source.parent_path()) && SelfTest::EnsureDirectory(destination.parent_path()) &&
+                                SelfTest::WriteTextFile(source, pair.sourceBytes) && SelfTest::WriteTextFile(destination, pair.destinationBytes),
+                            L"Failed to create the matching-name merge fixture."))
+            return false;
+        std::error_code ec;
+        std::filesystem::last_write_time(destination, oldDestinationTime, ec);
+        if (! state.Require(! ec, L"Failed to set the existing file's distinct modification date."))
+            return false;
+        oldDestinationTime -= 24h;
+    }
     if (! state.failure.empty())
     {
         return false;
     }
 
-    const auto cleanupRoot                                     = wil::scope_exit([&]() noexcept
-    {
-        std::error_code ec;
-        if (! preserveRootOnIncomplete)
-            std::filesystem::remove_all(root, ec);
-    });
     const std::optional<std::filesystem::path> leftPathBefore  = g_folderWindow.GetCurrentPath(FolderWindow::Pane::Left);
     const std::optional<std::filesystem::path> rightPathBefore = g_folderWindow.GetCurrentPath(FolderWindow::Pane::Right);
     const auto restorePanes                                    = wil::scope_exit([&]() noexcept
@@ -7124,6 +7463,14 @@ public:
         {
             routineCompletionMask.fetch_or(16u, std::memory_order_release);
         }
+        else if (event.operation == FILESYSTEM_COPY && event.sourcePaths.front().filename() == L"accepted-preview-copy.txt")
+        {
+            routineCompletionMask.fetch_or(32u, std::memory_order_release);
+        }
+        else if (event.operation == FILESYSTEM_MOVE && event.sourcePaths.front().filename() == L"accepted-preview-move.txt")
+        {
+            routineCompletionMask.fetch_or(64u, std::memory_order_release);
+        }
     });
     const auto removeCompletionCallback = wil::scope_exit([&]() noexcept { g_folderWindow.RemoveFileOperationCompletedCallback(completionToken); });
 
@@ -7140,8 +7487,11 @@ public:
                                     L"routine-move.txt",
                                     L"accepted-options-copy.txt",
                                     L"accepted-options-move.txt",
+                                    L"accepted-preview-copy.txt",
+                                    L"accepted-preview-move.txt",
                                     kArtifactCopyName,
-                                    kArtifactMoveName},
+                                    kArtifactMoveName,
+                                    kBulkMoveFolder},
                                    SelfTest::Scale(3000ms)),
                   L"Routine/options pane-transfer fixtures did not load.");
     if (! state.failure.empty())
@@ -7203,7 +7553,35 @@ public:
         SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(commandId, 0), 0);
     };
 
+    const auto savedConfirmations   = g_settings.confirmations;
+    const auto restoreConfirmations = wil::scope_exit([&]() noexcept { g_settings.confirmations = savedConfirmations; });
+    auto& confirmOn                 = g_settings.confirmations.emplace().confirmOn;
+    confirmOn.copy                  = true;
+    confirmOn.move                  = true;
+    confirmOn.deleteItems           = true;
     HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
+    for (const auto& [name, commandId, presentation] :
+         {std::tuple{std::wstring_view{L"options-copy.txt"}, static_cast<UINT>(IDM_PANE_COPY_TO_OTHER), HOST_PROMPT_PRESENTATION_COPY},
+          std::tuple{std::wstring_view{L"options-move.txt"}, static_cast<UINT>(IDM_PANE_MOVE_TO_OTHER), HOST_PROMPT_PRESENTATION_MOVE},
+          std::tuple{std::wstring_view{L"options-copy.txt"}, static_cast<UINT>(IDM_PANE_DELETE), HOST_PROMPT_PRESENTATION_RECYCLE}})
+    {
+        HostResetTestPromptRequestCount();
+        invokeForFocusedItem(name, commandId);
+        HostPromptDebugSnapshot prompt{};
+        state.Require(waitForPromptCount(1u, SelfTest::Scale(5000ms)) && HostGetTestPromptRequestCount() == 1u && HostGetTestLastPromptDebugSnapshot(prompt) &&
+                          prompt.presentation == presentation &&
+                          (commandId == IDM_PANE_DELETE ? prompt.defaultResult == HOST_PROMPT_RESULT_CANCEL
+                                                        : prompt.hasFileOperationOptions && prompt.message.find(destDir.native()) != std::wstring::npos),
+                      std::format(L"Opt-in command {} should ask once with the relevant operation and destination.", commandId));
+        state.Require(waitForPathState(sourceDir / name, true, SelfTest::Scale(500ms)) && waitForPathState(destDir / name, false, SelfTest::Scale(500ms)),
+                      L"Canceling an opt-in pane confirmation must not change either file.");
+        if (! state.failure.empty())
+        {
+            return false;
+        }
+    }
+
+    // Shift already requests the dialog. Turning confirmation on must not add another prompt.
     for (const auto& [name, commandId] : std::array<std::pair<std::wstring_view, UINT>, 2>{
              std::pair{std::wstring_view{L"options-copy.txt"}, static_cast<UINT>(IDM_PANE_COPY_TO_OTHER_WITH_OPTIONS)},
              std::pair{std::wstring_view{L"options-move.txt"}, static_cast<UINT>(IDM_PANE_MOVE_TO_OTHER_WITH_OPTIONS)},
@@ -7225,17 +7603,53 @@ public:
             return false;
         }
     }
-    HostClearTestPromptResultOverride();
+    confirmOn = {};
 
-    HostResetTestPromptRequestCount();
-    invokeForFocusedItem(L"routine-copy.txt", IDM_PANE_COPY_TO_OTHER);
-    state.Require(waitForPathState(destDir / L"routine-copy.txt", true, SelfTest::Scale(5000ms)), L"Routine F5-path copy did not reach the destination.");
-    state.Require(waitForCompletionMask(1u, SelfTest::Scale(5000ms)), L"Routine F5-path copy did not publish a successful terminal completion.");
-    state.Require(waitForPathState(sourceDir / L"routine-copy.txt", true, SelfTest::Scale(500ms)), L"Routine F5-path copy removed its source.");
-    state.Require(HostGetTestPromptRequestCount() == 0u, std::format(L"Routine copy showed {} generic prompt(s).", HostGetTestPromptRequestCount()));
-    if (! state.failure.empty())
+    // A covered destination must be identifiable even if the transfer would finish before
+    // the progress popup appears. Reuse the options dialog once and leave Preview open.
     {
-        return false;
+        g_folderWindow.TogglePreviewPane(FolderWindow::Pane::Left);
+        const auto closePreview = wil::scope_exit([]() noexcept
+        {
+            if (g_folderWindow.IsPreviewPaneOpenForSource(FolderWindow::Pane::Left))
+                g_folderWindow.TogglePreviewPane(FolderWindow::Pane::Left);
+        });
+        for (const auto& [name, commandId] : std::array<std::pair<std::wstring_view, UINT>, 2>{
+                 std::pair{std::wstring_view{L"options-copy.txt"}, static_cast<UINT>(IDM_PANE_COPY_TO_OTHER)},
+                 std::pair{std::wstring_view{L"options-move.txt"}, static_cast<UINT>(IDM_PANE_MOVE_TO_OTHER)},
+             })
+        {
+            HostResetTestPromptRequestCount();
+            invokeForFocusedItem(name, commandId);
+            HostPromptDebugSnapshot prompt{};
+            state.Require(waitForPromptCount(1u, SelfTest::Scale(5000ms)) && HostGetTestPromptRequestCount() == 1u &&
+                              HostGetTestLastPromptDebugSnapshot(prompt) && prompt.hasFileOperationOptions &&
+                              prompt.message.ends_with(destDir.native() + L"\\"),
+                          L"A pane command with Preview covering the target must show the exact folder in one dialog.");
+            state.Require(g_folderWindow.IsPreviewPaneOpenForSource(FolderWindow::Pane::Left) &&
+                              waitForPathState(sourceDir / name, true, SelfTest::Scale(500ms)) &&
+                              waitForPathState(destDir / name, false, SelfTest::Scale(500ms)),
+                          L"Cancel with Preview open changed the preview or the files.");
+            if (! state.failure.empty())
+                return false;
+        }
+        // A background Preview tab leaves the destination folder visible.
+        if (! state.Require(g_folderWindow.DebugSetPreviewPaneTab(FolderWindow::Pane::Right, false) &&
+                                g_folderWindow.IsPreviewPaneOpenForSource(FolderWindow::Pane::Left),
+                            L"Could not switch from Preview back to the destination folder."))
+            return false;
+        HostClearTestPromptResultOverride();
+
+        HostResetTestPromptRequestCount();
+        invokeForFocusedItem(L"routine-copy.txt", IDM_PANE_COPY_TO_OTHER);
+        state.Require(waitForPathState(destDir / L"routine-copy.txt", true, SelfTest::Scale(5000ms)), L"Routine F5-path copy did not reach the destination.");
+        state.Require(waitForCompletionMask(1u, SelfTest::Scale(5000ms)), L"Routine F5-path copy did not publish a successful terminal completion.");
+        state.Require(waitForPathState(sourceDir / L"routine-copy.txt", true, SelfTest::Scale(500ms)), L"Routine F5-path copy removed its source.");
+        state.Require(HostGetTestPromptRequestCount() == 0u, std::format(L"Routine copy showed {} generic prompt(s).", HostGetTestPromptRequestCount()));
+        if (! state.failure.empty())
+        {
+            return false;
+        }
     }
 
     HostResetTestPromptRequestCount();
@@ -7300,8 +7714,18 @@ public:
 
     for (const auto& [name, command, operation, bit] :
          std::array{std::tuple{std::wstring_view{L"accepted-options-copy.txt"}, static_cast<UINT>(IDM_PANE_COPY_TO_OTHER_WITH_OPTIONS), FILESYSTEM_COPY, 8u},
-                    std::tuple{std::wstring_view{L"accepted-options-move.txt"}, static_cast<UINT>(IDM_PANE_MOVE_TO_OTHER_WITH_OPTIONS), FILESYSTEM_MOVE, 16u}})
+                    std::tuple{std::wstring_view{L"accepted-options-move.txt"}, static_cast<UINT>(IDM_PANE_MOVE_TO_OTHER_WITH_OPTIONS), FILESYSTEM_MOVE, 16u},
+                    std::tuple{std::wstring_view{L"accepted-preview-copy.txt"}, static_cast<UINT>(IDM_PANE_COPY_TO_OTHER), FILESYSTEM_COPY, 32u},
+                    std::tuple{std::wstring_view{L"accepted-preview-move.txt"}, static_cast<UINT>(IDM_PANE_MOVE_TO_OTHER), FILESYSTEM_MOVE, 64u}})
     {
+        const bool preview = command == IDM_PANE_COPY_TO_OTHER || command == IDM_PANE_MOVE_TO_OTHER;
+        if (preview)
+            g_folderWindow.TogglePreviewPane(FolderWindow::Pane::Left);
+        const auto restorePreview = wil::scope_exit([preview]() noexcept
+        {
+            if (preview && g_folderWindow.IsPreviewPaneOpenForSource(FolderWindow::Pane::Left))
+                g_folderWindow.TogglePreviewPane(FolderWindow::Pane::Left);
+        });
         struct AcceptedPromptState final
         {
             AcceptedPromptState()                                      = default;
@@ -7328,6 +7752,7 @@ public:
             HRESULT verifyFocus               = E_PENDING;
             uint64_t links                    = 0;
             uint64_t verify                   = 0;
+            uint64_t collision                = 0;
             uint32_t verificationAvailability = 0;
             uint64_t execution                = 0;
             uint64_t bandwidth                = 0;
@@ -7448,8 +7873,30 @@ public:
                     HostGetTestLastPromptDebugSnapshot(prompt) && prompt.hasFileOperationOptions &&
                     prompt.presentation == (operation == FILESYSTEM_COPY ? HOST_PROMPT_PRESENTATION_COPY : HOST_PROMPT_PRESENTATION_MOVE);
                 observed->verificationAvailability = prompt.fileOperationOptions.verificationAvailability;
-                const bool verifyAvailable         = observed->verificationAvailability == HOST_FILE_OPERATION_VERIFICATION_SUPPORTED ||
-                                                     observed->verificationAvailability == HOST_FILE_OPERATION_VERIFICATION_CHECK_DURING_OPERATION;
+                const auto collisionLabel          = [](uint64_t value) -> std::wstring
+                {
+                    switch (value)
+                    {
+                        case HOST_FILE_OPERATION_COLLISION_ASK: return LoadStringResource(nullptr, IDS_FILEOPS_CONFIRM_COLLISION_ASK);
+                        case HOST_FILE_OPERATION_COLLISION_SKIP: return LoadStringResource(nullptr, IDS_FILEOPS_CONFIRM_LINKS_SKIP);
+                        case HOST_FILE_OPERATION_COLLISION_KEEP_BOTH: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_KEEP_BOTH);
+                        case HOST_FILE_OPERATION_COLLISION_REPLACE_OLDER: return LoadStringResource(nullptr, IDS_FILEOPS_CONFIRM_COLLISION_REPLACE_OLDER);
+                        default: return {};
+                    }
+                };
+                // Each command must start back at Ask. Copy accepts Keep both,
+                // Move accepts Replace older. Neither task changes a future default.
+                bool collisionChanged = prompt.fileOperationOptions.collisionPolicy == HOST_FILE_OPERATION_COLLISION_ASK;
+                for (const auto next :
+                     {HOST_FILE_OPERATION_COLLISION_SKIP, HOST_FILE_OPERATION_COLLISION_KEEP_BOTH, HOST_FILE_OPERATION_COLLISION_REPLACE_OLDER})
+                {
+                    collisionChanged =
+                        collisionChanged && cycle(0xF006u, IDS_FILEOPS_CONFIRM_COLLISION, collisionLabel, observed->collision) && observed->collision == next;
+                    if (operation == FILESYSTEM_COPY && next == HOST_FILE_OPERATION_COLLISION_KEEP_BOTH)
+                        break;
+                }
+                const bool verifyAvailable = observed->verificationAvailability == HOST_FILE_OPERATION_VERIFICATION_SUPPORTED ||
+                                             observed->verificationAvailability == HOST_FILE_OPERATION_VERIFICATION_CHECK_DURING_OPERATION;
                 // The prepared capability result owns the caption and choices. Local Copy is managed;
                 // only the same-volume native Move in this fixture has Not applicable verification.
                 bool verifyValidated =
@@ -7554,7 +8001,7 @@ public:
                 observed->verifyValidated  = verifyValidated;
                 observed->executionChanged = executionChanged;
                 observed->bandwidthChanged = bandwidthChanged;
-                observed->changed          = linksChanged && verifyValidated && executionChanged && bandwidthChanged;
+                observed->changed          = linksChanged && collisionChanged && verifyValidated && executionChanged && bandwidthChanged;
                 observed->accepted =
                     observed->changed && InvokeVisibleDescendantByName(
                                              overlay,
@@ -7584,13 +8031,14 @@ public:
         state.Require(workerCompleted && observed->opened && observed->changed && observed->accepted && HostGetTestPromptRequestCount() == 1u &&
                           ! HostIsPromptShutdown(),
                       std::format(L"Live Copy/Move confirmation must acknowledge every changed option and accept exactly once: "
-                                  L"worker={}, opened={}, links={}, verifyValidated={}, execution={}, bandwidth={}, accepted={}, "
+                                  L"worker={}, opened={}, links={}, collision={}, verifyValidated={}, execution={}, bandwidth={}, accepted={}, "
                                   L"promptCaptured={}, availability={}, verifyFound={}, verifyValue={}, "
                                   L"verifyEnabledHr=0x{:08X}, verifyEnabled={}, verifyFocusableHr=0x{:08X}, verifyFocusable={}, "
                                   L"verifyInvoke=0x{:08X}, verifyFocus=0x{:08X}, prompts={}, shutdown={}.",
                                   workerCompleted,
                                   observed->opened,
                                   observed->linksChanged,
+                                  observed->collision,
                                   observed->verifyValidated,
                                   observed->executionChanged,
                                   observed->bandwidthChanged,
@@ -7642,6 +8090,14 @@ public:
         state.Require(task && plans && ! plans->empty(), L"Accepted live options must reach an immutable Copy/Move task plan.");
         if (! state.failure.empty())
             return false;
+        const auto preset = [&]
+        {
+            std::scoped_lock lock(task->_conflictArbiter.mutex);
+            return task->_conflictArbiter.presetPolicy;
+        }();
+        state.Require(
+            preset == (operation == FILESYSTEM_COPY ? FileOperations::PresetCollisionPolicy::KeepBoth : FileOperations::PresetCollisionPolicy::ReplaceOlder),
+            L"The selected collision rule must reach only this task.");
         for (const auto& plan : *plans)
         {
             const auto options = std::visit([](const auto& typed) noexcept { return typed.options; }, plan);
@@ -7660,6 +8116,13 @@ public:
                           TextFileEqualsForFileOpsPrompt(destDir / name, "pane-transfer-options") &&
                           waitForPathState(sourceDir / name, operation == FILESYSTEM_COPY, SelfTest::Scale(500ms)),
                       L"Accepted Copy/Move options must finish with exact destination bytes and correct source disposition.");
+        if (preview)
+        {
+            HostPromptDebugSnapshot captured{};
+            state.Require(HostGetTestLastPromptDebugSnapshot(captured) && captured.message.ends_with(destDir.native() + L"\\") &&
+                              g_folderWindow.IsPreviewPaneOpenForSource(FolderWindow::Pane::Left),
+                          L"Editing options while Preview covers the target must preserve the displayed destination and keep Preview open.");
+        }
         state.Require(observed->execution == HOST_FILE_OPERATION_EXECUTION_PARALLEL,
                       std::format(L"Changing Start from the idle Queue default must select Parallel. Observed mode {}.", observed->execution));
         state.Require(fileOps->GetQueueNewTasks() && savedQueueMode() == originalSavedQueueMode,
@@ -7669,7 +8132,127 @@ public:
         completedAcceptedTask = true;
     }
 
-    return state.failure.empty();
+    {
+        using FileOps           = FolderWindow::FileOperationState;
+        using Hit               = FileOperationsPopupInternal::PopupHitTest::Kind;
+        const auto findBulkTask = [&]() noexcept -> FileOps::Task*
+        {
+            std::vector<FileOps::Task*> tasks;
+            fileOps->CollectTasks(tasks);
+            const auto found = std::ranges::find_if(tasks,
+                                                    [&](const auto* task) noexcept
+            {
+                return task && task->_operation == FILESYSTEM_MOVE && task->_sourcePaths.size() == 1u &&
+                       OrdinalString::EqualsNoCasePath(task->_sourcePaths.front(), bulkSource);
+            });
+            return found == tasks.end() ? nullptr : *found;
+        };
+        const bool previousAutoDismiss = fileOps->GetAutoDismissSuccess();
+        const auto previousAnswer      = HostGetTestPromptResultOverride();
+        fileOps->SetAutoDismissSuccess(false);
+        HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
+        uint64_t bulkTaskId = 0u;
+        HWND popup          = nullptr;
+        const auto cleanup  = wil::scope_exit([&]() noexcept
+        {
+            HostClearTestPromptResultQueue();
+            if (popup)
+                static_cast<void>(DismissVisibleOwnedDxUiContextMenuForFileOps(popup, SelfTest::Scale(1000ms)));
+            if (auto* task = findBulkTask())
+                task->RequestCancel();
+            const auto drained = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept { return ! findBulkTask(); },
+                                                                               {.timeout = SelfTest::Scale(5000ms), .operationName = L"nested F6 cleanup"});
+            if (! state.Require(drained.conditionMet, drained.timeoutDiagnostic))
+                preserveRootOnIncomplete = true;
+            if (bulkTaskId != 0u)
+                fileOps->DismissCompletedTask(bulkTaskId);
+            HostSetTestPromptResultOverride(previousAnswer);
+            fileOps->SetAutoDismissSuccess(previousAutoDismiss);
+        });
+
+        HostResetTestPromptRequestCount();
+        invokeForFocusedItem(kBulkMoveFolder, IDM_PANE_MOVE_TO_OTHER);
+        fileOps->DebugEnsurePopupVisibleForSelfTest();
+        popup = fileOps->GetPopupHwndForSelfTest();
+        FileOperationsPopupInternal::TaskSnapshot pending{};
+        const auto collisionReady = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            auto* task = findBulkTask();
+            if (! task || ! popup)
+                return false;
+            bulkTaskId = task->GetId();
+            return DebugGetFileOperationsPopupTaskSnapshot(popup, bulkTaskId, pending) && pending.conflict.active && pending.conflict.buttonsPublishable;
+        },
+            {.timeout = SelfTest::Scale(5000ms), .operationName = L"nested F6 collision"});
+        if (! state.Require(collisionReady.conditionMet && HostGetTestPromptRequestCount() == 0u,
+                            L"Routine F6 into an existing folder must reach a file collision without a generic confirmation."))
+            return false;
+
+        static_cast<void>(DebugInvokeFileOperationsPopup(popup, {Hit::TaskConflictMore, bulkTaskId, 0u, pending.conflict.generation}));
+        const HWND menu = WaitForWindow([&]() noexcept { return FindVisibleOwnedDxUiContextMenuWindowForFileOps(popup); }, SelfTest::Scale(3000ms));
+        DxUi::ContextMenuPopupDebugState menuState{};
+        if (! state.Require(menu && DxUi::DebugGetContextMenuPopupState(menu, menuState), L"Open the real nested F6 Collision rules menu."))
+            return false;
+        const auto label  = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_MATCHING_NAMES);
+        const auto choice = std::ranges::find(menuState.itemTexts, label);
+        D2D1_RECT_F bounds{};
+        if (! state.Require(! label.empty() && choice != menuState.itemTexts.end() &&
+                                DxUi::DebugGetContextMenuPopupItemRect(menu, static_cast<size_t>(choice - menuState.itemTexts.begin()), bounds),
+                            L"The nested F6 Collision rules menu must offer Delete source files with matching names."))
+            return false;
+
+        const float scale  = static_cast<float>(GetDpiForWindow(menu)) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+        const LPARAM point = MAKELPARAM(static_cast<SHORT>(std::lround((bounds.left + bounds.right) * 0.5f * scale)),
+                                        static_cast<SHORT>(std::lround((bounds.top + bounds.bottom) * 0.5f * scale)));
+        HostQueueTestPromptResults({HOST_PROMPT_RESULT_OK});
+        static_cast<void>(SendMessageW(menu, WM_LBUTTONDOWN, MK_LBUTTON, point));
+        static_cast<void>(SendMessageW(menu, WM_LBUTTONUP, 0, point));
+        const bool asked = waitForPromptCount(1u, SelfTest::Scale(5000ms));
+        HostPromptDebugSnapshot warning{};
+        if (! state.Require(asked && HostGetTestPromptRequestCount() == 1u && HostGetTestLastPromptDebugSnapshot(warning) && warning.targetWindow == popup &&
+                                warning.buttons == HOST_PROMPT_BUTTONS_OK_CANCEL && warning.defaultResult == HOST_PROMPT_RESULT_CANCEL &&
+                                warning.message == LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_MATCHING_NAMES_WARNING),
+                            L"Nested F6 must ask once with the default-Cancel matching-name warning."))
+            return false;
+
+        std::vector<FileOps::CompletedTaskSummary> completed;
+        const auto terminal = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            if (fileOps->FindTask(bulkTaskId))
+                return false;
+            completed.clear();
+            fileOps->CollectCompletedTasks(completed);
+            return std::ranges::find(completed, bulkTaskId, &FileOps::CompletedTaskSummary::taskId) != completed.end();
+        },
+            {.timeout = SelfTest::Scale(10000ms), .operationName = L"nested F6 completion"});
+        if (! state.Require(terminal.conditionMet, terminal.timeoutDiagnostic))
+            return false;
+        const auto summary = std::ranges::find(completed, bulkTaskId, &FileOps::CompletedTaskSummary::taskId);
+        std::error_code ec;
+        const bool removed           = ! std::filesystem::exists(bulkSource, ec) && ! ec;
+        const bool existingBytesKept = std::ranges::all_of(
+            kBulkMovePairs, [&](const auto& pair) noexcept { return TextFileEqualsForFileOpsPrompt(bulkDestination / pair.name, pair.destinationBytes); });
+        if (! state.Require(
+                summary->resultHr == S_OK && summary->alreadyThereSourceRemovedCount == kBulkMovePairs.size() && summary->publishedItemCount == 0u &&
+                    summary->hasWorkItemSummary &&
+                    summary->resultSummary == FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_REMOVED, kBulkMovePairs.size()) && summary->errorCount == 0u &&
+                    HostGetTestPromptRequestCount() == 1u && removed && existingBytesKept,
+                std::format(L"Nested F6 should remove all three source files and keep every destination. Status 0x{:08X}, removed {}, published {}, "
+                            L"errors {}, prompts {}, source tree gone {}, destination bytes kept {}, summary '{}'.",
+                            static_cast<unsigned long>(summary->resultHr),
+                            summary->alreadyThereSourceRemovedCount,
+                            summary->publishedItemCount,
+                            summary->errorCount,
+                            HostGetTestPromptRequestCount(),
+                            removed,
+                            existingBytesKept,
+                            summary->resultSummary)))
+            return false;
+    }
+
+    return TestLargeRoutinePaneTransferPreparation(mainWindow, state, *fileOps, root, preserveRootOnIncomplete);
 }
 
 [[nodiscard]] bool TestFileOperationsCompletedPostFailureStillAppliesUiContract(HWND /*mainWindow*/, CaseState& state) noexcept
@@ -11700,10 +12283,8 @@ struct FileOperationsPopupTestFixture final
     const uint64_t expectedSourceBytes      = fixture.expectedSourceBytes;
     const uint64_t expectedDestinationBytes = fixture.expectedDestinationBytes;
 
-    const std::array expectedActions{
-        ConflictAction::Overwrite, ConflictAction::KeepBoth, ConflictAction::Skip, ConflictAction::ReplaceLarger, ConflictAction::Cancel};
-    const std::array expectedPrimaryActions{
-        ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::ReplaceLarger, ConflictAction::Cancel};
+    const std::array expectedActions{ConflictAction::Overwrite, ConflictAction::KeepBoth, ConflictAction::Skip, ConflictAction::Cancel};
+    const std::array expectedPrimaryActions{ConflictAction::KeepBoth, ConflictAction::Overwrite, ConflictAction::Skip, ConflictAction::Cancel};
     const auto matchesPublishedActions = [](const auto& actual, size_t actualCount, const auto& expected) noexcept
     {
         if (actualCount != expected.size())
@@ -11720,7 +12301,7 @@ struct FileOperationsPopupTestFixture final
         return true;
     };
     state.Require(matchesPublishedActions(taskSnapshot.conflict.actions, taskSnapshot.conflict.actionCount, expectedActions),
-                  L"Exists conflict should preserve the engine's complete ordered action set.");
+                  L"A single-file Exists conflict should offer only Replace, Keep Both, Skip, and Cancel in engine order.");
     state.Require(matchesPublishedActions(taskSnapshot.conflict.primaryActions, taskSnapshot.conflict.primaryActionCount, expectedPrimaryActions),
                   L"Exists conflict should publish Keep Both, Replace, Skip, and Cancel as its primary placement.");
     state.Require(taskSnapshot.conflict.overflowActionCount == 0u,
@@ -12214,12 +12795,11 @@ struct FileOperationsPopupTestFixture final
         return false;
     };
 
-    state.Require(layout.conflictPrimaryActionCount == 5u && layout.conflictPrimaryActions[0] == static_cast<uint8_t>(ConflictAction::KeepBoth) &&
+    state.Require(layout.conflictPrimaryActionCount == 4u && layout.conflictPrimaryActions[0] == static_cast<uint8_t>(ConflictAction::KeepBoth) &&
                       layout.conflictPrimaryActions[1] == static_cast<uint8_t>(ConflictAction::Overwrite) &&
                       layout.conflictPrimaryActions[2] == static_cast<uint8_t>(ConflictAction::Skip) &&
-                      layout.conflictPrimaryActions[3] == static_cast<uint8_t>(ConflictAction::ReplaceLarger) &&
-                      layout.conflictPrimaryActions[4] == static_cast<uint8_t>(ConflictAction::Cancel),
-                  L"An eligible name conflict must publish Keep Both, Replace, Skip, Replace larger, and Cancel in that order.");
+                      layout.conflictPrimaryActions[3] == static_cast<uint8_t>(ConflictAction::Cancel),
+                  L"The single-file name conflict must publish Keep Both, Replace, Skip, and Cancel in that order.");
     state.Require(layoutHasPrimaryAction(ConflictAction::Overwrite), L"Conflict prompt should keep Overwrite as a primary action.");
     state.Require(layoutHasPrimaryAction(ConflictAction::KeepBoth), L"Conflict prompt should expose Keep Both as a primary action.");
     state.Require(layoutHasPrimaryAction(ConflictAction::Cancel), L"Conflict prompt should keep its safe Cancel action directly visible.");
@@ -12381,9 +12961,26 @@ struct FileOperationsPopupTestFixture final
     PumpPendingMessages();
     Trace(L"FileOpsPopupPresentation: compact expanded snapshot begin");
     FileOperationsPopupInternal::PopupLayoutDebugSnapshot compactExpandedLayout{};
-    compactExpandedLayout.taskId = taskId.value();
-    state.Require(DebugGetFileOperationsPopupLayoutSnapshot(popup, compactExpandedLayout),
-                  L"Failed to capture compact-density expanded file-operation layout snapshot.");
+    // The logical expansion precedes the prepared frame containing the hosted controls.
+    // Wait for that frame, just as when restoring the footer-only window below.
+    const auto compactExpanded = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        RedrawWindow(popup, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        compactExpandedLayout.taskId = taskId.value();
+        return DebugGetFileOperationsPopupLayoutSnapshot(popup, compactExpandedLayout) && compactExpandedLayout.popupCompactDensity &&
+               ! compactExpandedLayout.taskCompactRow && ! compactExpandedLayout.taskCollapsed && ! compactExpandedLayout.autoResizeMotionActive &&
+               compactExpandedLayout.conflictApplyToAllVisible && compactExpandedLayout.conflictApplyToAllIsCheckbox &&
+               compactExpandedLayout.conflictButtonsPublishable;
+    },
+        {.timeout = SelfTest::Scale(3000ms), .operationName = L"compact conflict actions after expansion"});
+    state.Require(compactExpanded.conditionMet,
+                  std::format(L"Compact conflict controls did not finish expanding (compact={}, collapsed={}, resizing={}, checkbox={}, actions={}).",
+                              compactExpandedLayout.taskCompactRow,
+                              compactExpandedLayout.taskCollapsed,
+                              compactExpandedLayout.autoResizeMotionActive,
+                              compactExpandedLayout.conflictApplyToAllVisible,
+                              compactExpandedLayout.conflictButtonsPublishable));
     Trace(L"FileOpsPopupPresentation: compact expanded snapshot complete");
     state.Require(compactExpandedLayout.popupCompactDensity, L"Expanding the compact-density row should keep compact density enabled.");
     state.Require(! compactExpandedLayout.taskCompactRow, L"Compact-density task chevron should expand the task row.");
@@ -12462,15 +13059,34 @@ struct FileOperationsPopupTestFixture final
     RECT expandedPopupRectBeforeFooterOnly{};
     state.Require(GetWindowRect(popup, &expandedPopupRectBeforeFooterOnly) != FALSE,
                   L"Failed to capture expanded popup placement before footer-only collapse.");
+    const LONG expandedHeight       = expandedPopupRectBeforeFooterOnly.bottom - expandedPopupRectBeforeFooterOnly.top;
+    const auto readFooterTransition = [&](FileOperationsPopupInternal::PopupLayoutDebugSnapshot& snapshot, RECT& window) noexcept
+    {
+        // The toggle updates settings immediately. The next prepared frame changes the HWND size and the hosted controls.
+        RedrawWindow(popup, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        snapshot.taskId = taskId.value();
+        return DebugGetFileOperationsPopupLayoutSnapshot(popup, snapshot) && GetWindowRect(popup, &window) != FALSE;
+    };
 
     FileOperationsPopupInternal::PopupSelfTestInvoke collapseDetails{};
     collapseDetails.kind = FileOperationsPopupInternal::PopupHitTest::Kind::FooterToggleDetails;
     state.Require(DebugInvokeFileOperationsPopup(popup, collapseDetails), L"Failed to invoke the footer details collapse toggle.");
-    PumpPendingMessages();
 
     FileOperationsPopupInternal::PopupLayoutDebugSnapshot footerOnlyLayout{};
-    footerOnlyLayout.taskId = taskId.value();
-    state.Require(DebugGetFileOperationsPopupLayoutSnapshot(popup, footerOnlyLayout), L"Failed to capture footer-only file-operation layout snapshot.");
+    RECT footerOnlyPopupRect{};
+    const auto collapsed = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        return readFooterTransition(footerOnlyLayout, footerOnlyPopupRect) && footerOnlyLayout.footerOnly && ! footerOnlyLayout.autoResizeMotionActive &&
+               footerOnlyPopupRect.bottom - footerOnlyPopupRect.top < expandedHeight;
+    },
+        {.timeout = SelfTest::Scale(3000ms), .operationName = L"footer-only popup layout and window size"});
+    state.Require(collapsed.conditionMet,
+                  std::format(L"Footer-only popup should shrink to its footer band. Expanded height={}, current height={}, footer only={}, resize active={}.",
+                              expandedHeight,
+                              footerOnlyPopupRect.bottom - footerOnlyPopupRect.top,
+                              footerOnlyLayout.footerOnly,
+                              footerOnlyLayout.autoResizeMotionActive));
     state.Require(footerOnlyLayout.footerOnly, L"Footer details collapse should persist the footer-only popup state.");
     state.Require(footerOnlyLayout.footerVisibleButtonCount >= 4u,
                   std::format(L"Footer-only popup should keep the footer controls visible; saw {}.", footerOnlyLayout.footerVisibleButtonCount));
@@ -12482,10 +13098,6 @@ struct FileOperationsPopupTestFixture final
     state.Require(footerOnlyLayout.footerDetailsToggleRightAligned, L"Footer-only popup should keep the details chevron right-aligned.");
     state.Require(! footerOnlyLayout.footerAggregateProgressVisible, L"Footer-only mode must not reintroduce aggregate progress for an actionable conflict.");
     state.Require(! footerOnlyLayout.hasVisibleButtonOverlap, L"Footer-only popup rendered overlapping button hit targets.");
-    RECT footerOnlyPopupRect{};
-    state.Require(GetWindowRect(popup, &footerOnlyPopupRect) != FALSE, L"Failed to capture footer-only popup placement.");
-    state.Require((footerOnlyPopupRect.bottom - footerOnlyPopupRect.top) < (expandedPopupRectBeforeFooterOnly.bottom - expandedPopupRectBeforeFooterOnly.top),
-                  L"Footer-only popup should shrink to its footer band.");
     if (! state.failure.empty())
     {
         return false;
@@ -12510,21 +13122,35 @@ struct FileOperationsPopupTestFixture final
     FileOperationsPopupInternal::PopupSelfTestInvoke expandDetails{};
     expandDetails.kind = FileOperationsPopupInternal::PopupHitTest::Kind::FooterToggleDetails;
     state.Require(DebugInvokeFileOperationsPopup(popup, expandDetails), L"Failed to restore expanded file-operation details.");
-    PumpPendingMessages();
 
     FileOperationsPopupInternal::PopupLayoutDebugSnapshot restoredLayout{};
-    restoredLayout.taskId = taskId.value();
-    state.Require(DebugGetFileOperationsPopupLayoutSnapshot(popup, restoredLayout), L"Failed to capture restored file-operation layout snapshot.");
-    state.Require(! restoredLayout.footerOnly, L"Restoring details should clear the footer-only popup state.");
-    state.Require(restoredLayout.conflictApplyToAllVisible, L"Restored conflict prompt should show the apply-to-all toggle.");
     RECT restoredExpandedPopupRect{};
-    state.Require(GetWindowRect(popup, &restoredExpandedPopupRect) != FALSE, L"Failed to capture expanded popup placement after recreation.");
     constexpr LONG kPlacementTolerancePx = 4;
-    state.Require(std::abs(restoredExpandedPopupRect.left - expandedPopupRectBeforeFooterOnly.left) <= kPlacementTolerancePx &&
-                      std::abs(restoredExpandedPopupRect.top - expandedPopupRectBeforeFooterOnly.top) <= kPlacementTolerancePx &&
-                      std::abs(restoredExpandedPopupRect.right - expandedPopupRectBeforeFooterOnly.right) <= kPlacementTolerancePx &&
-                      std::abs(restoredExpandedPopupRect.bottom - expandedPopupRectBeforeFooterOnly.bottom) <= kPlacementTolerancePx,
-                  L"Expanding a recreated footer-only popup should restore the previous expanded placement.");
+    const auto restored                  = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        return readFooterTransition(restoredLayout, restoredExpandedPopupRect) && ! restoredLayout.footerOnly && ! restoredLayout.autoResizeMotionActive &&
+               restoredLayout.conflictApplyToAllVisible &&
+               std::abs(restoredExpandedPopupRect.left - expandedPopupRectBeforeFooterOnly.left) <= kPlacementTolerancePx &&
+               std::abs(restoredExpandedPopupRect.top - expandedPopupRectBeforeFooterOnly.top) <= kPlacementTolerancePx &&
+               std::abs(restoredExpandedPopupRect.right - expandedPopupRectBeforeFooterOnly.right) <= kPlacementTolerancePx &&
+               std::abs(restoredExpandedPopupRect.bottom - expandedPopupRectBeforeFooterOnly.bottom) <= kPlacementTolerancePx;
+    },
+        {.timeout = SelfTest::Scale(3000ms), .operationName = L"expanded popup placement after recreation"});
+    state.Require(restored.conditionMet,
+                  std::format(L"A recreated footer-only popup should restore the expanded conflict and previous placement. "
+                              L"Expected ({},{},{},{}), got ({},{},{},{}), footer only={}, Apply to all={}, resize active={}.",
+                              expandedPopupRectBeforeFooterOnly.left,
+                              expandedPopupRectBeforeFooterOnly.top,
+                              expandedPopupRectBeforeFooterOnly.right,
+                              expandedPopupRectBeforeFooterOnly.bottom,
+                              restoredExpandedPopupRect.left,
+                              restoredExpandedPopupRect.top,
+                              restoredExpandedPopupRect.right,
+                              restoredExpandedPopupRect.bottom,
+                              restoredLayout.footerOnly,
+                              restoredLayout.conflictApplyToAllVisible,
+                              restoredLayout.autoResizeMotionActive));
     if (! state.failure.empty())
     {
         return false;
@@ -12596,8 +13222,9 @@ struct FileOperationsPopupTestFixture final
     }
 
     state.Require(taskFinished, L"Compact conflict prompt task did not finish after resolving the overflow action.");
-    // I35 R5.6: a skip the user chose is an Information note, never a counted warning. The card stays
-    // Partial and keeps its overflow actions (Show log, Export) for the retained note.
+    // An intentional Skip keeps its note and inspection actions without requesting attention.
+    state.Require(completedSnapshot.quietUserChoice && completedSnapshot.statusKind == FileOperationsPopupInternal::TaskSnapshot::StatusKind::Done,
+                  L"A confirmed Skip should finish quietly and keep the result available for inspection.");
     state.Require(completedSnapshot.warningCount == 0u && completedSnapshot.errorCount == 0u && completedSnapshot.noteCount > 0u &&
                       completedSnapshot.skippedItemCount > 0u && completedSnapshot.hasRetainedDiagnostics,
                   std::format(L"Skipping a conflict should leave a retained skip note for the collapsed More menu, not a warning "
@@ -12638,7 +13265,8 @@ struct FileOperationsPopupTestFixture final
     {
         PumpPendingMessages();
         FileOperationsPopupInternal::TaskSnapshot completed{};
-        if (DebugGetFileOperationsPopupTaskSnapshot(fixture.popup, fixture.taskId.value(), completed) && completed.finished)
+        if (DebugGetFileOperationsPopupTaskSnapshot(fixture.popup, fixture.taskId.value(), completed) && completed.finished &&
+            completed.statusKind == FileOperationsPopupInternal::TaskSnapshot::StatusKind::Done && ! completed.conflict.active)
         {
             taskFinished = true;
             break;
@@ -12650,21 +13278,17 @@ struct FileOperationsPopupTestFixture final
     state.Require(TextFileEqualsForFileOpsPrompt(fixture.dest, "existing payload"), L"Keep Both must preserve the original colliding destination.");
     state.Require(TextFileEqualsForFileOpsPrompt(uniqueDestination, "new payload"), L"Keep Both must copy to the first available provider-aware sibling name.");
     FileOperationsPopupInternal::PopupLayoutDebugSnapshot completedLayout{};
-    completedLayout.taskId          = fixture.taskId.value();
-    const auto notificationDeadline = std::chrono::steady_clock::now() + SelfTest::Scale(2000ms);
-    bool completionAnnounced        = false;
-    while (std::chrono::steady_clock::now() < notificationDeadline)
-    {
-        PumpPendingMessages();
-        if (DebugGetFileOperationsPopupLayoutSnapshot(fixture.popup, completedLayout) &&
-            completedLayout.hostedAccessibilityNotificationCount > beforeLayout.hostedAccessibilityNotificationCount)
-        {
-            completionAnnounced = true;
-            break;
-        }
-        std::this_thread::sleep_for(20ms);
-    }
-    state.Require(completionAnnounced, L"Task completion should raise a hosted UIA notification after the needs-attention announcement.");
+    completedLayout.taskId = fixture.taskId.value();
+    RedrawWindow(fixture.popup, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    PumpPendingMessages();
+    state.Require(DebugGetFileOperationsPopupLayoutSnapshot(fixture.popup, completedLayout) &&
+                      completedLayout.taskStatusKind == FileOperationsPopupInternal::TaskSnapshot::StatusKind::Done,
+                  L"Keep Both must leave a successful Done card after resolving the conflict.");
+    state.Require(beforeLayout.hostedAccessibilityNotificationCount > 0u &&
+                      completedLayout.hostedAccessibilityNotificationCount == beforeLayout.hostedAccessibilityNotificationCount,
+                  std::format(L"After announcing the conflict, successful Keep Both should finish quietly. Notification count changed from {} to {}.",
+                              beforeLayout.hostedAccessibilityNotificationCount,
+                              completedLayout.hostedAccessibilityNotificationCount));
     return state.failure.empty();
 }
 
@@ -12831,8 +13455,8 @@ template <size_t TaskCount>
     state.Require(completedLayout.completedOpenDestinationActionVisible, L"Completed diagnostic task should expose Open destination in the More action set.");
     state.Require(completedLayout.completedRevealDestinationActionVisible, L"Completed diagnostic task should expose Reveal item in the More action set.");
     state.Require(! completedLayout.taskHasVisibleButtonOverlap, L"Completed diagnostic task rendered overlapping button hit targets.");
-    state.Require(completedLayout.taskStatusKind == FileOperationsPopupInternal::TaskSnapshot::StatusKind::Partial,
-                  L"Completed diagnostic task should surface a single partial/needs-attention status.");
+    state.Require(completedLayout.taskStatusKind == FileOperationsPopupInternal::TaskSnapshot::StatusKind::Done,
+                  L"Expanding a completed Skip should preserve the Done status even with Notes visible.");
     state.Require(completedLayout.taskStatusActiveStateCount == 1u,
                   std::format(L"Completed diagnostic task should have exactly one active status; saw {}.", completedLayout.taskStatusActiveStateCount));
     state.Require(
@@ -13070,6 +13694,10 @@ template <size_t TaskCount>
         if (DebugGetFileOperationsPopupTaskSnapshot(popup, aggregateConflictTaskId, aggregateFinishedSnapshot) && aggregateFinishedSnapshot.finished)
         {
             aggregateConflictFinished = true;
+            state.Require(aggregateFinishedSnapshot.quietUserChoice &&
+                              aggregateFinishedSnapshot.statusKind == FileOperationsPopupInternal::TaskSnapshot::StatusKind::Done &&
+                              aggregateFinishedSnapshot.warningCount == 0u && aggregateFinishedSnapshot.errorCount == 0u,
+                          L"A second explicit Skip should also finish as Done without a warning.");
             break;
         }
         std::this_thread::sleep_for(20ms);
@@ -13188,24 +13816,32 @@ template <size_t TaskCount>
         std::this_thread::sleep_for(20ms);
     }
     state.Require(successCollapseObserved, L"Failed to observe the completed success task after its UI-thread auto-collapse transition.");
-    using CompletedSummary                  = FolderWindow::FileOperationState::CompletedTaskSummary;
-    constexpr uint64_t cleanCompanionTaskId = 0xFA260001u;
-    CompletedSummary cleanCompanion{};
-    cleanCompanion.taskId        = cleanCompanionTaskId;
-    cleanCompanion.operation     = FILESYSTEM_COPY;
-    cleanCompanion.resultHr      = S_OK;
-    cleanCompanion.completedTick = GetTickCount64();
-    fileOps->DebugAppendCompletedTaskForSelfTest(std::move(cleanCompanion));
+    // The two explicit skips and the copied file all belong in Completed. A separate
+    // failed task must remain visible and survive Clear completed.
+    using CompletedSummary                   = FolderWindow::FileOperationState::CompletedTaskSummary;
+    constexpr uint64_t failedCompanionTaskId = 0xFA260001u;
+    CompletedSummary failedCompanion{};
+    failedCompanion.taskId          = failedCompanionTaskId;
+    failedCompanion.operation       = FILESYSTEM_COPY;
+    failedCompanion.resultHr        = E_ACCESSDENIED;
+    failedCompanion.errorCount      = 1u;
+    failedCompanion.failedItemCount = 1u;
+    failedCompanion.completedTick   = GetTickCount64();
+    fileOps->DebugAppendCompletedTaskForSelfTest(std::move(failedCompanion));
     RedrawWindow(popup, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
     successLayout        = {};
     successLayout.taskId = successTaskId;
-    state.Require(DebugGetFileOperationsPopupLayoutSnapshot(popup, successLayout), L"Read the layout with both clean results.");
-    state.Require(successLayout.completedGroupVisible, L"Two clean file operations should show a Completed (N) group.");
+    state.Require(DebugGetFileOperationsPopupLayoutSnapshot(popup, successLayout), L"Read the layout with both skips, a copy and a failed neighbor.");
+    state.Require(successLayout.completedGroupVisible, L"The copy and both explicit skips should show a Completed (N) group.");
     state.Require(successLayout.completedGroupExpanded, L"Completed group should start expanded so completed-card actions remain discoverable.");
     state.Require(successLayout.completedGroupAnimationEnabled, L"Completed group should use bounded expand/collapse motion when reduced motion is off.");
-    state.Require(successLayout.completedGroupCount == 2u && successLayout.completedGroupCompletedCount == 2u &&
+    const std::array<uint64_t, 3> groupedTaskIds{{taskId.value(), aggregateConflictTaskId, successTaskId}};
+    state.Require(successLayout.completedGroupCount == groupedTaskIds.size() && successLayout.completedGroupCompletedCount == groupedTaskIds.size() &&
                       successLayout.completedGroupCanceledCount == 0u,
-                  L"The Completed group should show exactly the two clean successes.");
+                  std::format(L"Completed must include one copy and both skips. Got total={}, completed={}, canceled={}.",
+                              successLayout.completedGroupCount,
+                              successLayout.completedGroupCompletedCount,
+                              successLayout.completedGroupCanceledCount));
     state.Require(successLayout.completedGroupVisibleTaskCount == successLayout.completedGroupCount,
                   std::format(L"Expanded completed group should show all grouped tasks; visible={}, total={}.",
                               successLayout.completedGroupVisibleTaskCount,
@@ -13213,7 +13849,7 @@ template <size_t TaskCount>
     state.Require(successLayout.taskAutoCollapsedOnCompletion, L"Completed success task should auto-collapse when it first finishes.");
     state.Require(successLayout.taskCompactRow, L"Auto-collapsed completed success task should render as a compact row.");
     state.Require(successLayout.taskCompactProgressVisible, L"Auto-collapsed completed success task should keep compact progress visible.");
-    const std::array<uint64_t, 4> completedTaskIds{{taskId.value(), aggregateConflictTaskId, successTaskId, cleanCompanionTaskId}};
+    const std::array<uint64_t, 4> completedTaskIds{{taskId.value(), aggregateConflictTaskId, successTaskId, failedCompanionTaskId}};
     // Compact cards legitimately have no Dismiss action. Witness task-owned
     // raw providers across the virtualized viewport without requiring one
     // presentation's caption or forcing every task into the same frame.
@@ -13473,18 +14109,14 @@ template <size_t TaskCount>
                   L"Collapsed result badge tooltips should explain the category instead of repeating the visible count.");
     state.Require(collapsedGroupLayout.completedGroupClearTooltipEmpty, L"Clear completed should not expose a tooltip that merely repeats its visible label.");
     state.Require(collapsedGroupLayout.taskHiddenByCompletedGroup, L"Selected completed task should report hidden while the group is collapsed.");
-    const std::array<uint64_t, 2> groupedTaskIds{{successTaskId, cleanCompanionTaskId}};
     std::array<size_t, groupedTaskIds.size()> collapsedTaskProviders{};
     const bool collapsedTreeComplete = CountCompletedTaskRawProviders(popup, groupedTaskIds, collapsedTaskProviders);
     state.Require(collapsedTreeComplete && std::ranges::all_of(collapsedTaskProviders, [](size_t count) noexcept { return count == 0u; }),
-                  L"The first collapsed frame must retire both clean tasks' hosted UIA controls.");
-    for (const uint64_t problemTaskId : {taskId.value(), aggregateConflictTaskId})
-    {
-        FileOperationsPopupInternal::PopupLayoutDebugSnapshot problemLayout{};
-        problemLayout.taskId = problemTaskId;
-        state.Require(DebugGetFileOperationsPopupLayoutSnapshot(popup, problemLayout) && ! problemLayout.taskHiddenByCompletedGroup,
-                      L"Collapsed clean results must leave problem cards visible.");
-    }
+                  L"The first collapsed frame must retire the copy and both skipped tasks' hosted UIA controls.");
+    FileOperationsPopupInternal::PopupLayoutDebugSnapshot problemLayout{};
+    problemLayout.taskId = failedCompanionTaskId;
+    state.Require(DebugGetFileOperationsPopupLayoutSnapshot(popup, problemLayout) && ! problemLayout.taskHiddenByCompletedGroup,
+                  L"Collapsing Completed must leave the failed task visible.");
 
     FileOperationsPopupInternal::PopupSelfTestInvoke expandCompletedGroup{};
     expandCompletedGroup.kind = FileOperationsPopupInternal::PopupHitTest::Kind::CompletedGroupToggle;
@@ -13636,8 +14268,7 @@ template <size_t TaskCount>
     {
         std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> completed;
         fileOps->CollectCompletedTasks(completed);
-        return completed.size() == 2u && std::ranges::any_of(completed, [&](const auto& item) noexcept { return item.taskId == taskId.value(); }) &&
-               std::ranges::any_of(completed, [&](const auto& item) noexcept { return item.taskId == aggregateConflictTaskId; });
+        return completed.size() == 1u && completed.front().taskId == failedCompanionTaskId && completed.front().resultHr == E_ACCESSDENIED;
     },
                              clearWait)
                                        .conditionMet;
@@ -13647,8 +14278,10 @@ template <size_t TaskCount>
                       std::ranges::any_of(remainingInfo,
                                           [&](const auto& item) noexcept
     { return item.taskId == neighbor.taskId && ! item.finished && item.makeFileListCollecting; }) &&
-                      TextFileEqualsForFileOpsPrompt(successSource, "new payload") && TextFileEqualsForFileOpsPrompt(successDest, "new payload"),
-                  L"Clear completed must preserve both problem records, the live neighbor and the published file bytes.");
+                      TextFileEqualsForFileOpsPrompt(successSource, "new payload") && TextFileEqualsForFileOpsPrompt(successDest, "new payload") &&
+                      TextFileEqualsForFileOpsPrompt(aggregateConflictSource, "new aggregate payload") &&
+                      TextFileEqualsForFileOpsPrompt(aggregateConflictDest, "existing aggregate payload"),
+                  L"Clear completed must preserve the failure, live neighbor, copied bytes and both skipped paths.");
     return state.failure.empty();
 }
 
@@ -14183,6 +14816,7 @@ template <size_t TaskCount>
 [[nodiscard]] bool TestFileOperationsPopupConflictComparisonRows(HWND mainWindow, CaseState& state, uint32_t repeatIndex) noexcept
 {
     using namespace FileOperationsPopupInternal;
+    using ConflictAction = FolderWindow::FileOperationState::Task::ConflictAction;
     // The application has no frame sink on this UI thread. Borrow the library's existing
     // synchronous stage telemetry for this fixture, then remove it before stack teardown.
     std::array<uint64_t, 4> frameMetricCounts{};
@@ -14249,7 +14883,13 @@ template <size_t TaskCount>
     task.conflict.destinationParentPath         = std::filesystem::path(task.conflict.destinationPath).parent_path().wstring();
     task.conflict.sourceMetadata.sizeBytes      = 9876543210123456ull;
     task.conflict.destinationMetadata.sizeBytes = 1234567890123456ull;
-    // I63 B3: the relations follow the decorated sizes and the fixture's dates, as the engine's comparison publishes them.
+    // The synthetic capture exercises the multi-file policy. With equal dates and a larger incoming file, Replace smaller is the only contextual rule.
+    task.conflict.destinationMetadata.lastWriteTime = task.conflict.sourceMetadata.lastWriteTime;
+    constexpr std::array expectedComparisonActions{static_cast<uint8_t>(ConflictAction::KeepBoth),
+                                                   static_cast<uint8_t>(ConflictAction::Overwrite),
+                                                   static_cast<uint8_t>(ConflictAction::Skip),
+                                                   static_cast<uint8_t>(ConflictAction::ReplaceSmaller),
+                                                   static_cast<uint8_t>(ConflictAction::Cancel)};
     const FileOperations::ConflictItemComparison comparison = FileOperations::CompareConflictItems(true,
                                                                                                    task.conflict.sourceMetadata.sizeBytes,
                                                                                                    task.conflict.sourceMetadata.lastWriteTime,
@@ -14258,8 +14898,8 @@ template <size_t TaskCount>
                                                                                                    task.conflict.destinationMetadata.lastWriteTime);
     task.conflict.dateRelation                              = static_cast<uint8_t>(comparison.date);
     task.conflict.sizeRelation                              = static_cast<uint8_t>(comparison.size);
-    state.Require(comparison.size == FileOperations::ConflictSizeRelation::Larger && comparison.date != FileOperations::ConflictDateRelation::OneHourApart,
-                  L"The decorated comparison must be an incoming file larger than the existing one.");
+    state.Require(comparison.size == FileOperations::ConflictSizeRelation::Larger && comparison.date == FileOperations::ConflictDateRelation::Same,
+                  L"The decorated comparison must show a larger incoming file with the same date.");
     popupState->DebugSetVisualScenario({task}, false, true);
     const auto captureRoot = SelfTest::GetSuiteArtifactPath(SelfTest::SelfTestSuite::Commands, L"conflict-comparison");
     const auto captures    = captureRoot.empty() ? std::filesystem::path{} : captureRoot / std::format(L"repeat-{}", repeatIndex);
@@ -14407,12 +15047,14 @@ template <size_t TaskCount>
                               inspectionLayout.taskInspectionLabelsFit,
                           L"The actual retained button typography plus padding must fit both French inspection labels.");
             state.Require(
-                inspectionLayout.conflictMeasuredPrimaryCount == task.conflict.primaryActionCount && inspectionLayout.conflictPrimaryLabelsFit &&
+                inspectionLayout.conflictPrimaryActionCount == expectedComparisonActions.size() &&
+                    std::equal(expectedComparisonActions.begin(), expectedComparisonActions.end(), inspectionLayout.conflictPrimaryActions.begin()) &&
+                    inspectionLayout.conflictMeasuredPrimaryCount == expectedComparisonActions.size() && inspectionLayout.conflictPrimaryLabelsFit &&
                     inspectionLayout.conflictScopeLabelFits && ! inspectionLayout.taskHasVisibleButtonOverlap,
                 std::format(L"Every primary French conflict action must fit its actual hosted typography and remain separate at {} DIP; measured {} of {}.",
                             widthDip,
                             inspectionLayout.conflictMeasuredPrimaryCount,
-                            task.conflict.primaryActionCount));
+                            expectedComparisonActions.size()));
             // Inspect the real hosted tree: policy flags alone missed the stale painted
             // transfer rows and their mini-progress while a decision was pending.
             for (const auto& ordinaryPath :
@@ -14525,6 +15167,13 @@ template <size_t TaskCount>
                 state.Require(TryReadRawProviderStringProperty(*provider, UIA_AutomationIdPropertyId, id) &&
                                   id == std::format(L"FileOperations.Task.{}.Conflict.{}.Metadata", task.taskId, index == 0u ? L"From" : L"To"),
                               L"Comparison metadata must retain a stable role identity.");
+                const auto& item     = index == 0u ? task.conflict.sourceMetadata : task.conflict.destinationMetadata;
+                const auto byteCount = FormatStringResource(nullptr, IDS_ITEM_PROPERTIES_SIZE_BYTES_FMT, item.sizeBytes);
+                std::wstring detail;
+                state.Require(! byteCount.empty() && TryReadRawProviderStringProperty(*provider, UIA_HelpTextPropertyId, detail) &&
+                                  detail != metadataNames[index] && detail.find(byteCount) != std::wstring::npos &&
+                                  popupState->DebugHostedRegionTooltipForSelfTest(id) == detail,
+                              L"The comparison tooltip and UIA HelpText must expose the same exact byte count while the metadata name stays compact.");
                 wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
                 state.Require(SUCCEEDED(provider.query_to(fragment.put())) && fragment && SUCCEEDED(fragment->get_BoundingRectangle(&metadataBounds[index])),
                               L"Comparison metadata must expose actual screen bounds.");
@@ -14606,11 +15255,11 @@ template <size_t TaskCount>
     for (size_t warmup = 0u; warmup < 4u; ++warmup)
         redraw();
     SendMessageW(fixture.popup, WM_EXITSIZEMOVE, 0, 0);
-    constexpr std::array<UINT, 4> boundedActionLabels{
-        {IDS_FILEOPS_CONFLICT_BTN_KEEP_BOTH, IDS_FILEOPS_CONFLICT_BTN_OVERWRITE, IDS_FILEOPS_CONFLICT_BTN_SKIP, IDS_FILEOP_BTN_CANCEL}};
-    const auto actionBounds = [&]
+    const auto actionBounds = [&](UINT sizeRuleLabel)
     {
-        std::array<UiaRect, boundedActionLabels.size()> bounds{};
+        const std::array<UINT, expectedComparisonActions.size()> boundedActionLabels{
+            {IDS_FILEOPS_CONFLICT_BTN_KEEP_BOTH, IDS_FILEOPS_CONFLICT_BTN_OVERWRITE, IDS_FILEOPS_CONFLICT_BTN_SKIP, sizeRuleLabel, IDS_FILEOP_BTN_CANCEL}};
+        std::array<UiaRect, expectedComparisonActions.size()> bounds{};
         PopupLayoutDebugSnapshot layout{};
         layout.taskId = task.taskId;
         state.Require(DebugGetFileOperationsPopupLayoutSnapshot(fixture.popup, layout), L"Bounded conflict layout is unavailable.");
@@ -14623,13 +15272,14 @@ template <size_t TaskCount>
         {
             wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
             wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
-            state.Require(FindMatchingWindowHostRawProvider(
-                              fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, boundedActionLabels[index]), provider.put()) &&
-                              provider && SUCCEEDED(provider.query_to(fragment.put())) && fragment &&
-                              SUCCEEDED(fragment->get_BoundingRectangle(&bounds[index])) && bounds[index].width > 0.0 && bounds[index].height > 0.0 &&
-                              bounds[index].top >= static_cast<double>(origin.y) + layout.listViewportRect.top &&
-                              bounds[index].top + bounds[index].height <= static_cast<double>(origin.y) + layout.listViewportRect.bottom,
-                          L"Every conflict decision must remain fully inside the short task viewport before and after comparison scrolling.");
+            state.Require(
+                FindMatchingWindowHostRawProvider(
+                    fixture.popup, UIA_ButtonControlTypeId, LoadStringResource(nullptr, boundedActionLabels[index]), provider.put()) &&
+                    provider && SUCCEEDED(provider.query_to(fragment.put())) && fragment && SUCCEEDED(fragment->get_BoundingRectangle(&bounds[index])) &&
+                    bounds[index].width > 0.0 && bounds[index].height > 0.0 &&
+                    bounds[index].top >= static_cast<double>(origin.y) + layout.listViewportRect.top &&
+                    bounds[index].top + bounds[index].height <= static_cast<double>(origin.y) + layout.listViewportRect.bottom,
+                std::format(L"Conflict decision {} must remain fully inside the short task viewport before and after scrolling.", boundedActionLabels[index]));
         }
         state.Require(
             layout.conflictApplyToAllVisible && layout.conflictScopeLabelFits && layout.conflictPrimaryLabelsFit && ! layout.taskHasVisibleButtonOverlap,
@@ -14652,7 +15302,7 @@ template <size_t TaskCount>
     };
     const auto beforeParent = comparisonBounds(task.conflict.sourceParentPath);
     const auto beforeName   = comparisonBounds(task.conflict.sourceName);
-    const auto beforeScroll = actionBounds();
+    const auto beforeScroll = actionBounds(IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER);
     state.Require(SUCCEEDED(RedSalamander::TestSupport::SaveWindowScreenshot(
                       fixture.popup, captures / std::format(L"bounded-body__480dip__fr-FR__{}dpi__before.png", boundedDpi))),
                   L"Could not capture the short conflict before scrolling.");
@@ -14660,7 +15310,7 @@ template <size_t TaskCount>
     ClientToScreen(fixture.popup, &wheelPoint);
     SendMessageW(fixture.popup, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA * 3)), MAKELPARAM(wheelPoint.x, wheelPoint.y));
     redraw();
-    const auto afterScroll = actionBounds();
+    const auto afterScroll = actionBounds(IDS_FILEOPS_CONFLICT_BTN_REPLACE_SMALLER);
     const auto afterParent = comparisonBounds(task.conflict.sourceParentPath);
     const auto afterName   = comparisonBounds(task.conflict.sourceName);
     state.Require(beforeParent.height > 0.0 && afterParent.height > 0.0 && afterParent.top < beforeParent.top,
@@ -14680,6 +15330,9 @@ template <size_t TaskCount>
                   L"Could not capture the short conflict after scrolling.");
     // Use the admitted live prompt for keyboard inspection; synthetic paths must not grant navigation authority.
     auto keyboardTask = fixture.taskSnapshot;
+    state.Require(keyboardTask.conflict.sourceMetadata.sizeKnown && keyboardTask.conflict.destinationMetadata.sizeKnown &&
+                      keyboardTask.conflict.sourceMetadata.sizeBytes < keyboardTask.conflict.destinationMetadata.sizeBytes,
+                  L"The keyboard fixture must offer the rule for larger destination files.");
     for (size_t line = 0u; line < 20u; ++line)
         keyboardTask.lastDiagnosticMessage += L"Les informations complémentaires concernant cette opération restent consultables. ";
     popupState->DebugSetVisualScenario({keyboardTask}, false, true);
@@ -14716,7 +15369,7 @@ template <size_t TaskCount>
                       fixture.popup, captures / std::format(L"bounded-body__480dip__fr-FR__{}dpi__keyboard-before.png", boundedDpi), questionProbe)),
                   L"The fixed conflict explanation must contain its text pixels before keyboard inspection.");
     const uint64_t questionPixelsBefore = questionProbe[0].matchedPixels;
-    const auto beforeKeyboard           = actionBounds();
+    const auto beforeKeyboard           = actionBounds(IDS_FILEOPS_CONFLICT_BTN_REPLACE_LARGER);
     wil::com_ptr_nothrow<IRawElementProviderSimple> destinationInspection;
     wil::com_ptr_nothrow<IRawElementProviderFragment> destinationFragment;
     state.Require(
@@ -14730,7 +15383,7 @@ template <size_t TaskCount>
     state.Require(destinationFragment && SUCCEEDED(destinationFragment->get_BoundingRectangle(&inspectionBounds)) && inspectionBounds.width > 0.0 &&
                       inspectionBounds.height >= static_cast<double>(MulDiv(24, static_cast<int>(boundedDpi), 96)),
                   L"Focusing an offscreen inspection action must reveal its complete bounds.");
-    const auto afterKeyboard = actionBounds();
+    const auto afterKeyboard = actionBounds(IDS_FILEOPS_CONFLICT_BTN_REPLACE_LARGER);
     for (size_t index = 0u; index < beforeKeyboard.size(); ++index)
         state.Require(beforeKeyboard[index].top == afterKeyboard[index].top && beforeKeyboard[index].height == afterKeyboard[index].height,
                       L"Revealing an inspection by keyboard must leave decisions stationary.");
@@ -16626,28 +17279,36 @@ template <size_t TaskCount>
             RedSalamander::TestSupport::MessagePumpWaitOptions wait{};
             wait.timeout            = SelfTest::Scale(std::chrono::milliseconds{3000});
             wait.maxMessagesPerPump = 16u;
-            const auto changed      = RedSalamander::TestSupport::PumpMessagesUntil(
+            // The final focus reveal can schedule one more frame. Observe the actual
+            // provider without scrolling it back into view from the test.
+            provider.reset();
+            UiaRect finalBounds{};
+            const auto changed = RedSalamander::TestSupport::PumpMessagesUntil(
                 [&]() noexcept
             {
                 redraw();
-                return DebugGetFileOperationsPopupLayoutSnapshot(fixture.popup, after) && after.taskCompactRow == collapse &&
-                       ! after.taskHeightAnimationUnsettled;
+                if (! DebugGetFileOperationsPopupLayoutSnapshot(fixture.popup, after) || after.taskCompactRow != collapse ||
+                    after.taskHeightAnimationUnsettled || after.pendingFocusReveal)
+                    return false;
+                wil::com_ptr_nothrow<IRawElementProviderFragment> visible;
+                return FindMatchingWindowHostRawProvider(fixture.popup, UIA_ButtonControlTypeId, caption, provider.put(), id) && provider &&
+                       SUCCEEDED(provider.query_to(visible.put())) && visible && SUCCEEDED(visible->get_BoundingRectangle(&finalBounds)) &&
+                       finalBounds.width > 0.0 && finalBounds.height > 0.0;
             },
                 wait);
             TaskSnapshot aNow{}, bNow{};
             wil::com_ptr_nothrow<IExpandCollapseProvider> disclosure;
-            provider.reset();
             pattern.reset();
-            ExpandCollapseState actual = ExpandCollapseState_LeafNode;
-            HRESULT stateHr            = E_PENDING;
-            const bool disclosureRead  = FindMatchingWindowHostRawProvider(fixture.popup, UIA_ButtonControlTypeId, caption, provider.put(), id) && provider &&
-                                         SUCCEEDED(provider->GetPatternProvider(UIA_ExpandCollapsePatternId, pattern.put())) && pattern &&
-                                         SUCCEEDED(pattern.query_to(disclosure.put())) && disclosure &&
-                                         SUCCEEDED(stateHr = disclosure->get_ExpandCollapseState(&actual));
-            const bool aRead           = DebugGetFileOperationsPopupTaskSnapshot(fixture.popup, fixture.taskSnapshot.taskId, aNow);
-            const bool bRead           = DebugGetFileOperationsPopupTaskSnapshot(fixture.popup, secondTask.taskId, bNow);
+            ExpandCollapseState actual   = ExpandCollapseState_LeafNode;
+            HRESULT stateHr              = E_PENDING;
+            const HRESULT finalPatternHr = provider ? provider->GetPatternProvider(UIA_ExpandCollapsePatternId, pattern.put()) : E_PENDING;
+            const HRESULT finalQueryHr   = SUCCEEDED(finalPatternHr) && pattern ? pattern.query_to(disclosure.put()) : E_NOINTERFACE;
+            const bool disclosureRead    = SUCCEEDED(finalQueryHr) && disclosure && SUCCEEDED(stateHr = disclosure->get_ExpandCollapseState(&actual));
+            const bool aRead             = DebugGetFileOperationsPopupTaskSnapshot(fixture.popup, fixture.taskSnapshot.taskId, aNow);
+            const bool bRead             = DebugGetFileOperationsPopupTaskSnapshot(fixture.popup, secondTask.taskId, bNow);
             const auto detail =
                 std::format(L"route={} collapse={} changed={} compact={}->{} focused='{}' expected='{}' hasFocus={} foreground={} nativeFocus={} "
+                            L"scroll={} reveal={} bounds={},{},{},{} patternHr=0x{:08X} queryHr=0x{:08X} "
                             L"disclosureRead={} stateHr=0x{:08X} uiaState={} aRead={} bRead={} active={}/{} inspection={}/{} scope={}/{} expectedScope={}/{} "
                             L"paused={}/{} expectedPaused={}/{}",
                             route,
@@ -16660,6 +17321,14 @@ template <size_t TaskCount>
                             after.hostedFocusedHasFocus,
                             GetForegroundWindow() == fixture.popup,
                             GetFocus() == fixture.popup,
+                            after.scrollPosition,
+                            after.pendingFocusReveal,
+                            finalBounds.left,
+                            finalBounds.top,
+                            finalBounds.width,
+                            finalBounds.height,
+                            static_cast<unsigned long>(finalPatternHr),
+                            static_cast<unsigned long>(finalQueryHr),
                             disclosureRead,
                             static_cast<unsigned long>(stateHr),
                             static_cast<int>(actual),
@@ -18208,9 +18877,39 @@ template <size_t TaskCount>
         }
         std::vector<Entry> outcomeDiagnostics;
         fixture.fileOps->CollectDiagnostics(outcomeDiagnostics);
-        state.Require(
-            std::ranges::none_of(outcomeDiagnostics, [&](const Entry& entry) noexcept { return entry.taskId == taskId && entry.conflictResult.has_value(); }),
-            L"Copy outcomes cannot be attached to a decision through matching paths, root index, or task completion.");
+        const auto isOutcome        = [taskId](const Entry& entry) noexcept { return entry.taskId == taskId && entry.conflictResult.has_value(); };
+        const auto outcomeCount     = std::ranges::count_if(outcomeDiagnostics, isOutcome);
+        const bool expectsExactSkip = action == Task::ConflictAction::Skip && ! scenario.cachedScope && ! scenario.connectedUi;
+        if (expectsExactSkip)
+        {
+            // RB2 carries the shown single-file decision through execution. Demand the
+            // reference minted for this prompt as well as independent disk evidence.
+            const auto outcome = std::ranges::find_if(outcomeDiagnostics, isOutcome);
+            const FileOperations::ConflictObservationReference expectedReference{taskId, expectedGeneration};
+            const bool exactSkip =
+                outcomeCount == 1 && outcome != outcomeDiagnostics.end() && found != entries.end() && outcome->operation == FILESYSTEM_COPY &&
+                outcome->category == L"item.conflict.result" && outcome->conflictResult->reference == expectedReference &&
+                outcome->conflictResult->completion == FileOperations::ItemCompletion::Skipped &&
+                outcome->conflictResult->sourceDisposition == FileOperations::SourceDisposition::Retained && outcome->conflictResult->status == S_FALSE &&
+                (outcome->conflictResult->publication == FileOperations::PublicationState::NotAttempted ||
+                 outcome->conflictResult->publication == FileOperations::PublicationState::NotPublished) &&
+                outcome->sourcePath == expectedSourcePath && outcome->destinationPath == expectedDestinationPath;
+            state.Require(exactSkip && TextFileEqualsForFileOpsPrompt(fixture.source, "new payload") &&
+                              TextFileEqualsForFileOpsPrompt(fixture.dest, "existing payload"),
+                          std::format(L"Single-file Skip must join exactly one known no-publication result to its own prompt {} (results={}).",
+                                      expectedGeneration,
+                                      outcomeCount));
+        }
+        else
+        {
+            state.Require(outcomeCount == 0,
+                          std::format(L"Matching paths, root index or task completion must not infer a Copy outcome (action={}, cached={}, "
+                                      L"connected={}, results={}).",
+                                      static_cast<unsigned>(action),
+                                      scenario.cachedScope,
+                                      scenario.connectedUi,
+                                      outcomeCount));
+        }
         if (expectsRecord)
         {
             std::filesystem::path exportPath;

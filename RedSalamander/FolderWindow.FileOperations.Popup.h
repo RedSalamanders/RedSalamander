@@ -24,7 +24,8 @@
 namespace FileOperations
 {
 struct ConflictInspectionContext;
-}
+struct ConflictObservedComparison;
+} // namespace FileOperations
 
 namespace FileOperationsPopupInternal
 {
@@ -229,11 +230,13 @@ struct TaskSnapshot
             unsigned long attributes = 0;
         };
 
-        bool active          = false;
-        bool metadataLoading = false;
-        bool deferredConsent = false;
-        uint8_t bucket       = 0;
-        HRESULT status       = S_OK;
+        bool active                 = false;
+        bool metadataLoading        = false;
+        bool deferredConsent        = false;
+        bool removalOnly            = false;
+        uint32_t remainingQuestions = 0u;
+        uint8_t bucket              = 0;
+        HRESULT status              = S_OK;
         std::wstring sourcePath;
         std::wstring destinationPath;
         std::wstring sourceName;
@@ -295,10 +298,13 @@ struct TaskSnapshot
     bool showInformationalNotes = false;
     // Any retained diagnostic, notes included: Show log and Export issues stay reachable.
     bool hasRetainedDiagnostics = false;
-    // I35 R5.6 / D-5.2: typed skipped roots keep the task Partial without a counted warning.
+    // The provider status alone cannot distinguish a fulfilled choice from a failed item.
     unsigned long skippedItemCount   = 0;
     bool partialExplainedByUserSkips = false;
+    bool quietUserChoice             = false;
+    bool stoppedByUser               = false;
     std::wstring resultSummary;
+    std::shared_ptr<const FileOperations::ConflictObservedComparison> terminalCollision;
     unsigned long publishedItemCount             = 0;
     unsigned long unknownPublicationItemCount    = 0;
     unsigned long removedSourceCount             = 0;
@@ -315,6 +321,7 @@ struct TaskSnapshot
     unsigned long unknownSourceCount             = 0;
     unsigned long missingSourceCount             = 0;
     unsigned long alreadyThereSourceRemovedCount = 0;
+    uint64_t confirmedOlderReplacementCount      = 0;
     StatusKind statusKind                        = StatusKind::None;
     // I35 R9.4 (P3): false when the completed task changed nothing (CompletedTaskFacts).
     bool startedMutation = true;
@@ -341,6 +348,7 @@ struct TaskSnapshot
     uint64_t queueOrderKey               = 0;
     bool canMoveQueueUp                  = false;
     bool canMoveQueueDown                = false;
+    size_t queuedBehindDecision          = 0u;
     size_t queuePosition                 = 0u; // 1-based start order of a waiting card; 0 when it has none
 
     // Single-pass discovery knowledge state.
@@ -703,19 +711,23 @@ struct PopupLayoutDebugSnapshot
     double taskVerificationMarksPercent = 0.0;
     bool taskVerificationMarksOutlined  = false;
     std::wstring taskCompactMeterLabel;
-    bool taskHeightAnimationUnsettled             = false;
-    bool usesDxUiHost                             = false;
-    size_t hostedActionControlCount               = 0u;
-    size_t hostedProgressControlCount             = 0u;
-    size_t hostedGraphControlCount                = 0u;
-    size_t hostedGraphStallBandCount              = 0u;
-    size_t hostedTooltipRegionCount               = 0u;
-    bool hostedTooltipsInformative                = false;
-    size_t completedGroupBadgeTooltipRegionCount  = 0u;
-    bool completedGroupBadgeTooltipsInformative   = false;
-    uint64_t hostedAccessibilityNotificationCount = 0u;
-    int scrollPosition                            = 0;
-    bool pendingFocusReveal                       = false;
+    bool taskHeightAnimationUnsettled                = false;
+    bool usesDxUiHost                                = false;
+    size_t hostedActionControlCount                  = 0u;
+    size_t hostedProgressControlCount                = 0u;
+    size_t hostedGraphControlCount                   = 0u;
+    size_t hostedGraphStallBandCount                 = 0u;
+    size_t hostedTooltipRegionCount                  = 0u;
+    bool hostedTooltipsInformative                   = false;
+    size_t completedGroupBadgeTooltipRegionCount     = 0u;
+    bool completedGroupBadgeTooltipsInformative      = false;
+    uint64_t hostedAccessibilityNotificationCount    = 0u;
+    uint64_t taskConflictQueueAnnouncementGeneration = 0u;
+    size_t taskConflictQueueAnnouncementWaiters      = 0u;
+    uint64_t taskConflictQueueAnnouncementAttempts   = 0u;
+    std::wstring taskConflictStateAccessibleName;
+    int scrollPosition      = 0;
+    bool pendingFocusReveal = false;
     D2D1_RECT_F listViewportRect{};
     bool hostedKeyboardFocusVisible = false;
     bool hostedFocusedHasFocus      = false;
@@ -1384,6 +1396,15 @@ public:
         }
         return {};
     }
+    [[nodiscard]] std::wstring DebugHostedRegionTooltipForSelfTest(std::wstring_view automationId) const
+    {
+        for (const DxUi::Control* region : _hostedTooltipRegions)
+        {
+            if (region && region->GetAccessibleAutomationId() == automationId)
+                return std::wstring(region->GetTooltipText());
+        }
+        return {};
+    }
     // The text a region actually painted (a path or notice may be abbreviated; DebugHostedRegionText
     // returns the exact text) and whether it fits that region's bounds.
     [[nodiscard]] std::wstring DebugHostedPaintedTextForSelfTest(std::wstring_view automationId, bool& fits) const;
@@ -1647,8 +1668,7 @@ private:
         std::wstring paintedHeader;
         float headerWidth = 0.0f;
         wil::com_ptr<IDWriteTextFormat> headerFormat;
-        WrappedTextCache summaryLayout; // the skipped-counting work summary, as the height pass measures it
-        WrappedTextCache summaryPaint;  // and as the painter draws it, at its own width
+        WrappedTextCache summaryLayout; // one measured layout for the card, painter and accessible text
     };
     [[nodiscard]] float PrepareWrappedText(WrappedTextCache& cache, IDWriteTextFormat* format, std::wstring_view text, float width, float lineHeight) noexcept;
     void PrepareCardInformation(const std::vector<TaskSnapshot>& snapshot, float width, ULONGLONG tick);
@@ -2101,7 +2121,16 @@ private:
     std::vector<uint64_t> _hostedTooltipComparisonIds;
     std::vector<uint64_t> _hostedTooltipTaskIds;
     std::unordered_map<uint64_t, TaskSnapshot::StatusKind> _announcedTaskStatuses;
-    std::unordered_map<uint64_t, bool> _announcedConflictMetadataLoading;
+    struct ConflictAnnouncementState
+    {
+        uint64_t generation  = 0u;
+        size_t queuedWaiters = 0u;
+        bool metadataLoading = false;
+#ifdef ENABLE_TESTS
+        uint64_t queueAnnouncementAttempts = 0u;
+#endif
+    };
+    std::unordered_map<uint64_t, ConflictAnnouncementState> _announcedConflicts;
     bool _hostedRightToLeft                        = false;
     bool _hostedAccessibilityInitialized           = false;
     uint64_t _hostedAccessibilityNotificationCount = 0u;
@@ -2266,8 +2295,10 @@ private:
     struct TerminalFactsLayout final
     {
         TerminalSummaryLayout prepared;
+        std::shared_ptr<const FileOperations::ConflictObservedComparison> collision;
         std::array<unsigned long, 10> counts{};
         unsigned long alreadyThereSourceRemovedCount = 0u;
+        uint64_t confirmedOlderReplacementCount      = 0u;
         uint64_t languageRevision                    = 0u;
         uint8_t verificationState                    = 0u;
         bool startedMutation                         = true;

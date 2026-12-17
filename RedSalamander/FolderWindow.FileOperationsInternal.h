@@ -17,18 +17,20 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
 
-#ifdef ENABLE_TESTS
 namespace FolderWindowFileOperationsStateInternal
 {
+struct CrossFileSystemBridge;
+#ifdef ENABLE_TESTS
 struct SelfTestPausePoint;
-}
 #endif
+} // namespace FolderWindowFileOperationsStateInternal
 
 namespace FileOperations
 {
@@ -406,6 +408,8 @@ struct QualifiedSourceItem
     std::optional<ProviderIdentitySnapshot> ingressSnapshot;
 };
 
+using ArchiveUnpackOutputLease = std::shared_ptr<const std::vector<wil::unique_hfile>>;
+
 // The archive command snapshots the selected roots. Ordinary archive cleanup copies a
 // regular-file receipt into Delete. Pack expands a directory receipt on its scheduled worker.
 struct ArchiveCleanupReceipt final
@@ -417,6 +421,7 @@ struct ArchiveCleanupReceipt final
     bool containsDirectory = false;
     std::optional<FileOperationArtifacts::TouchGuardReceipt> artifactTouch;
     std::shared_ptr<const wil::unique_hfile> publishedArchive;
+    ArchiveUnpackOutputLease unpackOutputs;
 };
 
 struct ArchiveOperationResult final
@@ -433,6 +438,7 @@ struct ArchiveOperationResult final
     std::filesystem::path archivePath;
     std::filesystem::path destinationPath;
     std::filesystem::path retainedBackupPath;
+    std::vector<std::filesystem::path> additionalRetainedBackupPaths;
     bool retainedBackupPublished  = false;
     uint64_t entryCount           = 0u;
     uint64_t bytesProcessed       = 0u;
@@ -474,6 +480,7 @@ struct ArchiveTaskState final
     ArchiveTaskRequest request;
     ArchiveOperationResult result;
     wil::unique_hfile publishedArchive;
+    ArchiveUnpackOutputLease unpackOutputs;
     std::atomic<bool> resultReady{false};
 };
 
@@ -700,6 +707,17 @@ struct ConflictResultObservation final
 
 [[nodiscard]] std::wstring FormatConflictResultDiagnostic(const ConflictResultObservation& result);
 
+struct FileOperationWorkOutcomes
+{
+    uint64_t completed                 = 0u;
+    uint64_t skipped                   = 0u;
+    uint64_t failed                    = 0u;
+    uint64_t indeterminate             = 0u;
+    uint64_t copiedSourceRetained      = 0u;
+    uint64_t intentionalSourceRetained = 0u;
+    bool selectedFile                  = false; // This work describes the selected file itself, not a folder traversal.
+};
+
 struct FileOperationItemResult
 {
     size_t sourceIndex                          = 0;
@@ -719,6 +737,9 @@ struct FileOperationItemResult
     // Populated only by an executor carrying the exact accepted prompt through
     // this item's mutation. Absent means no conflict-outcome association is known.
     std::optional<ConflictObservationReference> conflictObservation;
+    // Optional receipt for observed file work, including a native selected file.
+    // The selected root's independent publication and source facts still govern recovery.
+    std::optional<FileOperationWorkOutcomes> walkedOutcomes;
 };
 
 enum class ConflictClass : uint8_t
@@ -754,6 +775,13 @@ enum class ConflictClass : uint8_t
     EfsPlaintextAndSparseInflation,
     RecycleUnavailable,
     Count,
+};
+
+enum class PriorTaskOutput : uint8_t
+{
+    None,
+    SameName,
+    Uncertain,
 };
 
 enum class ConflictAction : uint8_t
@@ -795,6 +823,8 @@ enum class ConflictAction : uint8_t
     DiscardSourceSmaller,
     DiscardSourceLarger,
     DiscardSourceSameSize,
+    DiscardSourceMatchingNames,
+    RetryAllLocked,
 };
 
 enum class ConflictItemKind : uint8_t
@@ -905,7 +935,7 @@ struct ConflictObservedComparison final
 };
 
 // I63 B6.5 (D-13): what a task does, from its first collision, when a regular file already exists at the destination.
-// An immutable task option fixed before the task starts; Ask is the default. The control belongs to I18's start surface.
+// The Copy/Move options dialog can set this once before admission. Each new task defaults to Ask.
 enum class PresetCollisionPolicy : uint8_t
 {
     Ask,
@@ -935,6 +965,8 @@ struct ConflictDecisionScope
     // task-wide scope across selected roots and descendants. Non-mutating Skip for the
     // access/sharing/path/network failure families also ignores observed object shape.
     ConflictRepeatContext keepBothContext = ConflictRepeatContext::None;
+    bool removalOnly                      = false; // Delivery is complete. No ordinary Skip rule applies.
+    uint32_t metadataLossMask             = 0u;    // Approving a missing download marker does not authorize dropping other streams.
 
     bool operator==(const ConflictDecisionScope&) const noexcept = default;
 };
@@ -984,7 +1016,10 @@ struct AcceptedConflictDecision final
     bool operator==(const AcceptedConflictDecision&) const noexcept = default;
 };
 
-[[nodiscard]] std::wstring FormatConflictActionLabel(ConflictAction action, ConflictClass bucket, FileSystemOperation operation) noexcept;
+[[nodiscard]] std::wstring FormatConflictActionLabel(ConflictAction action,
+                                                     ConflictClass bucket,
+                                                     FileSystemOperation operation,
+                                                     bool removalOnly = false) noexcept;
 // The localized problem sentence of a conflict class, shared by the popup question and Issues.
 [[nodiscard]] UINT ConflictClassMessageId(ConflictClass bucket) noexcept;
 // Typed conflict text takes priority; an otherwise unclassified failure keeps its actual error
@@ -1282,6 +1317,7 @@ struct FolderWindow::FileOperationState
         std::optional<FileOperations::ConsentKind> capturedConsentKind;
         std::optional<FileOperationArtifacts::TouchGuardReceipt> capturedArchiveArtifactTouch;
         std::shared_ptr<const wil::unique_hfile> archiveOutputLease;
+        FileOperations::ArchiveUnpackOutputLease archiveUnpackOutputLease;
         // Runs on the UI thread after worker-owned selected-root readiness and before mutation
         // release. Clipboard Move reaches this barrier through a tokenized asynchronous message;
         // a failure keeps the accepted task but permits only terminal no-mutation reduction.
@@ -1386,6 +1422,7 @@ struct FolderWindow::FileOperationState
     {
         uint64_t taskId = 0;
         FileOperations::TaskSelectionSummary selection;
+        std::shared_ptr<const FileOperations::ConflictObservedComparison> terminalCollision;
         FileSystemOperation operation = FILESYSTEM_COPY;
         FolderWindow::Pane sourcePane = FolderWindow::Pane::Left;
         std::wstring sourcePluginId;
@@ -1438,16 +1475,23 @@ struct FolderWindow::FileOperationState
         unsigned long noteCount = 0;
         std::wstring lastDiagnosticMessage;
         std::wstring lastInfoNoteMessage;
-        // I35 R5.6 / D-5.2: typed root outcomes. Skipped roots make the task Partial and keep its
-        // card without a counted warning when the user's skips alone explain the partial result.
-        unsigned long skippedItemCount   = 0;
-        unsigned long failedItemCount    = 0;
-        bool partialExplainedByUserSkips = false;
+        // The selected-root counts continue to describe source recovery and publication.
+        unsigned long skippedItemCount             = 0;
+        unsigned long failedItemCount              = 0;
+        bool partialExplainedByUserSkips           = false;
+        bool quietUserChoice                       = false;
+        bool stoppedByUser                         = false;
+        uint64_t completedWorkItemCount            = 0u;
+        uint64_t skippedWorkItemCount              = 0u;
+        uint64_t failedWorkItemCount               = 0u;
+        uint64_t indeterminateWorkItemCount        = 0u;
+        uint64_t copiedSourceRetainedWorkItemCount = 0u;
         // I35 R9.4 (P3): false only when no selected root crossed the mutation gate, no owned stage
         // was created, no cut list was used up and no item has an unknown outcome. A task canceled in
         // that state changed nothing; its result line says so instead of listing untouched sources.
         bool startedMutation = true;
         std::wstring resultSummary;
+        bool hasWorkItemSummary                        = false;
         UINT resultSummaryResourceId                   = 0u;
         bool resultSummaryHasArguments                 = false;
         unsigned long resultSummaryArgument0           = 0u;
@@ -1462,6 +1506,7 @@ struct FolderWindow::FileOperationState
         unsigned long unknownSourceCount               = 0;
         unsigned long missingSourceCount               = 0;
         unsigned long alreadyThereSourceRemovedCount   = 0; // Delete source answers: the destination kept its file, the source went to the Recycle Bin
+        uint64_t confirmedOlderReplacementCount        = 0;
         unsigned long verifiedItemCount                = 0;
         unsigned long verificationFailedItemCount      = 0;
         unsigned long verificationUnavailableItemCount = 0;
@@ -1529,6 +1574,7 @@ struct FolderWindow::FileOperationState
         bool hasRetainedDiagnostics = false;
     };
 
+    [[nodiscard]] static std::wstring FormatWorkItemSummary(const CompletedTaskFacts& summary) noexcept;
     // The completed card's Last note in the current language: lastNoteText, else the typed text of
     // lastProblem, else empty.
     [[nodiscard]] static std::wstring FormatCompletedLastNote(const CompletedTaskSummary& summary) noexcept;
@@ -1571,6 +1617,7 @@ struct FolderWindow::FileOperationState
         MutationInterlockRelations relations;
         bool publishesUnderWriteSourceScopes = false;
         bool parallelNewFiles                = false;
+        bool sharedDestinationNames          = false;
         bool isTransfer                      = false;
         bool hasDataTransfers                = false;
         bool hasDeferredDirectoryDeletes     = false;
@@ -1650,6 +1697,7 @@ struct FolderWindow::FileOperationState
         struct SourceItemResultBuilder
         {
             SourceItemExecutionPhase phase = SourceItemExecutionPhase::Preparing;
+            bool explicitSkipObserved      = false;
             std::optional<HRESULT> status;
             std::optional<FileSystemItemMutationResult> mutation;
             std::optional<FileOperations::FileOperationItemResult> terminal;
@@ -1681,6 +1729,10 @@ struct FolderWindow::FileOperationState
             std::wstring corroboration;
             uint64_t sizeBytes                                             = 0u;
             int64_t lastWriteTime                                          = 0;
+            uint64_t corroboratingFileIndex                                = 0u;
+            uint32_t corroboratingVolumeSerial                             = 0u;
+            int64_t corroboratingCreationTime                              = 0;
+            DWORD corroboratingAttributes                                  = 0u;
             [[nodiscard]] bool operator==(const MoveCollisionFacts&) const = default;
         };
 
@@ -1692,6 +1744,7 @@ struct FolderWindow::FileOperationState
             MoveCollisionFacts destination;
             std::optional<Common::Settings::VerifiedSmbDeleteSourceRoot> verifiedSmbRoot;
             uint64_t verifiedSmbFileIndex = 0u;
+            bool matchingNames            = false;
             bool nativeReceiptSeen        = false;
             bool nativeNonCommit          = false;
         };
@@ -1715,20 +1768,39 @@ struct FolderWindow::FileOperationState
             bool captureMoveSourceRecycleResult = false;
             std::optional<HRESULT> moveSourceRecycleStatus;
             std::optional<FileSystemItemMutationResult> moveSourceRecycleResult;
+            // Synchronous MoveItem calls in a rename merge capture their own receipt.
+            std::wstring_view relocatingChildSource;
+            std::optional<FileSystemItemMutationResult> relocatedChildMutation;
+            bool relocatedChildCompletionSeen = false;
+            std::wstring actualPublishedDestinationPath;
             bool keepBothRequested = false;
             // Set by the bridge for one collision prompt: the destination opens the occupant, cannot
             // identify it, and can publish over the occupant the user is shown (I63 B2). The issue
             // callback then offers Replace without a bound destination.
             bool expectedOccupantReplaceOffered = false;
+            std::optional<bool> bridgeOlderReplacementGranted; // engaged only inside the serialized bridge callback
             // A bridge collision borrows the observed pair during its callback. A Native issue owns
             // its accepted pair until the matching known non-commit returns to the host.
-            bool discardSourceRequested                                          = false;
-            const AcceptedMoveSourceRemoval* offeredMoveSourceRemoval            = nullptr;
-            const FileOperations::QualifiedEndpoint* nativeMoveCollisionEndpoint = nullptr;
+            bool discardSourceRequested                                              = false;
+            const AcceptedMoveSourceRemoval* offeredMoveSourceRemoval                = nullptr;
+            const FileOperations::QualifiedEndpoint* nativeMoveCollisionEndpoint     = nullptr;
+            const FileOperations::ProviderIdentitySnapshot* nativeMoveSourceIdentity = nullptr;
             std::unique_ptr<AcceptedMoveSourceRemoval> nativeSourceRemoval;
             std::atomic<bool> explicitSkipObserved{false};
+            std::optional<FileOperations::ConflictObservationReference> terminalCollisionDecision;
+            std::atomic<uint32_t> acceptedNativeCopyLoss{0u};
+            // A synchronous Native Copy call owns these counters under _inFlightFilesMutex.
+            std::optional<FileOperations::FileOperationWorkOutcomes> nativeCopyWork;
+            // Borrowed until the Native call joins. Only a cached Skip can settle queued leaves mid-walk.
+            std::atomic<FolderWindowFileOperationsStateInternal::CrossFileSystemBridge*> nativeDeferredCopy{nullptr};
+            size_t nativeCopyPendingLeaves = 0u;
+            bool nativeCopyScopeReported   = false;
             // Observational refusal only. The host must still obtain a fresh explicit
             // one-root/subtree DeleteReadOnly confirmation and retain exact authority.
+            // The provider lends the path for one callback. Copy only the first blocker
+            // of this attempt and consume it after the provider workers have joined.
+            std::wstring readonlyBlockerPath;
+            FileSystemFileWorkKind readonlyBlockerKind = FileSystemFileWorkKind::None;
             std::atomic<bool> readonlyDeleteBlocked{false};
             // Discovery scope. A selected root's traversal owner reports that root's cumulative
             // totals and closes its scope exactly once. A provider call the traversal owner makes
@@ -1779,11 +1851,12 @@ struct FolderWindow::FileOperationState
                 unsigned long attributes  = 0;
             };
 
-            bool active           = false;
-            bool metadataLoading  = false;
-            bool deferredConsent  = false;
-            ConflictBucket bucket = ConflictBucket::Unknown;
-            HRESULT status        = S_OK;
+            bool active                 = false;
+            bool metadataLoading        = false;
+            bool deferredConsent        = false;
+            uint32_t remainingQuestions = 0u;
+            ConflictBucket bucket       = ConflictBucket::Unknown;
+            HRESULT status              = S_OK;
             std::wstring sourcePath;
             std::wstring destinationPath;
             ItemMetadata sourceMetadata;
@@ -1836,6 +1909,16 @@ struct FolderWindow::FileOperationState
             std::condition_variable cv;
             static constexpr size_t kMaxCachedConflictDecisions = 64u;
             std::array<std::optional<CachedConflictDecision>, kMaxCachedConflictDecisions> decisionCache{};
+            enum class CollectionLimit : uint8_t
+            {
+                NotReached,
+                Pending,
+                Presented
+            };
+            std::once_flag collectionLimitNotice;
+            CollectionLimit collectionLimit = CollectionLimit::NotReached;
+            // Only the grant consumer may consult the Skip cache while settling a full Native list.
+            DWORD settlingSkipThreadId = 0u;
             ConflictPromptState prompt{};
             uint64_t nextPromptGeneration = 0u;
             bool decisionWasOffered       = false;
@@ -1862,6 +1945,7 @@ struct FolderWindow::FileOperationState
                 DiscardSmaller,
                 DiscardLarger,
                 DiscardSameSize,
+                DiscardMatchingNames,
                 Count,
             };
             std::array<uint64_t, static_cast<size_t>(Policy::Count)> policyGenerations{};
@@ -1895,6 +1979,7 @@ struct FolderWindow::FileOperationState
             uint64_t completedBytes                  = 0;
             ULONGLONG lastUpdateTick                 = 0;
             bool completionCountedWhileDiscoveryOpen = false;
+            uint32_t traversalId                     = 0u;
             size_t scopeIndex                        = 0u;
             uint64_t logicalLeafId                   = 0u;
             FileSystemFileWorkPhase phase            = FileSystemFileWorkPhase::Begin;
@@ -1903,7 +1988,8 @@ struct FolderWindow::FileOperationState
             bool sizeKnown                           = false;
             bool sizeCounted                         = false;
             bool publicationCounted                  = false;
-            bool terminal                            = false;
+            std::wstring olderReplacementDestination; // only the active older-file rule keeps the approved name
+            bool terminal = false;
             // I63 F1: the popup row this stream keeps for its lifetime (kMaxInFlightFiles: none yet). It moves with the
             // entry when the array is compacted, so a stream never changes row while it lives. AssignStreamSlotLocked.
             size_t streamSlot = kMaxInFlightFiles;
@@ -2117,6 +2203,7 @@ struct FolderWindow::FileOperationState
 
         HRESULT STDMETHODCALLTYPE FileSystemShouldCancel(BOOL* pCancel, void* cookie) noexcept override;
         HRESULT STDMETHODCALLTYPE FileSystemReportFileWork(const FileSystemFileWorkProgress* progress, void* cookie) noexcept override;
+        [[nodiscard]] std::optional<uint64_t> CompletedDeleteObjectCount(size_t sourceIndex) noexcept;
         void PublishFileWorkAvailabilityLocked() noexcept; // _inFlightFilesMutex held
 
         // completedDeltaBytes: the bytes this item verified since its previous report. Each selected item
@@ -2251,6 +2338,7 @@ struct FolderWindow::FileOperationState
         std::filesystem::path GetDestinationFolder() const;
 
         unsigned long GetPlannedItemCount() const noexcept;
+        [[nodiscard]] std::optional<uint64_t> GetPromptItemCountLocked() const noexcept;
 
         uint64_t GetId() const noexcept;
         HRESULT GetResult() const noexcept;
@@ -2299,6 +2387,7 @@ struct FolderWindow::FileOperationState
                                            const std::filesystem::path& destinationPath,
                                            FileSystemBoundObjectKind expectedSourceKind) noexcept;
         void InitializeSourceItemResultBuilders() noexcept;
+        void InitializeSourceProgress(const FileSystemPathIdentity* sourceDisplayIdentity, ULONGLONG presentationAdmissionTick) noexcept;
         void MarkSourceItemsMutationPossible() noexcept;
         void MarkSourceItemMutationPossible(size_t sourceIndex) noexcept;
         void EnterSourceItemsMutationGate() noexcept;
@@ -2310,31 +2399,17 @@ struct FolderWindow::FileOperationState
         // Q10: the final record of each cached apply-to-all aggregate. Called once by
         // RecordCompletedTask; later applications and results are no longer folded.
         [[nodiscard]] std::vector<TaskDiagnosticEntry> TakeFinalCachedConflictAggregates() noexcept;
-        HRESULT FinalizeTypedItemResults(HRESULT operationStatus) noexcept;
-        // I35 R5.6 / D-5.2: selected roots by typed terminal completion (a missing terminal counts as
-        // indeterminate). The skips alone explain a non-complete result when every root that did not
-        // complete was skipped and nothing failed, was canceled or has an unknown outcome.
-        struct RootOutcomeCounts final
-        {
-            unsigned long selected      = 0u;
-            unsigned long completed     = 0u;
-            unsigned long skipped       = 0u;
-            unsigned long failed        = 0u;
-            unsigned long canceled      = 0u;
-            unsigned long indeterminate = 0u;
-
-            [[nodiscard]] bool OnlySkipsExplainIncompleteRoots() const noexcept
-            {
-                return skipped > 0u && failed == 0u && canceled == 0u && indeterminate == 0u && completed + skipped == selected;
-            }
-        };
-        [[nodiscard]] RootOutcomeCounts CountRootOutcomes() noexcept;
+        HRESULT FinalizeTypedItemResults(HRESULT operationStatus, bool preservePreparationFailure = false) noexcept;
+        // Empty when a real problem, cancellation or missing item result needs separate handling.
+        [[nodiscard]] std::optional<unsigned long> CountSkipsWhenAllOutcomesExpected() noexcept;
         // The task.result text for a partial Move, built from the finalized typed source dispositions.
         [[nodiscard]] std::wstring FormatPartialMoveResultMessage(unsigned long completedItems,
                                                                   unsigned long totalItems,
                                                                   uint64_t completedBytes,
                                                                   uint64_t totalBytes) noexcept;
         HRESULT PrepareForExecution() noexcept;
+        HRESULT PreparePaneTransferAdmission() noexcept;
+        [[nodiscard]] HRESULT RevalidatePaneTransferDestination() const noexcept;
         HRESULT PrepareMutationInterlockScopes() noexcept;
         HRESULT AcquireDeferredDirectoryDeleteAuthoritiesForExecution() noexcept;
         void InstallPreparedMutationInterlockScopes(MutationInterlockScopes scopes, bool publishesUnderWriteSourceScopes) noexcept;
@@ -2366,7 +2441,8 @@ struct FolderWindow::FileOperationState
         HRESULT RunPreConsumptionDecisionGate() noexcept;
         HRESULT CreateMoveBreadcrumbAfterAcceptance() noexcept;
         void PublishLifecyclePhase(TaskLifecyclePhase phase) noexcept;
-        void CompleteClipboardMoveAdmission(HRESULT status, bool consumed) noexcept;
+        void CompleteClipboardMoveAdmission(HRESULT status, bool consumed, bool barrierInvoked = false) noexcept;
+        void WakeWorkerForCancellation() noexcept;
         // I35 R6.10: who closed a task's discovery, recorded with the Debug `discovery.closed` line.
         enum class DiscoveryCloser : uint8_t
         {
@@ -2420,6 +2496,9 @@ struct FolderWindow::FileOperationState
         std::atomic<TaskLifecyclePhase> _lifecyclePhase{TaskLifecyclePhase::Preparing};
         std::atomic<ULONGLONG> _preparationStartTick{GetTickCount64()};
         std::optional<BatchRenameAdmissionInput> _pendingBatchRenameAdmission;
+        // Captured before publication. This route stays restricted to ordinary files through dispatch.
+        std::optional<FileOperations::OperationOptions> _paneTransferOptions;
+        FILE_ID_INFO _paneTransferDestinationIdentity{};
         // Worker-owned source observations in the same order as the scheduled plan's mappings.
         struct ScheduledProbedRenameSource
         {
@@ -2430,6 +2509,7 @@ struct FolderWindow::FileOperationState
         std::optional<CreateDirectoryRequest> _createDirectoryRequest;
         std::shared_ptr<FileOperations::ArchiveTaskState> _archiveTask;
         std::shared_ptr<const wil::unique_hfile> _archiveOutputLease;
+        FileOperations::ArchiveUnpackOutputLease _archiveUnpackOutputLease;
         std::filesystem::path _createdDirectory;
         FileSystemOperation _operation = FILESYSTEM_COPY;
         ExecutionMode _executionMode   = ExecutionMode::PerItem;
@@ -2458,6 +2538,7 @@ struct FolderWindow::FileOperationState
         std::atomic<unsigned int> _autoTunedConcurrency{0};
         std::atomic<unsigned int> _effectiveConcurrencyBudget{0};
         bool _clipboardMoveAdmission = false;
+        std::optional<uint32_t> _clipboardMoveSequenceNumber;
         // I35 R5.6: the confirmation named a known Copy-only Move, so "Copied; source kept" is an expected
         // outcome (one Information note per task) rather than a deviation the user must act on.
         bool _copyOnlyMoveDisclosed = false;
@@ -2477,6 +2558,7 @@ struct FolderWindow::FileOperationState
             uint32_t informationalObjects   = 1u;
             HRESULT firstFailure            = S_OK;
             bool destinationKeepsNoMetadata = false; // the route has no metadata authority at all
+            uint32_t acceptedCopyLoss       = 0u;
         };
         void ReportMetadataOutcome(std::wstring_view sourcePath, std::wstring_view destinationPath, const MetadataOutcome& outcome) noexcept;
         void NoteDestinationKeepsNoMetadata() noexcept;
@@ -2484,9 +2566,17 @@ struct FolderWindow::FileOperationState
         void RecordMetadataNotes() noexcept;
         std::atomic<uint64_t> _metadataInheritedObjects{0u};
         std::atomic<uint64_t> _metadataUnsupportedObjects{0u};
+        std::atomic<uint64_t> _metadataUnsupportedDirectories{0u};
         std::atomic<bool> _clipboardMoveConsumed{false};
         std::atomic<HRESULT> _clipboardMoveConsumptionStatus{S_OK};
-        std::atomic<bool> _clipboardMoveBarrierCompleted{false};
+        enum class ClipboardMovePhase : uint8_t
+        {
+            Waiting,
+            Consuming,
+            Abandoned,
+            Settled,
+        };
+        std::atomic<ClipboardMovePhase> _clipboardMovePhase{ClipboardMovePhase::Waiting};
         // Readiness is worker-owned for every task. Selected roots, immutable plan validation,
         // interlocks, snapshot publication, and the common pre-consumption decision gate complete
         // before any clipboard consumption or mutation release.
@@ -2498,6 +2588,19 @@ struct FolderWindow::FileOperationState
         std::atomic<bool> _workerReleased{false};
 #ifdef ENABLE_TESTS
         std::atomic<bool> _debugWorkerStartGateWaiting{false};
+        std::atomic_uint64_t _debugTransferInterlockSourcesBound{0u};
+        struct DebugStageAbortReply final
+        {
+            HRESULT status;
+            FileSystemConditionalMutationResult result;
+        };
+        std::optional<DebugStageAbortReply> _debugStageAbortReply;
+        bool _debugDisableNativeCopyCollection = false;
+        std::atomic<uint64_t> _debugNativeDeferredCopyCount{0u};
+        std::atomic<unsigned long> _debugNativeSettledSkips{0u};
+        std::atomic<unsigned int> _debugNativeCapConsentGate{0u};
+        std::atomic<unsigned int> _debugNativeCapDrainGate{0u};
+        std::atomic<unsigned long> _debugNativeCapSkipsAtRelease{0u};
         std::atomic<std::shared_ptr<FolderWindowFileOperationsStateInternal::SelfTestPausePoint>> _debugPostBeginDiscoveryGate;
 #endif
         std::function<void(uint64_t completedItems, uint64_t totalItems)> _externalProgressCallback;
@@ -2513,10 +2616,10 @@ struct FolderWindow::FileOperationState
         unsigned long _perItemTotalItems          = 0;
         unsigned int _perItemMaxConcurrencyBudget = 1;
         unsigned int _perItemMaxConcurrency       = 1;
-        unsigned long _perItemCompletedItems      = 0;
-        uint64_t _perItemCompletedEntryCount      = 0;
-        uint64_t _perItemTotalEntryCount          = 0;
-        uint64_t _perItemCompletedBytes           = 0;
+        std::atomic<unsigned long> _perItemCompletedItems{0u};
+        uint64_t _perItemCompletedEntryCount = 0;
+        uint64_t _perItemTotalEntryCount     = 0;
+        uint64_t _perItemCompletedBytes      = 0;
 
         struct PerItemInFlightCall
         {
@@ -2700,9 +2803,11 @@ struct FolderWindow::FileOperationState
             bool supported                = false;
             bool bytesKnown               = false;
             bool freshlyCountedFile       = false;
+            bool directoriesKnown         = false;
+            uint32_t traversalId          = 0u;
             uint64_t publishedFiles       = 0u;
             uint64_t knownSizeFiles       = 0u;
-            bool directoriesKnown         = false;
+            uint64_t knownSizeBytes       = 0u;
             uint64_t completedDirectories = 0u;
             uint64_t completedObjects     = 0u;
         };
@@ -2761,6 +2866,7 @@ struct FolderWindow::FileOperationState
         std::atomic<uint64_t> _bridgeTraversalMaxQueuedPathBytes{0};
         std::atomic<uint64_t> _bridgeTraversalMaxMetadataBytes{0};
         std::atomic<uint64_t> _bridgeTraversalLimitHitCount{0};
+        std::atomic<HRESULT> _collectedCopyReplayHaltStatus{S_OK};
         std::atomic<uint64_t> _permanentDeleteIdentityMismatchCount{0};
         std::atomic<uint64_t> _permanentDeleteConditionalAttemptCount{0};
         std::atomic<uint64_t> _permanentDeleteRemovedCount{0};
@@ -2773,9 +2879,8 @@ struct FolderWindow::FileOperationState
         std::atomic<bool> _expectedOccupantReplaceNoted{false};
         // I63 B4: files whose Move ended with "Delete source": the destination kept its own file and the source was removed.
         std::atomic<uint64_t> _alreadyThereSourceRemovedCount{0};
-        // I63 B6: collisions a bulk policy decided, counted when the policy decides the item (the prompt that set it
-        // included): skipped as already there with the same size and date, and replaced because the existing file
-        // was older.
+        // A decision alone can still be refused at publication. Count the committed subset once.
+        std::atomic<uint64_t> _confirmedOlderReplacementCount{0};
 
 #ifdef ENABLE_TESTS
         unsigned int _dbgConfiguredMaxConcurrency      = 1;
@@ -2816,7 +2921,8 @@ struct FolderWindow::FileOperationState
         const FileOperations::FileOperationPlanGroup& plans) noexcept;
     static HRESULT BuildOperationAdmission(OperationConstruction construction,
                                            OperationAdmission& admissionOut,
-                                           std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now());
+                                           std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(),
+                                           std::stop_token stop                            = {});
 
     // Worker-side private preparation. Shares the canonical scope/ancestor binding algorithm and
     // leaves scopesOut unchanged on refusal. Never publishes a queue registration or task state.
@@ -2850,6 +2956,16 @@ struct FolderWindow::FileOperationState
                                                     const std::atomic<bool>& cancelled,
                                                     TransferDestinationNameFailure& failureOut) noexcept;
 
+    [[nodiscard]] FileOperations::OperationOptions CaptureOperationOptions(FileSystemOperation operation,
+                                                                           const std::wstring& sourcePluginId,
+                                                                           bool waitForOthers,
+                                                                           uint64_t initialSpeedLimitBytesPerSecond) const noexcept;
+    HRESULT AdmitPaneTransfer(FileSystemOperation operation,
+                              FolderWindow::Pane sourcePane,
+                              std::vector<std::filesystem::path> paths,
+                              std::filesystem::path destinationFolder,
+                              bool showOptions,
+                              uint64_t* taskIdOut = nullptr);
     HRESULT AdmitOperation(FileSystemOperation operation,
                            FolderWindow::Pane sourcePane,
                            std::optional<FolderWindow::Pane> destinationPane,
@@ -3080,7 +3196,7 @@ struct FolderWindow::FileOperationState
     void GetTaskProblemCounts(uint64_t taskId, unsigned long& warningCount, unsigned long& errorCount) noexcept;
     [[nodiscard]] std::optional<UINT> RefreshDeferredTaskPresentation() noexcept;
     void RevealPendingTasksImmediately() noexcept;
-    void DismissCompletedTask(uint64_t sessionTaskId) noexcept;
+    void DismissCompletedTask(uint64_t sessionTaskId, bool automatic = false) noexcept;
     // Bulk "Clear completed": removes only the listed summaries and never one backed by an
     // interrupted-Move breadcrumb, which only its own per-card Dismiss acknowledges.
     void ClearCompletedTasks(std::span<const uint64_t> sessionTaskIds) noexcept;
@@ -3319,6 +3435,7 @@ struct FolderWindow::FileOperationState
         bool indexOverflow       = false;
     };
     void NoteLiveOutputPublished(Task& task, std::wstring_view providerPath) noexcept;
+    [[nodiscard]] FileOperations::PriorTaskOutput MatchPublishedDestination(const Task& task, std::wstring_view providerPath) noexcept;
     [[nodiscard]] LiveOutputConflictAdvice FindLiveOutputConflict(
         const Task& task,
         std::wstring_view providerPath,
@@ -3439,6 +3556,7 @@ private:
     uint64_t _completedPresentationRevision                    = 0u;
     uint64_t _completedPresentationLanguageRevision            = 0u;
     static constexpr size_t kMaxAcceptedMoveClipboardSequences = 64u;
+    std::unordered_map<uint32_t, uint64_t> _reservedMoveClipboardSequences;
     std::deque<uint32_t> _acceptedMoveClipboardSequences;
     uint64_t _nextTaskId = 1;
     std::atomic<bool> _interruptedMoveSummariesPendingPresentation{false};
@@ -3480,10 +3598,21 @@ private:
     std::vector<ActiveMutationInterlock> _activeMutationInterlocks;
     struct LivePublishedScope final
     {
-        uint64_t taskId                                            = 0u;
-        uint64_t admissionKey                                      = 0u;
-        const FileOperations::MutationInterlockScope* plannedScope = nullptr;
+        uint64_t taskId       = 0u;
+        uint64_t admissionKey = 0u;
+        // Task numbers can be reused. A retained index may only address the exact
+        // immutable scope vector that admitted this publication.
+        std::weak_ptr<const MutationInterlockScopes> scopes;
+        size_t scopeIndex = 0u;
         std::wstring providerPath;
+
+        [[nodiscard]] const FileOperations::MutationInterlockScope* Resolve(const MutationInterlockAdmission& owner) const noexcept
+        {
+            if (owner.key != admissionKey || ! owner.scopes || scopeIndex >= owner.scopes->size() || scopes.owner_before(owner.scopes) ||
+                owner.scopes.owner_before(scopes))
+                return nullptr;
+            return std::addressof((*owner.scopes)[scopeIndex]);
+        }
     };
     static constexpr size_t kMaxLivePublishedScopes = 256u;
     std::array<LivePublishedScope, kMaxLivePublishedScopes> _livePublishedScopes{};
@@ -3570,13 +3699,33 @@ private:
                                               FileSystemOperation operation,
                                               std::wstring_view pluginId = {},
                                               FileSystemFlags flags      = FILESYSTEM_FLAG_NONE) noexcept;
-[[nodiscard]] bool IsAutoDismissableFileOperationCompletion(HRESULT resultHr,
-                                                            unsigned long warningCount,
-                                                            unsigned long errorCount,
-                                                            bool partialOutcome = false) noexcept;
+[[nodiscard]] bool IsAutoDismissableFileOperationCompletion(
+    HRESULT resultHr, unsigned long warningCount, unsigned long errorCount, bool partialOutcome = false, bool quietUserChoice = false) noexcept;
 [[nodiscard]] bool ShouldRetryPublishedDestinationVerification(HRESULT hr) noexcept;
 
 #ifdef ENABLE_TESTS
+struct FileOpsLocalFolderComparisonForSelfTest final
+{
+    FileOpsLocalFolderComparisonForSelfTest()                                                          = default;
+    FileOpsLocalFolderComparisonForSelfTest(const FileOpsLocalFolderComparisonForSelfTest&)            = delete;
+    FileOpsLocalFolderComparisonForSelfTest& operator=(const FileOpsLocalFolderComparisonForSelfTest&) = delete;
+    FileOpsLocalFolderComparisonForSelfTest(FileOpsLocalFolderComparisonForSelfTest&&)                 = delete;
+    FileOpsLocalFolderComparisonForSelfTest& operator=(FileOpsLocalFolderComparisonForSelfTest&&)      = delete;
+
+    std::filesystem::path source;
+    std::filesystem::path destination;
+    bool requestBridge               = false;
+    bool disableNativeCopyCollection = false;
+    bool usedBridge                  = false;
+    unsigned int concurrency         = 0u;
+    uint64_t executionUs             = 0u;
+    uint64_t bridgeStageCreates      = 0u;
+    uint64_t bridgePublications      = 0u;
+    std::atomic<bool> measured{false};
+};
+
+inline std::atomic<std::shared_ptr<FileOpsLocalFolderComparisonForSelfTest>> g_fileOpsLocalFolderComparisonForSelfTest;
+
 [[nodiscard]] bool CanCrossFileSystemCopyMoveForSelfTest(const wil::com_ptr<IFileSystem>& sourceFileSystem,
                                                          std::wstring_view sourceProviderPath,
                                                          std::wstring_view sourcePluginId,
@@ -3793,10 +3942,18 @@ struct FileOpsConflictMetadataDebugResult
     bool isDirectory         = false;
     unsigned long attributes = 0;
     __int64 lastWriteTime    = 0;
+    bool sizeKnown           = false;
+    uint64_t sizeBytes       = 0u;
 };
 bool DebugReadFileOpsConflictMetadataForSelfTest(IFileSystemIO* io, std::wstring_view path, FileOpsConflictMetadataDebugResult& out) noexcept;
 bool DebugFileOpsUnboundCollisionWithholdsDestructiveActionsForSelfTest() noexcept;
 bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept;
+bool DebugFileOpsPublishedAliasForSelfTest(FolderWindow::FileOperationState::Task& task, const std::wstring& source, const std::wstring& alias) noexcept;
+bool DebugFileOpsMoveCollisionNamesMatchForSelfTest(const std::wstring& source, const std::wstring& destination) noexcept;
+bool DebugFileOpsChecksPinnedMoveDestinationForSelfTest(IFileSystem& local,
+                                                        const std::wstring& destination,
+                                                        const std::wstring& substitutedPin,
+                                                        bool byName) noexcept;
 void DebugBuildFileOpsVisualConflictPolicyForSelfTest(FolderWindow::FileOperationState::Task::ConflictPromptState& prompt,
                                                       bool allowReplacement,
                                                       bool allowReadOnlyDelete      = false,

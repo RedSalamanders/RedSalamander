@@ -142,6 +142,16 @@ enum HostFileOperationVerificationAvailability : uint32_t
     HOST_FILE_OPERATION_VERIFICATION_NOT_APPLICABLE         = 3,
 };
 
+// Zero keeps the row hidden for callers that do not consume task collision rules.
+enum HostFileOperationCollisionPolicy : uint32_t
+{
+    HOST_FILE_OPERATION_COLLISION_UNSPECIFIED   = 0,
+    HOST_FILE_OPERATION_COLLISION_ASK           = 1,
+    HOST_FILE_OPERATION_COLLISION_SKIP          = 2,
+    HOST_FILE_OPERATION_COLLISION_KEEP_BOTH     = 3,
+    HOST_FILE_OPERATION_COLLISION_REPLACE_OLDER = 4,
+};
+
 // Optional, operation-specific confirmation state. The caller owns this
 // structure for the synchronous ShowPrompt call. The host writes accepted
 // values back only when the affirmative prompt action is chosen.
@@ -154,8 +164,11 @@ struct HostFileOperationPromptOptions
     uint32_t clipboardMoveConsumesCutList;
     uint64_t bandwidthLimitBytesPerSecond; // 0 means unlimited.
     HostFileOperationVerificationAvailability verificationAvailability;
-    uint32_t reserved[5];
+    HostFileOperationCollisionPolicy collisionPolicy; // Former reserved[0]. Affects this task only.
+    uint32_t reserved[4];
 };
+
+static_assert(sizeof(HostFileOperationPromptOptions) == 56u);
 
 struct HostPromptRequest
 {

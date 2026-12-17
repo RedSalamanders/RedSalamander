@@ -5682,10 +5682,14 @@ case SelfTestState::Step::Phase7_RecycleBinBatchDeleteMultiBatch:
 }
 case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
 {
+    static bool inProgress = false;
+    if (inProgress)
+        return false;
+    inProgress       = true;
+    const auto reset = wil::scope_exit([]() noexcept { inProgress = false; });
     // Owner decision Q12: a recycled test item must leave the user's Recycle Bin when its case ends.
-    // Recycle one file and one non-empty directory through the Local provider, then prove that the
-    // journal names exactly their Recycle Bin entries, that the purge refuses forged records, and
-    // that it removes both entries with their $I records.
+    // Keep the Local provider's file and directory controls, then exercise pane F8 with an ordinary
+    // file and a read-only file, and a long-path refusal alongside a real short Recycle.
     const std::filesystem::path purgeRoot = state.tempRoot / L"recyclebin-purge";
     FILETIME fileTime{};
     GetSystemTimePreciseAsFileTime(&fileTime);
@@ -5727,9 +5731,11 @@ case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
     const HRESULT treeHr = state.fsLocal->DeleteItem(
         recycledTree.c_str(), static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_USE_RECYCLE_BIN), nullptr, nullptr, nullptr);
     const HRESULT takeHr = SelfTest::TakeRecycledTestItems(journal);
-    if (fileHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && treeHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && journal.empty())
+    if (fileHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && treeHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && journal.empty() &&
+        GetFileAttributesW(recycledFile.c_str()) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW((recycledTree / L"child.txt").c_str()) != INVALID_FILE_ATTRIBUTES)
     {
-        RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::skipped, L"The sandbox volume has no Recycle Bin.");
+        RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::skipped, L"The Shell refused both sandbox controls without recycling them.");
         NextStep(state, SelfTestState::Step::Phase8_DefaultBandwidthLimitFromSettings);
         return false;
     }
@@ -5739,6 +5745,333 @@ case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
                          static_cast<unsigned long>(fileHr),
                          static_cast<unsigned long>(treeHr),
                          static_cast<unsigned long>(takeHr)));
+        return true;
+    }
+
+    const auto paneRoot                      = purgeRoot / L"pane";
+    const auto ordinary                      = paneRoot / (uniqueStem + L"_ordinary.txt");
+    const auto readOnly                      = paneRoot / (uniqueStem + L"_readonly.txt");
+    constexpr std::string_view ordinaryBytes = "the ordinary F8 fixture";
+    constexpr std::string_view readOnlyBytes = "the read-only F8 fixture";
+    FILE_ID_INFO ordinaryId{};
+    FILE_ID_INFO readOnlyId{};
+    const auto readId = [](const std::filesystem::path& path, FILE_ID_INFO& id) noexcept
+    {
+        const auto extended = MakeExtendedPathForSelfTest(path);
+        const wil::unique_hfile file(CreateFileW(extended.c_str(),
+                                                 FILE_READ_ATTRIBUTES,
+                                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                 nullptr,
+                                                 OPEN_EXISTING,
+                                                 FILE_FLAG_OPEN_REPARSE_POINT,
+                                                 nullptr));
+        return file && GetFileInformationByHandleEx(file.get(), FileIdInfo, &id, sizeof(id));
+    };
+    if (! RecreateEmptyDirectory(paneRoot) || ! SelfTest::WriteTextFile(ordinary, ordinaryBytes) || ! SelfTest::WriteTextFile(readOnly, readOnlyBytes) ||
+        ! SetFileAttributesW(readOnly.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE) || ! readId(ordinary, ordinaryId) ||
+        ! readId(readOnly, readOnlyId))
+    {
+        Fail(L"Phase7_RecycleBinTestItemsPurged: could not seed and identify the ordinary and read-only F8 fixtures.");
+        return true;
+    }
+
+    const auto recycleThroughPane = [&]() noexcept -> bool
+    {
+        constexpr auto pane    = FolderWindow::Pane::Left;
+        auto* const folder     = TryGetFolderWindow(state.mainWindow);
+        auto* const operations = state.fileOps;
+        RedSalamander::TestSupport::ScopedWindowActivationBlocker activationBlocker;
+        if (! folder || ! operations || operations->HasActiveOperations() || folder->GetFileSystemPluginId(pane) != kPluginIdLocal ||
+            (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! activationBlocker.Start()))
+            return false;
+        const auto provider = folder->GetFileSystem(pane);
+        for (const auto* path : {&ordinary, &readOnly})
+        {
+            const auto route = FileSystemRouteContract::Query(provider.get(), path->native(), FILESYSTEM_DELETE, kPluginIdLocal);
+            if (route.state != FileSystemRouteContract::QueryState::Available || ! route.snapshot.recycleOperation)
+                return false;
+        }
+        const HWND foreground             = GetForegroundWindow();
+        const auto originalPath           = folder->GetCurrentPath(pane);
+        const auto originalPane           = folder->GetActivePane();
+        const auto originalConfirmations  = g_settings.confirmations;
+        const auto originalAutoDismiss    = operations->GetAutoDismissSuccess();
+        const auto originalAutoAccept     = HostGetAutoAcceptPrompts();
+        const auto originalPromptOverride = HostGetTestPromptResultOverride();
+        uint64_t taskId                   = 0u;
+        const auto restorePane            = wil::scope_exit([&]() noexcept
+        {
+            const bool quiet = CancelOutstandingSelfTestOperations(operations);
+            if (quiet && taskId != 0u)
+            {
+                operations->DismissCompletedTask(taskId);
+                operations->DebugRemoveDiagnosticsForTask(taskId);
+                state.completedTasks.erase(taskId);
+            }
+            if (! quiet)
+                state.retainTempRootOnFailure = true;
+            if (originalPath)
+                folder->SetFolderPath(pane, *originalPath);
+            folder->SetActivePane(originalPane);
+            g_settings.confirmations = originalConfirmations;
+            operations->SetAutoDismissSuccess(originalAutoDismiss);
+            HostSetAutoAcceptPrompts(originalAutoAccept);
+            HostSetTestPromptResultOverride(originalPromptOverride);
+        });
+        if (! g_settings.confirmations)
+            g_settings.confirmations.emplace();
+        g_settings.confirmations->confirmOn.deleteItems = false;
+        operations->SetAutoDismissSuccess(false);
+        HostSetAutoAcceptPrompts(false);
+        HostSetTestPromptResultOverride(HOST_PROMPT_RESULT_CANCEL);
+        folder->SetFolderPath(pane, paneRoot);
+        folder->SetActivePane(pane);
+        const auto listed = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            return CurrentPanePathEquals(folder, pane, paneRoot) && folder->DebugHasItemDisplayName(pane, ordinary.filename().native()) &&
+                   folder->DebugHasItemDisplayName(pane, readOnly.filename().native());
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(8)), .operationName = L"real Recycle pane listing"});
+        if (! listed.conditionMet)
+            return false;
+        const auto ordinaryName = ordinary.filename().native();
+        const auto readOnlyName = readOnly.filename().native();
+        folder->SetPaneSelectionByDisplayNamePredicate(
+            pane, [&](std::wstring_view name) noexcept { return name == ordinaryName || name == readOnlyName; }, true);
+        const auto targets = folder->DebugGetPaneCommandTargetPathsForSelfTest(pane);
+        if (folder->GetActivePane() != pane || ! CurrentPanePathEquals(folder, pane, paneRoot) ||
+            ! std::ranges::is_permutation(targets, std::array{ordinary, readOnly}))
+            return false;
+        const uint64_t promptsBefore = HostGetTestPromptRequestCount();
+        std::vector<FolderWindow::FileOperationState::Task*> active;
+        operations->CollectTasks(active);
+        std::vector<uint64_t> previousTasks;
+        std::ranges::transform(active, std::back_inserter(previousTasks), [](const auto* task) noexcept { return task->GetId(); });
+        SendMessageW(state.mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_DELETE, 0), 0);
+        operations->CollectTasks(active);
+        std::erase_if(active, [&](const auto* task) noexcept { return std::ranges::find(previousTasks, task->GetId()) != previousTasks.end(); });
+        if (active.size() != 1u || active.front()->GetOperation() != FILESYSTEM_DELETE)
+            return false;
+        taskId                = active.front()->GetId();
+        bool unexpectedPrompt = false;
+        const auto done       = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            if (auto* const task = operations->FindTask(taskId); TryGetConflictPromptCopy(task))
+            {
+                unexpectedPrompt = true;
+                task->RequestCancel();
+            }
+            return state.completedTasks.contains(taskId) && ! operations->HasActiveOperations();
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"real ordinary and read-only F8 Recycle"});
+        if (! done.conditionMet || unexpectedPrompt || HostGetTestPromptRequestCount() != promptsBefore || GetForegroundWindow() != foreground)
+            return false;
+        const auto& completion = state.completedTasks.at(taskId);
+        return completion.hr == S_OK && completion.conflictPromptCount == 0u && completion.sourceItemResults.size() == 2u &&
+               std::ranges::all_of(completion.sourceItemResults,
+                                   [](const auto& item) noexcept
+        {
+            return item && item->status == S_OK && item->completion == FileOperations::ItemCompletion::Completed &&
+                   item->sourceDisposition == FileOperations::SourceDisposition::Removed;
+        });
+    };
+    const bool paneRecycled = recycleThroughPane();
+    std::vector<SelfTest::RecycledTestItem> paneJournal;
+    const HRESULT paneTakeHr = SelfTest::TakeRecycledTestItems(paneJournal);
+    std::ranges::move(paneJournal, std::back_inserter(journal));
+    if (! paneRecycled || FAILED(paneTakeHr) || paneJournal.size() != 2u)
+    {
+        Fail(std::format(L"Phase7_RecycleBinTestItemsPurged: real pane F8 did not recycle both files without a prompt (completed={} journal={} hr=0x{:08X}).",
+                         paneRecycled,
+                         paneJournal.size(),
+                         static_cast<unsigned long>(paneTakeHr)));
+        return true;
+    }
+
+    const auto refusalRoot                = purgeRoot / L"long-refusal";
+    const auto shortSibling               = refusalRoot / L"short.txt";
+    constexpr size_t longPathLength       = MAX_PATH + 12u;
+    const size_t prefixLength             = refusalRoot.native().size() + 1u;
+    constexpr std::wstring_view extension = L".txt";
+    if (shortSibling.native().size() >= MAX_PATH || prefixLength + extension.size() >= longPathLength || longPathLength - prefixLength > 255u)
+    {
+        Fail(L"Phase7_RecycleBinTestItemsPurged: the fixture must admit one short and one long path with valid leaf lengths.");
+        return true;
+    }
+    const auto longFile                   = refusalRoot / (std::wstring(longPathLength - prefixLength - extension.size(), L'x') + std::wstring(extension));
+    constexpr std::string_view longBytes  = "the long fixture must stay";
+    constexpr std::string_view shortBytes = "the short fixture must recycle";
+    FILE_ID_INFO longId{};
+    FILE_ID_INFO shortId{};
+    if (longFile.native().size() <= MAX_PATH || ! RecreateEmptyDirectory(refusalRoot) || ! SelfTest::WriteTextFile(longFile, longBytes) ||
+        ! SelfTest::WriteTextFile(shortSibling, shortBytes) || ! readId(longFile, longId) || ! readId(shortSibling, shortId))
+    {
+        Fail(L"Phase7_RecycleBinTestItemsPurged: could not seed and identify the owned long-path and short-sibling fixtures.");
+        return true;
+    }
+
+    const auto longSourceUnchanged = [&]() noexcept
+    {
+        // The outstanding question holds DELETE on the original. Share that access and
+        // compare both the identity and the exact payload on one no-follow handle.
+        const auto extended = MakeExtendedPathForSelfTest(longFile);
+        const wil::unique_hfile original(CreateFileW(extended.c_str(),
+                                                     FILE_READ_ATTRIBUTES | FILE_READ_DATA,
+                                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                     nullptr,
+                                                     OPEN_EXISTING,
+                                                     FILE_FLAG_OPEN_REPARSE_POINT,
+                                                     nullptr));
+        FILE_ID_INFO currentId{};
+        std::array<char, longBytes.size() + 1u> bytes{};
+        DWORD bytesRead = 0u;
+        if (! original || ! GetFileInformationByHandleEx(original.get(), FileIdInfo, &currentId, sizeof(currentId)) ||
+            ! ReadFile(original.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &bytesRead, nullptr))
+        {
+            AppendLog(std::format(L"Long Recycle original check could not read the file (error {}).", GetLastError()));
+            return false;
+        }
+        return currentId.VolumeSerialNumber == longId.VolumeSerialNumber && std::ranges::equal(currentId.FileId.Identifier, longId.FileId.Identifier) &&
+               std::string_view(bytes.data(), bytesRead) == longBytes;
+    };
+    const auto skipLongRecycle = [&]() -> bool
+    {
+        using Task             = FolderWindow::FileOperationState::Task;
+        using Action           = Task::ConflictAction;
+        auto* const operations = state.fileOps;
+        RedSalamander::TestSupport::ScopedWindowActivationBlocker activationBlocker;
+        if (! operations || operations->HasActiveOperations() ||
+            (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! activationBlocker.Start()))
+        {
+            AppendLog(L"Long Recycle fixture failed its idle-operation or activation precondition.");
+            return false;
+        }
+        const auto foreground = GetForegroundWindow();
+        // Only this exact long path reports the explicit Shell refusal. The short sibling uses the real Recycle Bin.
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable refuseLong(L"REDSALAMANDER_FILEOPS_RECYCLE_LONG_PATH", longFile.native());
+        const bool originalAutoDismiss = operations->GetAutoDismissSuccess();
+        operations->SetAutoDismissSuccess(false);
+        uint64_t taskId     = 0u;
+        const auto restore  = wil::scope_exit([&]() noexcept
+        {
+            if (CancelOutstandingSelfTestOperations(operations))
+            {
+                if (taskId != 0u)
+                {
+                    operations->DismissCompletedTask(taskId);
+                    operations->DebugRemoveDiagnosticsForTask(taskId);
+                    state.completedTasks.erase(taskId);
+                }
+            }
+            else
+                state.retainTempRootOnFailure = true;
+            operations->SetAutoDismissSuccess(originalAutoDismiss);
+        });
+        const auto admitted = StartFileOperationAndGetId(operations,
+                                                         FILESYSTEM_DELETE,
+                                                         FolderWindow::Pane::Left,
+                                                         std::nullopt,
+                                                         state.fsLocal,
+                                                         {longFile, shortSibling},
+                                                         {},
+                                                         FILESYSTEM_FLAG_USE_RECYCLE_BIN,
+                                                         false,
+                                                         0u,
+                                                         FolderWindow::FileOperationState::ExecutionMode::BulkItems);
+        if (! admitted.has_value())
+        {
+            AppendLog(L"Long Recycle task admission failed.");
+            return false;
+        }
+        taskId                 = admitted.value();
+        uint64_t generation    = 0u;
+        unsigned int questions = 0u;
+        bool answeredSkip      = false;
+        const auto done        = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            auto* const task = operations->FindTask(taskId);
+            if (const auto prompt = TryGetConflictPromptCopy(task); prompt && prompt->buttonsPublishable && prompt->generation != generation)
+            {
+                generation = prompt->generation;
+                ++questions;
+                const bool originalIntact = longSourceUnchanged();
+                const bool expected = questions == 1u && prompt->deferredConsent && prompt->sourcePath == longFile.native() && prompt->sourceIdentity &&
+                                      prompt->status == COPYENGINE_E_RECYCLE_PATH_TOO_LONG && prompt->bucket == Task::ConflictBucket::RecycleFailed &&
+                                      prompt->factItemCountKnown && prompt->factItemCount == 1u && prompt->defaultAction == Action::Cancel &&
+                                      prompt->escapeAction == Action::Cancel && ! prompt->applyToAllEligible && ! prompt->skipAllEligible &&
+                                      PromptHasAction(*prompt, Action::PermanentDelete) && PromptHasAction(*prompt, Action::Skip) &&
+                                      PromptHasAction(*prompt, Action::Cancel) && ! PromptHasAction(*prompt, Action::PermanentDeleteAll) && originalIntact;
+                if (expected && task->SubmitConflictDecision(generation, Action::Skip, false))
+                    answeredSkip = true;
+                else
+                {
+                    AppendLog(std::format(L"Long Recycle unexpected question or refused Skip: status=0x{:08X}, exactPath={}, identity={}, original={}, "
+                                          L"deferred={}, countKnown={}, count={}, expectedPrompt={}.",
+                                          static_cast<unsigned long>(prompt->status),
+                                          prompt->sourcePath == longFile.native(),
+                                          static_cast<bool>(prompt->sourceIdentity),
+                                          originalIntact,
+                                          prompt->deferredConsent,
+                                          prompt->factItemCountKnown,
+                                          prompt->factItemCount,
+                                          expected));
+                    task->RequestCancel();
+                }
+            }
+            return state.completedTasks.contains(taskId) && ! operations->HasActiveOperations();
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(20)), .operationName = L"long Recycle refusal and real short sibling"});
+        const bool keptFocus   = GetForegroundWindow() == foreground;
+        const bool intactAfter = longSourceUnchanged();
+        if (! done.conditionMet || ! answeredSkip || questions != 1u || ! keptFocus || ! intactAfter)
+        {
+            AppendLog(std::format(L"Long Recycle completion: settled={}, answered={}, questions={}, focus={}, original={}.",
+                                  done.conditionMet,
+                                  answeredSkip,
+                                  questions,
+                                  keptFocus,
+                                  intactAfter));
+            return false;
+        }
+        const auto& completion = state.completedTasks.at(taskId);
+        if (completion.hr != S_FALSE || completion.consentPromptCount != 1u || completion.conflictPromptCount != 0u ||
+            completion.sourceItemResults.size() != 2u)
+        {
+            AppendLog(std::format(L"Long Recycle result: hr=0x{:08X}, consents={}, conflicts={}, items={}.",
+                                  static_cast<unsigned long>(completion.hr),
+                                  completion.consentPromptCount,
+                                  completion.conflictPromptCount,
+                                  completion.sourceItemResults.size()));
+            return false;
+        }
+        const auto& skipped = completion.sourceItemResults[0];
+        const auto& removed = completion.sourceItemResults[1];
+        return skipped && skipped->finalSourcePath == longFile.native() && skipped->status == S_FALSE &&
+               skipped->completion == FileOperations::ItemCompletion::Skipped && skipped->sourceDisposition == FileOperations::SourceDisposition::Retained &&
+               removed && removed->finalSourcePath == shortSibling.native() && removed->status == S_OK &&
+               removed->completion == FileOperations::ItemCompletion::Completed && removed->sourceDisposition == FileOperations::SourceDisposition::Removed;
+    };
+    bool skippedLong = false;
+    try
+    {
+        skippedLong = skipLongRecycle();
+    }
+    catch (const std::system_error& error)
+    {
+        AppendLog(std::format(L"Phase7_RecycleBinTestItemsPurged: long Recycle refusal setup failed (error {}).", error.code().value()));
+    }
+    std::vector<SelfTest::RecycledTestItem> shortJournal;
+    const HRESULT shortTakeHr = SelfTest::TakeRecycledTestItems(shortJournal);
+    std::ranges::move(shortJournal, std::back_inserter(journal));
+    if (! skippedLong || FAILED(shortTakeHr) || shortJournal.size() != 1u)
+    {
+        Fail(std::format(L"Phase7_RecycleBinTestItemsPurged: the exact long Skip and short Recycle must each settle once (passed={} journal={} hr=0x{:08X}).",
+                         skippedLong,
+                         shortJournal.size(),
+                         static_cast<unsigned long>(shortTakeHr)));
         return true;
     }
 
@@ -5758,17 +6091,64 @@ case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
         const std::wstring name = std::filesystem::path(record.recycledPath).filename().native();
         return name.size() > 2u && _wcsnicmp(name.c_str(), L"$R", 2u) == 0;
     };
-    const SelfTest::RecycledTestItem* const fileRecord = findRecord(recycledFile);
-    const SelfTest::RecycledTestItem* const treeRecord = findRecord(recycledTree);
-    if (journal.size() != 2u || fileRecord == nullptr || treeRecord == nullptr || ! isRecycleBinEntry(*fileRecord) || ! isRecycleBinEntry(*treeRecord))
+    const SelfTest::RecycledTestItem* const fileRecord     = findRecord(recycledFile);
+    const SelfTest::RecycledTestItem* const treeRecord     = findRecord(recycledTree);
+    const SelfTest::RecycledTestItem* const ordinaryRecord = findRecord(ordinary);
+    const SelfTest::RecycledTestItem* const readOnlyRecord = findRecord(readOnly);
+    const SelfTest::RecycledTestItem* const shortRecord    = findRecord(shortSibling);
+    if (journal.size() != 5u || fileRecord == nullptr || treeRecord == nullptr || ordinaryRecord == nullptr || readOnlyRecord == nullptr ||
+        shortRecord == nullptr || findRecord(longFile) != nullptr || ! std::ranges::all_of(journal, isRecycleBinEntry))
     {
-        Fail(std::format(L"Phase7_RecycleBinTestItemsPurged: the Local provider must journal exactly the two recycled items with their $R entries "
-                         L"(records={} file='{}' tree='{}').",
+        Fail(std::format(L"Phase7_RecycleBinTestItemsPurged: the Local provider must journal only the five exact $R entries (records={} file='{}' tree='{}').",
                          journal.size(),
                          fileRecord != nullptr ? fileRecord->recycledPath : std::wstring(L"<none>"),
                          treeRecord != nullptr ? treeRecord->recycledPath : std::wstring(L"<none>")));
         return true;
     }
+
+    const auto verifyRecycledPayload =
+        [](const SelfTest::RecycledTestItem& record, const FILE_ID_INFO& originalId, std::string_view expected, bool& readOnlyAttribute) noexcept
+    {
+        const auto extended = MakeExtendedPathForSelfTest(std::filesystem::path(record.recycledPath));
+        const wil::unique_hfile file(CreateFileW(extended.c_str(),
+                                                 GENERIC_READ,
+                                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                 nullptr,
+                                                 OPEN_EXISTING,
+                                                 FILE_FLAG_OPEN_REPARSE_POINT,
+                                                 nullptr));
+        FILE_ID_INFO currentId{};
+        FILE_ATTRIBUTE_TAG_INFO attributes{};
+        if (! file || ! GetFileInformationByHandleEx(file.get(), FileIdInfo, &currentId, sizeof(currentId)) ||
+            currentId.VolumeSerialNumber != originalId.VolumeSerialNumber || ! std::ranges::equal(currentId.FileId.Identifier, originalId.FileId.Identifier) ||
+            ! GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
+            (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u)
+            return false;
+        readOnlyAttribute = (attributes.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0u;
+        std::array<char, 64> bytes{};
+        DWORD read = 0u;
+        return ReadFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) && std::string_view(bytes.data(), read) == expected;
+    };
+    const auto sourceRemoved = [](const std::filesystem::path& path) noexcept
+    { return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND; };
+    bool ordinaryAttributes = false;
+    bool readOnlyAttributes = false;
+    if (! sourceRemoved(ordinary) || ! sourceRemoved(readOnly) || ! verifyRecycledPayload(*ordinaryRecord, ordinaryId, ordinaryBytes, ordinaryAttributes) ||
+        ! verifyRecycledPayload(*readOnlyRecord, readOnlyId, readOnlyBytes, readOnlyAttributes))
+    {
+        Fail(L"Phase7_RecycleBinTestItemsPurged: pane F8 must remove both source names and preserve both exact identities and payloads in the Recycle Bin.");
+        return true;
+    }
+    AppendLog(std::format(L"Phase7_RecycleBinTestItemsPurged: pane F8 recycled both exact payloads with zero prompts (bin READONLY ordinary={}, read-only={}).",
+                          ordinaryAttributes,
+                          readOnlyAttributes));
+    bool shortAttributes = false;
+    if (! sourceRemoved(shortSibling) || ! verifyRecycledPayload(*shortRecord, shortId, shortBytes, shortAttributes))
+    {
+        Fail(L"Phase7_RecycleBinTestItemsPurged: Skip must let the real short sibling reach the Recycle Bin with the exact identity and bytes.");
+        return true;
+    }
+    AppendLog(L"Phase7_RecycleBinTestItemsPurged: the long path stayed unchanged after its one Skip; the short sibling reached the Recycle Bin.");
 
     std::error_code ec;
     const auto countInRecycleBin = [&]() noexcept -> unsigned int
@@ -5781,10 +6161,10 @@ case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
         return present;
     };
     const unsigned int presentBefore = countInRecycleBin();
-    if (presentBefore != 2u || ! std::filesystem::is_regular_file(infoRecordOf(*fileRecord), ec) ||
+    if (presentBefore != 5u || ! std::filesystem::is_regular_file(infoRecordOf(*fileRecord), ec) ||
         ! std::filesystem::is_directory(treeRecord->recycledPath, ec))
     {
-        Fail(std::format(L"Phase7_RecycleBinTestItemsPurged: both recycled items must be in the Recycle Bin before the purge (present={}).", presentBefore));
+        Fail(std::format(L"Phase7_RecycleBinTestItemsPurged: all five items must be in the Recycle Bin before the purge (present={}).", presentBefore));
         return true;
     }
 
@@ -5804,7 +6184,7 @@ case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
             return true;
         }
     }
-    if (countInRecycleBin() != 2u || ! std::filesystem::exists(decoyRecycled, ec))
+    if (countInRecycleBin() != 5u || ! std::filesystem::exists(decoyRecycled, ec))
     {
         Fail(L"Phase7_RecycleBinTestItemsPurged: a refused forged record must not delete anything.");
         return true;

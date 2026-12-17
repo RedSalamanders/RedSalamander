@@ -4,6 +4,7 @@
 #include "D2DHdcPaint.h"
 #include "Preferences.Advanced.h"
 #include "Preferences.CompareDirectories.h"
+#include "Preferences.Confirmation.h"
 #include "Preferences.Dialog.h"
 #include "Preferences.Editors.h"
 #include "Preferences.FileOperations.h"
@@ -237,6 +238,7 @@ constexpr std::array<CategoryInfo, kPrefCategoryCount> kCategories = {{
     {PrefCategory::Themes, IDS_PREFS_CAT_THEMES, IDS_PREFS_CAT_THEMES_DESC},
     {PrefCategory::Plugins, IDS_PREFS_CAT_PLUGINS, IDS_PREFS_CAT_PLUGINS_DESC},
     {PrefCategory::FileOperations, IDS_PREFS_CAT_FILE_OPERATIONS, IDS_PREFS_CAT_FILE_OPERATIONS_DESC},
+    {PrefCategory::Confirmation, IDS_PREFS_CAT_CONFIRMATION, IDS_PREFS_CAT_CONFIRMATION_DESC},
     {PrefCategory::CompareDirectories, IDS_PREFS_CAT_COMPARE_DIRECTORIES, IDS_PREFS_CAT_COMPARE_DIRECTORIES_DESC},
     {PrefCategory::HotPaths, IDS_PREFS_CAT_HOT_PATHS, IDS_PREFS_CAT_HOT_PATHS_DESC},
     {PrefCategory::Advanced, IDS_PREFS_CAT_ADVANCED, IDS_PREFS_CAT_ADVANCED_DESC},
@@ -258,6 +260,7 @@ struct PreferencesDialogHost final : PreferencesDialogState
     ThemesPane _themesPane;
     PluginsPane _pluginsPane;
     FileOperationsPane _fileOperationsPane;
+    ConfirmationPane _confirmationPane;
     CompareDirectoriesPane _compareDirectoriesPane;
     HotPathsPane _hotPathsPane;
     AdvancedPane _advancedPane;
@@ -615,6 +618,7 @@ protected:
         case PrefCategory::Themes: return L"Themes";
         case PrefCategory::Plugins: return L"Plugins";
         case PrefCategory::FileOperations: return L"FileOperations";
+        case PrefCategory::Confirmation: return L"Confirmation";
         case PrefCategory::CompareDirectories: return L"CompareDirectories";
         case PrefCategory::HotPaths: return L"HotPaths";
         case PrefCategory::Advanced: return L"Advanced";
@@ -749,6 +753,7 @@ void InitializePreferencesPageControls(const PrefCategory category, PreferencesD
         case PrefCategory::Themes: return ensurePage(hostState._themesPane);
         case PrefCategory::Plugins: return ensurePage(hostState._pluginsPane);
         case PrefCategory::FileOperations: return ensurePage(hostState._fileOperationsPane);
+        case PrefCategory::Confirmation: return ensurePage(hostState._confirmationPane);
         case PrefCategory::CompareDirectories: return ensurePage(hostState._compareDirectoriesPane);
         case PrefCategory::HotPaths: return ensurePage(hostState._hotPathsPane);
         case PrefCategory::Advanced: return ensurePage(hostState._advancedPane);
@@ -1588,6 +1593,7 @@ void DetachPreferencesPageHostDxSurface(PreferencesDialogHost& hostState) noexce
     hostState._themesPane.Destroy(hostState);
     hostState._pluginsPane.Destroy(hostState);
     hostState._fileOperationsPane.Destroy(hostState);
+    hostState._confirmationPane.Destroy();
     hostState._compareDirectoriesPane.Destroy(hostState);
     hostState._hotPathsPane.Destroy(hostState);
     hostState._advancedPane.Destroy(hostState);
@@ -2085,6 +2091,11 @@ void ShowDialogAlert(HWND dlg, HostAlertSeverity severity, const std::wstring& t
             return true;
         }
     }
+    if (state.baselineSettings.confirmations.value_or(Common::Settings::ConfirmationSettings{}) !=
+        state.workingSettings.confirmations.value_or(Common::Settings::ConfirmationSettings{}))
+    {
+        return true;
+    }
     if (! AreEquivalentConnectionsSettings(state.baselineSettings.connections, state.workingSettings.connections))
     {
         return true;
@@ -2395,6 +2406,7 @@ namespace
         const auto& workingFileOperations  = PrefsFileOperations::GetFileOperationsSettingsOrDefault(state.workingSettings);
         PrefsFileOperations::MergePreferencesOwnedFileOperationsSettings(merged, baselineFileOperations, workingFileOperations);
     }
+    PrefsConfirmation::MergeChangedSettings(merged, state.baselineSettings, state.workingSettings);
     if (! AreEquivalentConnectionsSettings(state.baselineSettings.connections, state.workingSettings.connections))
     {
         merged.connections = state.workingSettings.connections;
@@ -3608,6 +3620,7 @@ void LayoutPreferencesPageHost(HWND host, PreferencesDialogState& state) noexcep
     const bool showThemes             = state.currentCategory == PrefCategory::Themes;
     const bool showPlugins            = state.currentCategory == PrefCategory::Plugins;
     const bool showFileOperations     = state.currentCategory == PrefCategory::FileOperations;
+    const bool showConfirmation       = state.currentCategory == PrefCategory::Confirmation;
     const bool showCompareDirectories = state.currentCategory == PrefCategory::CompareDirectories;
     const bool showHotPaths           = state.currentCategory == PrefCategory::HotPaths;
     const bool showAdvanced           = state.currentCategory == PrefCategory::Advanced;
@@ -3717,6 +3730,13 @@ void LayoutPreferencesPageHost(HWND host, PreferencesDialogState& state) noexcep
         return;
     }
 
+    if (showConfirmation)
+    {
+        hostState._confirmationPane.LayoutPage(host, state, x, y, width, pageTypography);
+        FinalizePreferencesPageHostLayout(host, state, margin, width);
+        return;
+    }
+
     if (showCompareDirectories)
     {
         hostState._compareDirectoriesPane.LayoutPage(host, state, x, y, width, margin, gapY, pageTypography);
@@ -3778,6 +3798,7 @@ void RefreshActivePreferencesPage(HWND host, PreferencesDialogState& state) noex
         case PrefCategory::Themes: static_cast<PreferencesDialogHost&>(state)._themesPane.Refresh(host, state); break;
         case PrefCategory::Plugins: static_cast<PreferencesDialogHost&>(state)._pluginsPane.Refresh(host, state); break;
         case PrefCategory::FileOperations: static_cast<PreferencesDialogHost&>(state)._fileOperationsPane.Refresh(host, state); break;
+        case PrefCategory::Confirmation: static_cast<PreferencesDialogHost&>(state)._confirmationPane.Refresh(host, state); break;
         case PrefCategory::CompareDirectories: static_cast<PreferencesDialogHost&>(state)._compareDirectoriesPane.Refresh(host, state); break;
         case PrefCategory::HotPaths: static_cast<PreferencesDialogHost&>(state)._hotPathsPane.Refresh(host, state); break;
         case PrefCategory::Advanced: RefreshAdvancedPage(host, state); break;

@@ -116,11 +116,14 @@ private:
 
 class FileSystem final : public IFileSystem,
                          public IFileSystemCooperativeCopy,
+                         public IFileSystemCopyWithMetadataConsent,
+                         public IFileSystemMoveWithExpectedSource,
                          public FileSystemRouteCapabilitiesBase,
                          public IFileSystemObjectBinding,
                          public IFileSystemCorroboratedRename,
                          public IFileSystemExpectedOccupantPublication,
                          public IFileSystemIdentityDelete,
+                         public IFileSystemGuardedRecycle,
                          public IFileSystemSearch,
                          public IFileSystemIO,
                          public IFileSystemItemStreams,
@@ -180,12 +183,27 @@ public:
                                                      IFileSystemCallback* callback,
                                                      void* cookie,
                                                      IFileSystemTaskTransferBudget* budget) noexcept override;
+    HRESULT STDMETHODCALLTYPE CopyItemWithMetadataConsent(const wchar_t* sourcePath,
+                                                          const wchar_t* destinationPath,
+                                                          FileSystemFlags flags,
+                                                          const FileSystemOptions* options,
+                                                          IFileSystemCallback* callback,
+                                                          void* cookie,
+                                                          IFileSystemTaskTransferBudget* budget,
+                                                          IFileSystemCopyMetadataConsent* consent) noexcept override;
     HRESULT STDMETHODCALLTYPE MoveItem(const wchar_t* sourcePath,
                                        const wchar_t* destinationPath,
                                        FileSystemFlags flags,
                                        const FileSystemOptions* options = nullptr,
                                        IFileSystemCallback* callback    = nullptr,
                                        void* cookie                     = nullptr) noexcept override;
+    HRESULT STDMETHODCALLTYPE MoveItemWithExpectedSource(const wchar_t* sourcePath,
+                                                         const wchar_t* destinationPath,
+                                                         FileSystemFlags flags,
+                                                         const FileSystemOptions* options,
+                                                         IFileSystemCallback* callback,
+                                                         void* cookie,
+                                                         IFileSystemBoundObject* expectedSource) noexcept override;
     HRESULT STDMETHODCALLTYPE DeleteItem(const wchar_t* path,
                                          FileSystemFlags flags,
                                          const FileSystemOptions* options = nullptr,
@@ -278,6 +296,13 @@ public:
                                                const FileSystemOptions* options,
                                                IFileSystemCallback* callback,
                                                void* cookie) noexcept override;
+    HRESULT STDMETHODCALLTYPE RecycleIfSourceUnchanged(const wchar_t* path,
+                                                       const FileSystemBoundObjectSnapshot* expectedObject,
+                                                       const FileSystemDeleteIdentity* corroboration,
+                                                       __int64 expectedLastWriteTime,
+                                                       const FileSystemOptions* options,
+                                                       IFileSystemCallback* callback,
+                                                       void* cookie) noexcept override;
     HRESULT STDMETHODCALLTYPE CreateExclusiveWriter(const wchar_t* stagePath,
                                                     const FileSystemOptions* options,
                                                     IFileWriter** writer,
@@ -305,13 +330,36 @@ protected:
 private:
     ~FileSystem();
 
+    struct RecycleSourceExpectation
+    {
+        const FileSystemBoundObjectSnapshot* object;
+        const FileSystemDeleteIdentity* corroboration;
+        __int64 lastWriteTime;
+    };
+
+    HRESULT DeleteItemImpl(const wchar_t* path,
+                           FileSystemFlags flags,
+                           const FileSystemOptions* options,
+                           IFileSystemCallback* callback,
+                           void* cookie,
+                           const RecycleSourceExpectation* recycleExpectation) noexcept;
+
+    HRESULT MoveItemImpl(const wchar_t* sourcePath,
+                         const wchar_t* destinationPath,
+                         FileSystemFlags flags,
+                         const FileSystemOptions* options,
+                         IFileSystemCallback* callback,
+                         void* cookie,
+                         IFileSystemBoundObject* expectedSource) noexcept;
+
     HRESULT CopyItemImpl(const wchar_t* sourcePath,
                          const wchar_t* destinationPath,
                          FileSystemFlags flags,
                          const FileSystemOptions* options,
                          IFileSystemCallback* callback,
                          void* cookie,
-                         IFileSystemTaskTransferBudget* budget) noexcept;
+                         IFileSystemTaskTransferBudget* budget,
+                         IFileSystemCopyMetadataConsent* consent = nullptr) noexcept;
 
     static constexpr wchar_t kPluginId[]      = L"builtin/file-system";
     static constexpr wchar_t kPluginShortId[] = L"file";

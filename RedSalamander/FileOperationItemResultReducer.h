@@ -71,7 +71,8 @@ struct Classification final
     }
 
     const bool canceledByStatus  = IsCancellationStatus(result.status);
-    const bool skippedByDecision = input.userSkipped || input.partiallySkipped;
+    const bool skippedByDecision = (input.userSkipped && SUCCEEDED(result.status)) ||
+                                   (input.partiallySkipped && (SUCCEEDED(result.status) || result.status == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)));
     // ClassifyFailedMutation rejects these known no-commit contradictions. Structural prefix
     // validation alone does not reject them; BulkItems receipts also reach this pure seam.
     const bool contradictoryReceipt   = input.receiptState == ReceiptState::Known && ! input.mutationCommitted &&
@@ -170,7 +171,7 @@ struct Classification final
             }
         }
     }
-    else if (input.partiallySkipped)
+    else if (input.partiallySkipped && skippedByDecision)
     {
         // Skipping a descendant ends the root without retrying it. Unlike an exact
         // pre-mutation root Skip, it supplies no missing publication/source proof.
@@ -178,7 +179,7 @@ struct Classification final
         result.completion = FileOperations::ItemCompletion::Skipped;
         result.status     = S_FALSE;
     }
-    else if (input.receiptState == ReceiptState::Missing && (input.userSkipped || result.status == S_FALSE))
+    else if (input.receiptState == ReceiptState::Missing && skippedByDecision)
     {
         // A per-root Skip is exact no-mutation evidence and remains that root's result even if
         // cancellation is requested later while sibling roots are still running.
@@ -187,7 +188,7 @@ struct Classification final
         result.completion        = FileOperations::ItemCompletion::Skipped;
         result.status            = S_FALSE;
     }
-    else if (input.cancellationRequested || canceledByStatus)
+    else if (canceledByStatus)
     {
         // Missing truth is different from an explicit unknown receipt: the user/host cancellation
         // remains the terminal cause, while the mutation axes stay cautious after the mutation gate.
@@ -223,6 +224,31 @@ struct Classification final
     }
 
     return result;
+}
+
+// Root observations remain a fallback for provider-native work that the host did not walk.
+// In particular, an atomic folder rename is one move and does not imply a file count.
+[[nodiscard]] inline FileOperations::FileOperationWorkOutcomes ObserveWork(const FileSystemOperation operation,
+                                                                           const FileOperations::FileOperationItemResult& item) noexcept
+{
+    using namespace FileOperations;
+    if (item.walkedOutcomes.has_value())
+        return item.walkedOutcomes.value();
+
+    switch (item.completion)
+    {
+        case ItemCompletion::Skipped: return {.skipped = 1u};
+        case ItemCompletion::Failed: return {.failed = 1u};
+        case ItemCompletion::Indeterminate: return {.indeterminate = 1u};
+        case ItemCompletion::Canceled: return {};
+        case ItemCompletion::Completed: break;
+    }
+
+    if (operation == FILESYSTEM_MOVE && item.publication == PublicationState::Published && item.sourceDisposition == SourceDisposition::Retained)
+        return {.copiedSourceRetained = 1u};
+    if (item.publication == PublicationState::Published || (operation == FILESYSTEM_DELETE && item.sourceDisposition == SourceDisposition::Removed))
+        return {.completed = 1u};
+    return {};
 }
 
 // Qualified provider attempts carry an explicit Skip decision separately from mutation proof.

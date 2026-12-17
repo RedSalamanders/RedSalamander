@@ -14480,14 +14480,33 @@ struct StoredZipDeclaredEntryForCommandSelfTest
 
     {
         const std::filesystem::path omittedSource = nestedRoot / L"omitted-link.txt";
-        state.Require(Common::Testing::CreateSandboxedSymbolicLink(omittedSource, sourceRoot / L"alpha.txt", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, ec),
-                      L"Pack retention requires a sandboxed link that is omitted from the stored ZIP.");
-        const auto retireLink = wil::scope_exit([&]() noexcept
-        { state.Require(SelfTest::RemoveAll(omittedSource), L"Archive case should retire its owned symbolic link before evidence archival."); });
-        if (! state.failure.empty())
+        const bool symbolicLink =
+            Common::Testing::CreateSandboxedSymbolicLink(omittedSource, sourceRoot / L"alpha.txt", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, ec);
+        const auto referent = root / L"pack-link-referent";
+        const auto sentinel = referent / L"must-not-be-packed.txt";
+        if (! symbolicLink)
         {
-            return false;
+            // Developer Mode is optional. Only a Win32 refusal to create a symbolic
+            // link may select the guarded junction alternative. Sandbox refusals fail.
+            const bool unsupported = ec.category() == std::system_category() &&
+                                     (ec.value() == ERROR_PRIVILEGE_NOT_HELD || ec.value() == ERROR_NOT_SUPPORTED || ec.value() == ERROR_INVALID_FUNCTION);
+            const HRESULT linkHr   = unsupported && SelfTest::EnsureDirectory(referent) && SelfTest::WriteTextFile(sentinel, "outside the selection")
+                                         ? CreateDirectoryJunctionForCommandsSelfTest(omittedSource, referent)
+                                         : E_FAIL;
+            if (FAILED(linkHr))
+            {
+                state.Require(false,
+                              std::format(L"Pack retention needs an omitted link (symbolic link error {}, junction 0x{:08X}).",
+                                          ec.value(),
+                                          static_cast<unsigned long>(linkHr)));
+                return false;
+            }
         }
+        const auto retireLink                      = wil::scope_exit([&]() noexcept
+        {
+            const BOOL removed = symbolicLink ? DeleteFileW(omittedSource.c_str()) : RemoveDirectoryW(omittedSource.c_str());
+            state.Require(removed != FALSE, L"Archive case should retire the link itself before evidence archival.");
+        });
         const std::filesystem::path partialArchive = outputRoot / L"partial.zip";
         FolderWindow::ArchiveCommandDebugOptions partialPackOptions{};
         partialPackOptions.archivePath = partialArchive;
@@ -14499,11 +14518,14 @@ struct StoredZipDeclaredEntryForCommandSelfTest
         PumpPendingMessages();
         const auto partialPack = waitForArchiveResult();
         state.Require(partialPack.has_value() && partialPack->hr == S_FALSE && containsEntry(partialPack->entries, L"nested/beta.txt") &&
-                          ! containsEntry(partialPack->entries, L"nested/omitted-link.txt"),
+                          std::ranges::none_of(partialPack->entries,
+                                               [](const std::wstring& name)
+        { return name == L"nested/omitted-link.txt" || name.starts_with(L"nested/omitted-link.txt/"); }),
                       L"Pack should publish the included files and report that it omitted the source link.");
         const DWORD omittedAttributes = GetFileAttributesW(omittedSource.c_str());
         state.Require(cleanupIdle() && SelfTest::PathExists(partialArchive) && omittedAttributes != INVALID_FILE_ATTRIBUTES &&
                           (omittedAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u &&
+                          (symbolicLink || ReadUtf8TextFileForCommandSelfTest(sentinel) == L"outside the selection") &&
                           ReadUtf8TextFileForCommandSelfTest(sourceRoot / L"alpha.txt") == L"alpha" &&
                           ReadUtf8TextFileForCommandSelfTest(nestedRoot / L"beta.txt") == L"beta",
                       L"Pack should retain the original files and link without queuing a Delete.");

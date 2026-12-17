@@ -12,6 +12,7 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
@@ -169,8 +170,10 @@ struct PlannedTransferObject
 {
     std::string sourceKey;
     std::string destinationKey;
-    uint64_t sizeBytes = 0;
+    uint64_t sizeBytes    = 0;
+    __int64 lastWriteTime = 0;
     FsS3::S3ObjectRevision sourceRevision;
+    bool currentDeleteEligible = true;
 };
 
 struct TransferPlan
@@ -221,11 +224,13 @@ struct DestinationState
     bool exists           = false;
     bool ancestorConflict = false;
     uint64_t sizeBytes    = 0;
+    __int64 lastWriteTime = 0;
     FsS3::S3ObjectRevision revision;
     // The blocking ancestor OBJECT key (e.g. "dest/foo" shadowing "dest/foo/bar") and its size,
     // so an Overwrite answer can back it up and remove it instead of writing into its shadow.
     std::string ancestorKey;
-    uint64_t ancestorSizeBytes = 0;
+    uint64_t ancestorSizeBytes    = 0;
+    __int64 ancestorLastWriteTime = 0;
     FsS3::S3ObjectRevision ancestorRevision;
 };
 
@@ -332,10 +337,14 @@ struct DestinationBackup
 {
     std::string destinationKey;
     std::string backupKey;
-    uint64_t sizeBytes = 0;
+    uint64_t sizeBytes            = 0;
+    __int64 originalLastWriteTime = 0;
     FsS3::S3ObjectRevision originalRevision;
     FsS3::S3ObjectRevision backupRevision;
     S3DeleteResult destinationRemoval;
+    bool destinationRemovalConfirmed     = false;
+    bool destinationRemovalIndeterminate = false;
+    std::optional<HRESULT> recoveryStatus;
 };
 
 struct PublishedDestination
@@ -345,53 +354,76 @@ struct PublishedDestination
     FsS3::S3ObjectRevision revision;
 };
 
-struct DeletedSource
+struct SourceRemoval
 {
     const PlannedTransferObject* object = nullptr;
     S3DeleteResult deletion;
+    bool confirmed = false;
 };
 
 struct S3TransferCommitResult
 {
-    bool primaryMutationCommitted = false;
-    HRESULT cleanupStatus         = S_OK;
-    HRESULT rollbackStatus        = S_OK;
+    bool primaryMutationCommitted   = false;
+    bool sourceRemovalIndeterminate = false;
+    bool publicationIndeterminate   = false;
+    bool skipped                    = false;
+    HRESULT cleanupStatus           = S_OK;
+    HRESULT rollbackStatus          = S_OK;
 };
 
 [[nodiscard]] const FileSystemItemMutationResult* BuildTransferMutationResult(const S3TransferCommitResult& commitResult,
                                                                               bool originalStillPresent,
                                                                               FileSystemItemMutationResult& itemMutationResult) noexcept
 {
-    if (! commitResult.primaryMutationCommitted)
+    if (commitResult.sourceRemovalIndeterminate || commitResult.publicationIndeterminate || FAILED(commitResult.rollbackStatus))
+    {
+        itemMutationResult = {sizeof(itemMutationResult),
+                              FALSE,
+                              FALSE,
+                              FALSE,
+                              FAILED(commitResult.cleanupStatus) ? FileSystemOwnedStageDisposition::Retained : FileSystemOwnedStageDisposition::NotApplicable};
+        return &itemMutationResult;
+    }
+    if (! commitResult.primaryMutationCommitted && ! commitResult.skipped)
     {
         return nullptr;
     }
 
     itemMutationResult.sizeBytes            = sizeof(itemMutationResult);
     itemMutationResult.outcomeKnown         = TRUE;
-    itemMutationResult.mutationCommitted    = TRUE;
-    itemMutationResult.originalStillPresent = originalStillPresent ? TRUE : FALSE;
+    itemMutationResult.mutationCommitted    = commitResult.primaryMutationCommitted ? TRUE : FALSE;
+    itemMutationResult.originalStillPresent = (originalStillPresent || commitResult.skipped) ? TRUE : FALSE;
     itemMutationResult.ownedStageDisposition =
         FAILED(commitResult.cleanupStatus) ? FileSystemOwnedStageDisposition::Retained : FileSystemOwnedStageDisposition::NotApplicable;
     return &itemMutationResult;
 }
 
-// R0f-S3: a Delete completion carries the provider's mutation truth. Success means the object (or
-// every member of the prefix) is gone; a definitive refusal means nothing was mutated; anything else
-// (cancellation, transport failure mid-request) carries no record and stays indeterminate.
-[[nodiscard]] const FileSystemItemMutationResult* BuildDeleteMutationResult(HRESULT itemHr, FileSystemItemMutationResult& itemMutationResult) noexcept
+struct S3DeleteProgress
+{
+    bool anyRemoved    = false;
+    bool indeterminate = false;
+};
+
+[[nodiscard]] const FileSystemItemMutationResult* BuildDeleteMutationResult(HRESULT itemHr,
+                                                                            FileSystemItemMutationResult& itemMutationResult,
+                                                                            const S3DeleteProgress& progress = {}) noexcept
 {
     const bool notFound          = itemHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || itemHr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     const bool definitiveRefusal = notFound || itemHr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) || itemHr == HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY) ||
                                    itemHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || itemHr == HRESULT_FROM_WIN32(ERROR_INVALID_NAME) ||
                                    itemHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) || itemHr == E_INVALIDARG;
-    if (FAILED(itemHr) && ! definitiveRefusal)
+    if (progress.indeterminate)
+    {
+        itemMutationResult = {sizeof(itemMutationResult), FALSE, progress.anyRemoved ? TRUE : FALSE, FALSE};
+        return &itemMutationResult;
+    }
+    if (FAILED(itemHr) && ! definitiveRefusal && ! progress.anyRemoved)
     {
         return nullptr;
     }
     itemMutationResult.sizeBytes             = sizeof(itemMutationResult);
     itemMutationResult.outcomeKnown          = TRUE;
-    itemMutationResult.mutationCommitted     = SUCCEEDED(itemHr) ? TRUE : FALSE;
+    itemMutationResult.mutationCommitted     = (SUCCEEDED(itemHr) || progress.anyRemoved) ? TRUE : FALSE;
     itemMutationResult.originalStillPresent  = (SUCCEEDED(itemHr) || notFound) ? FALSE : TRUE;
     itemMutationResult.ownedStageDisposition = FileSystemOwnedStageDisposition::NotApplicable;
     return &itemMutationResult;
@@ -401,7 +433,7 @@ struct TransferJournal
 {
     std::vector<PublishedDestination> publishedDestinations;
     std::vector<DestinationBackup> backups;
-    std::vector<DeletedSource> deletedSources;
+    std::vector<SourceRemoval> sourceRemovals;
     S3TransferCommitResult* commitResult         = nullptr;
     SourceRevisionMetrics* sourceRevisionMetrics = nullptr;
 };
@@ -531,7 +563,40 @@ public:
 
     void SetVersioningEnabled(bool enabled) noexcept
     {
-        _versioningEnabled = enabled;
+        _versioningEnabled   = enabled;
+        _versioningSuspended = false;
+    }
+
+    void SetVersioningSuspended() noexcept
+    {
+        _versioningEnabled   = false;
+        _versioningSuspended = true;
+    }
+
+    void InjectSameEtagCurrentReplacement(std::string key, bool versioned, bool beforeCopy = false)
+    {
+        _sameEtagReplacementKey        = std::move(key);
+        _sameEtagReplacementVersioned  = versioned;
+        _sameEtagReplacementBeforeCopy = beforeCopy;
+    }
+
+    void RecheckCurrentKey(std::string_view key, bool beforeCopy = false)
+    {
+        if (beforeCopy != _sameEtagReplacementBeforeCopy || key != _sameEtagReplacementKey)
+            return;
+        const DebugObject* original = FindCurrentObject(key);
+        if (original == nullptr)
+            return;
+        const auto etag = original->revision.etag;
+        const auto time = original->lastWriteTime;
+        const std::string objectKey(key);
+        AddObjectInternal(objectKey, original->bytes, _sameEtagReplacementVersioned);
+        auto& current         = _objects.at(objectKey).back();
+        current.revision.etag = etag;
+        if (_sameEtagReplacementVersioned)
+            current.lastWriteTime = time;
+        _sameEtagReplacementKey.clear();
+        ++_sourceReplacementInjectionCount;
     }
 
     void SetExpectedBucket(std::string bucket)
@@ -581,6 +646,12 @@ public:
         _deleteFailureStatus = status;
     }
 
+    void DropCurrentDeleteReply(std::string key, std::optional<std::string> replacement = {})
+    {
+        _lostDeleteReplyKey   = std::move(key);
+        _afterLostDeleteReply = std::move(replacement);
+    }
+
     [[nodiscard]] size_t DeleteBatchCount() const noexcept
     {
         return _deleteBatchCount;
@@ -616,14 +687,16 @@ public:
         return _fixedLatencyElapsedUs;
     }
 
-    void ForceNextServerSideCopyMultipart() noexcept
+    void ForceNextServerSideCopyMultipart(bool replacementOnly = false) noexcept
     {
-        _forceNextServerCopyMultipart = true;
+        _forceNextServerCopyMultipart  = true;
+        _forceMultipartReplacementOnly = replacementOnly;
     }
 
-    void FailNextServerSideCopy(HRESULT status) noexcept
+    void FailNextServerSideCopy(HRESULT status, bool replacementOnly = false) noexcept
     {
-        _nextServerCopyFailure = status;
+        _nextServerCopyFailure         = status;
+        _failServerCopyReplacementOnly = replacementOnly;
     }
 
     void RejectNextRelayConditionalPublication(HRESULT status) noexcept
@@ -840,8 +913,9 @@ public:
             return S_OK;
         }
 
-        outSizeBytes = static_cast<uint64_t>(object->bytes.size());
-        outFound     = true;
+        outSizeBytes     = static_cast<uint64_t>(object->bytes.size());
+        outLastWriteTime = object->lastWriteTime;
+        outFound         = true;
         if (outRevision != nullptr)
         {
             *outRevision = object->revision;
@@ -890,6 +964,7 @@ public:
             PlannedTransferObject object{};
             object.sourceKey      = key;
             object.sizeBytes      = static_cast<uint64_t>(current.bytes.size());
+            object.lastWriteTime  = current.lastWriteTime;
             object.sourceRevision = current.revision;
             outTotalBytes += object.sizeBytes;
             outObjects.push_back(std::move(object));
@@ -906,25 +981,27 @@ public:
                                                uint64_t sizeBytes,
                                                bool destinationMustNotExist,
                                                const FsS3::S3ObjectRevision& sourceRevision,
-                                               FsS3::S3ObjectRevision* destinationRevision) noexcept
+                                               FsS3::S3ObjectRevision* destinationRevision,
+                                               const FsS3::S3DestinationReplacement* replacement) noexcept
     {
         ++_serverSideCopyRequestCount;
         if (sourceRevision.HasIdentity())
         {
             ++_sourceConditionalRequestCount;
         }
-        if (destinationMustNotExist)
+        if (destinationMustNotExist || replacement != nullptr)
         {
             ++_conditionalPublicationRequestCount;
         }
 
-        const bool multipart = std::exchange(_forceNextServerCopyMultipart, false) || sizeBytes >= FsS3::kMultipartMinPartSizeBytes;
+        const bool multipart = ((! _forceMultipartReplacementOnly || replacement != nullptr) && std::exchange(_forceNextServerCopyMultipart, false)) ||
+                               sizeBytes >= FsS3::kMultipartMinPartSizeBytes;
         if (multipart)
         {
             ++_multipartCopyRequestCount;
         }
 
-        if (FAILED(_nextServerCopyFailure))
+        if (FAILED(_nextServerCopyFailure) && (! _failServerCopyReplacementOnly || replacement != nullptr))
         {
             const HRESULT failure  = _nextServerCopyFailure;
             _nextServerCopyFailure = S_OK;
@@ -932,8 +1009,9 @@ public:
         }
 
         ApplySourceReplacement(multipart ? DebugSourceMutationPoint::BetweenMultipartParts : DebugSourceMutationPoint::BeforeCopy, sourceKey);
-        const HRESULT hr = PublishCopy(sourceKey, destinationKey, sizeBytes, destinationMustNotExist, sourceRevision, destinationRevision);
-        if (multipart && hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
+        RecheckCurrentKey(sourceKey, true);
+        const HRESULT hr = PublishCopy(sourceKey, destinationKey, sizeBytes, destinationMustNotExist, sourceRevision, destinationRevision, replacement);
+        if (multipart && (hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) || (replacement != nullptr && FAILED(hr))))
         {
             ++_multipartAbortCount;
         }
@@ -945,14 +1023,15 @@ public:
                                           uint64_t sizeBytes,
                                           bool destinationMustNotExist,
                                           const FsS3::S3ObjectRevision& sourceRevision,
-                                          FsS3::S3ObjectRevision* destinationRevision) noexcept
+                                          FsS3::S3ObjectRevision* destinationRevision,
+                                          const FsS3::S3DestinationReplacement* replacement) noexcept
     {
         ++_relayPublicationRequestCount;
         if (sourceRevision.HasIdentity())
         {
             ++_sourceConditionalRequestCount;
         }
-        if (destinationMustNotExist)
+        if (destinationMustNotExist || replacement != nullptr)
         {
             ++_conditionalPublicationRequestCount;
             if (FAILED(_nextRelayConditionalFailure))
@@ -964,7 +1043,7 @@ public:
         }
 
         ApplySourceReplacement(DebugSourceMutationPoint::BeforeRelayRead, sourceKey);
-        return PublishCopy(sourceKey, destinationKey, sizeBytes, destinationMustNotExist, sourceRevision, destinationRevision);
+        return PublishCopy(sourceKey, destinationKey, sizeBytes, destinationMustNotExist, sourceRevision, destinationRevision, replacement);
     }
 
     [[nodiscard]] HRESULT DeleteObject(std::string_view bucket,
@@ -991,6 +1070,26 @@ public:
         }
         ApplySourceReplacement(DebugSourceMutationPoint::BeforeDelete, key);
 
+        const auto completeDelete = [&]() noexcept -> HRESULT
+        {
+            if (sourceRevision.versionId.empty() && key == _lostDeleteReplyKey)
+            {
+                _lostDeleteReplyKey.clear();
+                if (deleteResult != nullptr)
+                    *deleteResult = {};
+                if (_afterLostDeleteReply)
+                {
+                    if (_versioningEnabled)
+                        AddVersionedObject(std::string(key), std::move(*_afterLostDeleteReply));
+                    else
+                        AddObject(std::string(key), std::move(*_afterLostDeleteReply));
+                    _afterLostDeleteReply.reset();
+                }
+                return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            }
+            return S_OK;
+        };
+
         const std::string keyText(key);
         const auto objectIt = _objects.find(keyText);
         if (objectIt == _objects.end() || objectIt->second.empty())
@@ -1001,7 +1100,7 @@ public:
         auto& versions = objectIt->second;
         if (! sourceRevision.HasIdentity())
         {
-            if (_versioningEnabled || ! versions.back().revision.versionId.empty())
+            if (_versioningEnabled || _versioningSuspended || ! versions.back().revision.versionId.empty())
             {
                 AddDeleteMarker(key, deleteResult);
             }
@@ -1009,7 +1108,7 @@ public:
             {
                 _objects.erase(objectIt);
             }
-            return S_OK;
+            return completeDelete();
         }
 
         auto revisionIt = versions.end();
@@ -1020,10 +1119,10 @@ public:
         }
         else if (! versions.back().deleteMarker && RevisionMatches(versions.back().revision, sourceRevision))
         {
-            if (_versioningEnabled || ! versions.back().revision.versionId.empty())
+            if (_versioningEnabled || _versioningSuspended || ! versions.back().revision.versionId.empty())
             {
                 AddDeleteMarker(key, deleteResult);
-                return S_OK;
+                return completeDelete();
             }
             revisionIt = std::prev(versions.end());
         }
@@ -1044,7 +1143,7 @@ public:
         {
             _objects.erase(objectIt);
         }
-        return S_OK;
+        return completeDelete();
     }
 
     [[nodiscard]] HRESULT DeleteObject(std::string_view key, const FsS3::S3ObjectRevision& sourceRevision = {}, S3DeleteResult* deleteResult = nullptr) noexcept
@@ -1072,7 +1171,8 @@ private:
     {
         std::string bytes;
         FsS3::S3ObjectRevision revision;
-        bool deleteMarker = false;
+        __int64 lastWriteTime = 0;
+        bool deleteMarker     = false;
     };
 
     [[nodiscard]] bool IsExpectedBucket(std::string_view bucket) const noexcept
@@ -1086,6 +1186,15 @@ private:
         DebugObject object{};
         object.bytes         = std::move(bytes);
         object.revision.etag = std::format("\"debug-etag-{}\"", _nextRevisionOrdinal);
+        object.lastWriteTime = static_cast<__int64>(_nextRevisionOrdinal) * 10'000'000;
+        if (_versioningSuspended)
+        {
+            object.revision.versionId = "null";
+            auto& versions            = _objects[std::move(key)];
+            std::erase_if(versions, IsMutableVersion);
+            versions.push_back(std::move(object));
+            return;
+        }
         if (versioned || _versioningEnabled)
         {
             object.revision.versionId = std::format("debug-version-{}", _nextRevisionOrdinal);
@@ -1161,7 +1270,8 @@ private:
                                       uint64_t sizeBytes,
                                       bool destinationMustNotExist,
                                       const FsS3::S3ObjectRevision& sourceRevision,
-                                      FsS3::S3ObjectRevision* destinationRevision) noexcept
+                                      FsS3::S3ObjectRevision* destinationRevision,
+                                      const FsS3::S3DestinationReplacement* replacement) noexcept
     {
         if (destinationRevision != nullptr)
         {
@@ -1195,6 +1305,12 @@ private:
             if (FAILED(delayHr))
                 return delayHr;
         }
+        if (replacement != nullptr)
+        {
+            const HRESULT hr = replacement->revalidate();
+            if (FAILED(hr))
+                return hr;
+        }
         if (! _beforeCopyPublicationKey.empty() && destinationKey == _beforeCopyPublicationKey)
         {
             AddObject(_beforeCopyPublicationKey, std::move(_beforeCopyPublicationBytes));
@@ -1203,7 +1319,13 @@ private:
             ++_copyPublicationInjectionCount;
         }
 
-        if (destinationMustNotExist && Exists(destinationKey))
+        if (replacement != nullptr)
+        {
+            const DebugObject* current = FindCurrentObject(destinationKey);
+            if (current == nullptr || current->revision.etag != replacement->etag)
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        }
+        else if (destinationMustNotExist && Exists(destinationKey))
         {
             ++_publicationConflictCount;
             return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
@@ -1215,7 +1337,8 @@ private:
             const DebugObject* published = FindCurrentObject(destinationKey);
             if (published != nullptr)
             {
-                *destinationRevision = published->revision;
+                *destinationRevision                        = published->revision;
+                destinationRevision->publishedLastWriteTime = published->lastWriteTime;
             }
         }
         return S_OK;
@@ -1226,14 +1349,24 @@ private:
         ++_nextRevisionOrdinal;
         DebugObject marker{};
         marker.deleteMarker                         = true;
-        marker.revision.versionId                   = std::format("debug-version-{}", _nextRevisionOrdinal);
+        marker.revision.versionId                   = _versioningSuspended ? "null" : std::format("debug-version-{}", _nextRevisionOrdinal);
         const FsS3::S3ObjectRevision markerRevision = marker.revision;
-        _objects[std::string(key)].push_back(std::move(marker));
+        auto& versions                              = _objects[std::string(key)];
+        if (_versioningSuspended)
+        {
+            std::erase_if(versions, IsMutableVersion);
+        }
+        versions.push_back(std::move(marker));
         if (deleteResult != nullptr)
         {
             deleteResult->revision            = markerRevision;
             deleteResult->createdDeleteMarker = true;
         }
+    }
+
+    static bool IsMutableVersion(const DebugObject& object) noexcept
+    {
+        return object.revision.versionId.empty() || object.revision.versionId == "null";
     }
 
     std::unordered_map<std::string, std::vector<DebugObject>> _objects;
@@ -1247,7 +1380,12 @@ private:
     std::optional<DebugSourceMutationPoint> _sourceMutationPoint;
     std::string _sourceReplacementKey;
     std::string _sourceReplacementBytes;
+    std::string _sameEtagReplacementKey;
+    bool _sameEtagReplacementVersioned  = false;
+    bool _sameEtagReplacementBeforeCopy = false;
     std::string _deleteFailureText;
+    std::string _lostDeleteReplyKey;
+    std::optional<std::string> _afterLostDeleteReply;
     HRESULT _deleteFailureStatus               = S_OK;
     HRESULT _nextServerCopyFailure             = S_OK;
     HRESULT _nextRelayConditionalFailure       = S_OK;
@@ -1303,8 +1441,11 @@ private:
     unsigned long _summaryProbeDelayMs        = 0u;
     unsigned long _copyPublicationDelayMs     = 0u;
     bool _forceNextServerCopyMultipart        = false;
+    bool _forceMultipartReplacementOnly       = false;
+    bool _failServerCopyReplacementOnly       = false;
     bool _sourceReplacementVersioned          = false;
     bool _versioningEnabled                   = false;
+    bool _versioningSuspended                 = false;
 };
 
 thread_local DebugS3Graph* g_debugS3Graph                      = nullptr;
@@ -1431,12 +1572,23 @@ private:
     return S_OK;
 }
 
+[[nodiscard]] bool IsImmutableS3Version(std::string_view versionId) noexcept
+{
+    // A suspended bucket can replace the null version of a key.
+    return ! versionId.empty() && versionId != "null";
+}
+
+[[nodiscard]] bool HasRecoverableS3Revision(const FsS3::S3ObjectRevision& revision) noexcept
+{
+    return IsImmutableS3Version(revision.versionId) || ! revision.etag.empty();
+}
+
 [[nodiscard]] HRESULT DeleteS3Object(FileSystemS3& fs,
                                      const FsS3::ResolvedAwsContext& ctx,
                                      std::string_view bucket,
                                      std::string_view key,
-                                     const FsS3::S3ObjectRevision& sourceRevision = {},
-                                     S3DeleteResult* deleteResult                 = nullptr) noexcept
+                                     const FsS3::S3ObjectRevision& sourceRevision,
+                                     S3DeleteResult* deleteResult = nullptr) noexcept
 {
     if (deleteResult != nullptr)
     {
@@ -1446,6 +1598,10 @@ private:
     {
         return E_INVALIDARG;
     }
+    if (! HasRecoverableS3Revision(sourceRevision))
+    {
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    }
 
 #if defined(ENABLE_TESTS)
     if (g_debugS3Graph != nullptr)
@@ -1454,8 +1610,8 @@ private:
     }
 #endif
 
-    const auto client = FsS3::GetS3Client(fs, ctx);
-
+    // A retry can turn a committed current-key deletion with a lost reply into a refusal.
+    const auto client = FsS3::GetS3Client(fs, ctx, FsS3::S3RequestRetries::Disabled);
     Aws::S3Crt::Model::DeleteObjectRequest req;
     req.SetBucket(Aws::String(bucket.data(), bucket.size()));
     req.SetKey(Aws::String(key.data(), key.size()));
@@ -1486,6 +1642,81 @@ private:
     }
 
     return S_OK;
+}
+
+[[nodiscard]] bool IsDefinitiveCurrentKeyDeleteRefusal(HRESULT hr) noexcept
+{
+    // The request is sent once. A missing key after dispatch does not prove the planned source survived.
+    return hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) || hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) ||
+           hr == HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE) || hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || hr == E_INVALIDARG;
+}
+
+[[nodiscard]] bool SameS3LastWriteTime(__int64 left, __int64 right) noexcept
+{
+    constexpr __int64 ticksPerSecond = 10'000'000;
+    return left > 0 && right > 0 && left / ticksPerSecond == right / ticksPerSecond;
+}
+
+[[nodiscard]] HRESULT CheckCurrentKeyDeleteWitness(FileSystemS3& fs,
+                                                   const FsS3::ResolvedAwsContext& ctx,
+                                                   std::string_view bucket,
+                                                   const PlannedTransferObject& expected,
+                                                   FsS3::S3ObjectRevision* captureCurrent = nullptr,
+                                                   SourceRevisionMetrics* metrics         = nullptr,
+                                                   bool requireExactLastWriteTime         = false) noexcept
+{
+    if (expected.sourceRevision.etag.empty())
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+#if defined(ENABLE_TESTS)
+    if (g_debugS3Graph != nullptr && captureCurrent == nullptr)
+        g_debugS3Graph->RecheckCurrentKey(expected.sourceKey);
+#endif
+    FsS3::S3ObjectRevision current;
+    uint64_t sizeBytes    = 0u;
+    __int64 lastWriteTime = 0;
+    bool found            = false;
+    const auto startedAt  = std::chrono::steady_clock::now();
+    const HRESULT hr      = TryGetS3ObjectSummaryForDirectory(fs, ctx, bucket, expected.sourceKey, sizeBytes, lastWriteTime, found, &current);
+    if (metrics != nullptr)
+    {
+        ++metrics->identityProbeCount;
+        metrics->identityProbeUs += Debug::Perf::ElapsedUs(startedAt);
+    }
+    if (FAILED(hr))
+        return hr;
+    if (! found || sizeBytes != expected.sizeBytes || current.etag != expected.sourceRevision.etag ||
+        ((captureCurrent == nullptr || ! expected.sourceRevision.versionId.empty()) && current.versionId != expected.sourceRevision.versionId))
+        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+
+    const bool immutableExpected = IsImmutableS3Version(expected.sourceRevision.versionId);
+    if (expected.lastWriteTime > 0 && lastWriteTime > 0)
+    {
+        if (requireExactLastWriteTime ? expected.lastWriteTime != lastWriteTime : ! SameS3LastWriteTime(expected.lastWriteTime, lastWriteTime))
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    }
+    else if (requireExactLastWriteTime || ! immutableExpected)
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+
+    if (captureCurrent != nullptr)
+        *captureCurrent = std::move(current);
+    return S_OK;
+}
+
+[[nodiscard]] bool IsCurrentPlannedS3Version(FileSystemS3& fs,
+                                             const ResolvedS3Path& source,
+                                             const PlannedTransferObject& object,
+                                             SourceRevisionMetrics* metrics) noexcept
+{
+    if (! IsImmutableS3Version(object.sourceRevision.versionId))
+        return false;
+    if (metrics != nullptr)
+        ++metrics->identityProbeCount;
+    uint64_t sizeBytes = 0u;
+    __int64 lastWrite  = 0;
+    bool found         = false;
+    FsS3::S3ObjectRevision current;
+    return TryGetS3ObjectSummaryForDirectory(fs, source.bucketCtx, source.bucket, object.sourceKey, sizeBytes, lastWrite, found, &current) == S_OK && found &&
+           current.versionId == object.sourceRevision.versionId && current.etag == object.sourceRevision.etag && sizeBytes == object.sizeBytes;
 }
 
 [[nodiscard]] HRESULT ResolveS3Path(FileSystemS3& fs,
@@ -1645,8 +1876,12 @@ private:
     return S_OK;
 }
 
-[[nodiscard]] HRESULT ListRecursiveObjects(
-    FileSystemS3& fs, const ResolvedS3Path& source, std::string_view prefix, std::vector<PlannedTransferObject>& outObjects, uint64_t& outTotalBytes) noexcept
+[[nodiscard]] HRESULT ListRecursiveObjects(FileSystemS3& fs,
+                                           const ResolvedS3Path& source,
+                                           std::string_view prefix,
+                                           std::vector<PlannedTransferObject>& outObjects,
+                                           uint64_t& outTotalBytes,
+                                           uint64_t operationDeadline = 0u) noexcept
 {
     outObjects.clear();
     outTotalBytes = 0;
@@ -1670,8 +1905,9 @@ private:
 
     const auto client               = FsS3::GetS3Client(fs, source.bucketCtx);
     const uint64_t pagingDurationMs = std::clamp<uint64_t>(static_cast<uint64_t>(source.bucketCtx.requestTimeoutMs) * 10u, 60'000u, 600'000u);
+    const uint64_t pagingDeadline   = Common::Paging::DeadlineFromNow(GetTickCount64(), pagingDurationMs);
     Common::Paging::Utf8ContinuationGuard pager(Common::Paging::Limits{
-        .deadlineTickMs = Common::Paging::DeadlineFromNow(GetTickCount64(), pagingDurationMs),
+        .deadlineTickMs = operationDeadline == 0u ? pagingDeadline : (std::min)(pagingDeadline, operationDeadline),
     });
     std::string continuationToken;
     bool firstPage = true;
@@ -1694,19 +1930,15 @@ private:
             return FsS3::HresultFromAwsError(err);
         }
 
-        const auto& result = outcome.GetResult();
-        size_t pageBytes   = 0u;
+        const auto& result    = outcome.GetResult();
+        size_t pageBytes      = 0u;
+        const auto countBytes = [&](size_t bytes) noexcept { pageBytes += (std::min)(bytes, (std::numeric_limits<size_t>::max)() - pageBytes); };
         for (const auto& object : result.GetContents())
         {
-            pageBytes += (std::min)(object.GetKey().size(), (std::numeric_limits<size_t>::max)() - pageBytes);
-            PlannedTransferObject entry{};
-            entry.sourceKey           = std::string(object.GetKey().c_str(), object.GetKey().size());
-            entry.sizeBytes           = static_cast<uint64_t>(object.GetSize());
-            entry.sourceRevision.etag = std::string(object.GetETag().c_str(), object.GetETag().size());
-            outTotalBytes += static_cast<uint64_t>(object.GetSize());
-            outObjects.push_back(std::move(entry));
+            countBytes(sizeof(PlannedTransferObject));
+            countBytes(object.GetKey().size());
+            countBytes(object.GetETag().size());
         }
-
         const bool isTruncated       = result.GetIsTruncated();
         const Aws::String& nextToken = result.GetNextContinuationToken();
         const HRESULT pageHr =
@@ -1715,6 +1947,24 @@ private:
         {
             return pageHr;
         }
+
+        for (const auto& object : result.GetContents())
+        {
+            if (object.GetSize() < 0)
+                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            PlannedTransferObject entry{};
+            entry.sourceKey          = std::string(object.GetKey().c_str(), object.GetKey().size());
+            entry.sizeBytes          = static_cast<uint64_t>(object.GetSize());
+            const auto& lastModified = object.GetLastModified();
+            if (object.LastModifiedHasBeenSet() && lastModified.WasParseSuccessful() && lastModified.Millis() > 0)
+                entry.lastWriteTime = FsS3::AwsDateTimeToFileTime64(lastModified);
+            entry.sourceRevision.etag = std::string(object.GetETag().c_str(), object.GetETag().size());
+            if (entry.sizeBytes > (std::numeric_limits<uint64_t>::max)() - outTotalBytes)
+                return HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
+            outTotalBytes += entry.sizeBytes;
+            outObjects.push_back(std::move(entry));
+        }
+
         if (! isTruncated)
         {
             break;
@@ -1724,6 +1974,13 @@ private:
         req.SetContinuationToken(nextToken);
     }
 
+    std::unordered_set<std::string_view> listedKeys;
+    listedKeys.reserve(outObjects.size());
+    for (const PlannedTransferObject& object : outObjects)
+    {
+        if (! object.sourceKey.starts_with(prefix) || ! listedKeys.emplace(object.sourceKey).second)
+            return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    }
     return S_OK;
 }
 
@@ -1732,6 +1989,7 @@ private:
                                                  std::string_view key,
                                                  std::string& outAncestorKey,
                                                  uint64_t& outAncestorSizeBytes,
+                                                 __int64& outAncestorLastWriteTime,
                                                  FsS3::S3ObjectRevision& outAncestorRevision,
                                                  bool& outConflict,
                                                  DestinationProbeMetrics& metrics) noexcept
@@ -1764,10 +2022,11 @@ private:
         }
         if (found)
         {
-            outAncestorKey       = ancestor;
-            outAncestorSizeBytes = sizeBytes;
-            outAncestorRevision  = std::move(revision);
-            outConflict          = true;
+            outAncestorKey           = ancestor;
+            outAncestorSizeBytes     = sizeBytes;
+            outAncestorLastWriteTime = lastWriteTime;
+            outAncestorRevision      = std::move(revision);
+            outConflict              = true;
             return S_OK;
         }
     }
@@ -1805,13 +2064,16 @@ private:
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
         }
         if (currentSizeBytes != object.sizeBytes ||
-            (! object.sourceRevision.etag.empty() && ! currentRevision.etag.empty() && object.sourceRevision.etag != currentRevision.etag))
+            (! object.sourceRevision.etag.empty() && ! currentRevision.etag.empty() && object.sourceRevision.etag != currentRevision.etag) ||
+            (! object.sourceRevision.versionId.empty() && object.sourceRevision.versionId != currentRevision.versionId) ||
+            (object.lastWriteTime > 0 && ! SameS3LastWriteTime(object.lastWriteTime, currentLastWriteTime)))
         {
             ++metrics.revisionMismatchCount;
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         }
 
         object.sourceRevision = std::move(currentRevision);
+        object.lastWriteTime  = currentLastWriteTime;
     }
     return S_OK;
 }
@@ -1823,19 +2085,25 @@ private:
     ++metrics.refreshCount;
 
     bool ancestorConflict = false;
-    HRESULT hr            = FindAncestorObjectConflict(
-        fs, destination, destinationKey, state.ancestorKey, state.ancestorSizeBytes, state.ancestorRevision, ancestorConflict, metrics);
+    HRESULT hr            = FindAncestorObjectConflict(fs,
+                                                       destination,
+                                                       destinationKey,
+                                                       state.ancestorKey,
+                                                       state.ancestorSizeBytes,
+                                                       state.ancestorLastWriteTime,
+                                                       state.ancestorRevision,
+                                                       ancestorConflict,
+                                                       metrics);
     if (FAILED(hr))
     {
         return hr;
     }
     state.ancestorConflict = ancestorConflict;
 
-    __int64 existingLastWrite = 0;
     bool found                = false;
     const auto probeStartedAt = std::chrono::steady_clock::now();
     hr                        = TryGetS3ObjectSummaryForDirectory(
-        fs, destination.bucketCtx, destination.bucket, destinationKey, state.sizeBytes, existingLastWrite, found, &state.revision);
+        fs, destination.bucketCtx, destination.bucket, destinationKey, state.sizeBytes, state.lastWriteTime, found, &state.revision);
     ++metrics.probeCount;
     metrics.probeUs += Debug::Perf::ElapsedUs(probeStartedAt);
     if (FAILED(hr))
@@ -1860,16 +2128,47 @@ private:
                                                std::string_view destinationBucket,
                                                std::string_view destinationKey,
                                                uint64_t sizeBytes,
-                                               bool destinationMustNotExist                    = false,
-                                               DirectoryPublicationMetrics* publicationMetrics = nullptr,
-                                               const FsS3::S3ObjectRevision& sourceRevision    = {},
-                                               SourceRevisionMetrics* sourceRevisionMetrics    = nullptr,
-                                               FsS3::S3ObjectRevision* destinationRevision     = nullptr) noexcept
+                                               bool destinationMustNotExist                      = false,
+                                               DirectoryPublicationMetrics* publicationMetrics   = nullptr,
+                                               const FsS3::S3ObjectRevision& sourceRevision      = {},
+                                               SourceRevisionMetrics* sourceRevisionMetrics      = nullptr,
+                                               FsS3::S3ObjectRevision* destinationRevision       = nullptr,
+                                               const FsS3::S3DestinationReplacement* replacement = nullptr) noexcept
 {
     if (destinationRevision != nullptr)
     {
         *destinationRevision = {};
     }
+    // CopyObject supplies a publication time. Relay uploads and multipart
+    // completion may only return an ETag. Corroborate that result now, before
+    // any rollback is needed. A missing witness never authorizes cleanup.
+    const auto recordPublication = [&]() noexcept -> HRESULT
+    {
+        if (destinationRevision == nullptr)
+            return S_OK;
+        if (! HasRecoverableS3Revision(*destinationRevision))
+            return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+        if (! IsImmutableS3Version(destinationRevision->versionId) && destinationRevision->publishedLastWriteTime <= 0)
+        {
+            FsS3::S3ObjectRevision current;
+            uint64_t currentSize  = 0u;
+            __int64 lastWriteTime = 0;
+            bool found            = false;
+            const auto start      = std::chrono::steady_clock::now();
+            const HRESULT probe =
+                TryGetS3ObjectSummaryForDirectory(fs, destinationCtx, destinationBucket, destinationKey, currentSize, lastWriteTime, found, &current);
+            if (sourceRevisionMetrics != nullptr)
+            {
+                ++sourceRevisionMetrics->identityProbeCount;
+                sourceRevisionMetrics->identityProbeUs += Debug::Perf::ElapsedUs(start);
+            }
+            if (FAILED(probe) || ! found || currentSize != sizeBytes || current.versionId != destinationRevision->versionId ||
+                current.etag != destinationRevision->etag || lastWriteTime <= 0)
+                return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+            destinationRevision->publishedLastWriteTime = lastWriteTime;
+        }
+        return S_OK;
+    };
     bool effectiveDestinationMustNotExist = destinationMustNotExist;
 #if defined(ENABLE_TESTS)
     effectiveDestinationMustNotExist = destinationMustNotExist && ! g_disableConditionalDirectPublication;
@@ -1887,7 +2186,7 @@ private:
     if (publicationMetrics != nullptr)
     {
         ++publicationMetrics->requestCount;
-        if (effectiveDestinationMustNotExist)
+        if (effectiveDestinationMustNotExist || replacement != nullptr)
         {
             ++publicationMetrics->conditionalRequestCount;
         }
@@ -1900,7 +2199,8 @@ private:
         {
             ++sourceRevisionMetrics->conditionalReadCount;
         }
-        hr = g_debugS3Graph->CopyObjectServerSide(sourceKey, destinationKey, sizeBytes, effectiveDestinationMustNotExist, sourceRevision, destinationRevision);
+        hr = g_debugS3Graph->CopyObjectServerSide(
+            sourceKey, destinationKey, sizeBytes, effectiveDestinationMustNotExist, sourceRevision, destinationRevision, replacement);
     }
     else
 #endif
@@ -1917,16 +2217,17 @@ private:
                                           sourceRevisionMetrics != nullptr ? &sourceRevisionMetrics->identityProbeCount : nullptr,
                                           sourceRevisionMetrics != nullptr ? &sourceRevisionMetrics->identityProbeUs : nullptr,
                                           sourceRevisionMetrics != nullptr ? &sourceRevisionMetrics->conditionalReadCount : nullptr,
-                                          destinationRevision);
+                                          destinationRevision,
+                                          replacement);
     }
 
     if (SUCCEEDED(hr))
     {
-        return destinationRevision == nullptr || destinationRevision->HasIdentity() ? S_OK : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+        return recordPublication();
     }
     if (hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
     {
-        if (sourceRevisionMetrics != nullptr)
+        if (sourceRevisionMetrics != nullptr && replacement == nullptr)
         {
             ++sourceRevisionMetrics->revisionMismatchCount;
         }
@@ -1940,6 +2241,8 @@ private:
         }
         return hr;
     }
+    if (hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE))
+        return hr;
 
     wil::unique_hfile relayFile;
     HRESULT relayHr = S_OK;
@@ -1966,7 +2269,7 @@ private:
     {
         ++publicationMetrics->relayFallbackCount;
         ++publicationMetrics->requestCount;
-        if (effectiveDestinationMustNotExist)
+        if (effectiveDestinationMustNotExist || replacement != nullptr)
         {
             ++publicationMetrics->conditionalRequestCount;
         }
@@ -1978,15 +2281,23 @@ private:
         {
             ++sourceRevisionMetrics->conditionalReadCount;
         }
-        relayHr = g_debugS3Graph->RelayCopyObject(sourceKey, destinationKey, sizeBytes, effectiveDestinationMustNotExist, sourceRevision, destinationRevision);
+        relayHr = g_debugS3Graph->RelayCopyObject(
+            sourceKey, destinationKey, sizeBytes, effectiveDestinationMustNotExist, sourceRevision, destinationRevision, replacement);
     }
     else
 #endif
     {
-        relayHr = FsS3::UploadS3ObjectFromFile(
-            fs, destinationCtx, destinationBucket, destinationKey, relayFile.get(), sizeBytes, effectiveDestinationMustNotExist, destinationRevision);
+        relayHr = FsS3::UploadS3ObjectFromFile(fs,
+                                               destinationCtx,
+                                               destinationBucket,
+                                               destinationKey,
+                                               relayFile.get(),
+                                               sizeBytes,
+                                               effectiveDestinationMustNotExist,
+                                               destinationRevision,
+                                               replacement);
     }
-    if (relayHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && sourceRevisionMetrics != nullptr)
+    if (relayHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && sourceRevisionMetrics != nullptr && replacement == nullptr)
     {
         ++sourceRevisionMetrics->revisionMismatchCount;
     }
@@ -1994,11 +2305,7 @@ private:
     {
         ++publicationMetrics->conflictCount;
     }
-    if (SUCCEEDED(relayHr) && destinationRevision != nullptr && ! destinationRevision->HasIdentity())
-    {
-        return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
-    }
-    return relayHr;
+    return SUCCEEDED(relayHr) ? recordPublication() : relayHr;
 }
 
 [[nodiscard]] HRESULT BuildHiddenSiblingKey(std::string_view destinationKey, std::string_view tag, std::string& keyOut) noexcept
@@ -2122,11 +2429,48 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
 }
 #endif
 
+[[nodiscard]] HRESULT CheckOwnedS3Revision(FileSystemS3& fs,
+                                           const ResolvedS3Path& location,
+                                           const std::string& key,
+                                           uint64_t sizeBytes,
+                                           const FsS3::S3ObjectRevision& revision,
+                                           SourceRevisionMetrics* metrics,
+                                           bool requireCurrent = false) noexcept
+{
+    // An exact version is addressable even when a newer one is current.
+    // The unversioned key and a suspended bucket's "null" version are mutable.
+    const bool immutable = IsImmutableS3Version(revision.versionId);
+    if (immutable && ! requireCurrent)
+        return S_OK;
+    if (! immutable && revision.publishedLastWriteTime <= 0)
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+
+    PlannedTransferObject expected{};
+    expected.sourceKey      = key;
+    expected.sizeBytes      = sizeBytes;
+    expected.lastWriteTime  = revision.publishedLastWriteTime;
+    expected.sourceRevision = revision;
+    return CheckCurrentKeyDeleteWitness(fs, location.bucketCtx, location.bucket, expected, nullptr, metrics);
+}
+
+[[nodiscard]] HRESULT DeleteOwnedS3Revision(FileSystemS3& fs,
+                                            const ResolvedS3Path& location,
+                                            const std::string& key,
+                                            uint64_t sizeBytes,
+                                            const FsS3::S3ObjectRevision& revision,
+                                            SourceRevisionMetrics* metrics) noexcept
+{
+    const HRESULT hr = CheckOwnedS3Revision(fs, location, key, sizeBytes, revision, metrics);
+    if (FAILED(hr))
+        return hr;
+    return DeleteS3Object(fs, location.bucketCtx, location.bucket, key, revision);
+}
+
 [[nodiscard]] HRESULT CleanupBackupObjects(FileSystemS3& fs, const ResolvedS3Path& destination, const TransferJournal& journal) noexcept
 {
     for (const auto& backup : journal.backups)
     {
-        const HRESULT hr = DeleteS3Object(fs, destination.bucketCtx, destination.bucket, backup.backupKey, backup.backupRevision);
+        const HRESULT hr = DeleteOwnedS3Revision(fs, destination, backup.backupKey, backup.sizeBytes, backup.backupRevision, journal.sourceRevisionMetrics);
         if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
         {
             return hr;
@@ -2140,21 +2484,122 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
     return S_OK;
 }
 
-[[nodiscard]] HRESULT RollbackTransfer(FileSystemS3& fs,
-                                       const ResolvedS3Path& source,
-                                       const ResolvedS3Path& destination,
-                                       const TransferJournal& journal) noexcept
+[[nodiscard]] HRESULT RecoverDestinationBackup(
+    FileSystemS3& fs, const ResolvedS3Path& destination, DestinationBackup& backup, bool publicationRemoved, SourceRevisionMetrics* metrics) noexcept
+{
+    if (backup.recoveryStatus)
+    {
+        return *backup.recoveryStatus;
+    }
+    HRESULT& status = backup.recoveryStatus.emplace(HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY));
+    if (! HasRecoverableS3Revision(backup.backupRevision))
+    {
+        return status;
+    }
+    const bool immutableMarker = backup.destinationRemoval.createdDeleteMarker && IsImmutableS3Version(backup.destinationRemoval.revision.versionId);
+    if (immutableMarker)
+    {
+        const HRESULT hr = DeleteS3Object(fs, destination.bucketCtx, destination.bucket, backup.destinationKey, backup.destinationRemoval.revision);
+        if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+        {
+            return status;
+        }
+        if (metrics != nullptr)
+        {
+            ++metrics->exactOwnedDeleteCount;
+        }
+    }
+
+    FsS3::S3ObjectRevision currentRevision;
+    uint64_t currentSize    = 0u;
+    __int64 lastWriteTime   = 0;
+    bool found              = false;
+    const auto probeCurrent = [&]() noexcept
+    {
+        return TryGetS3ObjectSummaryForDirectory(
+            fs, destination.bucketCtx, destination.bucket, backup.destinationKey, currentSize, lastWriteTime, found, &currentRevision);
+    };
+    const auto matches = [&](const FsS3::S3ObjectRevision& expected) noexcept
+    {
+        return found && HasRecoverableS3Revision(expected) && currentSize == backup.sizeBytes && currentRevision.versionId == expected.versionId &&
+               (expected.etag.empty() || currentRevision.etag == expected.etag);
+    };
+    if (FAILED(probeCurrent()))
+    {
+        return status;
+    }
+
+    const bool immutableOriginal = IsImmutableS3Version(backup.originalRevision.versionId);
+    const bool originalIsCurrent =
+        matches(backup.originalRevision) && (immutableOriginal || (immutableMarker && SameS3LastWriteTime(backup.originalLastWriteTime, lastWriteTime)));
+    if (! originalIsCurrent)
+    {
+        if (found || immutableOriginal || (! publicationRemoved && ! backup.destinationRemovalConfirmed) ||
+            FAILED(CheckOwnedS3Revision(fs, destination, backup.backupKey, backup.sizeBytes, backup.backupRevision, metrics)))
+        {
+            return status;
+        }
+
+        FsS3::S3ObjectRevision restoredRevision;
+        const HRESULT hr = CopyS3ObjectWithFallback(fs,
+                                                    destination.bucketCtx,
+                                                    destination.bucket,
+                                                    backup.backupKey,
+                                                    destination.bucketCtx,
+                                                    destination.bucket,
+                                                    backup.destinationKey,
+                                                    backup.sizeBytes,
+                                                    true,
+                                                    nullptr,
+                                                    backup.backupRevision,
+                                                    nullptr,
+                                                    &restoredRevision);
+        if (FAILED(hr) || FAILED(CheckOwnedS3Revision(fs, destination, backup.destinationKey, backup.sizeBytes, restoredRevision, metrics, true)))
+        {
+            return status;
+        }
+    }
+
+    const HRESULT deleteHr = DeleteOwnedS3Revision(fs, destination, backup.backupKey, backup.sizeBytes, backup.backupRevision, metrics);
+    if (FAILED(deleteHr) && deleteHr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+    {
+        return status;
+    }
+    if (metrics != nullptr)
+    {
+        ++metrics->exactOwnedDeleteCount;
+    }
+    status = S_OK;
+    return status;
+}
+
+[[nodiscard]] HRESULT RollbackTransfer(FileSystemS3& fs, const ResolvedS3Path& source, const ResolvedS3Path& destination, TransferJournal& journal) noexcept
 {
     bool hadFailure = false;
 
-    bool sourceRestoreFailed = false;
-    for (auto it = journal.deletedSources.rbegin(); it != journal.deletedSources.rend(); ++it)
+    bool sourceRestoreFailed        = false;
+    const bool pendingSourceRemoval = std::ranges::any_of(journal.sourceRemovals, [](const SourceRemoval& removal) noexcept { return ! removal.confirmed; });
+    const bool pendingDestinationRemoval = std::ranges::any_of(journal.backups, &DestinationBackup::destinationRemovalIndeterminate);
+    if (pendingSourceRemoval || pendingDestinationRemoval)
+    {
+        // A pending deletion may still commit. Keep every publication and backup.
+        if (journal.commitResult != nullptr)
+        {
+            journal.commitResult->sourceRemovalIndeterminate = pendingSourceRemoval;
+            journal.commitResult->rollbackStatus             = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+            if (! journal.backups.empty())
+                journal.commitResult->cleanupStatus = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+        }
+        return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+    }
+    for (auto it = journal.sourceRemovals.rbegin(); it != journal.sourceRemovals.rend(); ++it)
     {
         const PlannedTransferObject& object = *it->object;
         if (it->deletion.createdDeleteMarker)
         {
             const HRESULT markerDeleteHr = DeleteS3Object(fs, source.bucketCtx, source.bucket, object.sourceKey, it->deletion.revision);
-            if (FAILED(markerDeleteHr) && markerDeleteHr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+            if ((FAILED(markerDeleteHr) && markerDeleteHr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) ||
+                ! IsCurrentPlannedS3Version(fs, source, object, journal.sourceRevisionMetrics))
             {
                 sourceRestoreFailed = true;
             }
@@ -2169,7 +2614,8 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
         const auto publication = std::find_if(journal.publishedDestinations.rbegin(),
                                               journal.publishedDestinations.rend(),
                                               [&](const PublishedDestination& entry) noexcept { return entry.object == it->object; });
-        if (publication == journal.publishedDestinations.rend())
+        if (publication == journal.publishedDestinations.rend() ||
+            FAILED(CheckOwnedS3Revision(fs, destination, object.destinationKey, object.sizeBytes, publication->revision, journal.sourceRevisionMetrics)))
         {
             sourceRestoreFailed = true;
             continue;
@@ -2189,7 +2635,9 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                                                     publication->revision,
                                                     nullptr,
                                                     &restoredRevision);
-        if (FAILED(hr))
+        // A restore reply alone does not establish that the source still contains
+        // the restored object. Retain the delivery until the new revision is current.
+        if (FAILED(hr) || FAILED(CheckOwnedS3Revision(fs, source, object.sourceKey, object.sizeBytes, restoredRevision, journal.sourceRevisionMetrics, true)))
         {
             sourceRestoreFailed = true;
         }
@@ -2210,6 +2658,8 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
         if (journal.commitResult != nullptr)
         {
             journal.commitResult->rollbackStatus = rollbackStatus;
+            if (! journal.backups.empty())
+                journal.commitResult->cleanupStatus = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
         }
         return rollbackStatus;
     }
@@ -2218,7 +2668,12 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
     safelyVacatedDestinations.reserve(journal.publishedDestinations.size());
     for (auto it = journal.publishedDestinations.rbegin(); it != journal.publishedDestinations.rend(); ++it)
     {
-        const HRESULT hr = DeleteS3Object(fs, destination.bucketCtx, destination.bucket, it->destinationKey, it->revision);
+        if (! it->object || ! HasRecoverableS3Revision(it->revision))
+        {
+            hadFailure = true;
+            continue;
+        }
+        const HRESULT hr = DeleteOwnedS3Revision(fs, destination, it->destinationKey, it->object->sizeBytes, it->revision, journal.sourceRevisionMetrics);
         if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
         {
             hadFailure = true;
@@ -2233,49 +2688,13 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
 
     for (auto it = journal.backups.rbegin(); it != journal.backups.rend(); ++it)
     {
-        bool destinationRestored = ! it->originalRevision.versionId.empty();
-        if (it->destinationRemoval.createdDeleteMarker)
+        if (FAILED(RecoverDestinationBackup(fs, destination, *it, safelyVacatedDestinations.contains(it->destinationKey), journal.sourceRevisionMetrics)))
         {
-            const HRESULT markerDeleteHr = DeleteS3Object(fs, destination.bucketCtx, destination.bucket, it->destinationKey, it->destinationRemoval.revision);
-            destinationRestored          = SUCCEEDED(markerDeleteHr) || markerDeleteHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
-            if (destinationRestored && journal.sourceRevisionMetrics != nullptr)
+            hadFailure = true;
+            if (journal.commitResult != nullptr)
             {
-                ++journal.sourceRevisionMetrics->exactOwnedDeleteCount;
+                journal.commitResult->cleanupStatus = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
             }
-        }
-        else if (! destinationRestored && safelyVacatedDestinations.contains(it->destinationKey))
-        {
-            FsS3::S3ObjectRevision restoredRevision;
-            const HRESULT copyHr = CopyS3ObjectWithFallback(fs,
-                                                            destination.bucketCtx,
-                                                            destination.bucket,
-                                                            it->backupKey,
-                                                            destination.bucketCtx,
-                                                            destination.bucket,
-                                                            it->destinationKey,
-                                                            it->sizeBytes,
-                                                            true,
-                                                            nullptr,
-                                                            it->backupRevision,
-                                                            nullptr,
-                                                            &restoredRevision);
-            destinationRestored  = SUCCEEDED(copyHr);
-        }
-
-        if (! destinationRestored)
-        {
-            hadFailure = true;
-            continue;
-        }
-
-        const HRESULT deleteHr = DeleteS3Object(fs, destination.bucketCtx, destination.bucket, it->backupKey, it->backupRevision);
-        if (FAILED(deleteHr) && deleteHr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
-        {
-            hadFailure = true;
-        }
-        else if (journal.sourceRevisionMetrics != nullptr)
-        {
-            ++journal.sourceRevisionMetrics->exactOwnedDeleteCount;
         }
     }
 
@@ -2294,60 +2713,13 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
         return S_OK;
     }
 
-    bool hadFailure = false;
     for (size_t index = journal.backups.size(); index > firstBackupIndex; --index)
     {
-        const DestinationBackup& backup = journal.backups[index - 1u];
-        bool destinationRestored        = ! backup.originalRevision.versionId.empty();
-        if (backup.destinationRemoval.createdDeleteMarker)
+        const HRESULT hr = RecoverDestinationBackup(fs, destination, journal.backups[index - 1u], false, journal.sourceRevisionMetrics);
+        if (FAILED(hr))
         {
-            const HRESULT markerDeleteHr =
-                DeleteS3Object(fs, destination.bucketCtx, destination.bucket, backup.destinationKey, backup.destinationRemoval.revision);
-            destinationRestored = SUCCEEDED(markerDeleteHr) || markerDeleteHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
-            if (destinationRestored && journal.sourceRevisionMetrics != nullptr)
-            {
-                ++journal.sourceRevisionMetrics->exactOwnedDeleteCount;
-            }
+            return hr;
         }
-        else if (! destinationRestored)
-        {
-            FsS3::S3ObjectRevision restoredRevision;
-            const HRESULT copyHr = CopyS3ObjectWithFallback(fs,
-                                                            destination.bucketCtx,
-                                                            destination.bucket,
-                                                            backup.backupKey,
-                                                            destination.bucketCtx,
-                                                            destination.bucket,
-                                                            backup.destinationKey,
-                                                            backup.sizeBytes,
-                                                            true,
-                                                            nullptr,
-                                                            backup.backupRevision,
-                                                            nullptr,
-                                                            &restoredRevision);
-            destinationRestored  = SUCCEEDED(copyHr);
-        }
-
-        if (! destinationRestored)
-        {
-            hadFailure = true;
-            continue;
-        }
-
-        const HRESULT deleteHr = DeleteS3Object(fs, destination.bucketCtx, destination.bucket, backup.backupKey, backup.backupRevision);
-        if (FAILED(deleteHr) && deleteHr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
-        {
-            hadFailure = true;
-        }
-        else if (journal.sourceRevisionMetrics != nullptr)
-        {
-            ++journal.sourceRevisionMetrics->exactOwnedDeleteCount;
-        }
-    }
-
-    if (hadFailure)
-    {
-        return HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
     }
 
     journal.backups.resize(firstBackupIndex);
@@ -2386,6 +2758,7 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
         object.sourceKey      = source.key;
         object.destinationKey = destination.key;
         object.sizeBytes      = sourceProbe.sizeBytes;
+        object.lastWriteTime  = sourceProbe.lastWriteTime;
         object.sourceRevision = sourceProbe.sourceRevision;
         if (! effectivePinSourceRevisions)
         {
@@ -2460,7 +2833,8 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                                               const std::vector<PlannedTransferObject>& objects,
                                               uint64_t deleteDeadline,
                                               const std::function<HRESULT()>& checkCancel,
-                                              VirtualFolderDeleteMetrics& metrics) noexcept
+                                              VirtualFolderDeleteMetrics& metrics,
+                                              S3DeleteProgress& progress) noexcept
 {
     if (bucket.empty())
     {
@@ -2475,6 +2849,8 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
     size_t residualObjectCount = objects.size();
     for (const PlannedTransferObject& object : objects)
     {
+        if (! object.currentDeleteEligible)
+            continue;
         if (checkCancel)
         {
             const HRESULT cancelHr = checkCancel();
@@ -2497,6 +2873,24 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
             metrics.residualObjectCount = residualObjectCount;
             return hr;
         }
+        hr = CheckCurrentKeyDeleteWitness(fs, ctx, bucket, object);
+        if (hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+        {
+            ++metrics.revisionMismatchCount;
+            continue;
+        }
+        if (FAILED(hr))
+        {
+            metrics.residualObjectCount = residualObjectCount;
+            return hr;
+        }
+
+        hr = checkCancel ? checkCancel() : S_OK;
+        if (FAILED(hr) || GetTickCount64() >= deleteDeadline)
+        {
+            metrics.residualObjectCount = residualObjectCount;
+            return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
 
         ++metrics.conditionalRequestCount;
         hr = DeleteS3Object(fs, ctx, bucket, object.sourceKey, deleteCondition);
@@ -2505,16 +2899,13 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
             ++metrics.revisionMismatchCount;
             continue;
         }
-        if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
-        {
-            --residualObjectCount;
-            continue;
-        }
         if (FAILED(hr))
         {
+            progress.indeterminate      = ! IsDefinitiveCurrentKeyDeleteRefusal(hr);
             metrics.residualObjectCount = residualObjectCount;
             return hr;
         }
+        progress.anyRemoved = true;
         --residualObjectCount;
     }
 
@@ -2533,8 +2924,12 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                                          const ResolvedS3Probe& probe,
                                          FileSystemFlags flags,
                                          const std::function<HRESULT()>& checkCancel,
-                                         const std::function<void(const DiscoveredPlanTotals&)>& reportDiscovery = {}) noexcept
+                                         const std::function<void(const DiscoveredPlanTotals&)>& reportDiscovery = {},
+                                         S3DeleteProgress* progressOut                                           = nullptr) noexcept
 {
+    S3DeleteProgress localProgress{};
+    S3DeleteProgress& progress = progressOut ? *progressOut : localProgress;
+    progress                   = {};
     if (path.isRoot || path.isBucketRoot)
     {
         return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
@@ -2558,7 +2953,18 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
         {
             return conditionHr;
         }
-        return DeleteS3Object(fs, path.bucketCtx, path.bucket, path.key, deleteCondition);
+        const PlannedTransferObject expected{
+            .sourceKey = path.key, .sizeBytes = probe.sizeBytes, .lastWriteTime = probe.lastWriteTime, .sourceRevision = probe.sourceRevision};
+        const HRESULT witnessHr = CheckCurrentKeyDeleteWitness(fs, path.bucketCtx, path.bucket, expected);
+        if (FAILED(witnessHr))
+            return witnessHr;
+        const HRESULT cancelHr = checkCancel ? checkCancel() : S_OK;
+        if (FAILED(cancelHr))
+            return cancelHr;
+        const HRESULT deleteHr = DeleteS3Object(fs, path.bucketCtx, path.bucket, path.key, deleteCondition);
+        progress.anyRemoved    = SUCCEEDED(deleteHr);
+        progress.indeterminate = FAILED(deleteHr) && ! IsDefinitiveCurrentKeyDeleteRefusal(deleteHr);
+        return deleteHr;
     }
 
     if ((flags & FILESYSTEM_FLAG_RECURSIVE) == 0)
@@ -2566,8 +2972,7 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
         return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
     }
 
-    constexpr size_t kMaxRecursiveDeletePasses = 64u;
-    const uint64_t deleteDeadline              = Common::Paging::DeadlineFromNow(
+    const uint64_t deleteDeadline = Common::Paging::DeadlineFromNow(
         GetTickCount64(), std::clamp<uint64_t>(static_cast<uint64_t>(path.bucketCtx.requestTimeoutMs) * 10u, 60'000u, 600'000u));
     const std::string prefix = MakeDirectoryPrefix(path.key);
     const auto startedAt     = std::chrono::steady_clock::now();
@@ -2578,48 +2983,54 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
         return result;
     };
 
-    for (size_t pass = 0u; pass < kMaxRecursiveDeletePasses; ++pass)
+    if (checkCancel)
     {
-        ++metrics.passCount;
+        const HRESULT cancelHr = checkCancel();
+        if (FAILED(cancelHr))
+            return complete(cancelHr);
+    }
+
+    std::vector<PlannedTransferObject> objects;
+    uint64_t totalBytes = 0u;
+    ++metrics.passCount;
+    HRESULT hr = ListRecursiveObjects(fs, path, prefix, objects, totalBytes, deleteDeadline);
+    if (FAILED(hr))
+        return complete(hr);
+    if (reportDiscovery)
+        reportDiscovery(ClassifyPlannedObjects(objects, prefix));
+    metrics.observedObjectCount = objects.size();
+    metrics.residualObjectCount = objects.size();
+    if (objects.empty())
+        return complete(S_OK);
+
+    // The list fixes the selection. Capture each still-matching current version before mutating any of them.
+    for (PlannedTransferObject& object : objects)
+    {
         if (checkCancel)
         {
             const HRESULT cancelHr = checkCancel();
             if (FAILED(cancelHr))
-            {
                 return complete(cancelHr);
-            }
         }
         if (GetTickCount64() >= deleteDeadline)
-        {
             return complete(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
-        }
 
-        std::vector<PlannedTransferObject> objects;
-        uint64_t totalBytes = 0;
-        HRESULT hr          = ListRecursiveObjects(fs, path, prefix, objects, totalBytes);
+        FsS3::S3ObjectRevision captured;
+        hr = CheckCurrentKeyDeleteWitness(fs, path.bucketCtx, path.bucket, object, &captured);
+        if (hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+        {
+            object.currentDeleteEligible = false;
+            ++metrics.revisionMismatchCount;
+            continue;
+        }
         if (FAILED(hr))
-        {
             return complete(hr);
-        }
-        if (pass == 0u && reportDiscovery)
-        {
-            // The first listing is what this call has to remove; later passes retry the same
-            // work against late writers and are not new discovery.
-            reportDiscovery(ClassifyPlannedObjects(objects, prefix));
-        }
-        metrics.observedObjectCount += objects.size();
-        metrics.residualObjectCount = objects.size();
-        if (objects.empty())
-        {
-            return complete(S_OK);
-        }
-
-        hr = DeleteObservedS3Objects(fs, path.bucketCtx, path.bucket, objects, deleteDeadline, checkCancel, metrics);
-        if (FAILED(hr))
-        {
-            return complete(hr);
-        }
+        object.sourceRevision = std::move(captured);
     }
+
+    hr = DeleteObservedS3Objects(fs, path.bucketCtx, path.bucket, objects, deleteDeadline, checkCancel, metrics, progress);
+    if (FAILED(hr))
+        return complete(hr);
 
     if (checkCancel)
     {
@@ -2634,17 +3045,17 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
         return complete(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
     }
 
-    std::vector<PlannedTransferObject> residualObjects;
     uint64_t residualBytes       = 0u;
-    const HRESULT residualListHr = ListRecursiveObjects(fs, path, prefix, residualObjects, residualBytes);
+    const HRESULT residualListHr = ListRecursiveObjects(fs, path, prefix, objects, residualBytes, deleteDeadline);
     if (FAILED(residualListHr))
     {
         return complete(residualListHr);
     }
     ++metrics.passCount;
-    metrics.observedObjectCount += residualObjects.size();
-    metrics.residualObjectCount = residualObjects.size();
-    return complete(residualObjects.empty() ? S_OK : HRESULT_FROM_WIN32(ERROR_RETRY));
+    metrics.observedObjectCount += objects.size();
+    metrics.residualObjectCount = objects.size();
+    // The final list only observes residual keys. A replacement or new arrival was outside the selected revisions.
+    return complete(objects.empty() ? S_OK : HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY));
 }
 
 [[nodiscard]] HRESULT EstimateTransferBytes(FileSystemS3& fs,
@@ -2896,9 +3307,26 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
     journal.commitResult          = commitResult;
     journal.sourceRevisionMetrics = &sourceRevisionMetrics;
     journal.publishedDestinations.reserve(plan.objects.size());
+    const auto failCopy = [&](HRESULT failure, bool creatingBackup) noexcept -> HRESULT
+    {
+        if (failure == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE))
+        {
+            // A successful write without a usable witness cannot authorize removal
+            // of either side. Preserve every publication and recovery copy.
+            if (commitResult != nullptr)
+            {
+                commitResult->publicationIndeterminate = true;
+                commitResult->rollbackStatus           = failure;
+                if (creatingBackup || ! journal.backups.empty())
+                    commitResult->cleanupStatus = failure;
+            }
+            return failure;
+        }
+        const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
+        return FAILED(rollbackHr) ? rollbackHr : failure;
+    };
 
-    std::vector<const PlannedTransferObject*> transferredObjects;
-    transferredObjects.reserve(plan.objects.size());
+    std::optional<PublishedDestination> mergedDirectoryMarker;
 
     bool hadSkipped         = false;
     uint64_t completedBytes = 0;
@@ -3018,18 +3446,24 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                     // Overwrite was granted for a key shadowed by an ancestor OBJECT (e.g. "dest/foo"
                     // blocking "dest/foo/bar"): back up and remove one blocker, then re-probe because
                     // S3 can have stacked object-as-directory blockers such as "dest/a" and "dest/a/b".
-                    DestinationBackup backup{};
-                    backup.destinationKey                         = destinationStates[i].ancestorKey;
-                    backup.sizeBytes                              = destinationStates[i].ancestorSizeBytes;
-                    const FsS3::S3ObjectRevision ancestorRevision = destinationStates[i].ancestorRevision;
-                    if (! ancestorRevision.HasIdentity())
+                    const PlannedTransferObject blocker{.sourceKey      = destinationStates[i].ancestorKey,
+                                                        .sizeBytes      = destinationStates[i].ancestorSizeBytes,
+                                                        .lastWriteTime  = destinationStates[i].ancestorLastWriteTime,
+                                                        .sourceRevision = destinationStates[i].ancestorRevision};
+                    FsS3::S3ObjectRevision ancestorDeleteCondition;
+                    hr = BuildCurrentKeyDeleteCondition(blocker.sourceRevision, ancestorDeleteCondition);
+                    if (FAILED(hr))
                     {
                         const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
-                        return FAILED(rollbackHr) ? rollbackHr : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                        return FAILED(rollbackHr) ? rollbackHr : hr;
                     }
-                    backup.originalRevision = ancestorRevision;
+                    DestinationBackup backup{};
+                    backup.destinationKey        = blocker.sourceKey;
+                    backup.sizeBytes             = blocker.sizeBytes;
+                    backup.originalLastWriteTime = blocker.lastWriteTime;
+                    backup.originalRevision      = blocker.sourceRevision;
 
-                    hr = BuildHiddenSiblingKey(destinationStates[i].ancestorKey, "bak", backup.backupKey);
+                    hr = BuildHiddenSiblingKey(blocker.sourceKey, "bak", backup.backupKey);
                     if (FAILED(hr))
                     {
                         const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
@@ -3044,30 +3478,44 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                                                   destination.bucket,
                                                   backup.backupKey,
                                                   backup.sizeBytes,
-                                                  false,
+                                                  true,
                                                   nullptr,
-                                                  ancestorRevision,
+                                                  blocker.sourceRevision,
                                                   nullptr,
                                                   &backup.backupRevision);
                     if (FAILED(hr))
-                    {
-                        const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
-                        return FAILED(rollbackHr) ? rollbackHr : hr;
-                    }
+                        return failCopy(hr, true);
 
-                    FsS3::S3ObjectRevision ancestorDeleteCondition = ancestorRevision;
-                    ancestorDeleteCondition.versionId.clear();
-                    hr = DeleteS3Object(
-                        fs, destination.bucketCtx, destination.bucket, destinationStates[i].ancestorKey, ancestorDeleteCondition, &backup.destinationRemoval);
-                    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+                    // CopySource can read an immutable historical version after a competing version becomes current.
+                    hr = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+                    if (HasRecoverableS3Revision(backup.backupRevision))
+                    {
+                        const auto startedAt = std::chrono::steady_clock::now();
+                        hr                   = CheckCurrentKeyDeleteWitness(fs, destination.bucketCtx, destination.bucket, blocker);
+                        ++destinationProbeMetrics.probeCount;
+                        destinationProbeMetrics.probeUs += Debug::Perf::ElapsedUs(startedAt);
+                    }
+                    if (SUCCEEDED(hr) && checkCancel)
+                        hr = checkCancel();
+                    if (FAILED(hr))
                     {
                         journal.backups.push_back(std::move(backup));
                         const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
                         return FAILED(rollbackHr) ? rollbackHr : hr;
                     }
 
-                    if (! ancestorRevision.versionId.empty() &&
-                        (! backup.destinationRemoval.createdDeleteMarker || backup.destinationRemoval.revision.versionId.empty()))
+                    hr = DeleteS3Object(fs, destination.bucketCtx, destination.bucket, blocker.sourceKey, ancestorDeleteCondition, &backup.destinationRemoval);
+                    if (FAILED(hr))
+                    {
+                        backup.destinationRemovalIndeterminate = ! IsDefinitiveCurrentKeyDeleteRefusal(hr);
+                        journal.backups.push_back(std::move(backup));
+                        const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
+                        return FAILED(rollbackHr) ? rollbackHr : hr;
+                    }
+
+                    backup.destinationRemovalConfirmed = true;
+                    if (IsImmutableS3Version(blocker.sourceRevision.versionId) &&
+                        (! backup.destinationRemoval.createdDeleteMarker || ! IsImmutableS3Version(backup.destinationRemoval.revision.versionId)))
                     {
                         journal.backups.push_back(std::move(backup));
                         const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
@@ -3080,13 +3528,15 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                 }
             }
 
-            if (destinationStates[i].exists)
+            const DestinationState& observedDestination = destinationStates[i];
+            if (observedDestination.exists)
             {
                 DestinationBackup backup{};
-                backup.destinationKey                            = object.destinationKey;
-                backup.sizeBytes                                 = destinationStates[i].sizeBytes;
-                const FsS3::S3ObjectRevision destinationRevision = destinationStates[i].revision;
-                if (! destinationRevision.HasIdentity())
+                backup.destinationKey                             = object.destinationKey;
+                backup.sizeBytes                                  = observedDestination.sizeBytes;
+                backup.originalLastWriteTime                      = observedDestination.lastWriteTime;
+                const FsS3::S3ObjectRevision& destinationRevision = observedDestination.revision;
+                if (destinationRevision.etag.empty() || observedDestination.lastWriteTime <= 0)
                 {
                     const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
                     return FAILED(rollbackHr) ? rollbackHr : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
@@ -3108,21 +3558,42 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                                               destination.bucket,
                                               backup.backupKey,
                                               backup.sizeBytes,
-                                              false,
+                                              true,
                                               nullptr,
                                               destinationRevision,
                                               nullptr,
                                               &backup.backupRevision);
                 if (FAILED(hr))
-                {
-                    const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
-                    return FAILED(rollbackHr) ? rollbackHr : hr;
-                }
+                    return failCopy(hr, true);
 
                 journal.backups.push_back(std::move(backup));
             }
 
-            const bool destinationMustNotExist = ! overwriteThisObject;
+            std::optional<FsS3::S3DestinationReplacement> replacement;
+            if (observedDestination.exists)
+            {
+                replacement.emplace(FsS3::S3DestinationReplacement{observedDestination.revision.etag,
+                                                                   [&]() noexcept -> HRESULT
+                {
+                    const PlannedTransferObject expected{.sourceKey      = object.destinationKey,
+                                                         .sizeBytes      = observedDestination.sizeBytes,
+                                                         .lastWriteTime  = observedDestination.lastWriteTime,
+                                                         .sourceRevision = observedDestination.revision};
+                    SourceRevisionMetrics witness;
+                    const HRESULT current = CheckCurrentKeyDeleteWitness(fs, destination.bucketCtx, destination.bucket, expected, nullptr, &witness, true);
+                    destinationProbeMetrics.probeCount += witness.identityProbeCount;
+                    destinationProbeMetrics.probeUs += witness.identityProbeUs;
+                    if (FAILED(current) && current != HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+                    {
+                        Debug::Warning(L"S3: could not verify replacement target '{}' (hr={:#x})",
+                                       FsS3::Utf16FromUtf8(object.destinationKey),
+                                       static_cast<unsigned long>(current));
+                        return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+                    }
+                    return current;
+                }});
+            }
+            const bool destinationMustNotExist = ! observedDestination.exists;
             hr                                 = CopyS3ObjectWithFallback(fs,
                                                                           source.bucketCtx,
                                                                           source.bucket,
@@ -3135,7 +3606,8 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                                                                           &directoryPublicationMetrics,
                                                                           object.sourceRevision,
                                                                           &sourceRevisionMetrics,
-                                                                          &publication.revision);
+                                                                          &publication.revision,
+                                                                          replacement ? &*replacement : nullptr);
             if (hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) && destinationMustNotExist)
             {
                 // The publication-time condition found a destination created after the refresh. Re-enter the
@@ -3143,16 +3615,19 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                 // without a conflict channel still fails closed before MOVE source cleanup.
                 if (reportIssue)
                 {
+                    overwriteThisObject = false;
                     continue;
                 }
                 const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
                 return FAILED(rollbackHr) ? rollbackHr : hr;
             }
-            if (FAILED(hr))
+            if (replacement && hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
             {
-                const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
-                return FAILED(rollbackHr) ? rollbackHr : hr;
+                // A stale precondition cannot authorize touching the current occupant or any recovery copy.
+                return failCopy(HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), false);
             }
+            if (FAILED(hr))
+                return failCopy(hr, false);
 
             ++sourceRevisionMetrics.immutablePublicationCount;
 
@@ -3173,7 +3648,12 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
 
         if (destinationMarkerMerged)
         {
-            transferredObjects.push_back(&object);
+            if (isMove)
+            {
+                publication.revision                        = std::move(destinationStates[i].revision);
+                publication.revision.publishedLastWriteTime = destinationStates[i].lastWriteTime;
+                mergedDirectoryMarker                       = std::move(publication);
+            }
             completedBytes += object.sizeBytes;
             if (reportBytes)
             {
@@ -3188,7 +3668,6 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
         }
 
         journal.publishedDestinations.push_back(std::move(publication));
-        transferredObjects.push_back(&object);
         completedBytes += object.sizeBytes;
         if (reportBytes)
         {
@@ -3203,10 +3682,12 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
 
     if (isMove)
     {
-        // Only transferred objects lose their source; skipped objects stay authoritative in the
-        // source and the move ends as a partial ("source preserved").
-        for (const PlannedTransferObject* object : transferredObjects)
+        // Only checked deliveries authorize removing sources. A marker merged into an existing
+        // destination is removed last so rollback never needs to recreate it from an unowned copy.
+        journal.sourceRemovals.reserve(journal.publishedDestinations.size() + (mergedDirectoryMarker ? 1u : 0u));
+        const auto removeSource = [&](const PublishedDestination& delivery) noexcept -> HRESULT
         {
+            const PlannedTransferObject* object = delivery.object;
             if (checkCancel)
             {
                 hr = checkCancel();
@@ -3217,43 +3698,90 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
                 }
             }
 
-            if (object->sourceRevision.HasIdentity())
+            FsS3::S3ObjectRevision sourceDeleteCondition;
+            hr = BuildCurrentKeyDeleteCondition(object->sourceRevision, sourceDeleteCondition);
+            if (FAILED(hr))
             {
-                ++sourceRevisionMetrics.conditionalDeleteCount;
+                const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
+                return FAILED(rollbackHr) ? rollbackHr : hr;
             }
-            FsS3::S3ObjectRevision sourceDeleteCondition = object->sourceRevision;
-            sourceDeleteCondition.versionId.clear();
-            DeletedSource deletedSource{};
-            deletedSource.object = object;
-            hr                   = DeleteS3Object(fs, source.bucketCtx, source.bucket, object->sourceKey, sourceDeleteCondition, &deletedSource.deletion);
+
+            // A later conflict can delay removal after this object was delivered. Prove the
+            // current delivery before checking the source again and sending its only DELETE.
+            SourceRevisionMetrics deliveryWitness{};
+            hr = CheckOwnedS3Revision(fs, destination, delivery.destinationKey, object->sizeBytes, delivery.revision, &deliveryWitness, true);
+            destinationProbeMetrics.probeCount += deliveryWitness.identityProbeCount;
+            destinationProbeMetrics.probeUs += deliveryWitness.identityProbeUs;
+            if (FAILED(hr))
+            {
+                Debug::Warning(L"S3: cannot verify Move delivery '{}' before source removal (hr={:#x}); keeping recovery copies",
+                               FsS3::Utf16FromUtf8(delivery.destinationKey),
+                               static_cast<unsigned long>(hr));
+                return failCopy(HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), false);
+            }
+            hr = CheckCurrentKeyDeleteWitness(fs, source.bucketCtx, source.bucket, *object, nullptr, &sourceRevisionMetrics);
+            if (FAILED(hr))
+            {
+                if (hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+                    ++sourceRevisionMetrics.revisionMismatchCount;
+                const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
+                return FAILED(rollbackHr) ? rollbackHr : hr;
+            }
+            hr = checkCancel ? checkCancel() : S_OK;
+            if (FAILED(hr))
+            {
+                const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
+                return FAILED(rollbackHr) ? rollbackHr : hr;
+            }
+            ++sourceRevisionMetrics.conditionalDeleteCount;
+            SourceRemoval& removal = journal.sourceRemovals.emplace_back();
+            removal.object         = object;
+            hr                     = DeleteS3Object(fs, source.bucketCtx, source.bucket, object->sourceKey, sourceDeleteCondition, &removal.deletion);
             if (FAILED(hr))
             {
                 if (hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
                 {
                     ++sourceRevisionMetrics.revisionMismatchCount;
                 }
+                if (IsDefinitiveCurrentKeyDeleteRefusal(hr))
+                    journal.sourceRemovals.pop_back();
+                // Observing the old version again cannot rule out a late service-side commit.
                 const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
                 return FAILED(rollbackHr) ? rollbackHr : hr;
             }
 
-            journal.deletedSources.push_back(std::move(deletedSource));
-            const DeletedSource& recordedDeletion = journal.deletedSources.back();
-            if (recordedDeletion.deletion.createdDeleteMarker)
+            if (removal.deletion.createdDeleteMarker && IsImmutableS3Version(removal.deletion.revision.versionId))
             {
                 ++sourceRevisionMetrics.versionedDeleteMarkerCount;
+                removal.confirmed = true;
             }
-            if (! object->sourceRevision.versionId.empty() &&
-                (! recordedDeletion.deletion.createdDeleteMarker || recordedDeletion.deletion.revision.versionId.empty()))
+            else if (! removal.deletion.createdDeleteMarker && object->sourceRevision.versionId.empty())
             {
-                const HRESULT rollbackHr = RollbackTransfer(fs, source, destination, journal);
-                return FAILED(rollbackHr) ? rollbackHr : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+                removal.confirmed = true;
             }
+            if (! removal.confirmed)
+                return RollbackTransfer(fs, source, destination, journal);
+            return S_OK;
+        };
+
+        for (const PublishedDestination& delivery : journal.publishedDestinations)
+        {
+            hr = removeSource(delivery);
+            if (FAILED(hr))
+                return hr;
+        }
+        if (mergedDirectoryMarker)
+        {
+            hr = removeSource(*mergedDirectoryMarker);
+            if (FAILED(hr))
+                return hr;
         }
     }
 
     if (commitResult != nullptr)
     {
-        commitResult->primaryMutationCommitted = true;
+        commitResult->primaryMutationCommitted = ! journal.publishedDestinations.empty() || ! journal.sourceRemovals.empty();
+        commitResult->skipped                  = hadSkipped;
     }
 
     const HRESULT cleanupHr = CleanupBackupObjects(fs, destination, journal);
@@ -3670,10 +4198,14 @@ void FsS3::RunDirectoryTransferProbeContractSelfTest(unsigned int& passed, unsig
         Multipart,
         Relay,
     };
+    constexpr std::array scenarios{std::pair{false, FILESYSTEM_FLAG_NONE},
+                                   std::pair{true, FILESYSTEM_FLAG_NONE},
+                                   std::pair{false, FILESYSTEM_FLAG_ALLOW_OVERWRITE},
+                                   std::pair{true, FILESYSTEM_FLAG_ALLOW_OVERWRITE}};
 
     for (const DirectPublicationPath publicationPath : {DirectPublicationPath::Small, DirectPublicationPath::Multipart, DirectPublicationPath::Relay})
     {
-        for (const bool isMove : {false, true})
+        for (const auto& [isMove, flags] : scenarios)
         {
             DebugS3Graph graph;
             graph.AddObject("src/race.txt", "source-bytes");
@@ -3696,7 +4228,7 @@ void FsS3::RunDirectoryTransferProbeContractSelfTest(unsigned int& passed, unsig
                                                                 FileSystemS3::Settings{},
                                                                 L"/bucket/src/race.txt",
                                                                 L"/bucket/dest/race.txt",
-                                                                FILESYSTEM_FLAG_NONE,
+                                                                flags,
                                                                 isMove,
                                                                 []() noexcept -> HRESULT { return S_OK; },
                                                                 [](uint64_t, uint64_t) noexcept -> HRESULT { return S_OK; },
@@ -3710,8 +4242,7 @@ void FsS3::RunDirectoryTransferProbeContractSelfTest(unsigned int& passed, unsig
             const size_t expectedMultipart  = publicationPath == DirectPublicationPath::Multipart ? 1u : 0u;
             check(graph.CopyPublicationInjectionCount() == 1u && hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) &&
                       graph.BytesEqual("dest/race.txt", "concurrent-bytes") && graph.BytesEqual("src/race.txt", "source-bytes"),
-                  isMove ? L"late no-overwrite MOVE publication should preserve the concurrent destination and source"
-                         : L"late no-overwrite COPY publication should preserve the concurrent destination and source");
+                  L"a destination first observed absent should preserve a racing object and the source, including with overwrite pre-authorized");
             check(graph.ServerSideCopyRequestCount() == 1u && graph.MultipartCopyRequestCount() == expectedMultipart &&
                       graph.RelayPublicationRequestCount() == expectedRelay && graph.ConditionalPublicationRequestCount() == expectedRequests &&
                       graph.PublicationConflictCount() == 1u && graph.MultipartAbortCount() == expectedMultipart &&
@@ -3788,6 +4319,7 @@ void FsS3::RunDirectoryTransferProbeContractSelfTest(unsigned int& passed, unsig
               L"late conditional conflict should re-enter the normal decision path and honor Skip");
     }
 
+    for (const FileSystemFlags flags : {FILESYSTEM_FLAG_NONE, FILESYSTEM_FLAG_ALLOW_OVERWRITE})
     {
         DebugS3Graph graph;
         graph.AddObject("src/late-overwrite.txt", "source-bytes");
@@ -3808,7 +4340,7 @@ void FsS3::RunDirectoryTransferProbeContractSelfTest(unsigned int& passed, unsig
                                              FileSystemS3::Settings{},
                                              L"/bucket/src/late-overwrite.txt",
                                              L"/bucket/dest/late-overwrite.txt",
-                                             FILESYSTEM_FLAG_NONE,
+                                             flags,
                                              false,
                                              []() noexcept -> HRESULT { return S_OK; },
                                              [](uint64_t, uint64_t) noexcept -> HRESULT { return S_OK; },
@@ -3819,8 +4351,8 @@ void FsS3::RunDirectoryTransferProbeContractSelfTest(unsigned int& passed, unsig
                                              &publicationMetrics);
         check(hr == S_OK && prompts == 1u && graph.BytesEqual("src/late-overwrite.txt", "source-bytes") &&
                   graph.BytesEqual("dest/late-overwrite.txt", "source-bytes") && publicationMetrics.requestCount == 2u &&
-                  publicationMetrics.conditionalRequestCount == 1u && publicationMetrics.conflictCount == 1u,
-              L"late conditional conflict should re-enter the normal decision path and honor Overwrite");
+                  publicationMetrics.conditionalRequestCount == 2u && publicationMetrics.conflictCount == 1u,
+              L"late conditional conflict should ask about the racing object and honor Overwrite, including with overwrite pre-authorized");
     }
 
     {
@@ -3846,8 +4378,8 @@ void FsS3::RunDirectoryTransferProbeContractSelfTest(unsigned int& passed, unsig
                                                 &metrics);
         check(hr == S_OK && graph.BytesEqual("src/file.txt", "new") && graph.BytesEqual("dest/file.txt", "new"),
               L"pre-authorized overwrite without a callback should replace the destination and preserve COPY source bytes");
-        check(metrics.refreshCount == 1u && metrics.probeCount == 2u,
-              L"pre-authorized overwrite should skip fail-closed preflight and refresh just in time once");
+        check(metrics.refreshCount == 1u && metrics.probeCount == 3u,
+              L"pre-authorized overwrite should refresh just in time and recheck the selected object after backup");
     }
 
     {
@@ -3915,8 +4447,18 @@ void FsS3::RunDirectoryTransferProbeContractSelfTest(unsigned int& passed, unsig
                                              &metrics);
         check(hr == S_OK && prompts == 2u && graph.BytesEqual("dest/a/b/c.txt", "child") && graph.BytesEqual("src/a/b/c.txt", "child"),
               L"stacked ancestor overwrite should remove both blockers and preserve COPY source bytes");
-        check(metrics.refreshCount == 3u && metrics.probeCount == 11u,
-              L"stacked ancestor overwrite should re-probe once after each blocker removal and no more");
+        // The three refreshes probe the leaf and check two, three, then three ancestors.
+        // Each blocker also gets one fresh HEAD after backup and before deletion.
+        constexpr uint64_t kExpectedRefreshes = 3u;
+        constexpr uint64_t kExpectedProbes    = 3u + 4u + 4u + 2u;
+        check(metrics.refreshCount == kExpectedRefreshes && metrics.probeCount == kExpectedProbes,
+              std::format(L"stacked ancestor overwrite should refresh after each removal and verify each blocker before deleting it "
+                          L"(refreshes {}/{}, probes {}/{})",
+                          metrics.refreshCount,
+                          kExpectedRefreshes,
+                          metrics.probeCount,
+                          kExpectedProbes)
+                  .c_str());
     }
 
     if (Debug::Perf::IsCaptureEnabled())
@@ -4223,8 +4765,8 @@ void FsS3::RunSourceRevisionTransferContractSelfTest(unsigned int& passed, unsig
                                   result.destinationExists == ! isMove,
                               std::format(L"{} should retain the replacement and fail MOVE when the captured revision is no longer current", context));
                         check(result.sourceVersionCount == 2u && result.sourceDeleteMarkerCount == 0u &&
-                                  result.conditionalDeleteRequestCount == (isMove ? 2u : 0u) && result.revisionMismatchCount == (isMove ? 1u : 0u),
-                              std::format(L"{} should never remove an older captured version or expose historical data", context));
+                                  result.conditionalDeleteRequestCount == (isMove ? 1u : 0u) && result.revisionMismatchCount == 0u,
+                              std::format(L"{} should detect the current version change before sending a source deletion", context));
                     }
                     else
                     {
@@ -4325,32 +4867,521 @@ void FsS3::RunSourceRevisionTransferContractSelfTest(unsigned int& passed, unsig
         graph.AddVersionedObject("src/b.txt", "b");
         graph.FailDeletesContaining("src/b.txt", HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED));
         DebugS3GraphScope graphScope(graph);
-        uint64_t totalBytes = 0u;
-        const HRESULT hr    = ExecuteCopyOrMove(*fs,
-                                                FileSystemS3Mode::S3,
-                                                nullptr,
-                                                FileSystemS3::Settings{},
-                                                L"/bucket/src",
-                                                L"/bucket/dest",
-                                                FILESYSTEM_FLAG_RECURSIVE,
-                                                true,
-                                                []() noexcept -> HRESULT { return S_OK; },
-                                                [&](uint64_t completedBytes, uint64_t plannedBytes) noexcept -> HRESULT
+        bool replacedDelivery = false;
+        uint64_t totalBytes   = 0u;
+        const HRESULT hr      = ExecuteCopyOrMove(*fs,
+                                                  FileSystemS3Mode::S3,
+                                                  nullptr,
+                                                  FileSystemS3::Settings{},
+                                                  L"/bucket/src",
+                                                  L"/bucket/dest",
+                                                  FILESYSTEM_FLAG_RECURSIVE,
+                                                  true,
+                                                  [&]() noexcept -> HRESULT
         {
-            if (completedBytes == plannedBytes && completedBytes != 0u)
+            if (! replacedDelivery && graph.DeleteMarkerCount("src/a.txt") == 1u)
             {
                 graph.AddVersionedObject("dest/a.txt", "concurrent-a");
+                replacedDelivery = true;
             }
             return S_OK;
         },
+                                             {},
                                              totalBytes);
-        check(hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) && graph.BytesEqual("src/a.txt", "a") && graph.BytesEqual("src/b.txt", "b"),
+        check(hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) && replacedDelivery && graph.BytesEqual("src/a.txt", "a") && graph.BytesEqual("src/b.txt", "b"),
               L"versioned MOVE rollback should remove its exact source marker after a later delete failure");
         check(graph.VersionCount("src/a.txt") == 1u && graph.DeleteMarkerCount("src/a.txt") == 0u && graph.VersionCount("src/b.txt") == 1u &&
                   graph.DeleteMarkerCount("src/b.txt") == 0u,
               L"versioned MOVE rollback should restore the exact source version sets without duplicate data versions");
         check(graph.BytesEqual("dest/a.txt", "concurrent-a") && graph.VersionCount("dest/a.txt") == 1u && ! graph.Exists("dest/b.txt"),
               L"versioned MOVE rollback should retain a concurrent destination version and remove only operation-owned publications");
+    }
+
+    for (const bool replaceDelivery : {false, true})
+    {
+        DebugS3Graph graph;
+        graph.AddObject("src/a.txt", "first-source");
+        graph.AddObject("src/b.txt", "second-source");
+        graph.AddObject("dest/b.txt", "old-destination");
+        DebugS3GraphScope graphScope(graph);
+        uint64_t totalBytes    = 0u;
+        unsigned int questions = 0u;
+        DestinationProbeMetrics probes{};
+        S3TransferCommitResult commit{};
+        const TransferIssueReporter reporter = [&](const wchar_t*, const wchar_t* target, HRESULT status, FileSystemIssueAction& action) noexcept -> HRESULT
+        {
+            ++questions;
+            if (std::wstring_view(target) != L"/bucket/dest/b.txt" || status != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) ||
+                ! graph.BytesEqual("dest/a.txt", "first-source"))
+                return E_UNEXPECTED;
+            if (replaceDelivery)
+            {
+                // Change only the timestamp while the later overwrite question is open.
+                graph.InjectSameEtagCurrentReplacement("dest/a.txt", false);
+                graph.RecheckCurrentKey("dest/a.txt");
+            }
+            action = FileSystemIssueAction::Overwrite;
+            return S_OK;
+        };
+        const HRESULT hr = ExecuteCopyOrMove(*fs,
+                                             FileSystemS3Mode::S3,
+                                             nullptr,
+                                             FileSystemS3::Settings{},
+                                             L"/bucket/src",
+                                             L"/bucket/dest",
+                                             FILESYSTEM_FLAG_RECURSIVE,
+                                             true,
+                                             {},
+                                             {},
+                                             totalBytes,
+                                             reporter,
+                                             &commit,
+                                             &probes);
+        check(questions == 1u && probes.refreshCount == 2u && probes.probeCount == (replaceDelivery ? 6u : 7u) &&
+                  graph.BytesEqual("dest/a.txt", "first-source") && graph.BytesEqual("dest/b.txt", "second-source"),
+              std::format(L"MOVE must count each pre-delete delivery check (changed={}, refreshes={}, probes={})",
+                          replaceDelivery,
+                          probes.refreshCount,
+                          probes.probeCount));
+        if (replaceDelivery)
+        {
+            check(hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && graph.SourceReplacementInjectionCount() == 1u && graph.DeleteRequestCount() == 0u &&
+                      graph.BytesEqual("src/a.txt", "first-source") && graph.BytesEqual("src/b.txt", "second-source") &&
+                      graph.HasKeyWithPrefix("dest/.rs-bak-") && commit.publicationIndeterminate && FAILED(commit.cleanupStatus),
+                  L"a same-ETag delivery changed while awaiting another question must keep both sources and the recovery backup with no DELETE");
+        }
+        else
+        {
+            check(hr == S_OK && graph.DeleteRequestCount() == 3u && ! graph.Exists("src/a.txt") && ! graph.Exists("src/b.txt") &&
+                      ! graph.HasKeyWithPrefix("dest/.rs-bak-") && commit.primaryMutationCommitted && SUCCEEDED(commit.cleanupStatus),
+                  L"an unchanged delivery should allow both source removals and exact cleanup of the overwrite backup");
+        }
+    }
+
+    for (const bool replaceMarker : {false, true})
+    {
+        DebugS3Graph graph;
+        graph.AddObject("src/", {});
+        graph.AddObject("dest/", {});
+        if (replaceMarker)
+            graph.InjectSameEtagCurrentReplacement("dest/", false);
+        DebugS3GraphScope graphScope(graph);
+        uint64_t totalBytes = 0u;
+        S3TransferCommitResult commit{};
+        const HRESULT hr = ExecuteCopyOrMove(*fs,
+                                             FileSystemS3Mode::S3,
+                                             nullptr,
+                                             FileSystemS3::Settings{},
+                                             L"/bucket/src/",
+                                             L"/bucket/dest/",
+                                             FILESYSTEM_FLAG_RECURSIVE,
+                                             true,
+                                             {},
+                                             {},
+                                             totalBytes,
+                                             {},
+                                             &commit);
+        check(hr == (replaceMarker ? HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) : S_OK) && graph.ServerSideCopyRequestCount() == 0u &&
+                  graph.DeleteRequestCount() == (replaceMarker ? 0u : 1u) && graph.Exists("src/") == replaceMarker &&
+                  graph.SourceReplacementInjectionCount() == (replaceMarker ? 1u : 0u) && graph.BytesEqual("dest/", {}) &&
+                  commit.primaryMutationCommitted == ! replaceMarker && commit.publicationIndeterminate == replaceMarker,
+              L"marker-on-marker MOVE must keep the existing destination and remove the source only when the marker still matches");
+    }
+
+    {
+        DebugS3Graph graph;
+        graph.AddObject("src/", {});
+        graph.AddObject("src/a.txt", "a");
+        graph.AddObject("src/b.txt", "b");
+        graph.AddObject("dest/", {});
+        graph.FailDeletesContaining("src/b.txt", E_ACCESSDENIED);
+        DebugS3GraphScope graphScope(graph);
+        uint64_t totalBytes = 0u;
+        const HRESULT hr    = ExecuteCopyOrMove(*fs,
+                                                FileSystemS3Mode::S3,
+                                                nullptr,
+                                                FileSystemS3::Settings{},
+                                                L"/bucket/src/",
+                                                L"/bucket/dest/",
+                                                FILESYSTEM_FLAG_RECURSIVE,
+                                                true,
+                                                {},
+                                                {},
+                                                totalBytes);
+        check(hr == E_ACCESSDENIED && graph.DeleteRequestCount() == 4u && graph.BytesEqual("src/", {}) && graph.BytesEqual("dest/", {}) &&
+                  graph.BytesEqual("src/a.txt", "a") && graph.BytesEqual("src/b.txt", "b") && ! graph.Exists("dest/a.txt") && ! graph.Exists("dest/b.txt"),
+              L"a refused child source removal must roll back delivered files without ever removing an existing merged marker");
+    }
+
+    for (const bool versioned : {false, true})
+    {
+        for (const bool loseFirstLeafReply : {false, true})
+        {
+            DebugS3Graph graph;
+            graph.SetVersioningEnabled(versioned);
+            const auto add = [&](std::string key, std::string payload)
+            {
+                if (versioned)
+                    graph.AddVersionedObject(std::move(key), std::move(payload));
+                else
+                    graph.AddObject(std::move(key), std::move(payload));
+            };
+            add("src/", {});
+            add("src/a.txt", "a");
+            add("src/b.txt", "b");
+            add("dest/a.txt", "destination-prior");
+            const std::string lostKey = loseFirstLeafReply ? "src/a.txt" : "src/b.txt";
+            graph.DropCurrentDeleteReply(lostKey, loseFirstLeafReply ? std::optional<std::string>("new-current") : std::nullopt);
+
+            DebugS3GraphScope graphScope(graph);
+            S3TransferCommitResult commit{};
+            uint64_t totalBytes = 0u;
+            bool addedLateKey   = false;
+            const HRESULT hr    = ExecuteCopyOrMove(*fs,
+                                                    FileSystemS3Mode::S3,
+                                                    nullptr,
+                                                    FileSystemS3::Settings{},
+                                                    L"/bucket/src/",
+                                                    L"/bucket/dest/",
+                                                    static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_ALLOW_OVERWRITE),
+                                                    true,
+                                                    []() noexcept -> HRESULT { return S_OK; },
+                                                    [&](uint64_t completedBytes, uint64_t plannedBytes) noexcept -> HRESULT
+            {
+                if (completedBytes != 0u && completedBytes == plannedBytes && ! addedLateKey)
+                {
+                    add("src/new-child.txt", "late-arrival");
+                    addedLateKey = true;
+                }
+                return S_OK;
+            },
+                                                 totalBytes,
+                                                 {},
+                                                 &commit);
+            FileSystemItemMutationResult receipt{};
+            const auto* mutation = BuildTransferMutationResult(commit, false, receipt);
+            check(hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && mutation && mutation->outcomeKnown == FALSE &&
+                      mutation->ownedStageDisposition == FileSystemOwnedStageDisposition::Retained,
+                  L"a lost source deletion reply must report unresolved removal and retain the operation's recovery objects");
+            check(graph.Exists("dest/") && graph.BytesEqual("dest/a.txt", "a") && graph.BytesEqual("dest/b.txt", "b") &&
+                      graph.HasKeyWithPrefix("dest/.rs-bak-"),
+                  L"an unresolved source deletion must preserve the marker, both delivered copies and the destination's prior backup");
+            check(graph.BytesEqual("src/new-child.txt", "late-arrival") && ! graph.Exists("dest/new-child.txt") &&
+                      (loseFirstLeafReply ? graph.BytesEqual(lostKey, "new-current") && graph.BytesEqual("src/b.txt", "b") : ! graph.Exists(lostKey)) &&
+                      (! versioned || graph.DeleteMarkerCount(lostKey) == 1u),
+                  L"a lost reply must preserve new arrivals, later unattempted removals and any unproved delete marker");
+        }
+    }
+
+    {
+        DebugS3Graph graph;
+        graph.SetVersioningEnabled(true);
+        graph.AddVersionedObject("src/delayed.txt", "source-bytes");
+        graph.AddVersionedObject("dest/delayed.txt", "prior-destination");
+        graph.FailDeletesContaining("src/delayed.txt", HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+        DebugS3GraphScope graphScope(graph);
+        S3TransferCommitResult commit{};
+        uint64_t totalBytes = 0u;
+        const HRESULT hr    = ExecuteCopyOrMove(*fs,
+                                                FileSystemS3Mode::S3,
+                                                nullptr,
+                                                FileSystemS3::Settings{},
+                                                L"/bucket/src/delayed.txt",
+                                                L"/bucket/dest/delayed.txt",
+                                                FILESYSTEM_FLAG_ALLOW_OVERWRITE,
+                                                true,
+                                                {},
+                                                {},
+                                                totalBytes,
+                                                {},
+                                                &commit);
+        check(hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && commit.sourceRemovalIndeterminate && graph.DeleteRequestCount() == 1u &&
+                  graph.BytesEqual("src/delayed.txt", "source-bytes") && graph.BytesEqual("dest/delayed.txt", "source-bytes") &&
+                  graph.HasKeyWithPrefix("dest/.rs-bak-"),
+              L"seeing the same immutable source after a timed-out DELETE must not permit rollback before a possible late commit");
+    }
+
+    enum class ReplacementRace
+    {
+        None,
+        SameEtagBeforeWitness,
+        DifferentEtagAfterWitness,
+    };
+    for (const auto path : {DebugSourceTransferPath::Small, DebugSourceTransferPath::Multipart, DebugSourceTransferPath::Relay})
+    {
+        for (const auto race : {ReplacementRace::None, ReplacementRace::SameEtagBeforeWitness, ReplacementRace::DifferentEtagAfterWitness})
+        {
+            DebugS3Graph graph;
+            graph.SetVersioningEnabled(true);
+            graph.AddVersionedObject("src/file.txt", "source-bytes");
+            graph.AddVersionedObject("dest/file.txt", "prior-destination");
+            if (path == DebugSourceTransferPath::Multipart)
+                graph.ForceNextServerSideCopyMultipart(true);
+            if (path == DebugSourceTransferPath::Relay)
+                graph.FailNextServerSideCopy(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), true);
+            if (race == ReplacementRace::SameEtagBeforeWitness)
+                graph.InjectSameEtagCurrentReplacement("dest/file.txt", true);
+            if (race == ReplacementRace::DifferentEtagAfterWitness)
+                graph.InjectObjectBeforeNextCopyPublication("dest/file.txt", "concurrent-destination");
+            DebugS3GraphScope graphScope(graph);
+            DestinationProbeMetrics probes{};
+            DirectoryPublicationMetrics publication{};
+            S3TransferCommitResult commit{};
+            uint64_t totalBytes            = 0u;
+            const HRESULT hr               = ExecuteCopyOrMove(*fs,
+                                                               FileSystemS3Mode::S3,
+                                                               nullptr,
+                                                               FileSystemS3::Settings{},
+                                                               L"/bucket/src/file.txt",
+                                                               L"/bucket/dest/file.txt",
+                                                               FILESYSTEM_FLAG_ALLOW_OVERWRITE,
+                                                               race != ReplacementRace::None,
+                                                               {},
+                                                               {},
+                                                               totalBytes,
+                                                               {},
+                                                               &commit,
+                                                               &probes,
+                                                               &publication);
+            const size_t expectedRelay     = path == DebugSourceTransferPath::Relay ? 1u : 0u;
+            const size_t expectedMultipart = path == DebugSourceTransferPath::Multipart ? 1u : 0u;
+            check(probes.refreshCount == 1u && probes.probeCount == 3u && publication.conditionalRequestCount == 1u + expectedRelay &&
+                      graph.RelayPublicationRequestCount() == expectedRelay && graph.MultipartCopyRequestCount() == expectedMultipart &&
+                      graph.BytesEqual("src/file.txt", "source-bytes"),
+                  L"native replacement should recheck the selected destination after backup on each publication route");
+            if (race != ReplacementRace::None)
+            {
+                const bool changedOnlyVersion = race == ReplacementRace::SameEtagBeforeWitness;
+                check(hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) &&
+                          (changedOnlyVersion ? graph.SourceReplacementInjectionCount() == 1u && graph.VersionCount("dest/file.txt") == 2u
+                                              : graph.CopyPublicationInjectionCount() == 1u) &&
+                          graph.DeleteRequestCount() == 0u &&
+                          graph.BytesEqual("dest/file.txt", changedOnlyVersion ? "prior-destination" : "concurrent-destination") &&
+                          graph.HasKeyWithPrefix("dest/.rs-bak-") && commit.publicationIndeterminate && FAILED(commit.cleanupStatus),
+                      L"Move must keep the successor, source and recovery backup when the fresh witness or publication condition detects a change");
+            }
+            else
+            {
+                check(hr == S_OK && graph.BytesEqual("dest/file.txt", "source-bytes") && ! graph.HasKeyWithPrefix("dest/.rs-bak-") &&
+                          commit.primaryMutationCommitted && SUCCEEDED(commit.cleanupStatus),
+                      L"Copy should replace an unchanged pinned destination and clean up its private recovery copy");
+            }
+        }
+    }
+
+    enum class RollbackRace
+    {
+        None,
+        ReplacementBeforeRestore,
+        SameEtagBeforeDelete
+    };
+    for (const auto race : {RollbackRace::None, RollbackRace::ReplacementBeforeRestore, RollbackRace::SameEtagBeforeDelete})
+    {
+        DebugS3Graph graph;
+        graph.SetVersioningSuspended();
+        graph.AddObject("src/file.txt", "source-bytes");
+        graph.AddObject("dest/file.txt", "prior-destination");
+        DebugS3GraphScope graphScope(graph);
+        S3TransferCommitResult commit{};
+        uint64_t totalBytes = 0u;
+        const HRESULT hr    = ExecuteCopyOrMove(*fs,
+                                                FileSystemS3Mode::S3,
+                                                nullptr,
+                                                FileSystemS3::Settings{},
+                                                L"/bucket/src/file.txt",
+                                                L"/bucket/dest/file.txt",
+                                                FILESYSTEM_FLAG_ALLOW_OVERWRITE,
+                                                false,
+                                                {},
+                                                [&](uint64_t completedBytes, uint64_t) noexcept -> HRESULT
+        {
+            if (completedBytes == 0u)
+                return S_OK;
+            if (race == RollbackRace::ReplacementBeforeRestore)
+                graph.InjectObjectBeforeNextCopyPublication("dest/file.txt", "concurrent-destination");
+            if (race == RollbackRace::SameEtagBeforeDelete)
+                graph.InjectSameEtagCurrentReplacement("dest/file.txt", false);
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        },
+                                             totalBytes,
+                                             {},
+                                             &commit);
+        FileSystemItemMutationResult receipt{};
+        const auto* mutation = BuildTransferMutationResult(commit, true, receipt);
+        if (race == RollbackRace::SameEtagBeforeDelete)
+        {
+            check(hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && graph.SourceReplacementInjectionCount() == 1u && graph.DeleteRequestCount() == 0u &&
+                      graph.BytesEqual("dest/file.txt", "source-bytes") && graph.HasKeyWithPrefix("dest/.rs-bak-") && mutation &&
+                      mutation->outcomeKnown == FALSE && mutation->ownedStageDisposition == FileSystemOwnedStageDisposition::Retained,
+                  L"a newer null-version publication with the same ETag must survive rollback with its recovery backup");
+        }
+        else if (race == RollbackRace::ReplacementBeforeRestore)
+        {
+            check(hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && graph.BytesEqual("dest/file.txt", "concurrent-destination") &&
+                      graph.HasKeyWithPrefix("dest/.rs-bak-") && mutation && mutation->outcomeKnown == FALSE &&
+                      mutation->ownedStageDisposition == FileSystemOwnedStageDisposition::Retained,
+                  L"a racing occupant must keep its bytes and leave the null-version backup available for recovery");
+        }
+        else
+        {
+            check(hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && graph.BytesEqual("dest/file.txt", "prior-destination") &&
+                      ! graph.HasKeyWithPrefix("dest/.rs-bak-"),
+                  L"rolling back a null-version overwrite must restore the prior bytes before removing their backup");
+        }
+        check(graph.BytesEqual("src/file.txt", "source-bytes"), L"null-version overwrite rollback should leave the source untouched");
+    }
+
+    for (const bool swapDuringBackup : {false, true})
+    {
+        DebugS3Graph graph;
+        graph.SetVersioningEnabled(true);
+        graph.AddVersionedObject("src/a/child.txt", "source-bytes");
+        graph.AddVersionedObject("dest/a", "prior-ancestor");
+        if (swapDuringBackup)
+            graph.InjectSameEtagCurrentReplacement("dest/a", true, true);
+        else
+            graph.ClearCurrentEtag("dest/a");
+        DebugS3GraphScope graphScope(graph);
+        S3TransferCommitResult commit{};
+        uint64_t totalBytes = 0u;
+        const HRESULT hr    = ExecuteCopyOrMove(*fs,
+                                                FileSystemS3Mode::S3,
+                                                nullptr,
+                                                FileSystemS3::Settings{},
+                                                L"/bucket/src/",
+                                                L"/bucket/dest/",
+                                                static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_ALLOW_OVERWRITE),
+                                                false,
+                                                {},
+                                                {},
+                                                totalBytes,
+                                                {},
+                                                &commit);
+        check(graph.DeleteRequestCount() == 0u && graph.DeleteMarkerCount("dest/a") == 0u && graph.BytesEqual("dest/a", "prior-ancestor") &&
+                  graph.BytesEqual("src/a/child.txt", "source-bytes") && ! graph.Exists("dest/a/child.txt"),
+              L"an unproved blocking ancestor must not be deleted or allow descendant publication");
+        if (swapDuringBackup)
+        {
+            FileSystemItemMutationResult receipt{};
+            const auto* mutation = BuildTransferMutationResult(commit, true, receipt);
+            check(hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && graph.SourceReplacementInjectionCount() == 1u && graph.VersionCount("dest/a") == 2u &&
+                      graph.HasKeyWithPrefix("dest/.rs-bak-") && mutation && mutation->outcomeKnown == FALSE &&
+                      mutation->ownedStageDisposition == FileSystemOwnedStageDisposition::Retained,
+                  L"a same-ETag ancestor replacement during backup must leave the new version and recovery backup available");
+        }
+        else
+        {
+            check(hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && graph.VersionCount("dest/a") == 1u && ! graph.HasKeyWithPrefix("dest/.rs-bak-"),
+                  L"an ancestor version ID alone cannot authorize current-key DELETE or initiate a backup");
+            graph.SetVersioningSuspended();
+            graph.AddObject("dest/mutable.txt", "mutable-version");
+            const FsS3::S3ObjectRevision nullVersion{.versionId = "null"};
+            check(DeleteS3Object(*fs, {}, "bucket", "dest/mutable.txt", nullVersion) == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) &&
+                      graph.DeleteRequestCount() == 0u && graph.BytesEqual("dest/mutable.txt", "mutable-version"),
+                  L"a null version ID alone cannot authorize cleanup DELETE");
+        }
+    }
+
+    {
+        DebugS3Graph graph;
+        graph.SetVersioningEnabled(true);
+        graph.AddVersionedObject("src/a/child.txt", "source-bytes");
+        graph.AddVersionedObject("dest/a", "prior-ancestor");
+        graph.DropCurrentDeleteReply("dest/a", std::nullopt);
+        DebugS3GraphScope graphScope(graph);
+        S3TransferCommitResult commit{};
+        uint64_t totalBytes = 0u;
+        const HRESULT hr    = ExecuteCopyOrMove(*fs,
+                                                FileSystemS3Mode::S3,
+                                                nullptr,
+                                                FileSystemS3::Settings{},
+                                                L"/bucket/src/",
+                                                L"/bucket/dest/",
+                                                static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_ALLOW_OVERWRITE),
+                                                false,
+                                                {},
+                                                {},
+                                                totalBytes,
+                                                {},
+                                                &commit);
+        FileSystemItemMutationResult receipt{};
+        const auto* mutation = BuildTransferMutationResult(commit, true, receipt);
+        check(hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && graph.DeleteRequestCount() == 1u && graph.DeleteMarkerCount("dest/a") == 1u &&
+                  graph.HasKeyWithPrefix("dest/.rs-bak-") && ! graph.Exists("dest/a/child.txt") && graph.BytesEqual("src/a/child.txt", "source-bytes") &&
+                  mutation && mutation->outcomeKnown == FALSE && mutation->ownedStageDisposition == FileSystemOwnedStageDisposition::Retained,
+              L"a lost ancestor DELETE reply must keep the recovery backup and prevent descendant publication");
+    }
+
+    for (const bool afterRestore : {false, true})
+    {
+        DebugS3Graph graph;
+        graph.AddObject("src/a.txt", "planned-a");
+        graph.AddObject("src/b.txt", "planned-b");
+        graph.AddObject("dest/a.txt", "prior-destination");
+        graph.FailDeletesContaining("src/b.txt", E_ACCESSDENIED);
+        DebugS3GraphScope graphScope(graph);
+        uint64_t totalBytes = 0u;
+        S3TransferCommitResult commit{};
+        bool replacedFirst = false;
+        const HRESULT hr   = ExecuteCopyOrMove(*fs,
+                                               FileSystemS3Mode::S3,
+                                               nullptr,
+                                               FileSystemS3::Settings{},
+                                               L"/bucket/src/",
+                                               L"/bucket/dest/",
+                                               static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_ALLOW_OVERWRITE),
+                                               true,
+                                               [&]() noexcept -> HRESULT
+        {
+            if (! replacedFirst && graph.DeleteRequestCount() == 1u && ! graph.Exists("src/a.txt"))
+            {
+                if (afterRestore)
+                    graph.InjectSameEtagCurrentReplacement("src/a.txt", false);
+                else
+                    graph.AddObject("src/a.txt", "concurrent-new-a");
+                replacedFirst = true;
+            }
+            return S_OK;
+        },
+                                             {},
+                                             totalBytes,
+                                             {},
+                                             &commit);
+        FileSystemItemMutationResult receipt{};
+        const auto* mutation = BuildTransferMutationResult(commit, true, receipt);
+        check(hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && replacedFirst && graph.DeleteRequestCount() == 2u &&
+                  graph.SourceReplacementInjectionCount() == (afterRestore ? 1u : 0u) &&
+                  graph.BytesEqual("src/a.txt", afterRestore ? "planned-a" : "concurrent-new-a") && graph.BytesEqual("src/b.txt", "planned-b") &&
+                  graph.HasKeyWithPrefix("dest/.rs-bak-") && mutation && mutation->outcomeKnown == FALSE &&
+                  mutation->ownedStageDisposition == FileSystemOwnedStageDisposition::Retained && graph.BytesEqual("dest/a.txt", "planned-a") &&
+                  graph.BytesEqual("dest/b.txt", "planned-b"),
+              L"a source changed before or after exclusive restore must retain both deliveries and the recovery backup");
+    }
+
+    for (const bool versioned : {false, true})
+    {
+        DebugS3Graph graph;
+        graph.SetVersioningEnabled(versioned);
+        graph.AddObject("src/same.txt", "identical-bytes");
+        graph.InjectSameEtagCurrentReplacement("src/same.txt", versioned);
+        DebugS3GraphScope graphScope(graph);
+        uint64_t totalBytes = 0u;
+        const HRESULT hr    = ExecuteCopyOrMove(*fs,
+                                                FileSystemS3Mode::S3,
+                                                nullptr,
+                                                FileSystemS3::Settings{},
+                                                L"/bucket/src/same.txt",
+                                                L"/bucket/dest/same.txt",
+                                                FILESYSTEM_FLAG_NONE,
+                                                true,
+                                                []() noexcept -> HRESULT { return S_OK; },
+                                                [](uint64_t, uint64_t) noexcept -> HRESULT { return S_OK; },
+                                                totalBytes);
+        check(hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && graph.SourceReplacementInjectionCount() == 1u &&
+                  graph.BytesEqual("src/same.txt", "identical-bytes") && graph.VersionCount("src/same.txt") == (versioned ? 2u : 1u) &&
+                  graph.DeleteMarkerCount("src/same.txt") == 0u && graph.DeleteRequestCount() == 1u && ! graph.Exists("dest/same.txt"),
+              std::format(L"{} same-ETag replacement before MOVE removal must survive; only the owned destination is rolled back",
+                          versioned ? L"versioned" : L"unversioned"));
     }
 }
 #endif
@@ -4413,6 +5444,76 @@ void RunR0bDeleteResourceContractSelfTest(unsigned int& passed, unsigned int& fa
           L"S3.R0b.ResourceBudget: one conditional request is admitted per observed object");
     check(graph.DeleteBatchCount() == 1u && elapsedUs < 2'000'000u,
           L"S3.R0b.ResourceBudget: one bounded observation pass stays below the deterministic wall-time cap");
+
+    DebugS3Graph partial;
+    partial.AddObject("partial/first.txt", "first");
+    partial.AddObject("partial/locked.txt", "locked");
+    partial.AddObject("partial/remaining.txt", "remaining");
+    partial.FailDeletesContaining("locked.txt", E_ACCESSDENIED);
+    DebugS3GraphScope scope(partial);
+    ResolvedS3Path path{};
+    ResolvedS3Probe probe{};
+    hr = partial.ResolvePath(L"/bucket/partial/", path);
+    if (SUCCEEDED(hr))
+        hr = ProbeS3Path(*fs, path, probe);
+    S3DeleteProgress progress{};
+    if (SUCCEEDED(hr))
+        hr = DeleteResolvedPath(*fs, path, probe, FILESYSTEM_FLAG_RECURSIVE, {}, {}, &progress);
+    FileSystemItemMutationResult receipt{};
+    const auto* mutation = BuildDeleteMutationResult(hr, receipt, progress);
+    check(hr == E_ACCESSDENIED && mutation && mutation->outcomeKnown == TRUE && mutation->mutationCommitted == TRUE && mutation->originalStillPresent == TRUE &&
+              ! partial.Exists("partial/first.txt") && partial.BytesEqual("partial/locked.txt", "locked") &&
+              partial.BytesEqual("partial/remaining.txt", "remaining") && partial.DeleteRequestCount() == 2u,
+          L"S3.R0b: a refused member after a completed removal cannot report the prefix as untouched or retry it");
+
+    {
+        DebugS3Graph canceled;
+        canceled.AddObject("cancel.txt", "preserve-me");
+        DebugS3GraphScope canceledScope(canceled);
+        ResolvedS3Path canceledPath{};
+        ResolvedS3Probe canceledProbe{};
+        hr = canceled.ResolvePath(L"/bucket/cancel.txt", canceledPath);
+        if (SUCCEEDED(hr))
+            hr = ProbeS3Path(*fs, canceledPath, canceledProbe);
+        if (SUCCEEDED(hr))
+        {
+            const size_t probeCount = canceled.SummaryProbeCount();
+            hr                      = DeleteResolvedPath(*fs, canceledPath, canceledProbe, FILESYSTEM_FLAG_NONE, [&]() noexcept {
+                return canceled.SummaryProbeCount() > probeCount ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
+            });
+        }
+        check(hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && canceled.DeleteRequestCount() == 0u && canceled.BytesEqual("cancel.txt", "preserve-me"),
+              L"S3.R0b: cancellation first observed after the final HEAD must prevent the destructive request");
+    }
+
+    for (const bool versioned : {false, true})
+    {
+        for (const bool prefix : {false, true})
+        {
+            DebugS3Graph guarded;
+            guarded.SetVersioningEnabled(versioned);
+            guarded.AddObject("scope/replace.txt", "identical-bytes");
+            guarded.AddObject("scope/stable.txt", "stable-bytes");
+            DebugS3GraphScope guardedScope(guarded);
+            ResolvedS3Path guardedPath{};
+            ResolvedS3Probe guardedProbe{};
+            hr = guarded.ResolvePath(prefix ? L"/bucket/scope/" : L"/bucket/scope/replace.txt", guardedPath);
+            if (SUCCEEDED(hr))
+                hr = ProbeS3Path(*fs, guardedPath, guardedProbe);
+            if (SUCCEEDED(hr))
+            {
+                guarded.InjectSameEtagCurrentReplacement("scope/replace.txt", versioned);
+                hr = DeleteResolvedPath(*fs, guardedPath, guardedProbe, prefix ? FILESYSTEM_FLAG_RECURSIVE : FILESYSTEM_FLAG_NONE, {});
+            }
+            check(hr == HRESULT_FROM_WIN32(prefix ? ERROR_DIR_NOT_EMPTY : ERROR_REVISION_MISMATCH) && guarded.SourceReplacementInjectionCount() == 1u &&
+                      guarded.BytesEqual("scope/replace.txt", "identical-bytes") && guarded.VersionCount("scope/replace.txt") == (versioned ? 2u : 1u) &&
+                      guarded.DeleteMarkerCount("scope/replace.txt") == 0u && guarded.Exists("scope/stable.txt") == ! prefix &&
+                      guarded.DeleteRequestCount() == (prefix ? 1u : 0u),
+                  std::format(L"{} {} Delete must preserve the same-ETag replacement and remove only unchanged selected members",
+                              versioned ? L"versioned" : L"unversioned",
+                              prefix ? L"prefix" : L"object"));
+        }
+    }
 }
 
 extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderS3R0bDeleteSelfTests(unsigned int* passed, unsigned int* failed)
@@ -4429,6 +5530,51 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderS3R0bDeleteSelfT
 #endif
 
 #if defined(_DEBUG)
+void RunDebugS3FailureMappingSelfTest(unsigned int& passed, unsigned int& failed)
+{
+    using Aws::Http::HttpResponseCode;
+    using Aws::S3Crt::S3CrtErrors;
+
+    if (! DebugCheck(SUCCEEDED(FsS3::AwsSdkLifetime::Acquire()), L"S3 failure mapping selftest should initialize the AWS SDK", passed, failed))
+    {
+        return;
+    }
+    const auto releaseSdk = wil::scope_exit([]() noexcept { FsS3::AwsSdkLifetime::Release(); });
+
+    const auto translate = [](S3CrtErrors type, HttpResponseCode code) noexcept
+    {
+        Aws::Client::AWSError<S3CrtErrors> error(type, false);
+        error.SetResponseCode(code);
+        return FsS3::HresultFromAwsError(error);
+    };
+
+    for (const S3CrtErrors type :
+         {S3CrtErrors::INVALID_ACCESS_KEY_ID, S3CrtErrors::INVALID_SIGNATURE, S3CrtErrors::SIGNATURE_DOES_NOT_MATCH, S3CrtErrors::UNRECOGNIZED_CLIENT})
+    {
+        DebugCheck(translate(type, HttpResponseCode::FORBIDDEN) == HRESULT_FROM_WIN32(ERROR_LOGON_FAILURE),
+                   L"a recognized S3 key or signature failure should survive HTTP 403",
+                   passed,
+                   failed);
+    }
+    DebugCheck(translate(S3CrtErrors::ACCESS_DENIED, HttpResponseCode::FORBIDDEN) == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) &&
+                   translate(S3CrtErrors::UNKNOWN, HttpResponseCode::FORBIDDEN) == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED),
+               L"explicit access denial and a status-only S3 HTTP 403 should remain access denied",
+               passed,
+               failed);
+    const HRESULT throttle = translate(S3CrtErrors::SLOW_DOWN, HttpResponseCode::SERVICE_UNAVAILABLE);
+    DebugCheck(throttle == MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, 429) && translate(S3CrtErrors::THROTTLING, HttpResponseCode::FORBIDDEN) == throttle &&
+                   translate(S3CrtErrors::UNKNOWN, HttpResponseCode::TOO_MANY_REQUESTS) == throttle &&
+                   translate(S3CrtErrors::SERVICE_UNAVAILABLE, HttpResponseCode::SERVICE_UNAVAILABLE) == E_FAIL,
+               L"S3 should identify confirmed throttling separately from a generic HTTP 503",
+               passed,
+               failed);
+    DebugCheck(! IsDefinitiveCurrentKeyDeleteRefusal(throttle) &&
+                   translate(S3CrtErrors::UNKNOWN, HttpResponseCode::PRECONDITION_FAILED) == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+               L"S3 throttling should preserve DELETE uncertainty and conditional mismatch handling",
+               passed,
+               failed);
+}
+
 [[nodiscard]] wil::com_ptr<FileSystemS3> MakeDebugS3FileSystem() noexcept
 {
     wil::com_ptr_nothrow<FileSystemS3> fs;
@@ -4723,13 +5869,13 @@ void RunDebugR0bRecursiveReplacementConvergenceSelfTest(unsigned int& passed, un
     graph.InjectSourceReplacement(DebugSourceMutationPoint::BeforeDelete, "root/replace.txt", "replacement", false);
 
     const HRESULT hr = RunDebugDeleteResolvedPath(*fs, graph, L"/bucket/root/", FILESYSTEM_FLAG_RECURSIVE);
-    DebugCheck(hr == S_OK && ! graph.HasKeyWithPrefix("root/"),
-               L"S3.R0b.RecursiveReplacementConvergence: changed and unchanged observations converge through a fresh listing",
+    DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY) && graph.BytesEqual("root/replace.txt", "replacement") && ! graph.Exists("root/stable.txt"),
+               L"S3.R0b.RecursiveReplacementConvergence: only the unchanged member from the finite list is removed",
                passed,
                failed);
     DebugCheck(graph.RevisionMismatchCount() == 1u, L"S3.R0b.RecursiveReplacementConvergence: stale ETag deletes no replacement generation", passed, failed);
-    DebugCheck(graph.ConditionalDeleteRequestCount() == 3u,
-               L"S3.R0b.RecursiveReplacementConvergence: each observed generation has one conditional request",
+    DebugCheck(graph.ConditionalDeleteRequestCount() == 2u,
+               L"S3.R0b.RecursiveReplacementConvergence: each originally selected member has one conditional request",
                passed,
                failed);
 }
@@ -4861,15 +6007,8 @@ void RunDebugR0bTerminationSelfTest(unsigned int& passed, unsigned int& failed)
         DebugS3Graph graph;
         graph.AddObject("cancel/a.txt", "a");
         graph.AddObject("cancel/b.txt", "b");
-        size_t cancelChecks = 0u;
-        const HRESULT hr    = RunDebugDeleteResolvedPath(*fs,
-                                                         graph,
-                                                         L"/bucket/cancel/",
-                                                         FILESYSTEM_FLAG_RECURSIVE,
-                                                         [&]() noexcept -> HRESULT
-        {
-            ++cancelChecks;
-            return cancelChecks >= 3u ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
+        const HRESULT hr = RunDebugDeleteResolvedPath(*fs, graph, L"/bucket/cancel/", FILESYSTEM_FLAG_RECURSIVE, [&]() noexcept -> HRESULT {
+            return graph.DeleteRequestCount() != 0u ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
         });
         DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_CANCELLED), L"S3.R0b.CancelAfterProgress: cancel stops later member admission", passed, failed);
         DebugCheck(! graph.Exists("cancel/a.txt") && graph.Exists("cancel/b.txt") && graph.DeleteRequestCount() == 1u,
@@ -4883,12 +6022,12 @@ void RunDebugR0bTerminationSelfTest(unsigned int& passed, unsigned int& failed)
         graph.AddObject("writer/item.txt", "initial");
         graph.InjectObjectAfterEveryDeleteBatch("writer/item.txt", "replacement");
         const HRESULT hr = RunDebugDeleteResolvedPath(*fs, graph, L"/bucket/writer/", FILESYSTEM_FLAG_RECURSIVE);
-        DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_RETRY) && graph.Exists("writer/item.txt"),
-                   L"S3.R0b.PersistentWriterBound: persistent writer stops without an empty-folder claim",
+        DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY) && graph.BytesEqual("writer/item.txt", "replacement"),
+                   L"S3.R0b.PersistentWriterBound: the replacement remains and the folder reports residual keys",
                    passed,
                    failed);
-        DebugCheck(graph.DeleteBatchCount() == 64u && graph.DeleteRequestCount() == 64u,
-                   L"S3.R0b.PersistentWriterBound: mutation passes remain hard-bounded",
+        DebugCheck(graph.DeleteBatchCount() == 1u && graph.DeleteRequestCount() == 1u,
+                   L"S3.R0b.PersistentWriterBound: a subsequent listing never grants more Delete authority",
                    passed,
                    failed);
     }
@@ -4924,9 +6063,12 @@ void RunDebugRecursiveDeleteConvergenceSelfTest(unsigned int& passed, unsigned i
         hr = DeleteResolvedPath(*fs, path, probe, FILESYSTEM_FLAG_RECURSIVE, []() noexcept -> HRESULT { return S_OK; });
     }
 
-    DebugCheck(hr == S_OK, L"S3 recursive delete should converge after a child is added behind the first delete snapshot", passed, failed);
-    DebugCheck(! graph.HasKeyWithPrefix("root/"), L"S3 recursive delete should remove the concurrently added child on a later pass", passed, failed);
-    DebugCheck(graph.DeleteBatchCount() == 2u, L"S3 recursive delete should re-list and issue a second bounded delete batch", passed, failed);
+    DebugCheck(hr == HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY), L"S3 recursive delete should report a child added after the selection", passed, failed);
+    DebugCheck(! graph.Exists("root/first.txt") && graph.BytesEqual("root/late.txt", "late"),
+               L"S3 recursive delete should preserve a concurrently added child",
+               passed,
+               failed);
+    DebugCheck(graph.DeleteBatchCount() == 1u, L"S3 recursive delete should re-list only to observe remaining children", passed, failed);
 }
 
 void RunDebugCommittedCleanupDebtSelfTest(unsigned int& passed, unsigned int& failed)
@@ -5138,6 +6280,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderS3DebugSelfTests
     *passed = 0;
     *failed = 0;
 
+    RunDebugS3FailureMappingSelfTest(*passed, *failed);
     FsS3::RunDebugAwsSdkLifetimeContractSelfTest(*passed, *failed);
     FsS3::RunDebugRangeReadContractSelfTest(*passed, *failed);
     FsS3::RunDebugDirectorySizeCallbackContractSelfTest(*passed, *failed);
@@ -5693,6 +6836,7 @@ HRESULT FileSystemS3::DeleteItemWithPinnedIdentity(const wchar_t* path,
     }
 
     HRESULT itemHr = S_OK;
+    S3DeleteProgress deleteProgress{};
     if (pinnedIdentity != nullptr && ! S3DeleteIdentityMatches(*pinnedIdentity, probe))
     {
         // C10: the live object is not the one the user confirmed; a definitive non-commit.
@@ -5700,13 +6844,13 @@ HRESULT FileSystemS3::DeleteItemWithPinnedIdentity(const wchar_t* path,
     }
     else
     {
-        itemHr = DeleteResolvedPath(*this, resolved, probe, flags, checkCancel, reportDiscovery);
+        itemHr = DeleteResolvedPath(*this, resolved, probe, flags, checkCancel, reportDiscovery, &deleteProgress);
     }
 
     if (callback)
     {
         FileSystemItemMutationResult itemMutationResult{};
-        const FileSystemItemMutationResult* mutationResult = BuildDeleteMutationResult(itemHr, itemMutationResult);
+        const FileSystemItemMutationResult* mutationResult = BuildDeleteMutationResult(itemHr, itemMutationResult, deleteProgress);
         hr = callback->FileSystemItemCompleted(FILESYSTEM_DELETE,
                                                0,
                                                resolved.normalizedPath.empty() ? path : resolved.normalizedPath.c_str(),
@@ -6327,7 +7471,8 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::DeleteItems(const wchar_t* const* paths,
         return normalizeCancellation(hr);
     };
 
-    const auto reportItemCompleted = [&](unsigned long itemIndex, const wchar_t* currentPath, HRESULT status) noexcept -> HRESULT
+    const auto reportItemCompleted =
+        [&](unsigned long itemIndex, const wchar_t* currentPath, HRESULT status, const S3DeleteProgress& progress = {}) noexcept -> HRESULT
     {
         if (! callback)
         {
@@ -6335,7 +7480,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::DeleteItems(const wchar_t* const* paths,
         }
 
         FileSystemItemMutationResult itemMutationResult{};
-        const FileSystemItemMutationResult* mutationResult = BuildDeleteMutationResult(status, itemMutationResult);
+        const FileSystemItemMutationResult* mutationResult = BuildDeleteMutationResult(status, itemMutationResult, progress);
         HRESULT hr = callback->FileSystemItemCompleted(FILESYSTEM_DELETE, itemIndex, currentPath, nullptr, status, mutationResult, callbackOptions, cookie);
         hr         = normalizeCancellation(hr);
         return hr;
@@ -6438,7 +7583,8 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::DeleteItems(const wchar_t* const* paths,
             continue;
         }
 
-        const HRESULT itemHr = DeleteResolvedPath(*this, resolved, probe, flags, checkCancel, reportDiscovery);
+        S3DeleteProgress deleteProgress{};
+        const HRESULT itemHr = DeleteResolvedPath(*this, resolved, probe, flags, checkCancel, reportDiscovery, &deleteProgress);
         if (FAILED(itemHr))
         {
             hadFailure = true;
@@ -6448,7 +7594,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::DeleteItems(const wchar_t* const* paths,
             }
         }
 
-        HRESULT cbHr = reportItemCompleted(index, path, itemHr);
+        HRESULT cbHr = reportItemCompleted(index, path, itemHr, deleteProgress);
         if (FAILED(cbHr))
         {
             return cbHr;

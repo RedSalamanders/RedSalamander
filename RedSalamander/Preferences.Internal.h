@@ -45,9 +45,10 @@ enum class PrefCategory : int
     HotPaths,
     FileOperations,
     UserMenu,
+    Confirmation,
 };
 
-inline constexpr size_t kPrefCategoryCount = static_cast<size_t>(PrefCategory::UserMenu) + 1u;
+inline constexpr size_t kPrefCategoryCount = static_cast<size_t>(PrefCategory::Confirmation) + 1u;
 
 [[nodiscard]] constexpr size_t PrefCategoryIndex(const PrefCategory category) noexcept
 {

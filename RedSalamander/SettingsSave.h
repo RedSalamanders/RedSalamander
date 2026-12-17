@@ -46,6 +46,11 @@ namespace SettingsSave
         }
     }
 
+    if (result.confirmations && ! Common::Settings::HasNonDefaultConfirmationSettings(*result.confirmations))
+    {
+        result.confirmations.reset();
+    }
+
     if (result.compareDirectories.has_value())
     {
         const Common::Settings::CompareDirectoriesSettings defaults{};

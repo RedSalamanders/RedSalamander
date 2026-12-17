@@ -692,6 +692,42 @@ case SelfTestState::Step::FileOps_MoveMergeIntoExistingFolderSameVolume:
         }
         Debug::Perf::Emit(L"FileOps.SelfTest.MixedLocalMoveStrategies", L"native-rename-merge;native-regular-file", 0u, 2u, 0u, S_OK);
 
+        // Model the split-handle window without replacing any real junction. The name
+        // reopened by validation still resolves to the accepted destination while the
+        // held handle is on a different file with the same size and last-write time.
+        {
+            const auto directory  = state.tempRoot / L"move-destination-pin";
+            const auto accepted   = directory / L"accepted.bin";
+            const auto substitute = directory / L"substitute.bin";
+            if (! RecreateEmptyDirectory(directory) || ! SelfTest::WriteTextFile(accepted, "accepted") || ! SelfTest::WriteTextFile(substitute, "distinct"))
+            {
+                Fail(L"Failed to create distinct Move destination pin fixtures.");
+                return true;
+            }
+            const auto timestamp = std::filesystem::last_write_time(accepted, ec);
+            if (! ec)
+                std::filesystem::last_write_time(substitute, timestamp, ec);
+            if (ec || ! DebugFileOpsChecksPinnedMoveDestinationForSelfTest(*state.fsLocal, accepted.native(), substitute.native(), false))
+            {
+                Fail(L"The exact Move destination check did not distinguish a substituted pin from the accepted file.");
+                return true;
+            }
+            try
+            {
+                const RedSalamander::TestSupport::ScopedEnvironmentVariable byName(kSelfTestEnvBindIdentityUnsupportedPath, accepted.native());
+                if (! DebugFileOpsChecksPinnedMoveDestinationForSelfTest(*state.fsLocal, accepted.native(), substitute.native(), true))
+                {
+                    Fail(L"The corroborated Move destination check did not distinguish a substituted pin from the accepted file.");
+                    return true;
+                }
+            }
+            catch (const std::system_error& error)
+            {
+                Fail(std::format(L"The by-name Move destination witness could not set its fixture environment: {}.", error.code().value()));
+                return true;
+            }
+        }
+
         std::wstring alternateVolumeSkipDetail;
         const std::optional<std::filesystem::path> alternateRoot = TryCreateAlternateWritableVolumeSelfTestRoot(state.tempRoot, alternateVolumeSkipDetail);
         if (! alternateRoot.has_value())
@@ -702,9 +738,10 @@ case SelfTestState::Step::FileOps_MoveMergeIntoExistingFolderSameVolume:
         }
 
         state.fileOpsAlternateVolumeRoot = alternateRoot.value();
-        if (! WriteTestFile(crossVolumeSource, 7 * 1024))
+        if (! SelfTest::WriteTextFile(crossVolumeSource, "read-only cross-volume move payload") ||
+            ! SetFileAttributesW(crossVolumeSource.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE))
         {
-            Fail(L"Failed to seed the real cross-volume host-admission source.");
+            Fail(L"Failed to seed the read-only cross-volume Move source.");
             return true;
         }
 
@@ -744,21 +781,186 @@ case SelfTestState::Step::FileOps_MoveMergeIntoExistingFolderSameVolume:
     if (state.stepState == 6)
     {
         const auto it = state.taskA.has_value() ? state.completedTasks.find(state.taskA.value()) : state.completedTasks.end();
-        if (it == state.completedTasks.end())
+        if (it == state.completedTasks.end() || state.fileOps->FindTask(state.taskA.value()))
         {
             return false;
         }
 
         const std::filesystem::path crossVolumeDestination = state.fileOpsAlternateVolumeRoot / crossVolumeSource.filename();
-        std::error_code ec;
-        if (FAILED(it->second.hr) || std::filesystem::exists(crossVolumeSource, ec) || ! FileSizeEquals(crossVolumeDestination, 7 * 1024))
+        const DWORD sourceAttributes                       = GetFileAttributesW(crossVolumeSource.c_str());
+        const DWORD sourceError                            = GetLastError();
+        const DWORD outputAttributes                       = GetFileAttributesW(crossVolumeDestination.c_str());
+        wil::com_ptr<IFileSystemIO> localIo;
+        std::string destinationContent;
+        const bool contentMatches = SUCCEEDED(state.fsLocal->QueryInterface(IID_PPV_ARGS(localIo.addressof()))) && localIo &&
+                                    ReadFileTextFsIo(localIo, crossVolumeDestination.native(), destinationContent) &&
+                                    destinationContent == "read-only cross-volume move payload";
+        // Release test attributes even when a check fails so the sandbox can be removed.
+        if (sourceAttributes != INVALID_FILE_ATTRIBUTES)
+            static_cast<void>(SetFileAttributesW(crossVolumeSource.c_str(), FILE_ATTRIBUTE_NORMAL));
+        if (outputAttributes != INVALID_FILE_ATTRIBUTES)
+            static_cast<void>(SetFileAttributesW(crossVolumeDestination.c_str(), FILE_ATTRIBUTE_NORMAL));
+        if (FAILED(it->second.hr) || it->second.conflictPromptCount != 0u || sourceAttributes != INVALID_FILE_ATTRIBUTES ||
+            sourceError != ERROR_FILE_NOT_FOUND || outputAttributes == INVALID_FILE_ATTRIBUTES || (outputAttributes & FILE_ATTRIBUTE_READONLY) == 0u ||
+            ! contentMatches)
         {
-            Fail(std::format(L"Real cross-volume host Managed Move failed integrity/source-disposition checks: 0x{:08X}.",
+            Fail(std::format(L"Read-only cross-volume Managed Move failed its content, attribute, disposition, or prompt check: 0x{:08X}.",
                              static_cast<unsigned long>(it->second.hr)));
             return true;
         }
 
-        Debug::Perf::Emit(L"FileOps.SelfTest.CrossVolumeHostAdmission", L"strategy=managed;source=removed", 0u, 1u, 0u, S_OK);
+        Debug::Perf::Emit(L"FileOps.SelfTest.CrossVolumeHostAdmission", L"strategy=managed;readonly=preserved;source=removed", 0u, 1u, 0u, S_OK);
+        const auto checkFallback = [&](bool failRestoration) -> bool
+        {
+            using Env                            = RedSalamander::TestSupport::ScopedEnvironmentVariable;
+            using Severity                       = FolderWindow::FileOperationState::DiagnosticSeverity;
+            constexpr auto fallbackPath          = L"REDSALAMANDER_FILEOPS_READONLY_MOVE_FALLBACK_PATH";
+            constexpr auto fallbackFired         = L"REDSALAMANDER_FILEOPS_READONLY_MOVE_FALLBACK_FIRED";
+            constexpr auto restoreFailurePath    = L"REDSALAMANDER_FILEOPS_READONLY_MOVE_RESTORE_FAILURE_PATH";
+            const auto leaf                      = failRestoration ? L"readonly-restore-fails.bin" : L"readonly-restored.bin";
+            const auto source                    = state.tempRoot / leaf;
+            const auto destination               = state.fileOpsAlternateVolumeRoot / leaf;
+            const std::string_view expectedBytes = failRestoration ? "read-only not restored" : "read-only restored";
+            const auto readIdentity              = [](const std::filesystem::path& path, FILE_ID_INFO& identity) noexcept
+            {
+                const wil::unique_hfile file(CreateFileW(path.c_str(),
+                                                         FILE_READ_ATTRIBUTES,
+                                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                         nullptr,
+                                                         OPEN_EXISTING,
+                                                         FILE_FLAG_OPEN_REPARSE_POINT,
+                                                         nullptr));
+                return file && GetFileInformationByHandleEx(file.get(), FileIdInfo, &identity, sizeof(identity));
+            };
+
+            try
+            {
+                const Env fallback(fallbackPath, source.native());
+                const Env resetFired(fallbackFired, std::nullopt);
+                const Env restoration(restoreFailurePath, failRestoration ? std::optional{source.native()} : std::nullopt);
+                std::optional<uint64_t> taskId;
+                const auto cleanup = wil::scope_exit([&]() noexcept
+                {
+                    if (taskId && state.fileOps->FindTask(taskId.value()) && ! CancelOutstandingSelfTestOperations(state.fileOps))
+                    {
+                        state.retainTempRootOnFailure = true;
+                        return;
+                    }
+                    for (const auto* path : {&source, &destination})
+                    {
+                        if (GetFileAttributesW(path->c_str()) != INVALID_FILE_ATTRIBUTES)
+                        {
+                            static_cast<void>(SetFileAttributesW(path->c_str(), FILE_ATTRIBUTE_NORMAL));
+                            static_cast<void>(DeleteFileW(path->c_str()));
+                        }
+                    }
+                    if (taskId)
+                    {
+                        state.fileOps->DismissCompletedTask(taskId.value());
+                        state.fileOps->DebugRemoveDiagnosticsForTask(taskId.value());
+                        state.completedTasks.erase(taskId.value());
+                    }
+                });
+                FILE_ID_INFO original{};
+                if (! SelfTest::WriteTextFile(source, expectedBytes) ||
+                    ! SetFileAttributesW(source.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE) || ! readIdentity(source, original))
+                    return false;
+
+                taskId = StartFileOperationAndGetId(state.fileOps,
+                                                    FILESYSTEM_MOVE,
+                                                    FolderWindow::Pane::Left,
+                                                    FolderWindow::Pane::Right,
+                                                    state.fsLocal,
+                                                    {source},
+                                                    state.fileOpsAlternateVolumeRoot,
+                                                    FILESYSTEM_FLAG_RECURSIVE,
+                                                    false,
+                                                    0,
+                                                    FolderWindow::FileOperationState::ExecutionMode::PerItem);
+                if (! taskId)
+                    return false;
+                bool unexpectedQuestion = false;
+                const auto retired      = RedSalamander::TestSupport::PumpMessagesUntil(
+                    [&]() noexcept
+                {
+                    if (auto* active = state.fileOps->FindTask(taskId.value()))
+                    {
+                        unexpectedQuestion = TryGetConflictPromptCopy(active).has_value();
+                        return unexpectedQuestion;
+                    }
+                    return state.completedTasks.contains(taskId.value());
+                },
+                    {.timeout = SelfTest::Scale(std::chrono::seconds(15)), .operationName = L"read-only Move legacy cleanup"});
+                if (! retired.conditionMet || unexpectedQuestion)
+                {
+                    AppendLog(std::format(L"Read-only Move legacy cleanup: unexpected question={}, {}.", unexpectedQuestion, retired.timeoutDiagnostic));
+                    return false;
+                }
+
+                constexpr HRESULT incomplete = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+                const auto& ended            = state.completedTasks.at(taskId.value());
+                const auto* receipt =
+                    ended.sourceItemResults.size() == 1u && ended.sourceItemResults.front() ? &ended.sourceItemResults.front().value() : nullptr;
+                const auto summary = FindNotesCompletedSummary(state.fileOps, taskId.value());
+                const bool typed = ended.hr == incomplete && ended.conflictPromptCount == 0u && receipt && receipt->status == incomplete &&
+                                   receipt->strategy == FileOperations::OperationStrategy::Managed &&
+                                   receipt->completion == FileOperations::ItemCompletion::Indeterminate &&
+                                   receipt->publication == FileOperations::PublicationState::Published &&
+                                   receipt->sourceDisposition == FileOperations::SourceDisposition::Unknown && summary && summary->unknownSourceCount == 1u &&
+                                   summary->publishedItemCount == 1u && summary->resultSummary == LoadStringResource(nullptr, IDS_FILEOPS_REMOVAL_UNCONFIRMED);
+
+                FILE_ID_INFO after{};
+                const DWORD retainedAttributes  = GetFileAttributesW(source.c_str());
+                const DWORD deliveredAttributes = GetFileAttributesW(destination.c_str());
+                std::string retainedBytes;
+                std::string deliveredBytes;
+                const bool disk = retainedAttributes != INVALID_FILE_ATTRIBUTES &&
+                                  ((retainedAttributes & FILE_ATTRIBUTE_READONLY) != 0u) == ! failRestoration &&
+                                  deliveredAttributes != INVALID_FILE_ATTRIBUTES && (deliveredAttributes & FILE_ATTRIBUTE_READONLY) != 0u &&
+                                  readIdentity(source, after) && original.VolumeSerialNumber == after.VolumeSerialNumber &&
+                                  std::ranges::equal(original.FileId.Identifier, after.FileId.Identifier) && ReadFileTextFsIo(localIo, source, retainedBytes) &&
+                                  ReadFileTextFsIo(localIo, destination, deliveredBytes) && retainedBytes == expectedBytes && deliveredBytes == expectedBytes;
+
+                wchar_t fired[2]{};
+                const bool injected         = GetEnvironmentVariableW(fallbackFired, fired, ARRAYSIZE(fired)) == 1u && fired[0] == L'1' &&
+                                              GetEnvironmentVariableW(fallbackPath, nullptr, 0u) == 0u && GetLastError() == ERROR_ENVVAR_NOT_FOUND &&
+                                              GetEnvironmentVariableW(restoreFailurePath, nullptr, 0u) == 0u && GetLastError() == ERROR_ENVVAR_NOT_FOUND;
+                const auto diagnostics      = CollectTaskDiagnosticsForSelfTest(state.fileOps, taskId.value());
+                const auto expectedCategory = failRestoration ? L"bridge.move.readOnlyProtectionLost" : L"bridge.move.cleanupIndeterminate";
+                const HRESULT expectedCause = HRESULT_FROM_WIN32(failRestoration ? ERROR_WRITE_FAULT : ERROR_ACCESS_DENIED);
+                const auto cleanupErrors    = std::ranges::count_if(diagnostics, [](const auto& entry) noexcept {
+                    return entry.category == L"bridge.move.readOnlyProtectionLost" || entry.category == L"bridge.move.cleanupIndeterminate";
+                });
+                const bool diagnostic       = cleanupErrors == 1 && std::ranges::any_of(diagnostics,
+                                                                                        [&](const auto& entry) noexcept
+                {
+                    return entry.category == expectedCategory && entry.severity == Severity::Error && entry.status == expectedCause &&
+                           NormalizePathForCompare(entry.sourcePath) == NormalizePathForCompare(source.native()) &&
+                           NormalizePathForCompare(entry.destinationPath) == NormalizePathForCompare(destination.native()) &&
+                           (entry.userText.messageId == IDS_FILEOPS_MOVE_ORIGINAL_NO_LONGER_READ_ONLY) == failRestoration;
+                });
+                const bool passed           = injected && typed && disk && diagnostic;
+                AppendLog(std::format(L"Read-only Move legacy cleanup: restoreFailure={}, injected={}, typed={}, disk={}, diagnostic={}, passed={}.",
+                                      failRestoration,
+                                      injected,
+                                      typed,
+                                      disk,
+                                      diagnostic,
+                                      passed));
+                return passed;
+            }
+            catch (const std::system_error& error)
+            {
+                AppendLog(std::format(L"Read-only Move legacy cleanup could not install its fixture environment: {}.", error.code().value()));
+                return false;
+            }
+        };
+        if (! checkFallback(false) || ! checkFallback(true))
+        {
+            Fail(L"Read-only cross-volume Managed Move failed the legacy cleanup fallback checks.");
+            return true;
+        }
+        std::error_code ec;
         const std::filesystem::path alternateRoot = std::move(state.fileOpsAlternateVolumeRoot);
         std::filesystem::remove_all(alternateRoot, ec);
         PruneEmptyAlternateVolumeSandboxParents(alternateRoot);
@@ -770,38 +972,259 @@ case SelfTestState::Step::FileOps_MoveMergeIntoExistingFolderSameVolume:
 }
 case SelfTestState::Step::Beeline_RenameMergeSkipKeepsSourceFolder:
 {
-    // Beeline: a rename merge answers each colliding child through the ordinary conflict surface.
-    // Overwrite relocates through the provider's exact replace rename, Skip keeps that child, every
-    // other child relocates by one rename, and the emptied-but-not-empty source folder stays as
-    // `Moved; source folder kept`.
+    // I69 A-C: independently inspect every source and destination after the worker finishes.
     using Task              = FolderWindow::FileOperationState::Task;
+    auto& keepBothGate      = FolderWindowFileOperationsStateInternal::g_fileOpsKeepBothPublicationPausePoint;
+    auto& lostReply         = FolderWindowFileOperationsStateInternal::g_fileOpsLostRemovalReplyPausePoint;
     const ULONGLONG nowTick = GetTickCount64();
     if (HasTimedOut(state, nowTick, 120'000ull))
     {
+        keepBothGate.Release();
+        lostReply.Release();
+        state.lockedFileHandle.reset();
+        SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(0u);
         Fail(std::format(L"Beeline_RenameMergeSkipKeepsSourceFolder timed out at substep {}.", state.stepState));
         return true;
     }
 
-    const std::filesystem::path srcRoot      = state.tempRoot / L"beeline-rename-merge-src";
-    const std::filesystem::path dstRoot      = state.tempRoot / L"beeline-rename-merge-dst";
-    const std::filesystem::path srcFoo       = srcRoot / L"Foo";
-    const std::filesystem::path dstFoo       = dstRoot / L"Foo";
-    const std::filesystem::path srcOverwrite = srcFoo / L"overwrite.bin";
-    const std::filesystem::path dstOverwrite = dstFoo / L"overwrite.bin";
-    const std::filesystem::path srcSkip      = srcFoo / L"skip.bin";
-    const std::filesystem::path dstSkip      = dstFoo / L"skip.bin";
-    const std::filesystem::path srcNested    = srcFoo / L"nested" / L"child.bin";
-    const std::filesystem::path dstNested    = dstFoo / L"nested" / L"child.bin";
-
-    if (state.stepState == 0u)
+    constexpr unsigned int kStarted             = 1u;
+    constexpr unsigned int kAnswered            = 2u;
+    constexpr unsigned int kRaced               = 4u;
+    constexpr unsigned int kOriginalAutoDismiss = 8u;
+    constexpr unsigned int kOriginalShowNotes   = 16u;
+    constexpr unsigned int kOriginalRecordNotes = 32u;
+    constexpr unsigned int kNoAlternateVolume   = 64u;
+    constexpr unsigned int kCaseStride          = 128u;
+    constexpr unsigned int kBaseRuns            = 9u;
+    // Keep every disk and path-race case. Repeat one case of each outcome for the other preference combinations.
+    constexpr std::array kPreferenceScenarios{0u, 1u, 5u};
+    constexpr unsigned int kRunCount  = kBaseRuns + 3u * static_cast<unsigned int>(kPreferenceScenarios.size());
+    const unsigned int run            = state.stepState / kCaseStride;
+    const unsigned int extra          = run >= kBaseRuns ? run - kBaseRuns : 0u;
+    const unsigned int preferenceMode = run < kBaseRuns ? 0u : 1u + extra / static_cast<unsigned int>(kPreferenceScenarios.size());
+    const unsigned int scenario       = run < kBaseRuns ? run : kPreferenceScenarios[extra % kPreferenceScenarios.size()];
+    const bool showNotes              = (preferenceMode & 1u) != 0u;
+    const bool autoDismiss            = (preferenceMode & 2u) != 0u;
+    const bool crossVolume            = scenario >= 3u;
+    const bool locked                 = scenario == 1u || scenario == 4u;
+    const bool missing                = scenario == 6u;
+    const bool replaced               = scenario == 7u;
+    const bool committed              = missing || replaced;
+    const bool unknown                = scenario == 5u || committed;
+    const auto advance                = [&]() noexcept
     {
-        if (! RecreateEmptyDirectory(srcRoot) || ! RecreateEmptyDirectory(dstFoo) || ! WriteTestFile(srcOverwrite, 5 * 1024) ||
-            ! WriteTestFile(srcSkip, 3 * 1024) || ! WriteTestFile(srcNested, 2 * 1024) || ! WriteTestFile(dstOverwrite, 1 * 1024) ||
-            ! WriteTestFile(dstSkip, 1 * 1024))
+        if ((state.stepState & kStarted) != 0u)
         {
-            Fail(L"Beeline rename merge could not stage its trees.");
+            auto& preferences                  = EnsureFileOperationsSettingsForSelfTest();
+            preferences.showInformationalNotes = (state.stepState & kOriginalShowNotes) != 0u;
+            preferences.diagnosticsInfoEnabled = (state.stepState & kOriginalRecordNotes) != 0u;
+            state.fileOps->SetAutoDismissSuccess((state.stepState & kOriginalAutoDismiss) != 0u);
+        }
+        state.taskA.reset();
+        if (run + 1u < kRunCount)
+        {
+            state.stepState = ((run + 1u) * kCaseStride) | (state.stepState & kNoAlternateVolume);
+            return;
+        }
+        if (! state.fileOpsAlternateVolumeRoot.empty())
+        {
+            std::error_code ec;
+            const auto alternateRoot = std::move(state.fileOpsAlternateVolumeRoot);
+            std::filesystem::remove_all(alternateRoot, ec);
+            PruneEmptyAlternateVolumeSandboxParents(alternateRoot);
+        }
+        NextStep(state, SelfTestState::Step::FileOps_RenameMergeEmptyFolderCompletes);
+    };
+    const auto setPreferences = [&]() noexcept
+    {
+        auto& preferences = EnsureFileOperationsSettingsForSelfTest();
+        if (state.fileOps->GetAutoDismissSuccess())
+            state.stepState |= kOriginalAutoDismiss;
+        if (preferences.showInformationalNotes)
+            state.stepState |= kOriginalShowNotes;
+        if (preferences.diagnosticsInfoEnabled)
+            state.stepState |= kOriginalRecordNotes;
+        preferences.showInformationalNotes = showNotes;
+        preferences.diagnosticsInfoEnabled = true;
+        state.fileOps->SetAutoDismissSuccess(autoDismiss);
+    };
+    if (crossVolume && state.fileOpsAlternateVolumeRoot.empty() && (state.stepState & kNoAlternateVolume) == 0u)
+    {
+        std::wstring detail;
+        const auto alternate = TryCreateAlternateWritableVolumeSelfTestRoot(state.tempRoot, detail);
+        if (alternate)
+            state.fileOpsAlternateVolumeRoot = alternate.value();
+        else
+        {
+            AppendLog(std::format(L"Cross-volume I69 A-C skipped ({})", detail));
+            state.stepState |= kNoAlternateVolume;
+        }
+    }
+    if (crossVolume && (state.stepState & kNoAlternateVolume) != 0u)
+    {
+        advance();
+        return false;
+    }
+
+    if (scenario == 2u || scenario == 8u)
+    {
+        const auto source                       = state.tempRoot / L"beeline-keepboth-src" / L"report.txt";
+        const auto target                       = (crossVolume ? state.fileOpsAlternateVolumeRoot : state.tempRoot) / L"beeline-keepboth-dst";
+        const auto base                         = target / L"report.txt";
+        const auto contender                    = target / L"report (2).txt";
+        const auto actual                       = target / L"report (3).txt";
+        constexpr std::string_view kSource      = "selected report";
+        constexpr std::string_view kDestination = "original destination report";
+        constexpr std::string_view kContender   = "independent contender";
+        if ((state.stepState & kStarted) == 0u)
+        {
+            if (! RecreateEmptyDirectory(source.parent_path()) || ! RecreateEmptyDirectory(target) || ! SelfTest::WriteTextFile(source, kSource) ||
+                ! SelfTest::WriteTextFile(base, kDestination))
+            {
+                Fail(L"Keep Both sibling race could not seed the selected and destination reports.");
+                return true;
+            }
+            if (crossVolume)
+                keepBothGate.Set(true);
+            setPreferences();
+            state.taskA = StartFileOperationAndGetId(state.fileOps,
+                                                     FILESYSTEM_MOVE,
+                                                     FolderWindow::Pane::Left,
+                                                     FolderWindow::Pane::Right,
+                                                     state.fsLocal,
+                                                     {source},
+                                                     target,
+                                                     FILESYSTEM_FLAG_NONE,
+                                                     false);
+            if (! state.taskA)
+            {
+                keepBothGate.Release();
+                Fail(L"Keep Both sibling race could not start the Move.");
+                return true;
+            }
+            state.stepState |= kStarted;
+            return false;
+        }
+
+        if ((state.stepState & kAnswered) == 0u)
+        {
+            auto* const task  = state.fileOps->FindTask(state.taskA.value());
+            const auto prompt = TryGetConflictPromptCopy(task);
+            if (! prompt)
+                return false;
+            if (! PromptHasAction(prompt.value(), Task::ConflictAction::KeepBoth) ||
+                NormalizePathForCompare(prompt->destinationPath) != NormalizePathForCompare(base.native()) ||
+                (! crossVolume && ! SelfTest::WriteTextFile(contender, kContender)))
+            {
+                task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::Cancel, false);
+                keepBothGate.Release();
+                Fail(L"Keep Both was unavailable for the selected report or the native contender could not be published.");
+                return true;
+            }
+            task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::KeepBoth, false);
+            state.stepState |= kAnswered;
+            return false;
+        }
+
+        if (crossVolume && (state.stepState & kRaced) == 0u)
+        {
+            if (! keepBothGate.HasEntered())
+                return false;
+            std::error_code error;
+            const bool seeded = ! std::filesystem::exists(contender, error) && ! error && SelfTest::WriteTextFile(contender, kContender);
+            keepBothGate.Release();
+            if (! seeded)
+            {
+                Fail(L"Keep Both could not publish the contender after the bridge had chosen its candidate.");
+                return true;
+            }
+            state.stepState |= kRaced;
+            return false;
+        }
+
+        const auto completed = state.completedTasks.find(state.taskA.value());
+        if (completed == state.completedTasks.end())
+            return false;
+        const auto& ended = completed->second;
+        wil::com_ptr<IFileSystemIO> io;
+        const auto hasBytes = [&io](const auto& path, std::string_view expected) noexcept
+        {
+            std::string actualBytes;
+            return io && ReadFileTextFsIo(io, path, actualBytes) && actualBytes == expected;
+        };
+        std::error_code ec;
+        std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> cards;
+        state.fileOps->CollectCompletedTasks(cards);
+        const auto card     = std::ranges::find(cards, state.taskA.value(), &FolderWindow::FileOperationState::CompletedTaskSummary::taskId);
+        const auto* receipt = ended.sourceItemResults.size() == 1u && ended.sourceItemResults.front() ? &ended.sourceItemResults.front().value() : nullptr;
+        if (ended.hr != S_OK || ended.conflictPromptCount != 1u || (crossVolume && keepBothGate.HasTimedOut()) || ! receipt ||
+            NormalizePathForCompare(receipt->finalDestinationPath) != NormalizePathForCompare(actual.native()) || card == cards.end() ||
+            NormalizePathForCompare(card->destinationPath) != NormalizePathForCompare(actual.native()) || ! state.fsLocal.try_query_to(io.put()) ||
+            ! hasBytes(base, kDestination) || ! hasBytes(contender, kContender) || ! hasBytes(actual, kSource) || std::filesystem::exists(source, ec) || ec)
+        {
+            Fail(std::format(
+                L"Keep Both race did not preserve both occupants and report the published report (3).txt (cross-volume={}, hr=0x{:08X}, prompts={}).",
+                crossVolume,
+                static_cast<unsigned long>(ended.hr),
+                ended.conflictPromptCount));
             return true;
         }
+        advance();
+        return false;
+    }
+
+    const std::filesystem::path srcRoot = state.tempRoot / L"beeline-rename-merge-src";
+    const std::filesystem::path dstRoot = (crossVolume ? state.fileOpsAlternateVolumeRoot : state.tempRoot) / L"beeline-rename-merge-dst";
+    const std::filesystem::path srcFoo  = srcRoot / L"Foo";
+    const std::filesystem::path dstFoo  = dstRoot / L"Foo";
+    const std::filesystem::path srcSkip = srcFoo / L"skip.bin";
+    const std::filesystem::path dstSkip = dstFoo / L"skip.bin";
+    constexpr std::array<std::wstring_view, 9> leaves{L"01.bin", L"02.bin", L"03.bin", L"04.bin", L"05.bin", L"06.bin", L"07.bin", L"08.bin", L"nested/09.bin"};
+    constexpr size_t kLockedLeaf              = 4u;
+    constexpr size_t kRemovedLeaf             = 7u;
+    const auto removedPath                    = srcFoo / leaves[kRemovedLeaf];
+    constexpr std::string_view successorBytes = "new occupant!!";
+    if ((state.stepState & kStarted) == 0u)
+    {
+        bool seeded = RecreateEmptyDirectory(srcRoot) && RecreateEmptyDirectory(dstFoo) && SelfTest::EnsureDirectory(srcFoo / L"nested") &&
+                      SelfTest::WriteTextFile(srcSkip, "source collision") && SelfTest::WriteTextFile(dstSkip, "destination collision");
+        for (size_t index = 0u; seeded && index < leaves.size(); ++index)
+            seeded = SelfTest::WriteTextFile(srcFoo / leaves[index], std::format("move payload {}", index + 1u));
+        if (seeded && locked)
+        {
+            // Same-volume rename needs delete sharing. A managed Move must first read, so deny
+            // read sharing too when it uses a different volume.
+            wil::unique_hfile lock(CreateFileW((srcFoo / leaves[kLockedLeaf]).c_str(),
+                                               GENERIC_READ,
+                                               crossVolume ? 0u : (FILE_SHARE_READ | FILE_SHARE_WRITE),
+                                               nullptr,
+                                               OPEN_EXISTING,
+                                               FILE_ATTRIBUTE_NORMAL,
+                                               nullptr));
+            seeded = static_cast<bool>(lock);
+            if (seeded)
+                state.lockedFileHandle.reset(lock.release());
+        }
+        if (! seeded)
+        {
+            state.lockedFileHandle.reset();
+            Fail(L"Beeline rename merge could not stage its trees and lock.");
+            return true;
+        }
+        if (committed)
+        {
+            if (! lostReply.ArmForSource(removedPath.native()))
+            {
+                Fail(L"Beeline could not arm the lost-reply fixture for the selected original.");
+                return true;
+            }
+        }
+        else if (unknown)
+            SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(1u);
+
+        const auto flags =
+            static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | ((locked || unknown) ? FILESYSTEM_FLAG_CONTINUE_ON_ERROR : FILESYSTEM_FLAG_NONE));
+        setPreferences();
         state.taskA = StartFileOperationAndGetId(state.fileOps,
                                                  FILESYSTEM_MOVE,
                                                  FolderWindow::Pane::Left,
@@ -809,79 +1232,215 @@ case SelfTestState::Step::Beeline_RenameMergeSkipKeepsSourceFolder:
                                                  state.fsLocal,
                                                  {srcFoo},
                                                  dstRoot,
-                                                 static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE),
+                                                 flags,
                                                  false,
                                                  0,
                                                  FolderWindow::FileOperationState::ExecutionMode::PerItem);
         if (! state.taskA.has_value())
         {
+            state.lockedFileHandle.reset();
+            lostReply.Release();
+            SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(0u);
             Fail(L"Beeline rename merge could not start its move.");
             return true;
         }
-        state.stepState = 1u;
+        state.stepState |= kStarted;
         return false;
     }
 
-    // stepState bits: 2 = the Overwrite child was answered, 4 = the Skip child was answered.
-    const bool overwriteAnswered = (state.stepState & 2u) != 0u;
-    const bool skipAnswered      = (state.stepState & 4u) != 0u;
-    Task* const task             = state.fileOps && state.taskA.has_value() ? state.fileOps->FindTask(state.taskA.value()) : nullptr;
-    if (! overwriteAnswered || ! skipAnswered)
+    // The conflict and the lost reply may arrive in either order.
+    if (committed && (state.stepState & kRaced) == 0u && lostReply.HasEnteredForTask(state.taskA.value()))
+    {
+        // Create the successor at the vacant name. Never truncate a file if the original
+        // is still there or another occupant appeared before this test writer.
+        const DWORD attributes = GetFileAttributesW(removedPath.c_str());
+        const DWORD observed   = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_ALREADY_EXISTS;
+        DWORD installError     = ERROR_SUCCESS;
+        if (observed == ERROR_FILE_NOT_FOUND && replaced)
+        {
+            wil::unique_hfile successor(CreateFileW(removedPath.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            DWORD written = 0u;
+            if (! successor || ! WriteFile(successor.get(), successorBytes.data(), static_cast<DWORD>(successorBytes.size()), &written, nullptr))
+                installError = GetLastError();
+            else if (written != successorBytes.size())
+                installError = ERROR_WRITE_FAULT;
+        }
+        lostReply.Release();
+        if (observed != ERROR_FILE_NOT_FOUND || installError != ERROR_SUCCESS)
+        {
+            Fail(
+                std::format(L"Beeline I69 scenario {} could not set up name reuse (original status {}, new file error {}).", scenario, observed, installError));
+            return true;
+        }
+        state.stepState |= kRaced;
+    }
+    Task* const task = state.fileOps->FindTask(state.taskA.value());
+    if ((state.stepState & kAnswered) == 0u)
     {
         const auto prompt = TryGetConflictPromptCopy(task);
         if (! prompt.has_value())
         {
             if (state.taskA.has_value() && state.completedTasks.contains(state.taskA.value()))
             {
-                Fail(L"Beeline rename merge completed without exposing both colliding children through the conflict surface.");
+                state.lockedFileHandle.reset();
+                lostReply.Release();
+                SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(0u);
+                Fail(L"Beeline rename merge completed without exposing the colliding child.");
                 return true;
             }
             return false;
         }
-        const bool isOverwrite = NormalizePathForCompare(prompt->sourcePath) == NormalizePathForCompare(srcOverwrite.native());
-        const bool isSkip      = NormalizePathForCompare(prompt->sourcePath) == NormalizePathForCompare(srcSkip.native());
-        if (prompt->bucket != Task::ConflictBucket::RegularFileExists || (! isOverwrite && ! isSkip))
+        if (prompt->bucket != Task::ConflictBucket::RegularFileExists ||
+            NormalizePathForCompare(prompt->sourcePath) != NormalizePathForCompare(srcSkip.native()))
         {
+            task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::Cancel, false);
+            state.lockedFileHandle.reset();
+            lostReply.Release();
+            SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(0u);
             Fail(std::format(L"Beeline rename merge exposed an unexpected conflict: '{}' -> '{}'.", prompt->sourcePath, prompt->destinationPath));
             return true;
         }
-        if (isOverwrite && ! overwriteAnswered)
-        {
-            task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::Overwrite, false);
-            state.stepState |= 2u;
-        }
-        else if (isSkip && ! skipAnswered)
-        {
-            task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::Skip, false);
-            state.stepState |= 4u;
-        }
+        task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::Skip, false);
+        state.stepState |= kAnswered;
         return false;
     }
 
     const auto completed = state.completedTasks.find(state.taskA.value());
-    if (completed == state.completedTasks.end())
+    if (completed == state.completedTasks.end() || task)
     {
         return false;
     }
-    std::error_code ec;
-    const bool sourceKept = completed->second.hr == S_FALSE || completed->second.hr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
-    if (! sourceKept || completed->second.conflictPromptCount != 2u || ! FileSizeEquals(dstOverwrite, 5 * 1024) || std::filesystem::exists(srcOverwrite, ec) ||
-        ! FileSizeEquals(dstNested, 2 * 1024) || std::filesystem::exists(srcFoo / L"nested", ec) || ! FileSizeEquals(srcSkip, 3 * 1024) ||
-        ! FileSizeEquals(dstSkip, 1 * 1024) || ! std::filesystem::is_directory(srcFoo, ec))
+    state.lockedFileHandle.reset();
+    bool injectedUncertainty = committed ? (state.stepState & kRaced) != 0u && ! lostReply.HasTimedOut()
+                                         : ! unknown || TakeFileOpsManagedCleanupUnknownOutcomeAttemptsForSelfTest() == 1u;
+    lostReply.Release();
+    if (unknown)
     {
-        Fail(std::format(L"Beeline rename merge with a skipped child must relocate the rest and keep the source folder (hr=0x{:08X}, prompts={}).",
-                         static_cast<unsigned long>(completed->second.hr),
-                         completed->second.conflictPromptCount));
+        const UINT expectedNote = static_cast<UINT>(missing    ? IDS_FILEOPS_ORIGINAL_PATH_MISSING
+                                                    : replaced ? IDS_FILEOPS_ORIGINAL_PATH_CHANGED
+                                                               : IDS_FILEOPS_ORIGINAL_SEEN_AFTER_CHECK);
+        std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry> diagnostics;
+        state.fileOps->CollectDiagnostics(diagnostics);
+        unsigned int checks = 0u;
+        for (const auto& entry : diagnostics)
+        {
+            if (entry.taskId != state.taskA.value() || entry.category != L"bridge.move.cleanupIndeterminate")
+                continue;
+            ++checks;
+            injectedUncertainty =
+                injectedUncertainty && entry.userText.messageId == expectedNote && ! entry.sourcePath.empty() && ! entry.destinationPath.empty() &&
+                (! committed || (NormalizePathForCompare(entry.sourcePath) == NormalizePathForCompare(removedPath.native()) &&
+                                 NormalizePathForCompare(entry.destinationPath) == NormalizePathForCompare((dstFoo / leaves[kRemovedLeaf]).native())));
+            AppendLog(std::format(L"Beeline I69 scenario {}: cleanup observation {}, expected {}, source '{}', destination '{}'.",
+                                  scenario,
+                                  entry.userText.messageId,
+                                  expectedNote,
+                                  entry.sourcePath,
+                                  entry.destinationPath));
+        }
+        injectedUncertainty = injectedUncertainty && checks == 1u;
+    }
+    SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(0u);
+
+    wil::com_ptr<IFileSystemIO> io;
+    const auto hasBytes = [&io](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string actual;
+        return io && ReadFileTextFsIo(io, path, actual) && actual == expected;
+    };
+    std::error_code ec;
+    bool diskMatches        = state.fsLocal.try_query_to(io.put()) && hasBytes(srcSkip, "source collision") && hasBytes(dstSkip, "destination collision") &&
+                              std::filesystem::is_directory(srcFoo, ec) && ! ec;
+    uint64_t retainedLeaves = 0u;
+    for (size_t index = 0u; index < leaves.size(); ++index)
+    {
+        const auto source          = srcFoo / leaves[index];
+        const auto target          = dstFoo / leaves[index];
+        const std::string expected = std::format("move payload {}", index + 1u);
+        const bool retained        = std::filesystem::exists(source, ec);
+        if (committed && index == kRemovedLeaf)
+        {
+            diskMatches = diskMatches && ! ec && retained == replaced && (! retained || hasBytes(source, successorBytes)) && hasBytes(target, expected);
+            continue;
+        }
+        diskMatches = diskMatches && ! ec && (! retained || hasBytes(source, expected));
+        retainedLeaves += retained ? 1u : 0u;
+        if (locked && index == kLockedLeaf)
+            diskMatches = diskMatches && retained && ! std::filesystem::exists(target, ec) && ! ec;
+        else
+            diskMatches = diskMatches && hasBytes(target, expected) && (unknown || ! retained);
+    }
+
+    const auto& ended          = completed->second;
+    const auto* item           = ended.sourceItemResults.size() == 1u && ended.sourceItemResults.front() ? &ended.sourceItemResults.front().value() : nullptr;
+    const auto work            = item && item->walkedOutcomes ? item->walkedOutcomes.value() : FileOperations::FileOperationWorkOutcomes{};
+    const HRESULT expectStatus = unknown ? HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) : locked ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : S_FALSE;
+    const auto movedText       = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_MOVED, locked ? 8ull : 9ull);
+    const auto skippedText     = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_SKIPPED, 1ull);
+    auto expectedResult        = FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, movedText, skippedText);
+    if (locked)
+    {
+        const auto failedText = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_FAILED, 1ull);
+        expectedResult        = FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, expectedResult, failedText);
+    }
+    if (unknown)
+        expectedResult = LoadStringResource(nullptr, IDS_FILEOPS_REMOVAL_UNCONFIRMED);
+
+    const uint64_t taskId = state.taskA.value();
+    const bool quiet      = ! locked && ! unknown;
+    const auto summary    = FindNotesCompletedSummary(state.fileOps, taskId);
+    FileOperationsPopupInternal::TaskSnapshot card{};
+    const bool hasCard       = TryGetPopupTaskSnapshot(state.fileOps, taskId, card);
+    const bool shouldDismiss = quiet && autoDismiss;
+    const bool quietCard = card.statusKind == FileOperationsPopupInternal::TaskSnapshot::StatusKind::Done && card.warningCount == 0u && card.errorCount == 0u &&
+                           card.noteCount != 0u && card.hasProjectableIssues == showNotes;
+    const bool problemCard         = card.warningCount + card.errorCount != 0u && card.hasProjectableIssues;
+    const bool presentationMatches = shouldDismiss
+                                         ? ! summary && ! hasCard
+                                         : summary && hasCard && card.finished && card.completedSummaryProjected && card.showInformationalNotes == showNotes &&
+                                               summary->resultSummary == expectedResult && card.resultSummary == expectedResult &&
+                                               summary->quietUserChoice == quiet && (quiet ? quietCard : problemCard);
+    if (! diskMatches || ! injectedUncertainty || retainedLeaves != (locked || (unknown && ! committed) ? 1u : 0u) || ended.hr != expectStatus ||
+        ended.conflictPromptCount != 1u || work.completed != (locked || unknown ? 8u : 9u) || work.skipped != 1u || work.failed != (locked ? 1u : 0u) ||
+        work.indeterminate != (unknown ? 1u : 0u) || ! presentationMatches)
+    {
+        Fail(
+            std::format(L"Beeline I69 scenario {}: Notes={}, auto-dismiss={}, disk={}, injection={}, hr=0x{:08X}, prompts={}, moved={}, skipped={}, failed={}, "
+                        L"uncertain={}, originals={}, summary={}, card={}, actual='{}', expected='{}'.",
+                        scenario,
+                        showNotes,
+                        autoDismiss,
+                        diskMatches,
+                        injectedUncertainty,
+                        static_cast<unsigned long>(ended.hr),
+                        ended.conflictPromptCount,
+                        work.completed,
+                        work.skipped,
+                        work.failed,
+                        work.indeterminate,
+                        retainedLeaves,
+                        summary.has_value(),
+                        hasCard,
+                        summary ? summary->resultSummary : card.resultSummary,
+                        expectedResult));
         return true;
     }
+    AppendLog(std::format(L"Beeline I69 scenario {} passed: cross-volume={}, Notes={}, auto-dismiss={}, moved={}, skipped={}, failed={}, uncertain={}.",
+                          scenario,
+                          crossVolume,
+                          showNotes,
+                          autoDismiss,
+                          work.completed,
+                          work.skipped,
+                          work.failed,
+                          work.indeterminate));
     Debug::Perf::Emit(L"FileOps.SelfTest.SameVolumeRenameMerge",
-                      L"shape=overwrite+skip+subtree;source-folder-kept",
-                      1u,
-                      completed->second.conflictPromptCount,
-                      0u,
-                      completed->second.hr);
-    state.taskA.reset();
-    NextStep(state, SelfTestState::Step::FileOps_RenameMergeEmptyFolderCompletes);
+                      crossVolume ? L"managed;source-folder-kept" : L"native;source-folder-kept",
+                      work.completed,
+                      work.skipped,
+                      work.failed,
+                      ended.hr);
+    advance();
     return false;
 }
 case SelfTestState::Step::FileOps_RenameMergeEmptyFolderCompletes:
@@ -897,14 +1456,30 @@ case SelfTestState::Step::FileOps_RenameMergeEmptyFolderCompletes:
         return true;
     }
 
-    const std::filesystem::path srcRoot     = state.tempRoot / L"i30-empty-rename-merge-src";
-    const std::filesystem::path dstRoot     = state.tempRoot / L"i30-empty-rename-merge-dst";
-    const std::filesystem::path srcEmpty    = srcRoot / L"New folder";
-    const std::filesystem::path dstEmpty    = dstRoot / L"New folder";
-    const std::filesystem::path srcTree     = srcRoot / L"Tree";
-    const std::filesystem::path dstTree     = dstRoot / L"Tree";
-    const std::filesystem::path dstSentinel = dstEmpty / L"sentinel.bin";
-    const std::filesystem::path sentinelRef = dstRoot / L"sentinel-reference.bin";
+    const std::filesystem::path srcRoot         = state.tempRoot / L"i30-empty-rename-merge-src";
+    const std::filesystem::path dstRoot         = state.tempRoot / L"i30-empty-rename-merge-dst";
+    const std::filesystem::path srcEmpty        = srcRoot / L"New folder";
+    const std::filesystem::path dstEmpty        = dstRoot / L"New folder";
+    const std::filesystem::path srcTree         = srcRoot / L"Tree";
+    const std::filesystem::path dstTree         = dstRoot / L"Tree";
+    const std::filesystem::path dstSentinel     = dstEmpty / L"sentinel.bin";
+    const std::filesystem::path sentinelRef     = dstRoot / L"sentinel-reference.bin";
+    const std::filesystem::path srcAtomic       = srcRoot / L"Atomic";
+    const std::filesystem::path dstAtomic       = dstRoot / L"Atomic";
+    constexpr std::string_view kAtomicPayload   = "atomic folder move payload";
+    constexpr std::string_view kAtomicSibling   = "sibling inside the atomic folder";
+    constexpr unsigned int kOriginalAutoDismiss = 4u;
+    constexpr unsigned int kAtomicStarted       = 2u;
+    const auto openDirectory                    = [](const std::filesystem::path& path) noexcept
+    {
+        return wil::unique_hfile(CreateFileW(path.c_str(),
+                                             FILE_READ_ATTRIBUTES,
+                                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                             nullptr,
+                                             OPEN_EXISTING,
+                                             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                             nullptr));
+    };
 
     if (state.stepState == 0u)
     {
@@ -915,6 +1490,9 @@ case SelfTestState::Step::FileOps_RenameMergeEmptyFolderCompletes:
             Fail(L"Empty-folder rename merge could not stage its trees.");
             return true;
         }
+        if (state.fileOps->GetAutoDismissSuccess())
+            state.stepState |= kOriginalAutoDismiss;
+        state.fileOps->SetAutoDismissSuccess(false);
         state.taskA = StartFileOperationAndGetId(state.fileOps,
                                                  FILESYSTEM_MOVE,
                                                  FolderWindow::Pane::Left,
@@ -931,7 +1509,7 @@ case SelfTestState::Step::FileOps_RenameMergeEmptyFolderCompletes:
             Fail(L"Empty-folder rename merge could not start its move.");
             return true;
         }
-        state.stepState = 1u;
+        state.stepState |= 1u;
         return false;
     }
 
@@ -942,8 +1520,52 @@ case SelfTestState::Step::FileOps_RenameMergeEmptyFolderCompletes:
         return true;
     }
     const auto completed = state.completedTasks.find(state.taskA.value());
-    if (completed == state.completedTasks.end())
+    if (completed == state.completedTasks.end() || task)
     {
+        return false;
+    }
+    if ((state.stepState & kAtomicStarted) != 0u)
+    {
+        const auto destinationHandle = openDirectory(dstAtomic);
+        FILE_ID_INFO before{};
+        FILE_ID_INFO after{};
+        const bool sameDirectory =
+            state.lockedFileHandle && destinationHandle && GetFileInformationByHandleEx(state.lockedFileHandle.get(), FileIdInfo, &before, sizeof(before)) &&
+            GetFileInformationByHandleEx(destinationHandle.get(), FileIdInfo, &after, sizeof(after)) && before.VolumeSerialNumber == after.VolumeSerialNumber &&
+            std::ranges::equal(before.FileId.Identifier, after.FileId.Identifier);
+        state.lockedFileHandle.reset();
+        const auto& ended   = completed->second;
+        const auto* receipt = ended.sourceItemResults.size() == 1u && ended.sourceItemResults.front() ? &ended.sourceItemResults.front().value() : nullptr;
+        const auto summary  = FindNotesCompletedSummary(state.fileOps, state.taskA.value());
+        FileOperationsPopupInternal::TaskSnapshot card{};
+        const auto moved = LoadStringResource(nullptr, IDS_FILEOPS_RESULT_MOVED);
+        wil::com_ptr<IFileSystemIO> io;
+        const auto holds = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+        {
+            std::string payload;
+            return ReadFileTextFsIo(io, path, payload) && payload == expected;
+        };
+        std::error_code ec;
+        if (! sameDirectory || std::filesystem::exists(srcAtomic, ec) || ec || ! state.fsLocal.try_query_to(io.put()) ||
+            ! holds(dstAtomic / L"nested" / L"payload.bin", kAtomicPayload) || ! holds(dstAtomic / L"sibling.bin", kAtomicSibling) || ended.hr != S_OK ||
+            ended.conflictPromptCount != 0u || ! receipt || receipt->strategy != FileOperations::OperationStrategy::Native || receipt->walkedOutcomes ||
+            receipt->completion != FileOperations::ItemCompletion::Completed || receipt->publication != FileOperations::PublicationState::Published ||
+            receipt->sourceDisposition != FileOperations::SourceDisposition::Removed || ! summary || summary->completedWorkItemCount != 1u ||
+            summary->warningCount != 0u || summary->errorCount != 0u || summary->resultSummary != moved ||
+            ! TryGetPopupTaskSnapshot(state.fileOps, state.taskA.value(), card) || ! card.finished || ! card.completedSummaryProjected ||
+            card.resultSummary != moved)
+        {
+            Fail(
+                std::format(L"The atomic folder rename must preserve its directory identity and bytes and report one move (identity={}, work={}, result='{}').",
+                            sameDirectory,
+                            summary ? summary->completedWorkItemCount : 0u,
+                            summary ? summary->resultSummary : card.resultSummary));
+            return true;
+        }
+        AppendLog(L"Atomic folder rename preserved directory identity and contents and reported one move.");
+        state.fileOps->SetAutoDismissSuccess((state.stepState & kOriginalAutoDismiss) != 0u);
+        state.taskA.reset();
+        NextStep(state, SelfTestState::Step::FileOps_ReparseDirectoryMergeIntoExistingFolder);
         return false;
     }
 
@@ -996,8 +1618,37 @@ case SelfTestState::Step::FileOps_RenameMergeEmptyFolderCompletes:
         return true;
     }
     Debug::Perf::Emit(L"FileOps.SelfTest.RenameMergeEmptyFolderCompletes", L"shape=empty+empty-subfolder;moved;source-removed", 0u, 2u, 0u, S_OK);
-    state.taskA.reset();
-    NextStep(state, SelfTestState::Step::FileOps_ReparseDirectoryMergeIntoExistingFolder);
+    if (! RecreateEmptyDirectory(srcAtomic / L"nested") || ! SelfTest::WriteTextFile(srcAtomic / L"nested" / L"payload.bin", kAtomicPayload) ||
+        ! SelfTest::WriteTextFile(srcAtomic / L"sibling.bin", kAtomicSibling))
+    {
+        Fail(L"Could not prepare the atomic folder rename fixture.");
+        return true;
+    }
+    auto originalDirectory = openDirectory(srcAtomic);
+    if (! originalDirectory)
+    {
+        Fail(L"Could not bind the original directory before the atomic folder rename.");
+        return true;
+    }
+    state.lockedFileHandle.reset(originalDirectory.release());
+    state.taskA = StartFileOperationAndGetId(state.fileOps,
+                                             FILESYSTEM_MOVE,
+                                             FolderWindow::Pane::Left,
+                                             FolderWindow::Pane::Right,
+                                             state.fsLocal,
+                                             {srcAtomic},
+                                             dstRoot,
+                                             FILESYSTEM_FLAG_RECURSIVE,
+                                             false,
+                                             0,
+                                             FolderWindow::FileOperationState::ExecutionMode::PerItem);
+    if (! state.taskA)
+    {
+        state.lockedFileHandle.reset();
+        Fail(L"Could not start the atomic folder rename.");
+        return true;
+    }
+    state.stepState |= kAtomicStarted;
     return false;
 }
 #endif
@@ -2989,6 +3640,18 @@ case SelfTestState::Step::FileOps_ProviderCapabilityMatrix:
             return true;
         }
 
+        FlagSensitiveAtomicWriter freshAtomicWriter(FILESYSTEM_FLAG_RECURSIVE);
+        effectiveFinalFlags  = FILESYSTEM_FLAG_NONE;
+        fallbackSiblingFlags = FILESYSTEM_FLAG_NONE;
+        if (! require(ResolveFileOpsAtomicWriterRouteForSelfTest(
+                          &freshAtomicWriter, L"/atomic-fresh.bin", kExpectedAtomicFlags, false, false, effectiveFinalFlags, fallbackSiblingFlags) &&
+                          freshAtomicWriter.ProbeCount() == 1u && freshAtomicWriter.ObservedFlags() == FILESYSTEM_FLAG_RECURSIVE &&
+                          effectiveFinalFlags == FILESYSTEM_FLAG_RECURSIVE && fallbackSiblingFlags == FILESYSTEM_FLAG_RECURSIVE,
+                      L"An atomic writer without an exact replacement grant must probe and create with only the non-replacement flags."))
+        {
+            return true;
+        }
+
         FlagSensitiveAtomicWriter decliningAtomicWriter(FILESYSTEM_FLAG_NONE);
         effectiveFinalFlags  = FILESYSTEM_FLAG_NONE;
         fallbackSiblingFlags = FILESYSTEM_FLAG_NONE;
@@ -3868,12 +4531,14 @@ case SelfTestState::Step::FileOps_ProviderCapabilityMatrix:
             HRESULT status       = E_FAIL;
             CleanupBucket bucket = CleanupBucket::Unknown;
             std::wstring_view name;
+            bool rewriteDestination = false;
         };
         const std::array cleanupFailureScenarios{
             CleanupFailureScenario{HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION), CleanupBucket::SharingViolation, L"sharing"},
             CleanupFailureScenario{HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED), CleanupBucket::AccessDenied, L"access"},
             CleanupFailureScenario{HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE), CleanupBucket::PathTooLong, L"path"},
             CleanupFailureScenario{HRESULT_FROM_WIN32(ERROR_DISK_FULL), CleanupBucket::DiskFull, L"disk"},
+            CleanupFailureScenario{HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION), CleanupBucket::SharingViolation, L"destination-rewritten", true},
         };
         unsigned long cleanupMatrixPromptCount = 0u;
         for (size_t scenarioIndex = 0u; scenarioIndex < cleanupFailureScenarios.size(); ++scenarioIndex)
@@ -3884,10 +4549,13 @@ case SelfTestState::Step::FileOps_ProviderCapabilityMatrix:
             {
                 if (chooseRetry && ! offersRetry)
                     continue;
+                if (! chooseRetry && scenario.rewriteDestination)
+                    continue;
                 const std::wstring decisionName    = chooseRetry ? L"retry" : L"skip";
                 const std::filesystem::path source = state.tempRoot / std::format(L"managed-cleanup-{}-{}-{}.bin", scenario.name, decisionName, scenarioIndex);
-                const std::filesystem::path destination = nativeExplicitDestinationRoot / source.filename();
-                const std::string payload               = std::format("managed-cleanup-{}-{}", scenarioIndex, chooseRetry ? "retry" : "skip");
+                const std::filesystem::path destination   = nativeExplicitDestinationRoot / source.filename();
+                const std::string payload                 = std::format("managed-cleanup-{}-{}", scenarioIndex, chooseRetry ? "retry" : "skip");
+                const std::string expectedDestinationText = scenario.rewriteDestination ? std::string(payload.size(), 'X') : payload;
                 if (! require(SelfTest::WriteTextFile(source, payload),
                               std::format(L"Managed cleanup {} {} fixture should create its source.", scenario.name, decisionName)))
                 {
@@ -3919,21 +4587,23 @@ case SelfTestState::Step::FileOps_ProviderCapabilityMatrix:
                     }
                 }
 
-                // Disk full publishes the explicit qualified Skip All action, not
-                // the ordinary one-item Skip used by the other cleanup errors.
-                const auto skipAction  = scenario.bucket == CleanupBucket::DiskFull ? FolderWindow::FileOperationState::Task::ConflictAction::SkipAll
-                                                                                    : FolderWindow::FileOperationState::Task::ConflictAction::Skip;
+                // The copy already exists. Neither a cached Skip nor a disk-wide
+                // choice can decide what happens to the surviving original.
+                using CleanupAction    = FolderWindow::FileOperationState::Task::ConflictAction;
+                const auto skipAction  = CleanupAction::Skip;
                 const bool promptValid = prompt.has_value() && prompt->status == scenario.status && prompt->bucket == scenario.bucket &&
-                                         PromptHasAction(prompt.value(), FolderWindow::FileOperationState::Task::ConflictAction::Retry) == offersRetry &&
-                                         PromptHasAction(prompt.value(), skipAction) &&
-                                         prompt->defaultAction == FolderWindow::FileOperationState::Task::ConflictAction::Cancel &&
-                                         prompt->escapeAction == FolderWindow::FileOperationState::Task::ConflictAction::Cancel &&
-                                         (scenario.bucket != CleanupBucket::DiskFull ||
-                                          (prompt->skipAllEligible && ! prompt->applyToAllEligible && ! prompt->decisionScope.destinationRootId.empty() &&
-                                           ! PromptHasAction(prompt.value(), FolderWindow::FileOperationState::Task::ConflictAction::Skip)));
+                                         prompt->decisionScope.removalOnly && ! prompt->skipAllEligible && ! prompt->applyToAllEligible &&
+                                         ! PromptHasAction(*prompt, CleanupAction::SkipAll) && PromptHasAction(*prompt, CleanupAction::Retry) == offersRetry &&
+                                         PromptHasAction(*prompt, skipAction) && prompt->defaultAction == CleanupAction::Cancel &&
+                                         prompt->escapeAction == CleanupAction::Cancel &&
+                                         FileOperations::FormatConflictActionLabel(skipAction, prompt->bucket, FILESYSTEM_MOVE, true) ==
+                                             LoadStringResource(nullptr, IDS_FILEOPS_KEEP_ORIGINAL) &&
+                                         FileOperations::FormatConflictActionLabel(CleanupAction::Retry, prompt->bucket, FILESYSTEM_MOVE, true) ==
+                                             LoadStringResource(nullptr, IDS_FILEOPS_RETRY_REMOVAL);
                 AppendLog(std::format(
                     L"Provider matrix: Managed cleanup {0} {1} prompt observed={2}, valid={3}.", scenario.name, decisionName, prompt.has_value(), promptValid));
-                if (promptValid)
+                const bool fixtureReady = promptValid && (! scenario.rewriteDestination || SelfTest::WriteTextFile(destination, expectedDestinationText));
+                if (fixtureReady)
                 {
                     cleanupTask->DebugSubmitCurrentConflictDecision(chooseRetry ? FolderWindow::FileOperationState::Task::ConflictAction::Retry : skipAction,
                                                                     false);
@@ -3955,14 +4625,16 @@ case SelfTestState::Step::FileOps_ProviderCapabilityMatrix:
                 const bool sourceExists = std::filesystem::exists(source, scenarioEc) && ! scenarioEc;
                 AppendLog(std::format(L"Provider matrix: Managed cleanup {0} {1} source existence checked.", scenario.name, decisionName));
                 scenarioEc.clear();
-                const bool destinationMatches = ReadFileTextFsIo(managedLocalIo, destination.native(), destinationText) && destinationText == payload;
+                const bool destinationMatches =
+                    ReadFileTextFsIo(managedLocalIo, destination.native(), destinationText) && destinationText == expectedDestinationText;
                 AppendLog(std::format(L"Provider matrix: Managed cleanup {0} {1} destination checked.", scenario.name, decisionName));
-                const bool terminalStateMatches = chooseRetry ? cleanupHr == S_OK && ! sourceExists : cleanupHr == S_FALSE && sourceExists;
-                if (! require(promptValid && injectedAttempts == 1u && terminalStateMatches && destinationMatches,
+                const bool expectRemoval        = chooseRetry && ! scenario.rewriteDestination;
+                const bool terminalStateMatches = expectRemoval ? cleanupHr == S_OK && ! sourceExists : cleanupHr == S_FALSE && sourceExists;
+                if (! require(fixtureReady && injectedAttempts == 1u && terminalStateMatches && destinationMatches,
                               std::format(L"Managed cleanup {} {} must prompt in the source-cleanup bucket, preserve publication, and {} the source.",
                                           scenario.name,
                                           decisionName,
-                                          chooseRetry ? L"remove" : L"retain")))
+                                          expectRemoval ? L"remove" : L"retain")))
                 {
                     return true;
                 }
@@ -3971,9 +4643,9 @@ case SelfTestState::Step::FileOps_ProviderCapabilityMatrix:
         }
         AppendLog(L"Provider matrix: emitting Managed cleanup matrix perf evidence.");
         Debug::Perf::Emit(L"FileOps.SelfTest.ManagedCleanupKnownNonCommitMatrix",
-                          L"sharing+access+disk:retry+skip;path:skip;delete-only",
+                          L"sharing+access+disk:retry+skip;path:skip;rewritten-output:retain;delete-only",
                           cleanupMatrixPromptCount,
-                          cleanupFailureScenarios.size() * 2u - 1u,
+                          cleanupFailureScenarios.size() * 2u - 2u,
                           0u,
                           S_OK);
         AppendLog(L"Provider matrix: Managed cleanup matrix perf evidence emitted.");
@@ -9450,16 +10122,18 @@ case SelfTestState::Step::R0fGraph_FakeGraphReadWriteCreateRenameRecycle:
 {
     // R0f-Graph matrix through the host against the plugin's deterministic loopback Graph fixture:
     // cross-provider Copy local -> Graph (upload), Copy Graph -> local (ranged download, byte-exact),
-    // provider CreateDirectory, host inline Rename on Graph, and Recycle through a task (Graph Delete is
-    // Recycle by stable item ID). The route must qualify as providerWatchdog with a nonzero bound.
+    // Keep both on a matching name and Skip in a folder merge, with byte-exact readback, provider CreateDirectory,
+    // host inline Rename on Graph, and Recycle through a task (Graph Delete is Recycle by stable item ID).
+    // The route must qualify as providerWatchdog with a nonzero bound.
     static wil::unique_hmodule graphModule;
     static void* fakeGraph            = nullptr;
     static unsigned int fakeGraphPort = 0u;
     static wil::com_ptr<IFileSystem> graph;
     static wil::com_ptr<IFileSystemIO> graphIo;
     static std::wstring graphRoot;
-    static ULONGLONG phaseStartTick = 0u;
-    static bool inlineRenameActive  = false;
+    static ULONGLONG phaseStartTick             = 0u;
+    static uint64_t answeredCollisionGeneration = 0u;
+    static bool inlineRenameActive              = false;
     if (inlineRenameActive)
         return false;
     using StopFakeGraphFn    = void(__stdcall*)(void*) noexcept;
@@ -9532,6 +10206,24 @@ case SelfTestState::Step::R0fGraph_FakeGraphReadWriteCreateRenameRecycle:
         stopFakeGraph();
         Fail(std::format(L"R0fGraph_FakeGraphReadWriteCreateRenameRecycle timed out at step {}.{}", state.stepState, diagnostics));
         return true;
+    }
+
+    // Plain fresh names need no answer. Capture the precise reason instead of
+    // letting an unexpected loss or collision prompt expire at the fixture timeout.
+    if ((state.stepState == 1u || state.stepState == 2u) && state.taskA && state.fileOps)
+    {
+        if (auto* task = state.fileOps->FindTask(*state.taskA))
+        {
+            if (const auto prompt = TryGetConflictPromptCopy(task); prompt && prompt->buttonsPublishable && ! task->CancelRequestedDurable())
+            {
+                AppendLog(std::format(L"R0f-Graph unexpected question at step {}: bucket={}, hr=0x{:08X}, metadata loss=0x{:08X}.",
+                                      state.stepState,
+                                      static_cast<unsigned int>(prompt->bucket),
+                                      static_cast<unsigned long>(prompt->status),
+                                      prompt->decisionScope.metadataLossMask));
+                task->RequestCancel();
+            }
+        }
     }
 
     constexpr unsigned int kFileCount       = 3u;
@@ -9743,32 +10435,32 @@ case SelfTestState::Step::R0fGraph_FakeGraphReadWriteCreateRenameRecycle:
             return true;
         }
 
-        // R3-1: replace through the provider's atomic-final writer (this route binds no destination
-        // objects): the source payload changes, the Copy collides, the Exists prompt offers
-        // Overwrite, and the replaced object is copied back byte-exact.
+        // Select the file directly so Keep both can give it a distinct name in the Graph folder.
+        // The first download preserves the bytes of the existing occupant for the second readback.
         if (! WriteFilledTestFile(localSource / L"payload-00.bin", kFileBytes, 0x7Au))
         {
             stopFakeGraph();
-            Fail(L"R0f-Graph: failed to change the local payload for the replace step.");
+            Fail(L"R0f-Graph: failed to change the local payload for the matching-name Copy.");
             return true;
         }
-        state.taskA = StartFileOperationAndGetId(state.fileOps,
-                                                 FILESYSTEM_COPY,
-                                                 FolderWindow::Pane::Left,
-                                                 FolderWindow::Pane::Right,
-                                                 state.fsLocal,
-                                                 {localSource},
-                                                 std::filesystem::path(graphRoot),
-                                                 static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE),
-                                                 false,
-                                                 0,
-                                                 FolderWindow::FileOperationState::ExecutionMode::PerItem,
-                                                 false,
-                                                 graph);
+        answeredCollisionGeneration = 0u;
+        state.taskA                 = StartFileOperationAndGetId(state.fileOps,
+                                                                 FILESYSTEM_COPY,
+                                                                 FolderWindow::Pane::Left,
+                                                                 FolderWindow::Pane::Right,
+                                                                 state.fsLocal,
+                                                                 {localSource / L"payload-00.bin"},
+                                                                 std::filesystem::path(graphPath(L"source")),
+                                                                 FILESYSTEM_FLAG_NONE,
+                                                                 false,
+                                                                 0,
+                                                                 FolderWindow::FileOperationState::ExecutionMode::PerItem,
+                                                                 false,
+                                                                 graph);
         if (! state.taskA.has_value())
         {
             stopFakeGraph();
-            Fail(L"R0f-Graph: failed to start the replacing Copy to the fake Graph endpoint.");
+            Fail(L"R0f-Graph: failed to start the matching-name Copy to the fake Graph endpoint.");
             return true;
         }
         phaseStartTick  = nowTick;
@@ -9776,20 +10468,51 @@ case SelfTestState::Step::R0fGraph_FakeGraphReadWriteCreateRenameRecycle:
         return false;
     }
 
-    if (state.stepState == 3u)
+    if (state.stepState == 3u || state.stepState == 4u)
     {
-        using Task = FolderWindow::FileOperationState::Task;
+        using Task             = FolderWindow::FileOperationState::Task;
+        using Action           = Task::ConflictAction;
+        const bool folderMerge = state.stepState == 4u;
         if (Task* task = state.fileOps && state.taskA.has_value() ? state.fileOps->FindTask(state.taskA.value()) : nullptr)
         {
-            if (const auto prompt = TryGetConflictPromptCopy(task); prompt.has_value())
+            if (const auto prompt = TryGetConflictPromptCopy(task);
+                prompt && prompt->buttonsPublishable && ! prompt->metadataLoading && prompt->generation != answeredCollisionGeneration)
             {
-                if (prompt->bucket != Task::ConflictBucket::RegularFileExists || ! PromptHasAction(prompt.value(), Task::ConflictAction::Overwrite))
+                constexpr std::array replacementActions{Action::Overwrite,
+                                                        Action::ReplaceReadOnly,
+                                                        Action::ReplaceLink,
+                                                        Action::ReplaceOlder,
+                                                        Action::ReplaceNewer,
+                                                        Action::ReplaceSmaller,
+                                                        Action::ReplaceLarger};
+                if (! prompt->sourceMetadata.sizeKnown || prompt->sourceMetadata.sizeBytes != kFileBytes || ! prompt->destinationMetadata.sizeKnown ||
+                    prompt->destinationMetadata.sizeBytes != kFileBytes)
                 {
+                    task->RequestCancel();
                     stopFakeGraph();
-                    Fail(L"R0f-Graph: the Exists prompt on the identity-less Graph route must offer Overwrite.");
+                    Fail(L"R0f-Graph: the matching-name prompt lost the local or remote file size.");
                     return true;
                 }
-                task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::Overwrite, true);
+                const bool keepBothOffered = PromptHasAction(*prompt, Action::KeepBoth);
+                if ((! folderMerge && answeredCollisionGeneration != 0u) || prompt->bucket != Task::ConflictBucket::RegularFileExists ||
+                    keepBothOffered == folderMerge || ! PromptHasAction(*prompt, Action::Skip) || ! PromptHasAction(*prompt, Action::Cancel) ||
+                    std::ranges::any_of(replacementActions, [&](Action action) noexcept { return PromptHasAction(*prompt, action); }))
+                {
+                    task->RequestCancel();
+                    stopFakeGraph();
+                    Fail(folderMerge ? L"R0f-Graph: expected Skip and Cancel without replacement on a folder merge collision."
+                                     : L"R0f-Graph: expected one matching-name question offering Keep both, Skip, and Cancel without replacement.");
+                    return true;
+                }
+                if (! task->SubmitConflictDecision(prompt->generation, folderMerge ? Action::Skip : Action::KeepBoth, false))
+                {
+                    task->RequestCancel();
+                    stopFakeGraph();
+                    Fail(folderMerge ? L"R0f-Graph: could not submit Skip for a folder merge collision."
+                                     : L"R0f-Graph: could not submit Keep both for the matching-name Copy.");
+                    return true;
+                }
+                answeredCollisionGeneration = prompt->generation;
                 return false;
             }
         }
@@ -9798,12 +10521,54 @@ case SelfTestState::Step::R0fGraph_FakeGraphReadWriteCreateRenameRecycle:
         {
             return false;
         }
-        Debug::Perf::EmitValue(L"FileOps.SelfTest.R0fGraph.ReplaceOnGraphMs", nowTick - phaseStartTick, completed->second.hr);
-        if (FAILED(completed->second.hr) || completed->second.conflictPromptCount == 0u)
+        if (! folderMerge)
+        {
+            Debug::Perf::EmitValue(L"FileOps.SelfTest.R0fGraph.KeepBothOnGraphMs", nowTick - phaseStartTick, completed->second.hr);
+            if (FAILED(completed->second.hr) || answeredCollisionGeneration == 0u || completed->second.conflictPromptCount != 1u)
+            {
+                const std::wstring diagnostics = taskDiagnostics() + fixtureLog();
+                stopFakeGraph();
+                Fail(std::format(L"R0f-Graph: Keep both through the atomic-final writer failed (hr=0x{:08X}, prompts={}).{}",
+                                 static_cast<unsigned long>(completed->second.hr),
+                                 completed->second.conflictPromptCount,
+                                 diagnostics));
+                return true;
+            }
+            // The renamed leaf left one independent file to upload during the merge.
+            answeredCollisionGeneration = 0u;
+            state.taskA                 = StartFileOperationAndGetId(state.fileOps,
+                                                                     FILESYSTEM_COPY,
+                                                                     FolderWindow::Pane::Left,
+                                                                     FolderWindow::Pane::Right,
+                                                                     state.fsLocal,
+                                                                     {localSource},
+                                                                     std::filesystem::path(graphRoot),
+                                                                     FILESYSTEM_FLAG_RECURSIVE,
+                                                                     false,
+                                                                     0,
+                                                                     FolderWindow::FileOperationState::ExecutionMode::PerItem,
+                                                                     false,
+                                                                     graph);
+            if (! state.taskA.has_value())
+            {
+                stopFakeGraph();
+                Fail(L"R0f-Graph: failed to start the folder merge onto the fake Graph endpoint.");
+                return true;
+            }
+            phaseStartTick  = nowTick;
+            state.stepState = 4u;
+            return false;
+        }
+
+        const auto& results  = completed->second.sourceItemResults;
+        const auto* outcomes = results.size() == 1u && results.front() && results.front()->walkedOutcomes ? &*results.front()->walkedOutcomes : nullptr;
+        Debug::Perf::EmitValue(L"FileOps.SelfTest.R0fGraph.MergeOnGraphMs", nowTick - phaseStartTick, completed->second.hr);
+        if ((FAILED(completed->second.hr) && completed->second.hr != HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)) || completed->second.conflictPromptCount != 2u ||
+            ! outcomes || outcomes->completed != 1u || outcomes->skipped != 2u || outcomes->failed != 0u || outcomes->indeterminate != 0u)
         {
             const std::wstring diagnostics = taskDiagnostics() + fixtureLog();
             stopFakeGraph();
-            Fail(std::format(L"R0f-Graph: replacing through the atomic-final writer failed (hr=0x{:08X}, prompts={}).{}",
+            Fail(std::format(L"R0f-Graph: expected one copy and two skips during the folder merge (hr=0x{:08X}, prompts={}).{}",
                              static_cast<unsigned long>(completed->second.hr),
                              completed->second.conflictPromptCount,
                              diagnostics));
@@ -9836,11 +10601,11 @@ case SelfTestState::Step::R0fGraph_FakeGraphReadWriteCreateRenameRecycle:
             return true;
         }
         phaseStartTick  = nowTick;
-        state.stepState = 4u;
+        state.stepState = 5u;
         return false;
     }
 
-    if (state.stepState == 4u)
+    if (state.stepState == 5u)
     {
         const auto completed = state.taskA.has_value() ? state.completedTasks.find(state.taskA.value()) : state.completedTasks.end();
         if (completed == state.completedTasks.end())
@@ -9848,12 +10613,16 @@ case SelfTestState::Step::R0fGraph_FakeGraphReadWriteCreateRenameRecycle:
             return false;
         }
         const std::filesystem::path copied2 = localBase / L"copied-back-2" / L"source";
-        if (FAILED(completed->second.hr) || ! FilesEqualBytes(localSource / L"payload-00.bin", copied2 / L"payload-00.bin") ||
+        if (FAILED(completed->second.hr) || CountFilesRecursive(copied2) != kFileCount + 2u ||
+            ! FilesEqualBytes(localBack / L"source" / L"payload-00.bin", copied2 / L"payload-00.bin") ||
+            ! FilesEqualBytes(localSource / L"payload-00.bin", copied2 / L"payload-00 (2).bin") ||
+            ! FilesEqualBytes(localSource / L"payload-01.bin", copied2 / L"payload-01.bin") ||
+            ! FilesEqualBytes(localSource / L"payload-01.bin", copied2 / L"renamed.bin") ||
             ! FilesEqualBytes(localSource / L"payload-02.bin", copied2 / L"payload-02.bin"))
         {
             const std::wstring diagnostics = taskDiagnostics() + fixtureLog();
             stopFakeGraph();
-            Fail(std::format(L"R0f-Graph: the replaced object did not come back with the new bytes (hr=0x{:08X}).{}",
+            Fail(std::format(L"R0f-Graph: the readback after Keep both and the folder merge did not match all expected names and bytes (hr=0x{:08X}).{}",
                              static_cast<unsigned long>(completed->second.hr),
                              diagnostics));
             return true;
@@ -9875,7 +10644,7 @@ case SelfTestState::Step::R0fGraph_FakeGraphReadWriteCreateRenameRecycle:
             return true;
         }
         phaseStartTick  = nowTick;
-        state.stepState = 5u;
+        state.stepState = 6u;
         return false;
     }
 

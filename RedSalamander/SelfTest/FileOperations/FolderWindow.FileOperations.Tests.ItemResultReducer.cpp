@@ -573,6 +573,279 @@
     return passed;
 }
 
+[[nodiscard]] bool RunMatchingNameRuleMixedKindsSelfTest(SelfTestState& state, const std::filesystem::path& root) noexcept
+{
+    using Task               = FolderWindow::FileOperationState::Task;
+    using Action             = Task::ConflictAction;
+    using Bucket             = Task::ConflictBucket;
+    using Pane               = FolderWindow::Pane;
+    using Mode               = FolderWindow::FileOperationState::ExecutionMode;
+    const auto incoming      = root / L"incoming";
+    const auto outgoing      = root / L"outgoing";
+    const auto otherIncoming = root / L"other-incoming";
+    const auto first         = incoming / L"matching.bin";
+    const auto last          = otherIncoming / first.filename();
+    const auto matching      = outgoing / first.filename();
+    const auto fileSource    = incoming / L"file-over-folder";
+    const auto folderTarget  = outgoing / fileSource.filename();
+    const auto folderSource  = incoming / L"folder-over-file";
+    const auto fileTarget    = outgoing / folderSource.filename();
+    const auto linkSource    = incoming / L"file-over-link";
+    const auto linkTarget    = outgoing / linkSource.filename();
+    const auto linkReferent  = root / L"link-referent";
+    const auto marker        = L"contents.bin";
+    if (! RecreateEmptyDirectory(folderSource) || ! RecreateEmptyDirectory(folderTarget) || ! RecreateEmptyDirectory(otherIncoming) ||
+        ! RecreateEmptyDirectory(linkReferent) || ! SelfTest::WriteTextFile(first, "one incoming file") ||
+        ! SelfTest::WriteTextFile(last, "another incoming file") || ! SelfTest::WriteTextFile(matching, "the existing file") ||
+        ! SelfTest::WriteTextFile(fileSource, "incoming regular file") || ! SelfTest::WriteTextFile(folderTarget / marker, "existing directory contents") ||
+        ! SelfTest::WriteTextFile(folderSource / marker, "incoming directory contents") || ! SelfTest::WriteTextFile(fileTarget, "existing regular file") ||
+        ! SelfTest::WriteTextFile(linkReferent / marker, "junction referent contents"))
+        return false;
+
+    std::vector<std::filesystem::path> selected{first, fileSource, folderSource};
+    const bool includeLink = TryCreateJunction(linkTarget, linkReferent);
+    bool linkRemoved       = false;
+    const auto retireLink  = wil::scope_exit([&]() noexcept
+    {
+        if (includeLink && ! linkRemoved)
+            static_cast<void>(RemoveDirectoryW(linkTarget.c_str()));
+    });
+    if (includeLink)
+    {
+        if (! SelfTest::WriteTextFile(linkSource, "incoming file for the junction"))
+            return false;
+        selected.push_back(linkSource);
+    }
+    else
+    {
+        AppendLog(L"Mixed-kind Move could not create the optional destination junction.");
+    }
+    // Sharing the first destination makes the host process these selected roots in order.
+    // Its bytes never change, so the last file can also prove the rule survived both mismatches.
+    selected.push_back(last);
+    uint64_t id             = 0u;
+    const auto retire       = wil::scope_exit([&]() noexcept
+    {
+        if (id != 0u && CancelOutstandingSelfTestOperations(state.fileOps))
+        {
+            state.fileOps->DismissCompletedTask(id);
+            state.fileOps->DebugRemoveDiagnosticsForTask(id);
+            state.completedTasks.erase(id);
+        }
+    });
+    const HRESULT admission = state.fileOps->AdmitOperation(
+        FILESYSTEM_MOVE, Pane::Left, Pane::Right, state.fsLocal, selected, outgoing, FILESYSTEM_FLAG_NONE, false, 0u, Mode::PerItem, false, state.fsLocal, &id);
+    if (admission != S_OK || id == 0u)
+        return false;
+
+    const auto absent = [](const std::filesystem::path& path) noexcept
+    {
+        std::error_code error;
+        return ! std::filesystem::exists(path, error) && ! error;
+    };
+    const auto expectedPrompts = selected.size() - 1u;
+    uint64_t generation        = 0u;
+    size_t prompts             = 0u;
+    bool promptShape           = true;
+    const auto done            = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        auto* const task  = state.fileOps->FindTask(id);
+        const auto prompt = TryGetConflictPromptCopy(task);
+        if (task && prompt && prompt->generation != generation && prompt->buttonsPublishable)
+        {
+            bool expected = prompts < expectedPrompts && NavigationLocation::EqualsNoCase(prompt->sourcePath, selected[prompts].native()) &&
+                            NavigationLocation::EqualsNoCase(prompt->destinationPath, (outgoing / selected[prompts].filename()).native());
+            if (prompts == 0u)
+                expected = expected && prompt->bucket == Bucket::RegularFileExists && PromptHasAction(*prompt, Action::DiscardSourceMatchingNames);
+            else
+            {
+                const auto expectedBucket = prompts < 3u ? Bucket::TypeMismatch : Bucket::DestinationLink;
+                expected                  = expected && absent(first) && prompt->bucket == expectedBucket && PromptHasAction(*prompt, Action::Skip) &&
+                                            ! PromptHasAction(*prompt, Action::DiscardSource) && ! PromptHasAction(*prompt, Action::DiscardSourceMatchingNames);
+            }
+            promptShape       = promptShape && expected;
+            const auto answer = ! expected ? Action::Cancel : prompts == 0u ? Action::DiscardSourceMatchingNames : Action::Skip;
+            if (task->SubmitConflictDecision(prompt->generation, answer, false))
+            {
+                generation = prompt->generation;
+                ++prompts;
+            }
+        }
+        return state.completedTasks.contains(id) && ! state.fileOps->HasActiveOperations();
+    },
+        {.timeout = SelfTest::Scale(std::chrono::seconds(15)), .operationName = L"matching-name Move with mixed collision types"});
+    if (! done.conditionMet)
+        return false;
+
+    wil::com_ptr<IFileSystemIO> io;
+    if (! state.fsLocal.try_query_to(io.put()))
+        return false;
+    const auto holds = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string bytes;
+        return ReadFileTextFsIo(io, path, bytes) && bytes == expected;
+    };
+    const DWORD linkAttributes = includeLink ? GetFileAttributesW(linkTarget.c_str()) : 0u;
+    const bool disk = absent(first) && absent(last) && holds(matching, "the existing file") && holds(fileSource, "incoming regular file") &&
+                      holds(folderTarget / marker, "existing directory contents") && holds(folderSource / marker, "incoming directory contents") &&
+                      holds(fileTarget, "existing regular file") &&
+                      (! includeLink || (linkAttributes != INVALID_FILE_ATTRIBUTES && (linkAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u &&
+                                         holds(linkSource, "incoming file for the junction") && holds(linkReferent / marker, "junction referent contents")));
+    linkRemoved     = includeLink && RemoveDirectoryW(linkTarget.c_str()) != FALSE;
+    std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> cards;
+    state.fileOps->CollectCompletedTasks(cards);
+    const auto card          = std::ranges::find(cards, id, &FolderWindow::FileOperationState::CompletedTaskSummary::taskId);
+    const auto& completion   = state.completedTasks.at(id);
+    const bool typed         = completion.hr == S_FALSE && card != cards.end() && card->alreadyThereSourceRemovedCount == 2u &&
+                               card->skippedWorkItemCount == selected.size() - 2u && card->failedWorkItemCount == 0u && card->publishedItemCount == 0u &&
+                               completion.bridgeStageCreateCount == 0u;
+    const std::wstring purge = PurgeExpectedRecycledTestItems(2u);
+    const bool passed        = promptShape && prompts == expectedPrompts && disk && (! includeLink || linkRemoved) && typed && purge.empty();
+    AppendLog(std::format(L"Matching-name Move with mixed types: link={} prompts={}/{} shape={} disk={} typed={} hr=0x{:08X} purge='{}' passed={}.",
+                          includeLink,
+                          prompts,
+                          expectedPrompts,
+                          promptShape,
+                          disk,
+                          typed,
+                          static_cast<unsigned long>(completion.hr),
+                          purge,
+                          passed));
+    return passed;
+}
+
+constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_FILEOPS_RECYCLE_DESTROY_PATH";
+
+[[nodiscard]] bool HasSourceOnlyMoveDestroyedDiagnostic(FolderWindow::FileOperationState& operations,
+                                                        uint64_t taskId,
+                                                        const std::filesystem::path& source,
+                                                        const std::filesystem::path& destination) noexcept
+{
+    using State = FolderWindow::FileOperationState;
+    std::vector<State::TaskDiagnosticEntry> diagnostics;
+    operations.CollectDiagnostics(diagnostics);
+    return std::ranges::count_if(diagnostics,
+                                 [&](const auto& entry) noexcept
+    {
+        return entry.taskId == taskId && entry.severity == State::DiagnosticSeverity::Error && entry.status == COPYENGINE_E_RECYCLE_FORCE_NUKE &&
+               entry.category == L"delete.recycle.destroyed" && entry.userText.messageId == IDS_FILEOPS_RECYCLE_DESTROYED &&
+               entry.sourcePath == source.native() && entry.destinationPath == destination.native();
+    }) == 1;
+}
+
+[[nodiscard]] bool RunMoveSourceRemovalWithWeakIdentitySelfTest(SelfTestState& state, const std::filesystem::path& root) noexcept
+{
+    using Task                            = FolderWindow::FileOperationState::Task;
+    using Action                          = Task::ConflictAction;
+    using Pane                            = FolderWindow::Pane;
+    using Mode                            = FolderWindow::FileOperationState::ExecutionMode;
+    const auto first                      = root / L"proved" / L"document.txt";
+    const auto weak                       = root / L"weak" / first.filename();
+    const auto destination                = root / L"destination" / first.filename();
+    const auto recycled                   = std::filesystem::path(first.native() + L".selftest-recycled");
+    constexpr std::string_view firstBytes = "one source";
+    constexpr std::string_view weakBytes  = "two source";
+    constexpr std::string_view savedBytes = "saved data";
+    if (! RecreateEmptyDirectory(first.parent_path()) || ! RecreateEmptyDirectory(weak.parent_path()) || ! RecreateEmptyDirectory(destination.parent_path()) ||
+        ! SelfTest::WriteTextFile(first, firstBytes) || ! SelfTest::WriteTextFile(weak, weakBytes) || ! SelfTest::WriteTextFile(destination, savedBytes))
+        return false;
+
+    const RedSalamander::TestSupport::ScopedEnvironmentVariable noFileId(kSelfTestEnvBindIdentityUnsupportedPath, weak.native());
+    const RedSalamander::TestSupport::ScopedEnvironmentVariable recycleWitness(L"REDSALAMANDER_FILEOPS_RECYCLE_RENAME_WITNESS_PATH", first.native());
+    const RedSalamander::TestSupport::ScopedEnvironmentVariable refuseWeakRecycle(L"REDSALAMANDER_FILEOPS_RECYCLE_LONG_PATH", weak.native());
+    uint64_t taskId   = 0u;
+    const auto retire = wil::scope_exit([&]() noexcept
+    {
+        if (taskId != 0u && CancelOutstandingSelfTestOperations(state.fileOps))
+        {
+            state.fileOps->DismissCompletedTask(taskId);
+            state.fileOps->DebugRemoveDiagnosticsForTask(taskId);
+            state.completedTasks.erase(taskId);
+        }
+    });
+    // Both names map to the same destination. Admission keeps their collision decisions in selection order.
+    const HRESULT admission = state.fileOps->AdmitOperation(FILESYSTEM_MOVE,
+                                                            Pane::Left,
+                                                            Pane::Right,
+                                                            state.fsLocal,
+                                                            {first, weak},
+                                                            destination.parent_path(),
+                                                            FILESYSTEM_FLAG_NONE,
+                                                            false,
+                                                            0u,
+                                                            Mode::PerItem,
+                                                            false,
+                                                            state.fsLocal,
+                                                            &taskId);
+    if (admission != S_OK || taskId == 0u)
+        return false;
+
+    uint64_t generation = 0u;
+    size_t questions    = 0u;
+    bool expected       = true;
+    const auto done     = RedSalamander::TestSupport::PumpMessagesUntil(
+        [&]() noexcept
+    {
+        auto* const task  = state.fileOps->FindTask(taskId);
+        const auto prompt = TryGetConflictPromptCopy(task);
+        if (task && prompt && prompt->generation != generation && ! prompt->metadataLoading && prompt->buttonsPublishable)
+        {
+            const bool firstQuestion = questions == 0u;
+            expected          = expected && questions < 2u && prompt->bucket == Task::ConflictBucket::RegularFileExists &&
+                                NavigationLocation::EqualsNoCase(prompt->sourcePath, firstQuestion ? first.native() : weak.native()) &&
+                                NavigationLocation::EqualsNoCase(prompt->destinationPath, destination.native()) &&
+                                prompt->comparison.size == FileOperations::ConflictSizeRelation::Same && PromptHasAction(*prompt, Action::DiscardSource) &&
+                                (firstQuestion ? PromptHasAction(*prompt, Action::DiscardSourceSameSize)
+                                               : PromptHasAction(*prompt, Action::Skip) && ! PromptHasAction(*prompt, Action::DiscardSourceSameSize) &&
+                                                     ! PromptHasAction(*prompt, Action::DiscardSourceMatchingNames));
+            const auto answer = ! expected ? Action::Cancel : firstQuestion ? Action::DiscardSourceSameSize : Action::Skip;
+            if (! expected)
+                AppendLog(std::format(L"Weak identity Move, question {}: bucket={}, one file={}, same size={}, matching names={}, skip={}.",
+                                      questions + 1u,
+                                      static_cast<unsigned int>(prompt->bucket),
+                                      PromptHasAction(*prompt, Action::DiscardSource),
+                                      PromptHasAction(*prompt, Action::DiscardSourceSameSize),
+                                      PromptHasAction(*prompt, Action::DiscardSourceMatchingNames),
+                                      PromptHasAction(*prompt, Action::Skip)));
+            if (! task->SubmitConflictDecision(prompt->generation, answer, false))
+            {
+                expected = false;
+                task->RequestCancel();
+            }
+            generation = prompt->generation;
+            ++questions;
+        }
+        return state.completedTasks.contains(taskId) && ! state.fileOps->HasActiveOperations();
+    },
+        {.timeout = SelfTest::Scale(std::chrono::seconds(15)), .operationName = L"Move discard rule with an identity-less source"});
+    if (! done.conditionMet)
+        return false;
+
+    wil::com_ptr<IFileSystemIO> io;
+    if (! state.fsLocal.try_query_to(io.put()))
+        return false;
+    const auto holds = [&](const std::filesystem::path& path, std::string_view bytes) noexcept
+    {
+        std::string actual;
+        return ReadFileTextFsIo(io, path, actual) && actual == bytes;
+    };
+    std::error_code error;
+    const bool disk =
+        ! std::filesystem::exists(first, error) && ! error && holds(recycled, firstBytes) && holds(weak, weakBytes) && holds(destination, savedBytes);
+    const auto& result = state.completedTasks.at(taskId);
+    const auto& items  = result.sourceItemResults;
+    const bool typed   = result.hr == S_FALSE && result.alreadyThereSourceRemovedCount == 1u && result.bridgeStageCreateCount == 0u && items.size() == 2u &&
+                         items[0] && items[0]->sourceDisposition == FileOperations::SourceDisposition::Removed &&
+                         items[0]->publication == FileOperations::PublicationState::NotPublished && items[1] &&
+                         items[1]->completion == FileOperations::ItemCompletion::Skipped &&
+                         items[1]->sourceDisposition == FileOperations::SourceDisposition::Retained;
+    const std::wstring purge = PurgeExpectedRecycledTestItems(0u);
+    AppendLog(std::format(
+        L"Move discard rule with an identity-less source: questions={} offers={} disk={} typed={} purge='{}'.", questions, expected, disk, typed, purge));
+    return expected && questions == 2u && disk && typed && purge.empty();
+}
+
 [[nodiscard]] bool RunFileOperationNativeMoveSourceOnlySelfTest(SelfTestState& state) noexcept
 {
     using Task   = FolderWindow::FileOperationState::Task;
@@ -583,14 +856,17 @@
     {
         Root,
         AllDiscard,
+        MatchingNames,
         DiscardAndSkip,
         DiscardAndRename,
         ChangedRoot,
         ChangedMergeChild,
         ReplacedDestination,
+        DestinationOpenForWrite,
         MissingDestination,
         LateOccupant,
-        RenameAndUnknown
+        RenameAndUnknown,
+        RecycleDestroyed
     };
     const auto root = state.tempRoot / L"native-source-only";
     wil::com_ptr<IFileSystemIO> io;
@@ -610,32 +886,42 @@
     size_t index                             = 0u;
     for (const Shape shape : {Shape::Root,
                               Shape::AllDiscard,
+                              Shape::MatchingNames,
                               Shape::DiscardAndSkip,
                               Shape::DiscardAndRename,
                               Shape::ChangedRoot,
                               Shape::ChangedMergeChild,
                               Shape::ReplacedDestination,
+                              Shape::DestinationOpenForWrite,
                               Shape::MissingDestination,
                               Shape::LateOccupant,
-                              Shape::RenameAndUnknown})
+                              Shape::RenameAndUnknown,
+                              Shape::RecycleDestroyed})
     {
-        const auto caseRoot      = root / std::to_wstring(index++);
-        const auto destParent    = caseRoot / L"outgoing";
-        const bool unknown       = shape == Shape::RenameAndUnknown;
-        const bool changedSource = shape == Shape::ChangedRoot || shape == Shape::ChangedMergeChild;
-        const bool replaceTarget = shape == Shape::ReplacedDestination;
-        const bool removeTarget  = shape == Shape::MissingDestination;
-        const bool invalidated   = changedSource || replaceTarget || removeTarget;
+        const auto caseRoot         = root / std::to_wstring(index++);
+        const auto destParent       = caseRoot / L"outgoing";
+        const bool unknown          = shape == Shape::RenameAndUnknown;
+        const bool recycleDestroyed = shape == Shape::RecycleDestroyed;
+        const bool changedSource    = shape == Shape::ChangedRoot || shape == Shape::ChangedMergeChild;
+        const bool replaceTarget    = shape == Shape::ReplacedDestination;
+        const bool removeTarget     = shape == Shape::MissingDestination;
+        const bool pinRefused       = shape == Shape::DestinationOpenForWrite;
+        const bool invalidated      = changedSource || replaceTarget || removeTarget || pinRefused;
+        const bool matchingNames    = shape == Shape::MatchingNames;
+        const bool discardAndSkip   = shape == Shape::DiscardAndSkip;
         const bool merge =
-            unknown || shape == Shape::AllDiscard || shape == Shape::DiscardAndSkip || shape == Shape::DiscardAndRename || shape == Shape::ChangedMergeChild;
-        const auto leafName       = merge ? L"album" : L"alpha.txt";
-        const auto selected       = caseRoot / L"incoming" / leafName;
-        const auto target         = destParent / leafName;
-        const auto first          = merge ? selected / L"alpha.txt" : selected;
-        const auto firstTarget    = merge ? target / L"alpha.txt" : target;
-        const auto second         = selected / L"beta.txt";
-        const auto secondTarget   = target / L"beta.txt";
-        const auto previousTarget = destParent / L"previous-target.txt";
+            unknown || matchingNames || shape == Shape::AllDiscard || discardAndSkip || shape == Shape::DiscardAndRename || shape == Shape::ChangedMergeChild;
+        const auto leafName                      = merge ? L"album" : L"alpha.txt";
+        const auto selected                      = caseRoot / L"incoming" / leafName;
+        const auto target                        = destParent / leafName;
+        const auto first                         = merge ? selected / L"alpha.txt" : selected;
+        const auto firstTarget                   = merge ? target / L"alpha.txt" : target;
+        const auto second                        = selected / L"beta.txt";
+        const auto secondTarget                  = target / L"beta.txt";
+        const auto nested                        = selected / L"subfolder" / L"gamma.txt";
+        const auto nestedTarget                  = target / L"subfolder" / L"gamma.txt";
+        const auto previousTarget                = destParent / L"previous-target.txt";
+        const std::string nestedDestinationBytes = "Existing item of a different size";
         if (! RecreateEmptyDirectory(first.parent_path()) || ! RecreateEmptyDirectory(firstTarget.parent_path()) ||
             ! WriteFileTextFsIo(io, first, sourceBytes) ||
             (shape != Shape::LateOccupant && ! unknown && ! WriteFileTextFsIo(io, firstTarget, destinationBytes)))
@@ -654,6 +940,8 @@
             return ! error;
         };
         if ((shape == Shape::AllDiscard || invalidated) && ! matchLastWrite(first, firstTarget))
+            return false;
+        if (discardAndSkip && (! matchLastWrite(first, firstTarget) || ! matchLastWrite(second, secondTarget)))
             return false;
         std::vector<std::filesystem::path> repeatedTargets;
         if (shape == Shape::AllDiscard)
@@ -675,10 +963,24 @@
         const auto originalTime = std::filesystem::last_write_time(first, timestampError);
         if (timestampError)
             return false;
+        if (matchingNames)
+        {
+            if (! RecreateEmptyDirectory(nested.parent_path()) || ! RecreateEmptyDirectory(nestedTarget.parent_path()) ||
+                ! WriteFileTextFsIo(io, nested, sourceBytes) || ! WriteFileTextFsIo(io, nestedTarget, nestedDestinationBytes))
+                return false;
+            std::filesystem::last_write_time(firstTarget, originalTime + std::chrono::hours(24), timestampError);
+            if (timestampError)
+                return false;
+            std::filesystem::last_write_time(secondTarget, originalTime - std::chrono::hours(24), timestampError);
+            if (timestampError)
+                return false;
+        }
         uint64_t id = 0u;
         const RedSalamander::TestSupport::ScopedEnvironmentVariable lateOccupant(
             L"REDSALAMANDER_FILEOPS_NATIVE_MOVE_FILE_COLLISION_PATH",
             shape == Shape::LateOccupant ? std::optional<std::wstring_view>(target.native()) : std::nullopt);
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable destroyedSource(
+            kSourceOnlyMoveRecycleDestroyPath, recycleDestroyed ? std::optional<std::wstring_view>(first.native()) : std::nullopt);
         const auto restoreUnknownReceipt = wil::scope_exit([&]() noexcept
         {
             if (unknown)
@@ -714,17 +1016,37 @@
         size_t prompts          = 0u;
         bool expectedQuestions  = true;
         bool changed            = false;
-        const auto done         = RedSalamander::TestSupport::PumpMessagesUntil(
+        bool discardedAlpha     = false;
+        wil::unique_hfile interferingWriter;
+        const auto done = RedSalamander::TestSupport::PumpMessagesUntil(
             [&]() noexcept
         {
             auto* const task  = state.fileOps->FindTask(id);
             const auto prompt = TryGetConflictPromptCopy(task);
             if (task && prompt && prompt->generation != lastGeneration && ! prompt->metadataLoading && prompt->buttonsPublishable)
             {
-                const bool shouldSkip    = shape == Shape::DiscardAndSkip && std::filesystem::path(prompt->sourcePath).filename() == L"beta.txt";
-                const Action anticipated = shape == Shape::AllDiscard ? Action::DiscardSourceSameSizeAndDate : Action::DiscardSource;
+                const bool shouldSkip    = discardAndSkip && prompts != 0u;
+                const Action anticipated = matchingNames                ? Action::DiscardSourceMatchingNames
+                                           : shape == Shape::AllDiscard ? Action::DiscardSourceSameSizeAndDate
+                                                                        : Action::DiscardSource;
                 const bool offered       = PromptHasAction(prompt.value(), anticipated);
-                expectedQuestions        = expectedQuestions && offered;
+                expectedQuestions        = expectedQuestions && offered &&
+                                           (merge || (! PromptHasAction(*prompt, Action::DiscardSourceMatchingNames) &&
+                                                      ! PromptHasAction(*prompt, Action::DiscardSourceSameSizeAndDate)));
+                if (discardAndSkip)
+                {
+                    // Whichever collision appears first, Apply to all on the one-file action must
+                    // leave the other equal-size, equal-date collision waiting for its own answer.
+                    const auto leaf    = std::filesystem::path(prompt->sourcePath).filename();
+                    const bool isAlpha = leaf == first.filename();
+                    const bool isBeta  = leaf == second.filename();
+                    if (! shouldSkip)
+                        discardedAlpha = isAlpha;
+                    expectedQuestions = expectedQuestions && (isAlpha || isBeta) &&
+                                        (shouldSkip ? prompts == 1u && isAlpha != discardedAlpha && PromptHasAction(*prompt, Action::Skip)
+                                                    : prompt->applyToAllEligible && prompt->comparison.size == FileOperations::ConflictSizeRelation::Same &&
+                                                          prompt->comparison.date == FileOperations::ConflictDateRelation::Same);
+                }
                 if (invalidated && ! changed)
                 {
                     constexpr auto revisionFlags =
@@ -744,6 +1066,17 @@
                                   original.authority.identity.objectId == written.authority.identity.objectId &&
                                   original.authority.identity.revisionId != written.authority.identity.revisionId && hasBytes(first, changedBytes);
                     }
+                    else if (pinRefused)
+                    {
+                        interferingWriter.reset(CreateFileW(firstTarget.c_str(),
+                                                            FILE_WRITE_DATA,
+                                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                            nullptr,
+                                                            OPEN_EXISTING,
+                                                            FILE_ATTRIBUTE_NORMAL,
+                                                            nullptr));
+                        changed = static_cast<bool>(interferingWriter);
+                    }
                     else
                     {
                         std::filesystem::rename(firstTarget, previousTarget, timestampError);
@@ -758,8 +1091,11 @@
                     expectedQuestions = expectedQuestions && hasBytes(firstTarget, sourceBytes);
                     SetFileOpsManagedCleanupUnknownOutcomeForSelfTest(1u);
                 }
-                if (task->SubmitConflictDecision(
-                        prompt->generation, offered && (! invalidated || changed) ? (shouldSkip ? Action::Skip : anticipated) : Action::Cancel, invalidated))
+                const bool validAnswer =
+                    offered && (! invalidated || changed) && (! discardAndSkip || expectedQuestions) && (! recycleDestroyed || prompts == 0u);
+                if (task->SubmitConflictDecision(prompt->generation,
+                                                 validAnswer ? (shouldSkip ? Action::Skip : anticipated) : Action::Cancel,
+                                                 invalidated || (discardAndSkip && ! shouldSkip)))
                 {
                     lastGeneration = prompt->generation;
                     ++prompts;
@@ -770,16 +1106,21 @@
             {.timeout = SelfTest::Scale(std::chrono::seconds(15)), .operationName = L"Native Move source-only collision"});
         if (! done.conditionMet)
             return false;
+        interferingWriter.reset();
 
         const auto& ended    = state.completedTasks.at(id);
         const auto* item     = ended.sourceItemResults.size() == 1u && ended.sourceItemResults.front() ? &ended.sourceItemResults.front().value() : nullptr;
-        const bool retained  = unknown || shape == Shape::DiscardAndSkip || invalidated;
+        const bool retained  = unknown || discardAndSkip || invalidated;
         const bool published = unknown || shape == Shape::DiscardAndRename || shape == Shape::ChangedMergeChild;
-        const unsigned long discardCount = unknown || invalidated ? 0u : shape == Shape::AllDiscard ? allDiscardLeaves : 1u;
-        const size_t expectedPrompts     = shape == Shape::DiscardAndSkip ? 2u : 1u;
+        const unsigned long discardCount = unknown || invalidated || recycleDestroyed ? 0u
+                                           : shape == Shape::AllDiscard               ? allDiscardLeaves
+                                           : matchingNames                            ? 3u
+                                                                                      : 1u;
+        const size_t expectedPrompts     = discardAndSkip ? 2u : 1u;
         std::error_code error;
-        const bool sourceMatches      = std::filesystem::exists(selected, error) == retained && ! error &&
-                                        ((! unknown && shape != Shape::DiscardAndSkip) || hasBytes(second, sourceBytes)) &&
+        const bool sourceMatches      = std::filesystem::exists(selected, error) == retained && ! error && (! unknown || hasBytes(second, sourceBytes)) &&
+                                        (! discardAndSkip || (! std::filesystem::exists(discardedAlpha ? first : second, error) && ! error &&
+                                                              hasBytes(discardedAlpha ? second : first, sourceBytes))) &&
                                         (! invalidated || (changed && hasBytes(first, changedSource ? changedBytes : sourceBytes)));
         const bool firstTargetMatches = removeTarget ? ! std::filesystem::exists(firstTarget, error) && ! error
                                                      : hasBytes(firstTarget,
@@ -789,22 +1130,53 @@
         const bool targetMatches =
             firstTargetMatches && (! (replaceTarget || removeTarget) || hasBytes(previousTarget, destinationBytes)) &&
             (! merge || hasBytes(secondTarget, shape == Shape::DiscardAndRename || shape == Shape::ChangedMergeChild ? sourceBytes : destinationBytes)) &&
+            (! matchingNames || hasBytes(nestedTarget, nestedDestinationBytes)) &&
             std::ranges::all_of(repeatedTargets, [&](const auto& dest) noexcept { return hasBytes(dest, destinationBytes); });
         std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> cards;
         state.fileOps->CollectCompletedTasks(cards);
-        const auto card               = std::ranges::find(cards, id, &FolderWindow::FileOperationState::CompletedTaskSummary::taskId);
-        const std::wstring purge      = PurgeExpectedRecycledTestItems(discardCount);
-        const HRESULT expectedStatus  = unknown ? HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) : retained ? S_FALSE : S_OK;
-        const auto expectedCompletion = unknown    ? FileOperations::ItemCompletion::Indeterminate
-                                        : retained ? FileOperations::ItemCompletion::Skipped
-                                                   : FileOperations::ItemCompletion::Completed;
+        const auto card                  = std::ranges::find(cards, id, &FolderWindow::FileOperationState::CompletedTaskSummary::taskId);
+        const std::wstring purge         = PurgeExpectedRecycledTestItems(discardCount);
+        const HRESULT expectedItemStatus = unknown            ? HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)
+                                           : invalidated      ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH)
+                                           : recycleDestroyed ? COPYENGINE_E_RECYCLE_FORCE_NUKE
+                                           : retained         ? S_FALSE
+                                                              : S_OK;
+        const bool changedMergeChild     = shape == Shape::ChangedMergeChild;
+        // The root retains the exact failure. The task also accounts for the independent rename.
+        const HRESULT expectedTaskStatus = changedMergeChild ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : expectedItemStatus;
+        const auto expectedCompletion    = unknown                           ? FileOperations::ItemCompletion::Indeterminate
+                                           : invalidated || recycleDestroyed ? FileOperations::ItemCompletion::Failed
+                                           : retained                        ? FileOperations::ItemCompletion::Skipped
+                                                                             : FileOperations::ItemCompletion::Completed;
+        bool changedMergeMatches         = true;
+        if (changedMergeChild)
+        {
+            std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry> diagnostics;
+            state.fileOps->CollectDiagnostics(diagnostics);
+            const bool staleChildReported = std::ranges::any_of(diagnostics,
+                                                                [&](const auto& entry) noexcept
+            {
+                return entry.taskId == id && entry.category == L"bridge.move.discardSource.distinctnessChanged" &&
+                       entry.status == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && std::filesystem::path(entry.sourcePath).filename() == first.filename() &&
+                       std::filesystem::path(entry.destinationPath).filename() == firstTarget.filename();
+            });
+            changedMergeMatches = staleChildReported && item && item->walkedOutcomes && item->walkedOutcomes->completed == 1u &&
+                                  item->walkedOutcomes->failed == 1u && item->walkedOutcomes->skipped == 0u && item->walkedOutcomes->indeterminate == 0u &&
+                                  card != cards.end() && card->completedWorkItemCount == 1u && card->failedWorkItemCount == 1u &&
+                                  card->skippedWorkItemCount == 0u && card->indeterminateWorkItemCount == 0u;
+        }
         const bool typed =
-            ended.hr == expectedStatus && item && item->status == expectedStatus && item->completion == expectedCompletion &&
+            ended.hr == expectedTaskStatus && item && item->status == expectedItemStatus && item->completion == expectedCompletion && changedMergeMatches &&
             item->strategy == FileOperations::OperationStrategy::Native &&
             item->publication == (published ? FileOperations::PublicationState::Published : FileOperations::PublicationState::NotPublished) &&
             (unknown ? TakeFileOpsManagedCleanupUnknownOutcomeAttemptsForSelfTest() == 1u
                      : item->sourceDisposition == (retained ? FileOperations::SourceDisposition::Retained : FileOperations::SourceDisposition::Removed)) &&
-            card != cards.end() && card->alreadyThereSourceRemovedCount == discardCount && ended.bridgeStageCreateCount == 0u;
+            card != cards.end() && card->alreadyThereSourceRemovedCount == discardCount && ended.bridgeStageCreateCount == 0u &&
+            (! invalidated || (card->skippedItemCount == 0u && card->failedItemCount > 0u)) &&
+            (! recycleDestroyed || (GetEnvVarTrimmed(kSourceOnlyMoveRecycleDestroyPath).empty() && card->failedItemCount == 1u &&
+                                    card->removedSourceCount == 1u && card->publishedItemCount == 0u && card->unknownSourceCount == 0u &&
+                                    card->skippedItemCount == 0u && HasSourceOnlyMoveDestroyedDiagnostic(*state.fileOps, id, first, firstTarget))) &&
+            (! discardAndSkip || (card->skippedWorkItemCount == 1u && card->failedWorkItemCount == 0u));
         const bool passed = expectedQuestions && prompts == expectedPrompts && sourceMatches && targetMatches && typed && purge.empty();
         if (shape == Shape::AllDiscard)
             Debug::Perf::EmitDurationUs(L"FileOps.SelfTest.NativeCollisionRepeat",
@@ -813,19 +1185,21 @@
                                         allDiscardLeaves,
                                         prompts,
                                         passed ? S_OK : E_FAIL);
-        AppendLog(std::format(L"Native source-only Move shape {} status=0x{:08X} prompts={} eligible={} source={} destination={} typed={} purge={}.",
-                              static_cast<unsigned int>(shape),
-                              static_cast<unsigned long>(ended.hr),
-                              prompts,
-                              expectedQuestions,
-                              sourceMatches,
-                              targetMatches,
-                              typed,
-                              purge));
+        AppendLog(std::format(
+            L"Native source-only Move shape {} status=0x{:08X} itemStatus=0x{:08X} prompts={} eligible={} source={} destination={} typed={} purge={}.",
+            static_cast<unsigned int>(shape),
+            static_cast<unsigned long>(ended.hr),
+            static_cast<unsigned long>(item ? item->status : E_PENDING),
+            prompts,
+            expectedQuestions,
+            sourceMatches,
+            targetMatches,
+            typed,
+            purge));
         if (! passed)
             return false;
     }
-    return true;
+    return RunMatchingNameRuleMixedKindsSelfTest(state, root / L"mixed-kinds") && RunMoveSourceRemovalWithWeakIdentitySelfTest(state, root / L"weak-identity");
 }
 
 [[nodiscard]] bool RunFileOperationSharedTransferSelfTests(SelfTestState& state, std::wstring& failure) noexcept
@@ -948,6 +1322,223 @@ namespace FileOperationItemResultReducerSelfTestInternal
            SUCCEEDED(writer->Commit());
 }
 } // namespace FileOperationItemResultReducerSelfTestInternal
+
+[[nodiscard]] bool RunFileOperationNativeMoveExpectedSourceTaskSelfTest(FolderWindow::FileOperationState& fileOperations,
+                                                                        const wil::com_ptr<IFileSystem>& localFileSystem,
+                                                                        const std::filesystem::path& testRoot) noexcept
+{
+    using Task        = FolderWindow::FileOperationState::Task;
+    using Completion  = FileOperations::ItemCompletion;
+    using Publication = FileOperations::PublicationState;
+    using Disposition = FileOperations::SourceDisposition;
+    enum class Scenario
+    {
+        Unchanged,
+        RegularReplacement,
+        DirectoryReplacement,
+        RegularReplacementAtCollision,
+    };
+    constexpr std::string_view original    = "original bytes";
+    constexpr std::string_view replacement = "modified bytes";
+    static_assert(original.size() == replacement.size());
+    const auto root    = testRoot / L"native-move-expected-source";
+    const auto move    = localFileSystem.try_query<IFileSystemMoveWithExpectedSource>();
+    const auto binding = localFileSystem.try_query<IFileSystemObjectBinding>();
+    const auto io      = localFileSystem.try_query<IFileSystemIO>();
+    if (! move || ! binding || ! io || ! RecreateEmptyDirectory(root))
+    {
+        AppendLog(L"Native expected-source Move: Local capability or fixture root unavailable.");
+        return false;
+    }
+    const auto cleanup = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const auto holds   = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string bytes;
+        return ReadFileTextFsIo(io, path, bytes) && bytes == expected;
+    };
+
+    const auto runToken = (static_cast<uint64_t>(GetCurrentProcessId()) << 32u) ^ GetTickCount64();
+    const FileOperations::QualifiedEndpoint endpoint{
+        .pluginId               = L"builtin/file-system",
+        .instanceId             = L"host/default",
+        .profileId              = L"local-win32",
+        .rootId                 = L"local-test-volume",
+        .pathIdentity           = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem(),
+        .cancellationRouteClass = FileOperations::CancellationRouteClass::Bounded,
+    };
+    for (const Scenario scenario : {Scenario::Unchanged, Scenario::RegularReplacement, Scenario::DirectoryReplacement, Scenario::RegularReplacementAtCollision})
+    {
+        const auto caseIndex                = static_cast<unsigned int>(scenario);
+        const bool changed                  = scenario != Scenario::Unchanged;
+        const bool collision                = scenario == Scenario::RegularReplacementAtCollision;
+        const auto caseRoot                 = root / std::to_wstring(caseIndex);
+        const auto source                   = caseRoot / L"source.bin";
+        const auto parked                   = caseRoot / L"parked.bin";
+        const auto marker                   = source / L"replacement-marker.bin";
+        const auto destinationRoot          = caseRoot / L"destination";
+        const auto destination              = destinationRoot / source.filename();
+        constexpr std::string_view occupant = "untouched destination";
+        if (! RecreateEmptyDirectory(destinationRoot) || ! WriteFileTextFsIo(io, source, original) ||
+            (collision && ! WriteFileTextFsIo(io, destination, occupant)))
+            return false;
+
+        wil::com_ptr<IFileSystemBoundObject> expectedSource;
+        constexpr auto bindFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
+        if (binding->BindObject(source.c_str(), bindFlags, expectedSource.put()) != S_OK || ! expectedSource)
+            return false;
+        const auto admitted =
+            collision ? FileOperations::CaptureReturnedObjectAuthority(expectedSource, endpoint.profileId) : FileOperations::ObjectBindingResult{};
+        if (collision && (admitted.state != FileOperations::ObjectBindingState::Bound || admitted.authority.identity.objectId.empty()))
+            return false;
+        const auto inspectIdentity = [&](const std::filesystem::path& path, bool sameExpected) noexcept
+        {
+            wil::com_ptr<IFileSystemBoundObject> observed;
+            BOOL same = FALSE;
+            return binding->BindObject(path.c_str(), bindFlags, observed.put()) == S_OK && observed &&
+                   expectedSource->IsSameObject(observed.get(), &same) == S_OK && (same != FALSE) == sameExpected;
+        };
+        if (changed)
+        {
+            std::error_code ec;
+            const auto time = std::filesystem::last_write_time(source, ec);
+            if (ec)
+                return false;
+            std::filesystem::rename(source, parked, ec);
+            if (ec)
+                return false;
+            if (scenario != Scenario::DirectoryReplacement)
+            {
+                if (! WriteFileTextFsIo(io, source, replacement))
+                    return false;
+                std::filesystem::last_write_time(source, time, ec);
+                if (ec || std::filesystem::last_write_time(source, ec) != time || ec || std::filesystem::file_size(source, ec) != original.size() || ec)
+                    return false;
+            }
+            else if (! SelfTest::EnsureDirectory(source) || ! WriteFileTextFsIo(io, marker, replacement))
+                return false;
+        }
+
+        FileOperations::TransferPlan plan{};
+        plan.intent                         = FileOperations::TransferIntent::Move;
+        plan.strategy                       = FileOperations::OperationStrategy::Native;
+        plan.sourceEndpoint                 = endpoint;
+        plan.destinationEndpoint            = endpoint;
+        plan.selectedItems                  = {{.providerPath = source.native()}};
+        plan.destination.providerFolderPath = destinationRoot.native();
+        const auto plans                    = std::make_shared<const FileOperations::FileOperationPlanGroup>(
+            FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(plan)}});
+        auto taskStorage    = std::make_unique<Task>(fileOperations);
+        Task& task          = *taskStorage;
+        task._operation     = FILESYSTEM_MOVE;
+        task._executionMode = collision ? FolderWindow::FileOperationState::ExecutionMode::PerItem : FolderWindow::FileOperationState::ExecutionMode::BulkItems;
+        task._fileSystem    = localFileSystem;
+        task._sourcePaths   = {source};
+        task._taskId        = 0xE100'0000'0000'0000ull | ((runToken << 2u) & 0x00FF'FFFF'FFFF'FFFCull) | caseIndex;
+        task._sourcePluginId           = endpoint.pluginId;
+        task._sourcePluginShortId      = L"file";
+        task._sourceInstanceContext    = endpoint.instanceId;
+        task._sourcePathAttributesHint = {FILE_ATTRIBUTE_NORMAL};
+        task.InitializeAdmissionInputs(plans,
+                                       {.fileSystem      = localFileSystem,
+                                        .folder          = destinationRoot,
+                                        .pluginId        = endpoint.pluginId,
+                                        .pluginShortId   = L"file",
+                                        .instanceContext = endpoint.instanceId});
+        task.InitializeSourceItemResultBuilders();
+        task.MarkSourceItemsMutationPossible();
+        const auto removeDiagnostics = wil::scope_exit([&]() noexcept { fileOperations.DebugRemoveDiagnosticsForTask(task._taskId); });
+        FileSystemOptions options{};
+        options.sizeBytes        = sizeof(options);
+        options.moveMode         = FILESYSTEM_MOVE_NATIVE_ONLY;
+        options.operationControl = &task;
+        HRESULT result           = E_UNEXPECTED;
+        bool collisionRefused    = false;
+        {
+            const auto deadline = std::chrono::steady_clock::now() + SelfTest::Scale(std::chrono::seconds(5));
+            const std::jthread dismissUnexpectedPrompt([&](std::stop_token stop) noexcept
+            {
+                while (! stop.stop_requested())
+                {
+                    if (TryGetConflictPromptCopy(&task) || std::chrono::steady_clock::now() >= deadline)
+                    {
+                        task.RequestCancel();
+                        return;
+                    }
+                    Sleep(2u);
+                }
+            });
+            task._dbgCallbackActiveScopeCount.fetch_add(1u, std::memory_order_relaxed);
+            const auto callbackScope = wil::scope_exit([&]() noexcept { task._dbgCallbackActiveScopeCount.fetch_sub(1u, std::memory_order_relaxed); });
+            if (collision)
+            {
+                // Enter the real issue callback directly to isolate its discard-capture guard
+                // from the separate source identity check performed before a provider rename.
+                Task::PerItemCallbackCookie cookie(0u);
+                cookie.operationDestinationPath    = destination.native();
+                cookie.nativeMoveCollisionEndpoint = &endpoint;
+                cookie.nativeMoveSourceIdentity    = &admitted.authority.identity;
+                FileSystemIssueAction action       = FileSystemIssueAction::None;
+                wil::com_ptr<IFileSystemBoundObject> expectedDestination;
+                result           = task.FileSystemIssue(FILESYSTEM_MOVE,
+                                                        source.c_str(),
+                                                        destination.c_str(),
+                                                        HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS),
+                                                        &action,
+                                                        expectedDestination.put(),
+                                                        &options,
+                                                        &cookie);
+                collisionRefused = result == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && action == FileSystemIssueAction::Cancel && ! expectedDestination &&
+                                   ! cookie.nativeSourceRemoval && ! cookie.discardSourceRequested;
+            }
+            else
+            {
+                result =
+                    move->MoveItemWithExpectedSource(source.c_str(), destination.c_str(), FILESYSTEM_FLAG_NONE, &options, &task, nullptr, expectedSource.get());
+            }
+        }
+        if (collision)
+        {
+            const bool disk     = holds(parked, original) && inspectIdentity(parked, true) && holds(source, replacement) && inspectIdentity(source, false) &&
+                                  holds(destination, occupant);
+            const bool noPrompt = task._perf.conflictPromptCount == 0u && ! TryGetConflictPromptCopy(&task);
+            AppendLog(std::format(L"Native expected-source Move collision: status=0x{:08X}, refused={}, no prompt={}, disk={}.",
+                                  static_cast<unsigned long>(result),
+                                  collisionRefused,
+                                  noPrompt,
+                                  disk));
+            if (! collisionRefused || ! noPrompt || ! disk)
+                return false;
+            continue;
+        }
+        const HRESULT finalHr  = task.FinalizeTypedItemResults(result);
+        const HRESULT expected = changed ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) : S_OK;
+        const auto& builder    = task._sourceItemResultBuilders.front();
+        const auto& item       = builder.terminal;
+        const auto& receipt    = builder.mutation;
+        const bool typed       = result == expected && finalHr == expected && builder.status == expected &&
+                                 task._itemCompletedCallbackCount.load(std::memory_order_acquire) == 1u && task._perf.conflictPromptCount == 0u && receipt &&
+                                 receipt->outcomeKnown == TRUE && receipt->mutationCommitted == (changed ? FALSE : TRUE) &&
+                                 receipt->originalStillPresent == (changed ? TRUE : FALSE) && item && item->status == expected &&
+                                 item->completion == (changed ? Completion::Failed : Completion::Completed) &&
+                                 item->publication == (changed ? Publication::NotPublished : Publication::Published) &&
+                                 item->sourceDisposition == (changed ? Disposition::Retained : Disposition::Removed);
+        std::error_code ec;
+        const bool absent = ! std::filesystem::exists(changed ? destination : source, ec) && ! ec;
+        const bool disk   = absent && inspectIdentity(changed ? parked : destination, true) &&
+                            (changed ? inspectIdentity(source, false) && holds(parked, original) &&
+                                           holds(scenario == Scenario::RegularReplacement ? source : marker, replacement)
+                                     : holds(destination, original));
+        AppendLog(std::format(L"Native expected-source Move case {}: provider=0x{:08X}, final=0x{:08X}, receipt={}, disk={}.",
+                              caseIndex,
+                              static_cast<unsigned long>(result),
+                              static_cast<unsigned long>(finalHr),
+                              typed,
+                              disk));
+        if (! typed || ! disk)
+            return false;
+    }
+    return true;
+}
 
 // Exercise the actual Local Native-Move producer -> Task callback -> dense finalizer seam
 // when the admitted source disappears before the provider's first source read. ExecuteOperation
@@ -1114,7 +1705,7 @@ namespace FileOperationItemResultReducerSelfTestInternal
             L"Native-Move missing-source fixture checked cleanup failed (removed={}, rootAbsent={}, error={}).", removed, rootAbsent, cleanupError.value()));
         return false;
     }
-    return matches;
+    return matches && RunFileOperationNativeMoveExpectedSourceTaskSelfTest(fileOperations, localFileSystem, testRoot);
 }
 
 // A queued Move retains its admission while another actor removes the selected source. Exercise
@@ -1257,10 +1848,13 @@ namespace FileOperationItemResultReducerSelfTestInternal
         previousLanguage = {Localization::LanguagePreferenceKind::Culture, g_settings.ui->language};
     const auto restoreLanguage = wil::scope_exit([&]() noexcept { static_cast<void>(Localization::ApplyLanguagePreference(previousLanguage)); });
     bool passed                = true;
-    for (unsigned int variant = 0u; variant < 5u; ++variant)
+    for (unsigned int variant = 0u; variant < 7u; ++variant)
     {
-        const bool destinationExists = variant != 3u;
-        const bool sourceUnsupported = variant == 4u;
+        // With a fresh destination, fail the source inspection both on a bound
+        // file and on a share without IDs. Neither may ever open a stage.
+        const bool inspectionFails   = variant >= 5u;
+        const bool destinationExists = variant != 3u && ! inspectionFails;
+        const bool sourceUnsupported = variant == 4u || variant == 6u;
         const bool expectCollision   = destinationExists && ! sourceUnsupported;
         const auto caseRoot          = root / std::format(L"case-{}", variant);
         const auto source            = caseRoot / L"source" / L"file.bin";
@@ -1271,7 +1865,10 @@ namespace FileOperationItemResultReducerSelfTestInternal
         if (! RecreateEmptyDirectory(source.parent_path()) || ! RecreateEmptyDirectory(destinationFolder) || ! WriteFileTextFsIo(io, source, sourceBytes) ||
             (destinationExists && ! WriteFileTextFsIo(io, destination, destinationBytes)))
             return false;
-        const auto injectionPath = sourceUnsupported ? source : variant == 0u || variant == 1u ? destination : destinationFolder;
+        const auto injectionPath = sourceUnsupported ? source : inspectionFails ? caseRoot / L"unused" : variant <= 1u ? destination : destinationFolder;
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable inspectionPath(
+            L"REDSALAMANDER_FILEOPS_METADATA_INSPECT_FAIL_PATH", inspectionFails ? std::optional<std::wstring_view>(source.native()) : std::nullopt);
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable inspectionFired(L"REDSALAMANDER_FILEOPS_METADATA_INSPECT_FAIL_FIRED", std::nullopt);
         RedSalamander::TestSupport::ScopedEnvironmentVariable identitySupport(kSelfTestEnvBindIdentityUnsupportedPath, injectionPath.native());
         FileOperations::QualifiedEndpoint endpoint{
             .pluginId               = L"builtin/file-system",
@@ -1282,17 +1879,24 @@ namespace FileOperationItemResultReducerSelfTestInternal
             .cancellationRouteClass = FileOperations::CancellationRouteClass::Bounded,
         };
         FileOperations::TransferPlan transfer{};
-        transfer.intent                         = FileOperations::TransferIntent::Move;
-        transfer.strategy                       = FileOperations::OperationStrategy::Managed;
-        transfer.sourceEndpoint                 = endpoint;
-        transfer.destinationEndpoint            = endpoint;
-        transfer.selectedItems                  = {{.providerPath = source.native()}};
-        transfer.destination.providerFolderPath = destinationFolder.native();
-        const auto plans                        = std::make_shared<const FileOperations::FileOperationPlanGroup>(
+        transfer.intent              = FileOperations::TransferIntent::Move;
+        transfer.strategy            = FileOperations::OperationStrategy::Managed;
+        transfer.sourceEndpoint      = endpoint;
+        transfer.destinationEndpoint = endpoint;
+        // Cases 0-4 intentionally lack publication proof. For both inspection faults, admit
+        // the Managed route with Local read-back so even a source without IDs reaches inspection.
+        transfer.destinationEndpoint.verificationHostReadback = inspectionFails;
+        transfer.selectedItems                                = {{.providerPath = source.native()}};
+        transfer.destination.providerFolderPath               = destinationFolder.native();
+        const auto plans                                      = std::make_shared<const FileOperations::FileOperationPlanGroup>(
             FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
         State::Task task(fileOperations);
-        task._operation                = FILESYSTEM_MOVE;
-        task._executionMode            = State::ExecutionMode::PerItem;
+        task._taskId        = 0x7E57'B607'0000'0000ull + variant;
+        task._operation     = FILESYSTEM_MOVE;
+        task._executionMode = State::ExecutionMode::PerItem;
+        // Keep a failed item receipt for these noninteractive safety checks. The default
+        // recovery question would require a user Skip or a stop that changes that receipt.
+        task._flags                    = inspectionFails ? FILESYSTEM_FLAG_CONTINUE_ON_ERROR : FILESYSTEM_FLAG_NONE;
         task._fileSystem               = localFileSystem;
         task._sourcePaths              = {source};
         task._sourcePluginId           = endpoint.pluginId;
@@ -1310,10 +1914,70 @@ namespace FileOperationItemResultReducerSelfTestInternal
         const auto diagnosticsCleanup = wil::scope_exit([&]() noexcept { fileOperations.DebugRemoveDiagnosticsForTask(task._taskId); });
         if (FAILED(task.PrepareMutationInterlockScopes()))
             return false;
-        const auto started      = GetTickCount64();
-        const HRESULT executeHr = task.ExecuteOperation();
-        const HRESULT finalHr   = task.FinalizeTypedItemResults(executeHr);
+        const auto started = GetTickCount64();
+        std::atomic<bool> unexpectedPrompt{false};
+        HRESULT executeHr = E_PENDING;
+        {
+            const std::jthread rejectUnexpectedPrompt([&](std::stop_token stop) noexcept
+            {
+                while (! stop.stop_requested())
+                {
+                    if (TryGetConflictPromptCopy(&task))
+                    {
+                        unexpectedPrompt.store(true, std::memory_order_release);
+                        task.RequestCancel();
+                        return;
+                    }
+                    Sleep(2);
+                }
+            });
+            executeHr = task.ExecuteOperation();
+        }
+        const HRESULT finalHr = task.FinalizeTypedItemResults(executeHr);
         task._resultHr.store(finalHr, std::memory_order_release);
+        if (inspectionFails)
+        {
+            wchar_t fired[2]{};
+            std::string bytes;
+            std::error_code error;
+            std::vector<State::TaskDiagnosticEntry> diagnostics;
+            fileOperations.CollectDiagnostics(diagnostics);
+            const auto reportedFault = [&](std::wstring_view category, bool requireTarget) noexcept
+            {
+                return std::ranges::any_of(diagnostics,
+                                           [&](const auto& entry) noexcept
+                {
+                    return entry.taskId == task._taskId && entry.severity == State::DiagnosticSeverity::Error && entry.category == category &&
+                           entry.status == HRESULT_FROM_WIN32(ERROR_READ_FAULT) && entry.sourcePath == source.native() &&
+                           (! requireTarget || entry.destinationPath == destination.native());
+                });
+            };
+            const bool readFault = reportedFault(L"bridge.metadata.inspect", true) && reportedFault(L"item.continueOnError", false);
+            const auto& item     = task._sourceItemResultBuilders.front().terminal;
+            const auto summary   = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+            const bool firedNow  = GetEnvironmentVariableW(L"REDSALAMANDER_FILEOPS_METADATA_INSPECT_FAIL_FIRED", fired, 2u) == 1u && fired[0] == L'1';
+            const bool noPrompt  = ! unexpectedPrompt.load(std::memory_order_acquire) && task._perf.conflictPromptCount == 0u;
+            const bool diskSafe = ReadFileTextFsIo(io, source, bytes) && bytes == sourceBytes && std::filesystem::is_empty(destinationFolder, error) && ! error;
+            const bool typed    = item && item->completion == FileOperations::ItemCompletion::Failed &&
+                                  item->publication == FileOperations::PublicationState::NotPublished &&
+                                  item->sourceDisposition == FileOperations::SourceDisposition::Retained && summary.failedItemCount == 1u &&
+                                  summary.skippedItemCount == 0u && summary.publishedItemCount == 0u && summary.removedSourceCount == 0u;
+            const bool safe     = firedNow && readFault && noPrompt && diskSafe && typed && executeHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) &&
+                                  finalHr == executeHr && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 0u;
+            AppendLog(std::format(L"Metadata inspection failed without publication or removal. By name={} execute=0x{:08X} final=0x{:08X} "
+                                  L"injected={} readFault={} noPrompt={} diskSafe={} typed={} passed={}",
+                                  sourceUnsupported,
+                                  static_cast<unsigned long>(executeHr),
+                                  static_cast<unsigned long>(finalHr),
+                                  firedNow,
+                                  readFault,
+                                  noPrompt,
+                                  diskSafe,
+                                  typed,
+                                  safe));
+            passed = passed && safe;
+            continue;
+        }
         task.LogDiagnostic(State::DiagnosticSeverity::Error, finalHr, L"task.result", L"Aggregate failure.");
         unsigned long warnings = 0u;
         unsigned long errors   = 0u;
@@ -1330,8 +1994,8 @@ namespace FileOperationItemResultReducerSelfTestInternal
                                                             : ! std::filesystem::exists(destination, error) && ! error;
         const bool matches =
             executeHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && finalHr == executeHr && ReadFileTextFsIo(io, source, actualSource) &&
-            actualSource == sourceBytes && destinationPreserved && summary.publishedItemCount == 0u && summary.removedSourceCount == 0u &&
-            summary.retainedSourceCount == 1u && summary.unknownSourceCount == 0u && task._perf.conflictPromptCount == 0u &&
+            actualSource == sourceBytes && destinationPreserved && ! unexpectedPrompt.load(std::memory_order_acquire) && summary.publishedItemCount == 0u &&
+            summary.removedSourceCount == 0u && summary.retainedSourceCount == 1u && summary.unknownSourceCount == 0u && task._perf.conflictPromptCount == 0u &&
             task._itemCompletedCallbackCount.load(std::memory_order_acquire) == 0u && restatedResultCountedOnce &&
             (summary.lastDiagnosticMessage == LoadStringResource(nullptr, IDS_FILEOPS_DIAG_DESTINATION_EXISTS_UNVERIFIABLE)) == expectCollision &&
             (! expectCollision || (runningNote == summary.lastDiagnosticMessage && summary.lastProblem.has_value() &&
@@ -1396,6 +2060,38 @@ static_assert(CompareConflictItems(true, 9u, kBase, true, 5u, kBase).size == Con
 static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == ConflictSizeRelation::Smaller);
 } // namespace ConflictComparisonContract
 
+[[nodiscard]] bool RunFileOperationPermissionFactsSelfTest(FolderWindow::FileOperationState& owner) noexcept
+{
+    using State = FolderWindow::FileOperationState;
+    State::Task task(owner);
+    task._sourcePaths   = {L"a", L"b", L"folder"};
+    task._executionMode = State::ExecutionMode::PerItem;
+    std::scoped_lock lock(task._conflictArbiter.mutex);
+    auto& prompt  = task._conflictArbiter.prompt;
+    prompt.bucket = State::Task::ConflictBucket::AccessDenied;
+    task._perItemCompletedItems.store(1u, std::memory_order_relaxed);
+    const auto pending = task.GetPromptItemCountLocked();
+    if (pending != 2u)
+        return false;
+    FileOperations::ConflictPromptTextFacts facts{};
+    facts.bucket             = static_cast<uint8_t>(prompt.bucket);
+    facts.factItemCountKnown = true;
+    facts.factItemCount      = *pending;
+    const auto text          = FileOperations::BuildConflictPromptFactText(facts);
+    if (text.empty() || text != FormatStringResource(nullptr, IDS_FMT_FILEOPS_PENDING_SELECTION, 2u))
+        return false;
+    task._perItemCompletedItems.store(2u, std::memory_order_relaxed);
+    if (task.GetPromptItemCountLocked() != 1u)
+        return false;
+    task._executionMode = State::ExecutionMode::BulkItems;
+    if (task.GetPromptItemCountLocked())
+        return false;
+    prompt.bucket             = State::Task::ConflictBucket::MetadataLoss;
+    prompt.factItemCountKnown = true;
+    prompt.factItemCount      = 42u;
+    return task.GetPromptItemCountLocked() == 42u;
+}
+
 [[nodiscard]] bool RunFileOperationConflictComparisonTextSelfTest() noexcept
 {
     using FileOperations::ConflictDateRelation;
@@ -1432,6 +2128,27 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
                        has(existing, older) && has(existing, smaller) && ! has(existing, newer) && ! has(existing, larger) &&
                        FileOperations::BuildConflictPromptFactText(facts).empty();
 
+    auto exactFacts = facts;
+    exactFacts.sourceItem.lastWriteTime += 37ll * ConflictComparisonContract::kSecond;
+    const auto ticks = static_cast<uint64_t>(exactFacts.sourceItem.lastWriteTime);
+    const FILETIME utcFileTime{static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32u)};
+    SYSTEMTIME utc{};
+    SYSTEMTIME local{};
+    std::array<wchar_t, 256u> date{};
+    std::array<wchar_t, 64u> time{};
+    const bool fullDateTime =
+        FileTimeToSystemTime(&utcFileTime, &utc) != FALSE && SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local) != FALSE &&
+        GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_LONGDATE, &local, nullptr, date.data(), static_cast<int>(date.size()), nullptr) > 1 &&
+        GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, 0u, &local, nullptr, time.data(), static_cast<int>(time.size())) > 1;
+    const std::wstring exactTime     = FormatStringResource(nullptr, IDS_FMT_FILEOPS_CONFLICT_DATE_TIME, date.data(), time.data());
+    const auto exactSourceBytes      = FormatStringResource(nullptr, IDS_ITEM_PROPERTIES_SIZE_BYTES_FMT, exactFacts.sourceItem.sizeBytes);
+    const auto exactDestinationBytes = FormatStringResource(nullptr, IDS_ITEM_PROPERTIES_SIZE_BYTES_FMT, exactFacts.destinationItem.sizeBytes);
+    const std::wstring exactIncoming = FileOperations::BuildConflictPromptItemText(exactFacts, false, FileOperations::ConflictPromptItemDetail::Exact);
+    const std::wstring exactExisting = FileOperations::BuildConflictPromptItemText(exactFacts, true, FileOperations::ConflictPromptItemDetail::Exact);
+    const bool exactDetails          = fullDateTime && ! exactTime.empty() && ! exactSourceBytes.empty() && ! exactDestinationBytes.empty() &&
+                                       has(exactIncoming, exactTime) && has(exactIncoming, exactSourceBytes) && has(exactExisting, exactDestinationBytes) &&
+                                       has(exactIncoming, newer) && has(exactIncoming, larger) && has(exactExisting, older) && has(exactExisting, smaller);
+
     // Same size and date is said once for both items, and never as "identical".
     relate(ConflictDateRelation::Same, ConflictSizeRelation::Same);
     const std::wstring sameIncoming = FileOperations::BuildConflictPromptItemText(facts, false);
@@ -1456,11 +2173,13 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
     facts.factItemCount      = 3u;
     const bool consentKept   = FileOperations::BuildConflictPromptFactText(facts) != sameAll;
     facts.sourceItem         = {};
-    const bool unknownItem   = FileOperations::BuildConflictPromptItemText(facts, false).empty();
+    const bool unknownItem   = FileOperations::BuildConflictPromptItemText(facts, false).empty() &&
+                               FileOperations::BuildConflictPromptItemText(facts, false, FileOperations::ConflictPromptItemDetail::Exact).empty();
 
-    const bool passed = roles && same && hour && partials && consentKept && unknownItem;
-    AppendLog(std::format(L"Conflict comparison text: roles={} same={} hour={} partials={} consentKept={} unknownItem={} passed={}",
+    const bool passed = roles && exactDetails && same && hour && partials && consentKept && unknownItem;
+    AppendLog(std::format(L"Conflict comparison text: roles={} exactDetails={} same={} hour={} partials={} consentKept={} unknownItem={} passed={}",
                           roles,
+                          exactDetails,
                           same,
                           hour,
                           partials,
@@ -1490,6 +2209,7 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
     const auto cleanup     = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
     bool passed            = true;
     unsigned int caseIndex = 0u;
+    using Stage            = FileOperations::OwnedStageDisposition;
     struct Variant final
     {
         bool wholeFolder      = false; // the whole destination folder cannot identify items (a share without file IDs), or only the existing item
@@ -1497,8 +2217,11 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
         bool occupantReadOnly = false;
         bool occupantChanges  = false; // the occupant is rewritten after the decision is shown and before it is answered
         bool occupantInUse    = false; // after the decision is shown, another program opens the occupant and does not share its deletion
+        Stage abortOutcome    = Stage::NotApplicable;
     };
     static constexpr std::array kVariants{
+        Variant{false, Action::Overwrite, false, true, false, Stage::Retained},
+        Variant{false, Action::Overwrite, false, true, false, Stage::Unknown},
         Variant{false, Action::Skip},
         Variant{false, Action::KeepBoth},
         Variant{false, Action::Cancel},
@@ -1557,6 +2280,12 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
         const auto plans                        = std::make_shared<const FileOperations::FileOperationPlanGroup>(
             FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
         State::Task task(fileOperations);
+        const bool abortFails = variant.abortOutcome != Stage::NotApplicable;
+        if (abortFails)
+        {
+            task._debugStageAbortReply = State::Task::DebugStageAbortReply{
+                E_ACCESSDENIED, {sizeof(FileSystemConditionalMutationResult), FALSE, TRUE, variant.abortOutcome == Stage::Retained ? TRUE : FALSE}};
+        }
         task._operation                = FILESYSTEM_MOVE;
         task._executionMode            = State::ExecutionMode::PerItem;
         task._fileSystem               = localFileSystem;
@@ -1662,6 +2391,8 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
         size_t destinationEntries = 0u;
         size_t keptBothEntries    = 0u;
         size_t leftoverEntries    = 0u;
+        bool stageBytesMatch      = false;
+        std::wstring stageLeaf;
         for (std::filesystem::directory_iterator it(destinationFolder, error), end; ! error && it != end; it.increment(error))
         {
             ++destinationEntries;
@@ -1669,6 +2400,9 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
             if (FileOperationArtifacts::HasPossibleArtifactName(leaf))
             {
                 ++leftoverEntries;
+                std::string staged;
+                stageBytesMatch = ReadFileTextFsIo(io, it->path(), staged) && staged == sourceBytes;
+                stageLeaf       = leaf;
                 continue;
             }
             std::string bytes;
@@ -1700,23 +2434,46 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
         // files differ, so the same-file probe answers.
         const bool discardOffered = offers(Action::DiscardSource);
         const bool promptActions =
-            discardOffered &&
-            (variant.occupantReadOnly ? offers(Action::ReplaceReadOnly) && offers(Action::Skip) && offers(Action::Cancel) && ! offers(Action::ReplaceLink)
-                                      : offers(Action::KeepBoth) && offers(Action::Skip) && offers(Action::Cancel) && offers(Action::Overwrite) &&
-                                            ! offers(Action::ReplaceReadOnly) && ! offers(Action::ReplaceLink));
+            discardOffered && (variant.occupantReadOnly ? shown->bucket == State::Task::ConflictBucket::ReadOnlyRegularFileExists &&
+                                                              offers(Action::ReplaceReadOnly) && offers(Action::KeepBoth) && offers(Action::Skip) &&
+                                                              offers(Action::Cancel) && ! offers(Action::Overwrite) && ! offers(Action::ReplaceLink)
+                                                        : offers(Action::KeepBoth) && offers(Action::Skip) && offers(Action::Cancel) &&
+                                                              offers(Action::Overwrite) && ! offers(Action::ReplaceReadOnly) && ! offers(Action::ReplaceLink));
         // One decision per collision. A changed occupant raises exactly one more, on the occupant that
         // is there now; a refused rename raises the refusal once, with Skip offered.
         const unsigned int answeredCount = answered.load(std::memory_order_acquire);
         const unsigned int followUpCount = followUpPrompts.load(std::memory_order_acquire);
         const bool onePrompt =
             decisionOffered.load(std::memory_order_acquire) &&
-            (variant.occupantChanges ? answeredCount == 2u && task._perf.conflictPromptCount == 2u && followUpAnswerOffered.load(std::memory_order_acquire) &&
-                                           followUpDestinationSize.load(std::memory_order_acquire) == changedBytes.size()
-             : variant.occupantInUse ? answeredCount == 2u && occupantHeld && followUpAnswerOffered.load(std::memory_order_acquire)
-                                     : answeredCount == 1u && task._perf.conflictPromptCount == 1u);
+            (abortFails                ? answeredCount == 1u && task._perf.conflictPromptCount == 1u && followUpCount == 0u
+             : variant.occupantChanges ? answeredCount == 2u && task._perf.conflictPromptCount == 2u && followUpAnswerOffered.load(std::memory_order_acquire) &&
+                                             followUpDestinationSize.load(std::memory_order_acquire) == changedBytes.size()
+             : variant.occupantInUse   ? answeredCount == 2u && occupantHeld && followUpAnswerOffered.load(std::memory_order_acquire)
+                                       : answeredCount == 1u && task._perf.conflictPromptCount == 1u);
 
         bool outcome = false;
-        if (decision == Action::Skip)
+        if (abortFails)
+        {
+            const auto& item = task._sourceItemResultBuilders.front().terminal;
+            std::vector<State::TaskDiagnosticEntry> diagnostics;
+            fileOperations.CollectDiagnostics(diagnostics);
+            const auto problems = std::ranges::count_if(diagnostics,
+                                                        [&](const auto& entry) noexcept
+            {
+                const auto* reportedLeaf = std::get_if<std::wstring>(&entry.userText.argument);
+                return entry.taskId == task._taskId && entry.userText.messageId == IDS_FMT_FILEOPS_DIAG_STAGE_CLEANUP_UNCONFIRMED &&
+                       entry.category == (variant.abortOutcome == Stage::Retained ? L"bridge.stage.abortFailed" : L"bridge.stage.abortUnknown") &&
+                       entry.sourcePath == source.native() && entry.destinationPath == destination.native() && reportedLeaf && *reportedLeaf == stageLeaf;
+            });
+            outcome = problems == 1 && occupantChanged.load(std::memory_order_acquire) && sourceKept && destinationChanged && destinationEntries == 2u &&
+                      stageBytesMatch && summary.publishedItemCount == 0u && summary.removedSourceCount == 0u && summary.retainedSourceCount == 1u &&
+                      ! summary.quietUserChoice && finalHr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) && item &&
+                      item->completion == FileOperations::ItemCompletion::Indeterminate &&
+                      item->publication == FileOperations::PublicationState::NotPublished &&
+                      item->sourceDisposition == FileOperations::SourceDisposition::Retained && item->ownedStageDisposition == variant.abortOutcome &&
+                      task._perf.bridgeStageCreateCount == 1u && task._perf.bridgeStageRetainedCount == 1u;
+        }
+        else if (decision == Action::Skip)
         {
             outcome = sourceKept && destinationPreserved && destinationEntries == 1u && summary.publishedItemCount == 0u && summary.removedSourceCount == 0u &&
                       summary.retainedSourceCount == 1u && summary.unknownSourceCount == 0u && executeHr != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -1752,40 +2509,42 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
             outcome = sourceGone && destinationReplaced && destinationWritable && destinationEntries == 1u && summary.publishedItemCount == 1u &&
                       summary.removedSourceCount == 1u && summary.retainedSourceCount == 0u && summary.unknownSourceCount == 0u && SUCCEEDED(finalHr);
         }
-        const bool matches = onePrompt && promptFacts && promptActions && outcome && leftoverEntries == 0u;
-        AppendLog(std::format(L"Identity-less collision decision: wholeFolder={} decision={} readOnly={} changes={} inUse={} execute=0x{:08X} final=0x{:08X} "
-                              L"prompts={} answered={} followUps={} followUpOffered={} offered={} facts={} actions={} discard={} sourceKept={} sourceGone={} "
-                              L"destinationPreserved={} "
-                              L"replaced={} changed={} "
-                              L"entries={} keptBoth={} leftovers={} published={} removed={} retained={} unknown={} passed={}",
-                              wholeFolder,
-                              static_cast<unsigned int>(decision),
-                              variant.occupantReadOnly,
-                              variant.occupantChanges,
-                              variant.occupantInUse,
-                              static_cast<unsigned long>(executeHr),
-                              static_cast<unsigned long>(finalHr),
-                              static_cast<uint64_t>(task._perf.conflictPromptCount),
-                              answeredCount,
-                              followUpCount,
-                              followUpAnswerOffered.load(std::memory_order_acquire),
-                              decisionOffered.load(std::memory_order_acquire),
-                              promptFacts,
-                              promptActions,
-                              discardOffered,
-                              sourceKept,
-                              sourceGone,
-                              destinationPreserved,
-                              destinationReplaced,
-                              destinationChanged,
-                              destinationEntries,
-                              keptBothEntries,
-                              leftoverEntries,
-                              summary.publishedItemCount,
-                              summary.removedSourceCount,
-                              summary.retainedSourceCount,
-                              summary.unknownSourceCount,
-                              matches));
+        const bool matches = onePrompt && promptFacts && promptActions && outcome && ! error && leftoverEntries == (abortFails ? 1u : 0u);
+        AppendLog(std::format(
+            L"Identity-less collision decision: wholeFolder={} decision={} abort={} readOnly={} changes={} inUse={} execute=0x{:08X} final=0x{:08X} "
+            L"prompts={} answered={} followUps={} followUpOffered={} offered={} facts={} actions={} discard={} sourceKept={} sourceGone={} "
+            L"destinationPreserved={} "
+            L"replaced={} changed={} "
+            L"entries={} keptBoth={} leftovers={} published={} removed={} retained={} unknown={} passed={}",
+            wholeFolder,
+            static_cast<unsigned int>(decision),
+            static_cast<unsigned int>(variant.abortOutcome),
+            variant.occupantReadOnly,
+            variant.occupantChanges,
+            variant.occupantInUse,
+            static_cast<unsigned long>(executeHr),
+            static_cast<unsigned long>(finalHr),
+            static_cast<uint64_t>(task._perf.conflictPromptCount),
+            answeredCount,
+            followUpCount,
+            followUpAnswerOffered.load(std::memory_order_acquire),
+            decisionOffered.load(std::memory_order_acquire),
+            promptFacts,
+            promptActions,
+            discardOffered,
+            sourceKept,
+            sourceGone,
+            destinationPreserved,
+            destinationReplaced,
+            destinationChanged,
+            destinationEntries,
+            keptBothEntries,
+            leftoverEntries,
+            summary.publishedItemCount,
+            summary.removedSourceCount,
+            summary.retainedSourceCount,
+            summary.unknownSourceCount,
+            matches));
         passed = matches && passed;
     }
     return passed;
@@ -1794,8 +2553,8 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
 // I63 B4: Delete source. A Managed Move of one file onto an existing file at an ordinary destination (a location
 // that identifies its items). The user answers Delete source. The destination keeps its
 // bytes, nothing is copied or staged, the source goes to the Recycle Bin, and the item is reported as already there
-// with its source removed, not as skipped. Apply to all is remembered only when the two files have the same size and
-// date. The Local provider's Recycle route is the real one; the runner purges the Recycle Bin items it journals for
+// with its source removed, not as skipped. Apply to all cannot repeat this choice. The Local provider's Recycle
+// route is the real one; the runner purges the Recycle Bin items it journals for
 // originals inside the marked test sandbox.
 [[nodiscard]] bool RunFileOperationDiscardSourceSelfTest(FolderWindow::FileOperationState& fileOperations,
                                                          const wil::com_ptr<IFileSystem>& localFileSystem,
@@ -1807,13 +2566,183 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
     const auto root = testRoot / L"discard-source-decision";
     if (! localFileSystem || ! localFileSystem.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
         return false;
-    const auto cleanup = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const auto cleanup     = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const auto longSource  = root / L"Long source leaf for the 8dot3 alias control.bin";
+    const auto aliasTarget = root / L"alias-target" / longSource.filename();
+    if (! RecreateEmptyDirectory(aliasTarget.parent_path()) || ! WriteFileTextFsIo(io, longSource, "source") ||
+        ! WriteFileTextFsIo(io, aliasTarget, "destination") || ! DebugFileOpsMoveCollisionNamesMatchForSelfTest(longSource.native(), aliasTarget.native()))
+        return false;
+
+    const auto shortAlias = [](const std::filesystem::path& path, std::wstring_view side) noexcept -> std::wstring
+    {
+        const auto extended       = MakeExtendedPathForSelfTest(path);
+        const DWORD aliasCapacity = GetShortPathNameW(extended.c_str(), nullptr, 0u);
+        std::wstring alias(aliasCapacity, L'\0');
+        const DWORD aliasLength = aliasCapacity != 0u ? GetShortPathNameW(extended.c_str(), alias.data(), aliasCapacity) : 0u;
+        if (aliasLength != 0u && aliasLength < aliasCapacity)
+        {
+            alias.resize(aliasLength);
+            if (! NavigationLocation::EqualsNoCase(std::filesystem::path(alias).filename().native(), path.filename().native()))
+                return alias;
+        }
+        AppendLog(std::format(L"The test volume did not return an alternate 8.3 leaf for the Move collision {}.", side));
+        return {};
+    };
+    const auto sourceAlias      = shortAlias(longSource, L"source");
+    const auto destinationAlias = shortAlias(aliasTarget, L"destination");
+    std::string aliasBytes;
+    if (! sourceAlias.empty())
+    {
+        const auto unrelatedTarget = root / L"alias-literal-target" / std::filesystem::path(sourceAlias).filename();
+        if (! RecreateEmptyDirectory(unrelatedTarget.parent_path()) || ! WriteFileTextFsIo(io, unrelatedTarget, "distinct short-name occupant") ||
+            ! ReadFileTextFsIo(io, std::filesystem::path(sourceAlias), aliasBytes) || aliasBytes != "source" ||
+            DebugFileOpsMoveCollisionNamesMatchForSelfTest(sourceAlias, unrelatedTarget.native()) ||
+            DebugFileOpsMoveCollisionNamesMatchForSelfTest(sourceAlias, aliasTarget.native()))
+            return false;
+    }
+    if (! destinationAlias.empty() && (! ReadFileTextFsIo(io, std::filesystem::path(destinationAlias), aliasBytes) || aliasBytes != "destination" ||
+                                       DebugFileOpsMoveCollisionNamesMatchForSelfTest(longSource.native(), destinationAlias) ||
+                                       (! sourceAlias.empty() && DebugFileOpsMoveCollisionNamesMatchForSelfTest(sourceAlias, destinationAlias))))
+        return false;
+
+    if (! destinationAlias.empty())
+    {
+        // A short spelling can be created by an earlier publication in this very task.
+        // Admission compared the two requested names before that alias existed.
+        const auto shortTarget = aliasTarget.parent_path() / std::filesystem::path(destinationAlias).filename();
+        State::Task task(fileOperations);
+        task._operation      = FILESYSTEM_MOVE;
+        task._fileSystem     = localFileSystem;
+        task._sourcePluginId = L"builtin/file-system";
+        task._sourcePaths    = {longSource, root / L"other.bin"};
+        task.InitializeAdmissionInputs(
+            std::make_shared<const FileOperations::FileOperationPlanGroup>(),
+            {.folder = aliasTarget.parent_path(), .pluginId = L"builtin/file-system", .pluginShortId = L"file", .instanceContext = L"host/default"});
+        State::MutationInterlockScopes scopes;
+        for (const auto& target : {aliasTarget, shortTarget})
+        {
+            auto& scope                 = scopes.emplace_back();
+            scope.access                = FileOperations::MutationInterlockAccess::PublishDestination;
+            scope.endpoint.pluginId     = task._sourcePluginId;
+            scope.endpoint.pathIdentity = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem();
+            scope.providerPath          = target.native();
+        }
+        task.InstallPreparedMutationInterlockScopes(std::move(scopes), false);
+        if (! DebugFileOpsPublishedAliasForSelfTest(task, longSource.native(), shortTarget.native()))
+            return false;
+        task.NoteLiveOutputPublished(aliasTarget.native());
+        if (! DebugFileOpsPublishedAliasForSelfTest(task, longSource.native(), shortTarget.native()) || ! ReadFileTextFsIo(io, shortTarget, aliasBytes) ||
+            aliasBytes != "destination" || ! ReadFileTextFsIo(io, longSource, aliasBytes) || aliasBytes != "source")
+            return false;
+        AppendLog(L"An earlier Move output is protected at its DOS alias before and after the publication receipt.");
+    }
+
+    const auto caseOnlySource = root / L"Case-Rule.bin";
+    const auto exactSource    = root / L"case-rule-source" / L"case-rule.bin";
+    if (! RecreateEmptyDirectory(exactSource.parent_path()) || ! WriteFileTextFsIo(io, caseOnlySource, "case-only source") ||
+        ! WriteFileTextFsIo(io, exactSource, "exact-name source"))
+        return false;
+
+    const auto caseModeUnsupported = [](std::wstring_view operation, bool sensitive, DWORD error) noexcept
+    {
+        const bool unsupported = error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_LEVEL;
+        AppendLog(std::format(
+            L"Move collision case-sensitive={} control {} during {} (Win32 {}).", sensitive, unsupported ? L"unavailable" : L"failed", operation, error));
+        return unsupported;
+    };
+    // Inherited Modify can omit FILE_DELETE_CHILD, which changing case mode needs.
+    // Grant only the owner control over the two new fixtures. Never edit a parent's ACL.
+    PSECURITY_DESCRIPTOR caseDescriptor = nullptr;
+    if (! ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;OW)", SDDL_REVISION_1, &caseDescriptor, nullptr))
+        return false;
+    const wil::unique_hlocal_ptr<void> ownerOnly(caseDescriptor);
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), ownerOnly.get(), FALSE};
+    for (const bool sensitive : {false, true})
+    {
+        const auto caseTarget = root / (sensitive ? L"case-sensitive-target" : L"case-insensitive-target");
+        std::error_code pathError;
+        if (! Common::Testing::IsAuthorizedTestSandboxPath(caseTarget, {}, false, pathError) ||
+            ! CreateDirectoryW(MakeExtendedPathForSelfTest(caseTarget).c_str(), &security))
+        {
+            AppendLog(L"Move collision case-control destination fixture could not be created.");
+            return false;
+        }
+        wil::unique_hfile directory(CreateFileW(MakeExtendedPathForSelfTest(caseTarget).c_str(),
+                                                FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD,
+                                                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                nullptr,
+                                                OPEN_EXISTING,
+                                                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                                nullptr));
+        if (! directory)
+        {
+            AppendLog(std::format(L"Move collision case-control directory could not be opened (Win32 {}).", GetLastError()));
+            return false;
+        }
+
+        FILE_CASE_SENSITIVE_INFO observed{};
+        if (! GetFileInformationByHandleEx(directory.get(), FileCaseSensitiveInfo, &observed, sizeof(observed)))
+        {
+            if (caseModeUnsupported(L"reading the directory mode", sensitive, GetLastError()))
+                continue;
+            return false;
+        }
+        const ULONG expectedFlags = sensitive ? FILE_CS_FLAG_CASE_SENSITIVE_DIR : 0u;
+        if ((observed.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR) != expectedFlags)
+        {
+            FILE_CASE_SENSITIVE_INFO desired{.Flags = expectedFlags};
+            if (! SetFileInformationByHandle(directory.get(), FileCaseSensitiveInfo, &desired, sizeof(desired)))
+            {
+                if (caseModeUnsupported(L"setting the directory mode", sensitive, GetLastError()))
+                    continue;
+                return false;
+            }
+            if (! GetFileInformationByHandleEx(directory.get(), FileCaseSensitiveInfo, &observed, sizeof(observed)))
+            {
+                AppendLog(std::format(L"Move collision case-control mode could not be verified (Win32 {}).", GetLastError()));
+                return false;
+            }
+        }
+        if ((observed.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR) != expectedFlags)
+        {
+            AppendLog(std::format(L"Move collision case-control expected case-sensitive={} but observed flags 0x{:08X}.", sensitive, observed.Flags));
+            return false;
+        }
+        directory.reset();
+
+        const auto destination     = caseTarget / exactSource.filename();
+        const bool expectCaseMatch = ! sensitive;
+        if (! WriteFileTextFsIo(io, destination, "existing destination"))
+        {
+            AppendLog(L"Move collision case-control destination file could not be created.");
+            return false;
+        }
+        const bool exactNameMatches = DebugFileOpsMoveCollisionNamesMatchForSelfTest(exactSource.native(), destination.native());
+        const bool caseOnlyMatches  = DebugFileOpsMoveCollisionNamesMatchForSelfTest(caseOnlySource.native(), destination.native());
+        if (! exactNameMatches || caseOnlyMatches != expectCaseMatch)
+        {
+            AppendLog(std::format(L"Move collision name controls failed for case-sensitive={}: exact matched={}, case-only matched={}.",
+                                  sensitive,
+                                  exactNameMatches,
+                                  caseOnlyMatches));
+            return false;
+        }
+        AppendLog(std::format(L"Move collision name controls passed for case-sensitive={}.", sensitive));
+    }
+
     struct Variant final
     {
-        bool sameSizeAndDate = false; // the destination has the source's size and last-write time, or another size
-        bool applyToAll      = false; // the answer ticks Apply to all
+        bool sameSizeAndDate  = false; // the destination has the source's size and last-write time, or another size
+        bool applyToAll       = false; // the answer ticks Apply to all
+        bool recycleDestroyed = false;
+        bool swapDestination  = false;
     };
-    static constexpr std::array kVariants{Variant{true, false}, Variant{false, false}, Variant{true, true}, Variant{false, true}};
+    static constexpr std::array kVariants{Variant{true, false, false},
+                                          Variant{false, false, false},
+                                          Variant{true, true, false},
+                                          Variant{false, true, false},
+                                          Variant{false, false, true},
+                                          Variant{.sameSizeAndDate = true, .applyToAll = true, .swapDestination = true}};
     bool passed            = true;
     unsigned int caseIndex = 0u;
     for (const Variant& variant : kVariants)
@@ -1824,10 +2753,14 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
         const auto destination       = destinationFolder / source.filename();
         const std::string sourceBytes(97u, 's');
         const std::string destinationBytes(variant.sameSizeAndDate ? 97u : 131u, 'd');
+        const auto previousDestination = caseRoot / L"original-destination.bin";
+        const std::string replacementBytes(destinationBytes.size(), 'r');
         std::error_code error;
         if (! RecreateEmptyDirectory(source.parent_path()) || ! RecreateEmptyDirectory(destinationFolder) || ! WriteFileTextFsIo(io, source, sourceBytes) ||
             ! WriteFileTextFsIo(io, destination, destinationBytes))
             return false;
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable destroyedSource(
+            kSourceOnlyMoveRecycleDestroyPath, variant.recycleDestroyed ? std::optional<std::wstring_view>(source.native()) : std::nullopt);
         if (variant.sameSizeAndDate)
         {
             // The destination gets the source's last-write time, so the two files are the same size and date.
@@ -1857,6 +2790,10 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
         const auto plans                        = std::make_shared<const FileOperations::FileOperationPlanGroup>(
             FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
         State::Task task(fileOperations);
+        if (variant.recycleDestroyed)
+            task._taskId = 0xD357202612160001ull;
+        else if (variant.swapDestination)
+            task._taskId = 0xD357202612160002ull;
         task._operation                = FILESYSTEM_MOVE;
         task._executionMode            = State::ExecutionMode::PerItem;
         task._fileSystem               = localFileSystem;
@@ -1901,7 +2838,21 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
                         }
                         if (! offered)
                             decisionOffered.store(false, std::memory_order_release);
-                        if (task.SubmitConflictDecision(prompt->generation, offered ? Action::DiscardSource : Action::Cancel, variant.applyToAll))
+                        bool accept = offered && answeredGeneration == 0u;
+                        if (accept && variant.swapDestination)
+                        {
+                            // Change only the occupant, preserving the displayed size and date.
+                            std::error_code fileError;
+                            const auto time = std::filesystem::last_write_time(destination, fileError);
+                            accept          = ! fileError && MoveFileW(destination.c_str(), previousDestination.c_str()) &&
+                                              SelfTest::WriteTextFile(destination, replacementBytes);
+                            if (accept)
+                            {
+                                std::filesystem::last_write_time(destination, time, fileError);
+                                accept = ! fileError;
+                            }
+                        }
+                        if (task.SubmitConflictDecision(prompt->generation, accept ? Action::DiscardSource : Action::Cancel, variant.applyToAll))
                         {
                             answeredGeneration = prompt->generation;
                             answered.fetch_add(1u, std::memory_order_acq_rel);
@@ -1942,7 +2893,9 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
             return skip != end && skip + 1 != end && skip[1] == Action::DiscardSource &&
                    ! listed(shown->overflowActions, shown->overflowActionCount, Action::DiscardSource);
         };
-        const bool promptActions = hasDirectDiscard() && shown->defaultAction == Action::Cancel && shown->escapeAction == Action::Cancel;
+        const bool promptActions = hasDirectDiscard() && shown->defaultAction == Action::Cancel && shown->escapeAction == Action::Cancel &&
+                                   ! listed(shown->actions, shown->actionCount, Action::DiscardSourceMatchingNames) &&
+                                   ! listed(shown->actions, shown->actionCount, Action::DiscardSourceSameSizeAndDate);
         const bool promptFacts =
             shown.has_value() && shown->sourceMetadata.available && shown->sourceMetadata.sizeKnown && shown->sourceMetadata.sizeBytes == sourceBytes.size() &&
             shown->destinationMetadata.available && shown->destinationMetadata.sizeKnown && shown->destinationMetadata.sizeBytes == destinationBytes.size() &&
@@ -1951,45 +2904,74 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
                  : shown->comparison.size == FileOperations::ConflictSizeRelation::Smaller);
         const bool onePrompt =
             decisionOffered.load(std::memory_order_acquire) && answered.load(std::memory_order_acquire) == 1u && task._perf.conflictPromptCount == 1u;
-        // Apply to all is remembered only for the same size and date.
+        // The direct action is one-shot even when the sizes match and Apply to all is checked.
         const size_t cachedDecisions =
             static_cast<size_t>(std::ranges::count_if(task._conflictArbiter.decisionCache, [](const auto& entry) noexcept { return entry.has_value(); }));
-        const bool cachedDiscard = std::ranges::any_of(task._conflictArbiter.decisionCache,
-                                                       [](const auto& entry) noexcept { return entry.has_value() && entry->action == Action::DiscardSource; });
-        const bool rememberExpected = variant.sameSizeAndDate && variant.applyToAll;
-        const bool remembered       = rememberExpected ? cachedDecisions == 1u && cachedDiscard : cachedDecisions == 0u;
-        const bool outcome          = sourceGone && destinationPreserved && destinationEntries == 1u && executeHr == S_OK && finalHr == S_OK &&
-                                      summary.publishedItemCount == 0u && summary.removedSourceCount == 1u && summary.retainedSourceCount == 0u &&
-                                      summary.unknownSourceCount == 0u && summary.skippedItemCount == 0u && summary.failedItemCount == 0u &&
-                                      summary.alreadyThereSourceRemovedCount == 1u &&
-                                      summary.resultSummary == LoadStringResource(nullptr, IDS_FILEOPS_RESULT_ALREADY_THERE_SOURCE_REMOVED) &&
-                                      ! task._observedSkipAction.load(std::memory_order_acquire);
-        const bool matches          = onePrompt && promptActions && promptFacts && remembered && outcome;
-        AppendLog(std::format(L"Delete source decision: sameSizeAndDate={} applyToAll={} execute=0x{:08X} final=0x{:08X} prompts={} answered={} offered={} "
-                              L"actions={} facts={} remembered={} cached={} sourceGone={} destinationPreserved={} entries={} published={} removed={} "
-                              L"retained={} unknown={} skipped={} failed={} alreadyThere={} passed={}",
-                              variant.sameSizeAndDate,
-                              variant.applyToAll,
-                              static_cast<unsigned long>(executeHr),
-                              static_cast<unsigned long>(finalHr),
-                              static_cast<uint64_t>(task._perf.conflictPromptCount),
-                              answered.load(std::memory_order_acquire),
-                              decisionOffered.load(std::memory_order_acquire),
-                              promptActions,
-                              promptFacts,
-                              remembered,
-                              cachedDecisions,
-                              sourceGone,
-                              destinationPreserved,
-                              destinationEntries,
-                              summary.publishedItemCount,
-                              summary.removedSourceCount,
-                              summary.retainedSourceCount,
-                              summary.unknownSourceCount,
-                              summary.skippedItemCount,
-                              summary.failedItemCount,
-                              summary.alreadyThereSourceRemovedCount,
-                              matches));
+        const bool remembered    = cachedDecisions == 0u;
+        const bool stableStorage = sourceGone && destinationPreserved && destinationEntries == 1u && summary.publishedItemCount == 0u &&
+                                   summary.removedSourceCount == 1u && summary.retainedSourceCount == 0u && summary.unknownSourceCount == 0u &&
+                                   summary.skippedItemCount == 0u && ! task._observedSkipAction.load(std::memory_order_acquire);
+        bool outcome             = false;
+        const auto& builders     = task._sourceItemResultBuilders;
+        const auto* item         = builders.size() == 1u && builders.front().terminal ? &builders.front().terminal.value() : nullptr;
+        if (variant.swapDestination)
+        {
+            std::string original;
+            std::string previous;
+            const HRESULT refused = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            outcome = ! sourceGone && ReadFileTextFsIo(io, source, original) && original == sourceBytes &&
+                      ReadFileTextFsIo(io, previousDestination, previous) && previous == destinationBytes && actualDestination == replacementBytes && ! error &&
+                      destinationEntries == 1u && executeHr == refused && finalHr == refused && item &&
+                      item->strategy == FileOperations::OperationStrategy::Managed && item->status == refused &&
+                      item->completion == FileOperations::ItemCompletion::Failed && item->publication == FileOperations::PublicationState::NotPublished &&
+                      item->sourceDisposition == FileOperations::SourceDisposition::Retained && summary.failedItemCount == 1u &&
+                      summary.retainedSourceCount == 1u && summary.unknownSourceCount == 0u && summary.skippedItemCount == 0u &&
+                      summary.alreadyThereSourceRemovedCount == 0u && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 0u;
+        }
+        else if (variant.recycleDestroyed)
+        {
+            outcome = stableStorage && GetEnvVarTrimmed(kSourceOnlyMoveRecycleDestroyPath).empty() && executeHr == COPYENGINE_E_RECYCLE_FORCE_NUKE &&
+                      finalHr == COPYENGINE_E_RECYCLE_FORCE_NUKE && summary.failedItemCount == 1u && summary.alreadyThereSourceRemovedCount == 0u &&
+                      task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 0u && item &&
+                      item->strategy == FileOperations::OperationStrategy::Managed && item->status == COPYENGINE_E_RECYCLE_FORCE_NUKE &&
+                      item->completion == FileOperations::ItemCompletion::Failed && item->publication == FileOperations::PublicationState::NotPublished &&
+                      item->sourceDisposition == FileOperations::SourceDisposition::Removed &&
+                      HasSourceOnlyMoveDestroyedDiagnostic(fileOperations, task._taskId, source, destination);
+        }
+        else
+        {
+            outcome = stableStorage && executeHr == S_OK && finalHr == S_OK && summary.failedItemCount == 0u && summary.alreadyThereSourceRemovedCount == 1u &&
+                      summary.resultSummary == LoadStringResource(nullptr, IDS_FILEOPS_RESULT_ALREADY_THERE_SOURCE_REMOVED);
+        }
+        const bool matches = onePrompt && promptActions && promptFacts && remembered && outcome;
+        AppendLog(std::format(
+            L"Delete source decision: sameSizeAndDate={} applyToAll={} destroyed={} swap={} execute=0x{:08X} final=0x{:08X} prompts={} answered={} offered={} "
+            L"actions={} facts={} remembered={} cached={} sourceGone={} destinationPreserved={} entries={} published={} removed={} "
+            L"retained={} unknown={} skipped={} failed={} alreadyThere={} passed={}",
+            variant.sameSizeAndDate,
+            variant.applyToAll,
+            variant.recycleDestroyed,
+            variant.swapDestination,
+            static_cast<unsigned long>(executeHr),
+            static_cast<unsigned long>(finalHr),
+            static_cast<uint64_t>(task._perf.conflictPromptCount),
+            answered.load(std::memory_order_acquire),
+            decisionOffered.load(std::memory_order_acquire),
+            promptActions,
+            promptFacts,
+            remembered,
+            cachedDecisions,
+            sourceGone,
+            destinationPreserved,
+            destinationEntries,
+            summary.publishedItemCount,
+            summary.removedSourceCount,
+            summary.retainedSourceCount,
+            summary.unknownSourceCount,
+            summary.skippedItemCount,
+            summary.failedItemCount,
+            summary.alreadyThereSourceRemovedCount,
+            matches));
         passed = matches && passed;
     }
     return passed;
@@ -2152,7 +3134,8 @@ struct KeepAwakeSelfTestApi final
         ++step;
         if (FAILED(lifecycle.FileSystemReportFileWork(&work, &itemCookie)))
             return fail(L"the scope report was refused");
-        const auto send = [&lifecycle, &itemCookie, &work](uint64_t leaf, uint64_t stream, FileSystemFileWorkPhase phase) noexcept
+        const auto send = [&lifecycle, &itemCookie, &work](
+                              uint64_t leaf, uint64_t stream, FileSystemFileWorkPhase phase, const wchar_t* destination = L"accepted.flac") noexcept
         {
             const std::wstring path = std::format(L"mix-{:02}.flac", leaf);
             work                    = {};
@@ -2165,8 +3148,9 @@ struct KeepAwakeSelfTestApi final
             work.sizeKnown          = TRUE;
             work.totalBytes         = 100u;
             work.completedBytes     = phase == FileSystemFileWorkPhase::Begin ? 0u : 100u;
-            work.disposition = phase == FileSystemFileWorkPhase::Terminal ? FileSystemFileWorkDisposition::Completed : FileSystemFileWorkDisposition::None;
-            work.status      = S_OK;
+            work.disposition     = phase == FileSystemFileWorkPhase::Terminal ? FileSystemFileWorkDisposition::Completed : FileSystemFileWorkDisposition::None;
+            work.status          = S_OK;
+            work.destinationPath = destination;
             return SUCCEEDED(lifecycle.FileSystemReportFileWork(&work, &itemCookie));
         };
         ++step;
@@ -2185,6 +3169,21 @@ struct KeepAwakeSelfTestApi final
             return fail(L"a lifecycle report was refused (next file)");
         if (slotOf(lifecycle, 1u) != 1u || ! slotsDistinct(lifecycle))
             return fail(L"a stream that begins its next file keeps its slot");
+
+        // A decision, a stale attempt, or even a publication on its own cannot prove an overwrite.
+        ++step;
+        {
+            std::scoped_lock lock(lifecycle._inFlightFilesMutex);
+            for (auto& row : lifecycle._inFlightFiles)
+                if (row.logicalLeafId == 5u)
+                    row.olderReplacementDestination = L"accepted.flac";
+        }
+        if (! send(5u, 1u, FileSystemFileWorkPhase::ReplacedExpectedFile) || ! send(5u, 1u, FileSystemFileWorkPhase::Published) ||
+            ! send(2u, 1u, FileSystemFileWorkPhase::ReplacedExpectedFile) || ! send(5u, 1u, FileSystemFileWorkPhase::ReplacedExpectedFile, L"renamed.flac") ||
+            lifecycle._confirmedOlderReplacementCount.load() != 0u || ! send(5u, 1u, FileSystemFileWorkPhase::ReplacedExpectedFile) ||
+            ! send(5u, 1u, FileSystemFileWorkPhase::ReplacedExpectedFile) || ! send(5u, 1u, FileSystemFileWorkPhase::Terminal) ||
+            ! send(5u, 1u, FileSystemFileWorkPhase::ReplacedExpectedFile) || lifecycle._confirmedOlderReplacementCount.load() != 1u)
+            return fail(L"an older file is credited exactly once for a committed replacement on the approved leaf");
     }
 
     // Both reducers on one array. A finished leaf's linger ends while another stream still copies, a byte report
@@ -2241,6 +3240,35 @@ struct KeepAwakeSelfTestApi final
             std::scoped_lock lock(compacted._inFlightFilesMutex);
             if (compacted._inFlightFileCount != 2u || compacted._inFlightFiles[1].logicalLeafId != 3u)
                 return fail(L"the new stream took the vacated entry");
+        }
+
+        // A provider can number the next public call from one again. After compaction
+        // the new leaf uses the same path and ID, first on another worker, then the
+        // same worker. Neither terminal bytes nor an earlier size sample may leak.
+        ++step;
+        if (! send(2u, 1u, FileSystemFileWorkPhase::Terminal) || ! send(3u, 2u, FileSystemFileWorkPhase::Terminal))
+            return fail(L"the compacted streams did not finish");
+        constexpr uint64_t worker = 4u;
+        for (unsigned int attempt = 0u; attempt < 2u; ++attempt)
+        {
+            ++step;
+            work           = {};
+            work.sizeBytes = sizeof(work);
+            work.phase     = FileSystemFileWorkPhase::ScopeSupported;
+            itemCookie.nativeCopyWork.emplace();
+            if (FAILED(compacted.FileSystemReportFileWork(&work, &itemCookie)) || ! send(2u, worker, FileSystemFileWorkPhase::Begin))
+                return fail(L"same-name stream did not begin in a fresh traversal");
+            FolderWindowFileOperationsStateInternal::UpdateInFlightFileProgress(
+                compacted, &itemCookie, worker, L"mix-02.flac", 100u, 17u, GetTickCount64(), false);
+            {
+                std::scoped_lock lock(compacted._inFlightFilesMutex);
+                const auto& row = compacted._inFlightFiles[0];
+                if (row.terminal || row.progressStreamId != worker || row.logicalLeafId != 2u || row.completedBytes != 17u || row.publicationCounted ||
+                    compacted._fileWorkKnownSizeFiles != 1u || compacted._fileWorkKnownSizeBytes != 100u || itemCookie.nativeCopyPendingLeaves != 1u)
+                    return fail(L"same name or ID inherited a stale stream or a counted leaf");
+            }
+            if (! send(2u, worker, FileSystemFileWorkPhase::Terminal) || ! itemCookie.nativeCopyWork || itemCookie.nativeCopyPendingLeaves != 0u)
+                return fail(L"the new stream did not settle once");
         }
     }
     return true;
@@ -2978,7 +4006,8 @@ struct KeepAwakeSelfTestApi final
         const uint64_t olderDecisions   = CountTestPolicyApplications(diagnostics, task._taskId, Action::ReplaceOlder);
         const uint64_t smallerDecisions = CountTestPolicyApplications(diagnostics, task._taskId, Action::ReplaceSmaller);
         const bool counts = skipDecisions == expectedSkipSame && olderDecisions == expectedReplaceOlder && smallerDecisions == expectedReplaceSmaller &&
-                            summary.skippedItemCount == expectedSkipped && summary.publishedItemCount == expectedReplaced && summary.failedItemCount == 0u;
+                            summary.confirmedOlderReplacementCount == expectedReplaceOlder && summary.skippedItemCount == expectedSkipped &&
+                            summary.publishedItemCount == expectedReplaced && summary.failedItemCount == 0u;
         const unsigned int concurrency = task._perItemMaxConcurrency;
         const bool matches = concurrency == 1u && prompts && offersMatchPairs.load(std::memory_order_acquire) && counts && grants && cachedDecisions == 0u &&
                              bytesMatch && destinationEntries == scenario.pairs.size() && leftoverEntries == 0u &&
@@ -3069,16 +4098,19 @@ struct KeepAwakeSelfTestApi final
         bool knownUnavailable = false;
         Action contextualRule = Action::None;
         bool differentDates   = false;
+        bool parallelCancel   = false;
     };
     static constexpr std::array kScenarios{
         Scenario{L"delete-permanently", Shape::DeletePermanently},
         Scenario{L"delete-permanently-with-contextual-rule", Shape::DeletePermanently, false, Action::DiscardSourceSameSizeAndDate},
+        Scenario{L"delete-permanently-with-matching-name-rule", Shape::DeletePermanently, false, Action::DiscardSourceMatchingNames},
         Scenario{L"delete-permanently-with-same-size-checkbox", Shape::DeletePermanently, false, Action::None, true},
         Scenario{L"delete-permanently-with-same-size-rule", Shape::DeletePermanently, false, Action::DiscardSourceSameSize, true},
         Scenario{L"keep-oversized-source", Shape::KeepOversizedSources},
         Scenario{L"source-changed", Shape::SourceChanged},
         Scenario{L"destination-is-source", Shape::DestinationIsSource},
         Scenario{L"cancel-question", Shape::CancelQuestion},
+        Scenario{.name = L"cancel-question-concurrent", .shape = Shape::CancelQuestion, .parallelCancel = true},
         Scenario{L"known-unavailable", Shape::SourceChanged, true},
     };
     constexpr uint64_t kTicks   = 133'500'000'000'000'000ull;
@@ -3157,10 +4189,13 @@ struct KeepAwakeSelfTestApi final
         };
         endpoint.verificationHostReadback = true;
         FileOperations::TransferPlan transfer{};
-        transfer.intent              = FileOperations::TransferIntent::Move;
-        transfer.strategy            = FileOperations::OperationStrategy::Managed;
-        transfer.sourceEndpoint      = endpoint;
-        transfer.destinationEndpoint = endpoint;
+        transfer.intent   = FileOperations::TransferIntent::Move;
+        transfer.strategy = FileOperations::OperationStrategy::Managed;
+        // The executor derives concurrency at dispatch. Verify is the real one-worker
+        // route. With parallelism enabled either sibling can reach a collision first.
+        transfer.options.verifyAfterCopy = (scenario.shape == Shape::CancelQuestion && ! scenario.parallelCancel) || scenario.differentDates;
+        transfer.sourceEndpoint          = endpoint;
+        transfer.destinationEndpoint     = endpoint;
         for (const auto& source : sources)
             transfer.selectedItems.emplace_back().providerPath = source.native();
         transfer.destination.providerFolderPath = destinationFolder.native();
@@ -3173,7 +4208,6 @@ struct KeepAwakeSelfTestApi final
         task._sourcePluginId        = endpoint.pluginId;
         task._sourcePluginShortId   = L"file";
         task._sourceInstanceContext = endpoint.instanceId;
-        task._perItemMaxConcurrency = twoFiles && ! scenario.differentDates ? 2u : 1u;
         for (const auto& source : sources)
         {
             task._sourcePaths.push_back(source);
@@ -3190,11 +4224,12 @@ struct KeepAwakeSelfTestApi final
         if (FAILED(task.PrepareMutationInterlockScopes()))
             return false;
 
-        // The executor blocks on each decision: answer from a second thread. The collision is answered Delete source (for
-        // all when there are two files); the question is answered as the case says, after the case's change, if any. An
+        // The executor blocks on each decision: answer from a second thread. Answer with the direct action or the
+        // scenario's explicit rule. Answer the separate Recycle question after the scenario's change, if any. An
         // answer that is not offered is a failure, answered Cancel so the case cannot hang.
         std::atomic<unsigned int> collisionAnswers{0u};
         std::atomic<unsigned int> questionAnswers{0u};
+        unsigned int collisionsBeforeCancel = 0u;
         std::atomic<bool> answersOffered{true};
         std::atomic<bool> questionShape{true};
         std::atomic<bool> intervened{false};
@@ -3229,6 +4264,17 @@ struct KeepAwakeSelfTestApi final
                                 prompt->primaryActions[prompt->primaryActionCount == 0u ? 0u : prompt->primaryActionCount - 1u] != Action::Cancel ||
                                 prompt->defaultAction != Action::Cancel || prompt->escapeAction != Action::Cancel)
                                 questionShape.store(false, std::memory_order_release);
+                            if (! oversized && prompt->bucket == FileOperations::ConflictClass::RecycleUnavailable)
+                            {
+                                const bool acceptedSkip    = task.SubmitConflictDecision(prompt->generation, Action::Skip, true);
+                                const bool acceptedSkipAll = task.SubmitConflictDecision(prompt->generation, Action::SkipAll, true);
+                                if (acceptedSkip || acceptedSkipAll)
+                                {
+                                    questionShape.store(false, std::memory_order_release);
+                                    task.RequestCancel();
+                                    return;
+                                }
+                            }
                             if (scenario.shape == Shape::SourceChanged && ! intervened.load(std::memory_order_acquire))
                             {
                                 const wil::unique_hfile rewritten(
@@ -3248,6 +4294,8 @@ struct KeepAwakeSelfTestApi final
                                                      Common::Testing::CreateSandboxedHardLink(firstDestination, sources.front(), linkError),
                                                  std::memory_order_release);
                             }
+                            if (scenario.shape == Shape::CancelQuestion)
+                                collisionsBeforeCancel = collisionAnswers.load(std::memory_order_acquire);
                             answer     = oversized ? Action::Skip : scenario.shape == Shape::CancelQuestion ? Action::Cancel : Action::PermanentDelete;
                             applyToAll = false;
                         }
@@ -3319,12 +4367,16 @@ struct KeepAwakeSelfTestApi final
             case Shape::SourceChanged:
                 outcome = intervened.load(std::memory_order_acquire) && holds(sources.front(), changedBytes) && holds(firstDestination, destinationBytes) &&
                           grantCount == 1u && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u &&
-                          summary.failedItemCount == 0u && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                          summary.failedItemCount == 1u && summary.skippedItemCount == 0u && summary.retainedSourceCount == 1u &&
+                          summary.unknownSourceCount == 0u && summary.publishedItemCount == 0u && executeHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
+                          finalHr == executeHr;
                 break;
             case Shape::DestinationIsSource:
                 outcome = intervened.load(std::memory_order_acquire) && holds(sources.front(), sourceBytes) && holds(firstDestination, sourceBytes) &&
                           grantCount == 1u && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u &&
-                          summary.failedItemCount == 0u && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                          summary.failedItemCount == 1u && summary.skippedItemCount == 0u && summary.retainedSourceCount == 1u &&
+                          summary.unknownSourceCount == 0u && summary.publishedItemCount == 0u && executeHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
+                          finalHr == executeHr;
                 break;
             case Shape::CancelQuestion:
             {
@@ -3333,12 +4385,18 @@ struct KeepAwakeSelfTestApi final
                 for (const auto& source : sources)
                     all = all && holds(source, sourceBytes) && holds(destinationFolder / source.filename(), destinationBytes);
                 outcome = all && grantCount == 0u && task.CancelRequestedDurable() && executeHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
-                          summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u;
+                          finalHr == executeHr && summary.alreadyThereSourceRemovedCount == 0u && summary.removedSourceCount == 0u &&
+                          summary.retainedSourceCount == sources.size() && summary.skippedItemCount == 0u && summary.failedItemCount == 0u &&
+                          collisionsBeforeCancel >= 1u && collisionsBeforeCancel <= sources.size() &&
+                          (scenario.parallelCancel || task._effectiveConcurrencyBudget.load(std::memory_order_acquire) == 1u);
                 break;
             }
         }
-        const unsigned int expectedQuestions  = oversized ? 2u : 1u;
-        const unsigned int expectedCollisions = scenario.differentDates ? 2u : 1u;
+        const unsigned int expectedQuestions = oversized ? 2u : 1u;
+        const bool repeatOneShotPrompt       = scenario.contextualRule == Action::None && twoFiles && scenario.shape != Shape::CancelQuestion;
+        // No new collision may be shown after the permanent-deletion question is canceled.
+        const unsigned int expectedCollisions =
+            scenario.parallelCancel ? collisionsBeforeCancel : 1u + (repeatOneShotPrompt ? 1u : 0u) + (scenario.differentDates ? 1u : 0u);
         const bool prompts = answersOffered.load(std::memory_order_acquire) && questionShape.load(std::memory_order_acquire) &&
                              questionAnswers.load(std::memory_order_acquire) == expectedQuestions &&
                              collisionAnswers.load(std::memory_order_acquire) == expectedCollisions && task._perf.consentPromptCount == expectedQuestions &&
@@ -3367,11 +4425,2850 @@ struct KeepAwakeSelfTestApi final
     return passed;
 }
 
-// I63 B6.5 (D-13): the collision policy a task may carry from its start. A Copy of four files onto a folder that already
-// holds each of them: one pair with the same size and date, one whose existing file is older, one whose existing file is
-// newer and one of another size. Ask asks four times (each answered Skip) and keeps both items' facts on the Issues
-// records (B3.3); Skip and Keep both decide every pair without a question; Replace older replaces the one older file and
-// asks for the three others. The value is seeded before the task runs, as admission does.
+[[nodiscard]] bool ShowsCollectionLimit(const FolderWindow::FileOperationState::Task::ConflictPromptState& prompt) noexcept
+{
+    FileOperations::ConflictPromptTextFacts facts{};
+    facts.operation          = FILESYSTEM_COPY;
+    facts.bucket             = static_cast<uint8_t>(prompt.bucket);
+    facts.status             = prompt.status;
+    facts.consentNote        = prompt.consentNote;
+    facts.remainingQuestions = prompt.remainingQuestions;
+    const auto text          = FileOperations::BuildConflictPromptQuestion(facts);
+    const auto notice        = LoadStringResource(nullptr, IDS_FILEOPS_COLLECTION_LIMIT);
+    return ! notice.empty() && text.find(notice) != std::wstring::npos && text.find(notice) == text.rfind(notice);
+}
+
+// Measure three routes on fresh directory pairs. The inline Native sample is
+// the same admission path with collection disabled for just that task.
+[[nodiscard]] bool RunLocalFolderCopyRouteComparison(FolderWindow::FileOperationState& fileOperations,
+                                                     const wil::com_ptr<IFileSystem>& local,
+                                                     const std::filesystem::path& testRoot) noexcept
+{
+    if (GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES") != L"1")
+        return true;
+
+    using State  = FolderWindow::FileOperationState;
+    using Action = State::Task::ConflictAction;
+    using Pane   = FolderWindow::Pane;
+    using Clock  = std::chrono::steady_clock;
+    enum class Route
+    {
+        InlineNative,
+        CollectedNative,
+        Bridge
+    };
+    constexpr size_t fileCount = 512u;
+    const auto root            = testRoot / L"local-folder-route-pairs";
+    wil::com_ptr<IFileSystemIO> io;
+    if (! local || ! local.try_query_to(io.put()) || fileOperations.HasActiveOperations() || ! RecreateEmptyDirectory(root))
+        return false;
+    const auto cleanup        = wil::scope_exit([&]() noexcept
+    {
+        if (! fileOperations.HasActiveOperations())
+            static_cast<void>(SelfTest::RemoveAll(root));
+    });
+    const bool autoDismiss    = fileOperations.GetAutoDismissSuccess();
+    const bool verify         = g_settings.fileOperations && g_settings.fileOperations->verifyAfterCopy;
+    const auto restoreOptions = wil::scope_exit([&]() noexcept
+    {
+        if (verify && g_settings.fileOperations)
+            g_settings.fileOperations->verifyAfterCopy = true;
+        if (autoDismiss)
+            fileOperations.SetAutoDismissSuccess(true);
+    });
+    if (autoDismiss)
+        fileOperations.SetAutoDismissSuccess(false);
+    if (verify)
+        g_settings.fileOperations->verifyAfterCopy = false;
+
+    const auto name      = [](size_t index) { return std::format(L"leaf-{:04}.txt", index); };
+    const auto incoming  = [](size_t index) { return std::format("incoming {:04} {}", index, std::string(240u, 's')); };
+    const auto existing  = [](size_t index) { return std::format("existing {:04}", index); };
+    size_t sample        = 0u;
+    const auto runSample = [&](Route route, bool reverse, size_t collisions) noexcept
+    {
+        const bool bridge          = route == Route::Bridge;
+        const bool inlineNative    = route == Route::InlineNative;
+        const auto label           = bridge ? L"Bridge" : inlineNative ? L"inline Native" : L"collected Native";
+        const auto caseRoot        = root / std::to_wstring(++sample);
+        const auto source          = caseRoot / L"incoming" / L"folder";
+        const auto destinationRoot = caseRoot / L"outgoing";
+        const auto destination     = destinationRoot / source.filename();
+        if (! RecreateEmptyDirectory(source) || ! RecreateEmptyDirectory(destination))
+            return false;
+        for (size_t index = 0u; index < fileCount; ++index)
+        {
+            if (! WriteFileTextFsIo(io, source / name(index), incoming(index)) ||
+                (index < collisions && ! WriteFileTextFsIo(io, destination / name(index), existing(index))))
+                return false;
+        }
+
+        const auto comparison                   = std::make_shared<FileOpsLocalFolderComparisonForSelfTest>();
+        comparison->source                      = source;
+        comparison->destination                 = destination;
+        comparison->requestBridge               = bridge;
+        comparison->disableNativeCopyCollection = inlineNative;
+        std::shared_ptr<FileOpsLocalFolderComparisonForSelfTest> empty;
+        auto& comparisonSlot = g_fileOpsLocalFolderComparisonForSelfTest;
+        if (! comparisonSlot.compare_exchange_strong(empty, comparison, std::memory_order_acq_rel))
+            return false;
+        const auto clearComparison = wil::scope_exit([&]() noexcept { comparisonSlot.store(nullptr, std::memory_order_release); });
+        uint64_t taskId            = 0u;
+        const auto retire          = wil::scope_exit([&]() noexcept
+        {
+            if (taskId != 0u && CancelOutstandingSelfTestOperations(&fileOperations))
+            {
+                fileOperations.DismissCompletedTask(taskId);
+                fileOperations.DebugRemoveDiagnosticsForTask(taskId);
+            }
+        });
+        const auto started         = Clock::now();
+        const HRESULT admission    = fileOperations.AdmitOperation(FILESYSTEM_COPY,
+                                                                   Pane::Left,
+                                                                   Pane::Right,
+                                                                   local,
+                                                                   {source},
+                                                                   destinationRoot,
+                                                                   FILESYSTEM_FLAG_RECURSIVE,
+                                                                   false,
+                                                                   0u,
+                                                                   State::ExecutionMode::PerItem,
+                                                                   false,
+                                                                   nullptr,
+                                                                   &taskId);
+        if (admission != S_OK || taskId == 0u)
+            return false;
+
+        uint64_t generation        = 0u;
+        size_t questions           = 0u;
+        size_t readyBeforeQuestion = 0u;
+        bool promptOk              = true;
+        std::optional<State::CompletedTaskSummary> summary;
+        const auto done = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            auto* const task  = fileOperations.FindTask(taskId);
+            const auto prompt = TryGetConflictPromptCopy(task);
+            if (task && prompt && prompt->buttonsPublishable && prompt->generation != generation)
+            {
+                generation    = prompt->generation;
+                Action answer = Action::Cancel;
+                if (++questions == 1u && collisions != 0u)
+                {
+                    std::error_code error;
+                    for (size_t index = collisions; index < fileCount; ++index)
+                    {
+                        readyBeforeQuestion += std::filesystem::exists(destination / name(index), error) ? 1u : 0u;
+                        if (error)
+                            break;
+                    }
+                    promptOk = ! error && prompt->applyToAllEligible && PromptHasAction(*prompt, Action::Skip) &&
+                               (inlineNative ? prompt->remainingQuestions == 0u
+                                             : prompt->remainingQuestions == collisions && readyBeforeQuestion == fileCount - collisions) &&
+                               (bridge || (task->_debugNativeDeferredCopyCount.load(std::memory_order_acquire) == (inlineNative ? 0u : collisions) &&
+                                           task->_bridgeSourceDirectoryEnumerationCount.load(std::memory_order_acquire) == 0u &&
+                                           task->_perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 0u));
+                    if (promptOk)
+                        answer = Action::Skip;
+                }
+                else
+                    promptOk = false;
+                if (! task->SubmitConflictDecision(generation, answer, answer == Action::Skip))
+                {
+                    promptOk = false;
+                    task->RequestCancel();
+                }
+            }
+            if (fileOperations.HasActiveOperations())
+                return false;
+            std::vector<State::CompletedTaskSummary> completed;
+            fileOperations.CollectCompletedTasks(completed);
+            const auto found = std::ranges::find(completed, taskId, &State::CompletedTaskSummary::taskId);
+            if (found == completed.end())
+                return false;
+            summary = std::move(*found);
+            return true;
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(90)), .operationName = L"paired Local folder Copy"});
+        const auto wallUs = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count();
+        if (! done.conditionMet || ! summary || ! comparison->measured.load(std::memory_order_acquire))
+        {
+            AppendLog(
+                std::format(L"Local folder Copy did not finish or match the qualified pair: sample={}, route={}, {}", sample, label, done.timeoutDiagnostic));
+            return false;
+        }
+
+        const auto diskMatches = [&](const std::filesystem::path& directory, bool sourceSide) noexcept
+        {
+            std::error_code error;
+            size_t entries = 0u;
+            for (std::filesystem::directory_iterator entry(directory, error), end; ! error && entry != end; entry.increment(error))
+                ++entries;
+            if (error || entries != fileCount)
+                return false;
+            std::string bytes;
+            for (size_t index = 0u; index < fileCount; ++index)
+                if (! ReadFileTextFsIo(io, directory / name(index), bytes) || bytes != (! sourceSide && index < collisions ? existing(index) : incoming(index)))
+                    return false;
+            return true;
+        };
+        const bool disk           = diskMatches(source, true) && diskMatches(destination, false);
+        const auto expectedCopies = fileCount - collisions;
+        const auto expectedStages = bridge ? expectedCopies : 0u;
+        const bool passed = promptOk && questions == (collisions == 0u ? 0u : 1u) && comparison->usedBridge == bridge &&
+                            comparison->bridgeStageCreates == expectedStages && comparison->bridgePublications == expectedStages && disk &&
+                            summary->resultHr == (collisions == 0u ? S_OK : S_FALSE) && summary->completedWorkItemCount == expectedCopies &&
+                            summary->skippedWorkItemCount == collisions && summary->failedWorkItemCount == 0u && summary->indeterminateWorkItemCount == 0u;
+        AppendLog(std::format(
+            L"Local folder Copy pair: task={}, sample={}, reverse={}, route={}, files={}, collisions={}, wallUs={}, executionUs={}, "
+            L"workerBudget={}, bridgeStageCreates={}, bridgePublications={}, questions={}, readyBeforeQuestion={}, copied={}, skipped={}, hr=0x{:08X}, "
+            L"disk={}, passed={}.",
+            taskId,
+            sample,
+            reverse,
+            label,
+            fileCount,
+            collisions,
+            wallUs,
+            comparison->executionUs,
+            comparison->concurrency,
+            comparison->bridgeStageCreates,
+            comparison->bridgePublications,
+            questions,
+            readyBeforeQuestion,
+            summary->completedWorkItemCount,
+            summary->skippedWorkItemCount,
+            static_cast<unsigned long>(summary->resultHr),
+            disk,
+            passed));
+        return passed;
+    };
+    // Each run owns a fresh folder. Keep the other measurements after an assertion failure,
+    // but never start another sample while the previous task is still running.
+    bool passedAll = true;
+    for (const size_t collisions : {0u, 10u})
+    {
+        for (const bool reverse : {false, true})
+        {
+            auto routes = std::array{Route::InlineNative, Route::CollectedNative, Route::Bridge};
+            if (reverse)
+                std::ranges::reverse(routes);
+            for (const auto route : routes)
+            {
+                if (fileOperations.HasActiveOperations())
+                    return false;
+                passedAll = runSample(route, reverse, collisions) && passedAll;
+            }
+        }
+    }
+    return passedAll;
+}
+
+[[nodiscard]] bool RunCollectedCopyShapeChecks(FolderWindow::FileOperationState& fileOperations,
+                                               const wil::com_ptr<IFileSystem>& local,
+                                               const std::filesystem::path& testRoot) noexcept
+{
+    using State                         = FolderWindow::FileOperationState;
+    using Action                        = State::Task::ConflictAction;
+    using Clock                         = std::chrono::steady_clock;
+    const bool large                    = GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_COLLECTED_10K") == L"1";
+    const size_t ordinaryCount          = large ? 10'000u : 30u;
+    constexpr std::string_view original = "keep this occupant";
+    const auto name                     = [](size_t index) { return std::format(L"leaf-{:05}.bin", index); };
+    const auto payload                  = [](size_t index) { return std::format("incoming-{:05}", index); };
+    wil::com_ptr<IFileSystemIO> io;
+    if (! local || ! local.try_query_to(io.put()))
+        return false;
+    const FileOperations::QualifiedEndpoint endpoint{
+        .pluginId                 = L"builtin/file-system",
+        .instanceId               = L"host/default",
+        .profileId                = L"local",
+        .rootId                   = L"local-test-volume",
+        .pathIdentity             = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem(),
+        .verificationHostReadback = true,
+        .cancellationRouteClass   = FileOperations::CancellationRouteClass::Bounded,
+    };
+    struct Shape
+    {
+        bool folder;
+        bool verify;
+        bool limit;
+        bool move                  = false;
+        unsigned int nativeWorkers = 0u;
+        Action firstAction         = Action::Skip;
+        bool concurrentConsent     = false;
+        bool changeDestination     = false;
+    };
+    const auto providerInfo = local.try_query<IInformations>();
+    std::string savedConfiguration;
+    const uint32_t savedTransferLimit = FileOperations::GetSharedParallelTransferLimit();
+    bool configuredNative             = false;
+    const auto restoreNative          = wil::scope_exit([&]() noexcept
+    {
+        if (configuredNative)
+        {
+            SetSelfTestSharedTransferLimit(savedTransferLimit);
+            if (! SetPluginConfiguration(providerInfo.get(), savedConfiguration))
+                AppendLog(L"Collected folder Copy could not restore Local worker settings.");
+        }
+    });
+    for (const auto& [folder, verify, limit, move, nativeWorkers, firstAction, concurrentConsent, changeDestination] :
+         std::array{Shape{true, false, false},
+                    Shape{true, true, false},
+                    Shape{false, false, false},
+                    Shape{false, true, false},
+                    Shape{false, false, true},
+                    Shape{false, true, true},
+                    Shape{false, false, false, true},
+                    Shape{false, true, false, true},
+                    Shape{false, false, false, true, 0u, Action::Skip, false, true},
+                    Shape{true, false, false, false, 1u},
+                    Shape{true, false, false, false, 4u},
+                    Shape{true, false, true, false, 1u},
+                    Shape{true, false, true, false, 4u},
+                    Shape{true, false, true, false, 4u, Action::Skip, true},
+                    Shape{true, false, false, false, 4u, Action::KeepBoth},
+                    Shape{true, false, false, false, 1u, Action::Cancel}})
+    {
+        const bool nativeFolder = nativeWorkers != 0u;
+        if (nativeFolder)
+        {
+            if (! configuredNative && (! providerInfo || ! BackupPluginConfiguration(providerInfo.get(), savedConfiguration)))
+                return false;
+            configuredNative         = true;
+            const auto configuration = std::format(R"json({{"concurrencyMode":"manual","copyMoveMaxConcurrency":{}}})json", nativeWorkers);
+            if (! SetPluginConfiguration(providerInfo.get(), configuration))
+                return false;
+            SetSelfTestSharedTransferLimit(nativeWorkers);
+        }
+        // With only occupied names, the first answer must leave every pair intact.
+        // Both serial routes must settle 513 regular Skips before a read-only collision.
+        // Cancel there on Native Copy and require all prior Skips to survive.
+        const bool cancelLast         = limit && nativeWorkers == 1u;
+        const bool serialLimit        = limit && (verify || cancelLast);
+        const bool secondQuestion     = serialLimit || changeDestination || firstAction == Action::KeepBoth;
+        const size_t count            = serialLimit                                                            ? 514u
+                                        : concurrentConsent                                                    ? 513u
+                                        : limit                                                                ? (nativeFolder ? 2'000u : 513u)
+                                        : move && (! large || changeDestination)                               ? 300u
+                                        : nativeFolder && (nativeWorkers == 1u || firstAction != Action::Skip) ? 30u
+                                                                                                               : ordinaryCount;
+        const size_t collisions       = limit ? count : 10u;
+        const size_t expectedDeferred = nativeFolder && limit ? 512u : collisions;
+        const bool mixedNative        = ! folder && ! verify && ! move;
+        const auto root               = testRoot / std::format(L"collector-{}-{}-{}-{}-{}-{}{}",
+                                                               folder,
+                                                               verify,
+                                                               limit,
+                                                               move,
+                                                               nativeWorkers,
+                                                               static_cast<unsigned>(firstAction),
+                                                               concurrentConsent   ? L"-consent"
+                                                               : changeDestination ? L"-changed-destination"
+                                                                                   : L"");
+        const auto source             = root / L"src" / L"batch";
+        const auto target             = root / L"dst" / L"batch";
+        const auto destinationRoot    = folder ? target.parent_path() : target;
+        const auto cleanup            = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+        if (! RecreateEmptyDirectory(source) || ! RecreateEmptyDirectory(target))
+            return false;
+
+        FileOperations::TransferPlan transfer{};
+        transfer.intent                         = move ? FileOperations::TransferIntent::Move : FileOperations::TransferIntent::Copy;
+        transfer.strategy                       = move ? FileOperations::OperationStrategy::Managed : FileOperations::OperationStrategy::Copy;
+        transfer.sourceEndpoint                 = endpoint;
+        transfer.destinationEndpoint            = endpoint;
+        transfer.destination.providerFolderPath = destinationRoot.native();
+        transfer.options.verifyAfterCopy        = verify;
+        State::Task task(fileOperations);
+        task._operation             = move ? FILESYSTEM_MOVE : FILESYSTEM_COPY;
+        task._executionMode         = State::ExecutionMode::PerItem;
+        task._flags                 = FILESYSTEM_FLAG_RECURSIVE;
+        task._fileSystem            = local;
+        task._sourcePluginId        = endpoint.pluginId;
+        task._sourcePluginShortId   = L"file";
+        task._sourceInstanceContext = endpoint.instanceId;
+        task._perItemMaxConcurrency = 4u;
+        if (concurrentConsent)
+        {
+            task._debugNativeCapConsentGate.store(1u, std::memory_order_relaxed);
+            task._debugNativeCapDrainGate.store(1u, std::memory_order_relaxed);
+        }
+        const auto addSelectedRoot = [&](const std::filesystem::path& path, DWORD attributes)
+        {
+            task._sourcePaths.push_back(path);
+            task._sourcePathAttributesHint.push_back(attributes);
+            transfer.selectedItems.push_back({.providerPath = path.native()});
+        };
+        if (folder)
+            addSelectedRoot(source, FILE_ATTRIBUTE_DIRECTORY);
+        for (size_t i = 0u; i < count; ++i)
+        {
+            const auto leaf = name(i);
+            if (! WriteFileTextFsIo(io, source / leaf, payload(i)) || (i < collisions && ! WriteFileTextFsIo(io, target / leaf, original)))
+                return false;
+            if (! folder)
+                addSelectedRoot(source / leaf, FILE_ATTRIBUTE_NORMAL);
+        }
+        auto lastOccupant = target / name(count - 1u);
+        if (cancelLast)
+        {
+            // ReFS need not list names lexically. Ask the same Local provider for its last source.
+            wil::com_ptr<IFilesInformation> listing;
+            unsigned long listed = 0u;
+            FileInfo* entry      = nullptr;
+            if (FAILED(local->ReadDirectoryInfo(source.c_str(), listing.put())) || ! listing || FAILED(listing->GetCount(&listed)) || listed != count ||
+                FAILED(listing->Get(listed - 1u, &entry)) || ! entry || entry->FileNameSize % sizeof(wchar_t) != 0u)
+                return false;
+            const std::filesystem::path leaf(std::wstring_view(entry->FileName, entry->FileNameSize / sizeof(wchar_t)));
+            if (leaf.empty() || leaf.has_parent_path() || leaf == L"." || leaf == L"..")
+                return false;
+            lastOccupant = target / leaf;
+        }
+        if (serialLimit && ! SetFileAttributesW(lastOccupant.c_str(), FILE_ATTRIBUTE_READONLY))
+            return false;
+        const auto restoreLast = wil::scope_exit([&]() noexcept
+        {
+            if (serialLimit)
+                static_cast<void>(SetFileAttributesW(lastOccupant.c_str(), FILE_ATTRIBUTE_NORMAL));
+        });
+        const auto plans       = std::make_shared<const FileOperations::FileOperationPlanGroup>(
+            FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
+        task.InitializeAdmissionInputs(plans,
+                                       {.fileSystem      = folder && ! nativeFolder ? local : wil::com_ptr<IFileSystem>{},
+                                        .folder          = destinationRoot,
+                                        .pluginId        = endpoint.pluginId,
+                                        .pluginShortId   = L"file",
+                                        .instanceContext = endpoint.instanceId});
+        task.InitializeSourceItemResultBuilders();
+        const auto releaseDiagnostics = wil::scope_exit([&]() noexcept { fileOperations.DebugRemoveDiagnosticsForTask(task._taskId); });
+        std::optional<size_t> keptBothIndex;
+        std::filesystem::path keptBoth;
+        constexpr size_t changedIndex = 1u;
+        const auto changedPath        = target / name(changedIndex);
+        const auto successor          = root / L"successor.bin";
+        const auto parked             = root / L"original-occupant.bin";
+        const std::string replacement(original.size(), 'r');
+        bool swapped               = false;
+        const auto swapDestination = [&]() noexcept
+        {
+            std::error_code ec;
+            const auto time = std::filesystem::last_write_time(changedPath, ec);
+            if (ec || ! WriteFileTextFsIo(io, successor, replacement))
+                return false;
+            std::filesystem::last_write_time(successor, time, ec);
+            if (ec || ! MoveFileExW(MakeExtendedPathForSelfTest(changedPath).c_str(), MakeExtendedPathForSelfTest(parked).c_str(), 0u) ||
+                ! MoveFileExW(MakeExtendedPathForSelfTest(successor).c_str(), MakeExtendedPathForSelfTest(changedPath).c_str(), 0u))
+                return false;
+            return std::filesystem::last_write_time(changedPath, ec) == time && ! ec && ! std::filesystem::equivalent(changedPath, parked, ec) && ! ec;
+        };
+        const auto matches = [&](bool checkSource) noexcept
+        {
+            std::string bytes;
+            for (size_t i = 0u; i < count; ++i)
+            {
+                const auto leaf                 = name(i);
+                const auto incoming             = payload(i);
+                const std::string_view expected = swapped && i == changedIndex ? std::string_view(replacement)
+                                                  : i < collisions             ? original
+                                                                               : std::string_view(incoming);
+                if (! ReadFileTextFsIo(io, target / leaf, bytes) || bytes != expected)
+                    return false;
+                if (move && i >= collisions)
+                {
+                    if (GetFileAttributesW((source / leaf).c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND)
+                        return false;
+                }
+                else if ((checkSource || move) && (! ReadFileTextFsIo(io, source / leaf, bytes) || bytes != incoming))
+                    return false;
+            }
+            std::error_code ec;
+            size_t names = 0u;
+            for (std::filesystem::directory_iterator it(target, ec), end; ! ec && it != end; it.increment(ec))
+                ++names;
+            return ! ec && names == count + (keptBothIndex ? 1u : 0u) && (! swapped || (ReadFileTextFsIo(io, parked, bytes) && bytes == original)) &&
+                   (! keptBothIndex || (ReadFileTextFsIo(io, keptBoth, bytes) && bytes == payload(*keptBothIndex)));
+        };
+        if (FAILED(task.PrepareMutationInterlockScopes()))
+            return false;
+        // Direct execution bypasses the worker's per-source file-work scope setup.
+        task.BeginDiscovery();
+        bool ready                              = false;
+        unsigned int questions                  = 0u;
+        unsigned long settledBeforeNextQuestion = 0u;
+        HRESULT execution                       = E_PENDING;
+        Clock::time_point started;
+        Clock::time_point firstQuestion;
+        Clock::time_point answered;
+        const auto checkConcurrentConsent = [&]() noexcept
+        {
+            const auto waitFor = [](auto&& predicate, std::wstring_view description) noexcept
+            {
+                const auto result = RedSalamander::TestSupport::PumpMessagesUntil(
+                    predicate, {.timeout = SelfTest::Scale(std::chrono::seconds(10)), .operationName = description});
+                if (! result.conditionMet)
+                    AppendLog(result.timeoutDiagnostic);
+                return result.conditionMet;
+            };
+            const auto release = [](std::atomic<unsigned int>& gate, unsigned int step) noexcept
+            {
+                gate.store(step, std::memory_order_release);
+                gate.notify_all();
+            };
+            HRESULT consentStatus = E_PENDING;
+            Action consentAction  = Action::None;
+            std::atomic<bool> consentDone{false};
+            std::jthread contender;
+            const auto finish       = wil::scope_exit([&]() noexcept
+            {
+                task.RequestCancel();
+                release(task._debugNativeCapConsentGate, 5u);
+                release(task._debugNativeCapDrainGate, 5u);
+            });
+            const auto drainStage   = [&]() noexcept { return task._debugNativeCapDrainGate.load(std::memory_order_acquire); };
+            const auto consentStage = [&]() noexcept { return task._debugNativeCapConsentGate.load(std::memory_order_acquire); };
+            if (! waitFor([&]() noexcept { return drainStage() == 2u; }, L"native cap drain reservation"))
+                return false;
+
+            // Native ReportIssue callbacks serialize. Hydration consent from another worker enters the arbiter directly.
+            contender = std::jthread([&]() noexcept
+            {
+                consentStatus = task.DebugRequestDeferredConsentForSelfTest(
+                    FileOperations::DeferredConsentRisk::PlaceholderHydration, false, true, 1u, true, 1u, 0u, &consentAction);
+                consentDone.store(true, std::memory_order_release);
+            });
+            if (! waitFor([&]() noexcept { return consentStage() == 2u; }, L"contending hydration consent at arbiter"))
+                return false;
+            release(task._debugNativeCapConsentGate, 3u);
+            if (! waitFor([&]() noexcept { return consentStage() >= 4u; }, L"contending hydration evaluates reservation") || consentStage() != 4u ||
+                TryGetConflictPromptCopy(&task) || consentDone.load(std::memory_order_acquire))
+                return false;
+
+            release(task._debugNativeCapDrainGate, 3u);
+            if (! waitFor([&]() noexcept { return drainStage() == 4u; }, L"bounded native cap drain finishes without an answer"))
+                return false;
+            settledBeforeNextQuestion = task._debugNativeCapSkipsAtRelease.load(std::memory_order_acquire);
+            if (settledBeforeNextQuestion != 512u)
+                return false;
+            std::optional<State::Task::ConflictPromptState> consent;
+            const auto consentReady = [&]() noexcept
+            {
+                consent = TryGetConflictPromptCopy(&task);
+                return consent && consent->buttonsPublishable;
+            };
+            if (! waitFor(consentReady, L"hydration consent after cap settlement") || consent->bucket != State::Task::ConflictBucket::PlaceholderHydration ||
+                ! consent->deferredConsent || ! PromptHasAction(*consent, Action::Cancel))
+                return false;
+            ++questions;
+            answered = Clock::now();
+            return task.SubmitConflictDecision(consent->generation, Action::Cancel, false) &&
+                   waitFor([&]() noexcept { return consentDone.load(std::memory_order_acquire); }, L"hydration cancellation receipt") &&
+                   consentStatus == HRESULT_FROM_WIN32(ERROR_CANCELLED) && consentAction == Action::Cancel;
+        };
+        {
+            started = Clock::now();
+            const std::jthread answer([&](std::stop_token stop) noexcept
+            {
+                const auto deadline = GetTickCount64() + SelfTest::ScaleTimeout(large ? 600'000u : 60'000u);
+                uint64_t generation = 0u;
+                while (! stop.stop_requested() && GetTickCount64() < deadline)
+                {
+                    const auto prompt = TryGetConflictPromptCopy(&task);
+                    if (! prompt || ! prompt->buttonsPublishable || prompt->metadataLoading || prompt->generation == generation)
+                    {
+                        Sleep(5u);
+                        continue;
+                    }
+                    generation = prompt->generation;
+                    ++questions;
+                    if (questions == 1u)
+                    {
+                        firstQuestion                  = Clock::now();
+                        const bool limitShown          = ShowsCollectionLimit(*prompt);
+                        const size_t expectedRemaining = limit ? 0u : collisions;
+                        const bool hasSkip             = PromptHasAction(*prompt, Action::Skip);
+                        const bool hasDiscard          = PromptHasAction(*prompt, Action::DiscardSource);
+                        const bool hasMatchingNames    = PromptHasAction(*prompt, Action::DiscardSourceMatchingNames);
+                        const bool otherRemovalRule =
+                            PromptHasAction(*prompt, Action::DiscardSourceSmaller) || PromptHasAction(*prompt, Action::DiscardSourceLarger) ||
+                            PromptHasAction(*prompt, Action::DiscardSourceOlder) || PromptHasAction(*prompt, Action::DiscardSourceNewer) ||
+                            PromptHasAction(*prompt, Action::DiscardSourceSameSize) || PromptHasAction(*prompt, Action::DiscardSourceSameSizeAndDate);
+                        const bool hasFirstAction = PromptHasAction(*prompt, firstAction);
+                        const auto stages         = task._perf.bridgeStageCreateCount.load(std::memory_order_acquire);
+                        const auto published      = task._perf.bridgePublicationCount.load(std::memory_order_acquire);
+                        const auto deferred       = task._debugNativeDeferredCopyCount.load(std::memory_order_acquire);
+                        const auto listings       = task._bridgeSourceDirectoryEnumerationCount.load(std::memory_order_acquire);
+                        const bool overflow       = task._liveOutputIndexOverflowed.load(std::memory_order_acquire);
+                        const bool disk           = matches(false);
+                        ready = limitShown == limit && prompt->remainingQuestions == expectedRemaining && prompt->applyToAllEligible && hasSkip &&
+                                (! move || (hasDiscard && hasMatchingNames && ! otherRemovalRule && overflow && published == count - collisions)) &&
+                                (! mixedNative || stages == 0u) && disk;
+                        if (nativeFolder)
+                        {
+                            ready = ready && deferred == expectedDeferred && stages == 0u && listings == 0u && hasFirstAction;
+                            if (ready && firstAction == Action::KeepBoth)
+                            {
+                                const std::filesystem::path asked(prompt->destinationPath);
+                                for (size_t i = 0u; i < collisions; ++i)
+                                {
+                                    if (asked != target / name(i))
+                                        continue;
+                                    keptBothIndex = i;
+                                    keptBoth      = target / (asked.stem().native() + L" (2)" + asked.extension().native());
+                                    break;
+                                }
+                                ready = keptBothIndex.has_value();
+                            }
+                        }
+                        if (changeDestination && ready)
+                        {
+                            swapped = prompt->destinationPath == (target / name(0u)).native() && swapDestination();
+                            ready   = swapped;
+                        }
+                        if (! ready)
+                            AppendLog(std::format(
+                                L"First collected question rejected: folder={} move={} Verify={} workers={} files={} bucket={} limit={}/{} "
+                                L"remaining={}/{} applyToAll={} Skip={} DiscardSource={} DiscardSourceMatchingNames={} otherRemovalRule={} firstAction={}/{} "
+                                L"overflow={} published={}/{} stages={} deferred={}/{} listings={} disk={} swapRequired={} swapped={} target='{}'.",
+                                folder,
+                                move,
+                                verify,
+                                nativeWorkers,
+                                count,
+                                static_cast<unsigned int>(prompt->bucket),
+                                limitShown,
+                                limit,
+                                prompt->remainingQuestions,
+                                expectedRemaining,
+                                prompt->applyToAllEligible,
+                                hasSkip,
+                                hasDiscard,
+                                hasMatchingNames,
+                                otherRemovalRule,
+                                static_cast<unsigned int>(firstAction),
+                                hasFirstAction,
+                                overflow,
+                                published,
+                                count - collisions,
+                                stages,
+                                deferred,
+                                expectedDeferred,
+                                listings,
+                                disk,
+                                changeDestination,
+                                swapped,
+                                prompt->destinationPath));
+                    }
+                    else if (changeDestination && questions == 2u)
+                    {
+                        const bool hasMatchingNames = PromptHasAction(*prompt, Action::DiscardSourceMatchingNames);
+                        ready = ready && prompt->bucket == State::Task::ConflictBucket::RegularFileExists && prompt->destinationPath == changedPath.native() &&
+                                prompt->sourcePath == (source / name(changedIndex)).native() && prompt->remainingQuestions == collisions - 1u &&
+                                PromptHasAction(*prompt, Action::Skip) && ! hasMatchingNames && matches(false);
+                        AppendLog(std::format(L"Changed destination after ledger overflow: matching-name action={} target='{}' expected='{}' passed={}.",
+                                              hasMatchingNames,
+                                              prompt->destinationPath,
+                                              changedPath.native(),
+                                              ready));
+                    }
+                    else if (serialLimit && questions == 2u)
+                    {
+                        settledBeforeNextQuestion = cancelLast ? task._debugNativeSettledSkips.load(std::memory_order_acquire)
+                                                               : task._perItemCompletedItems.load(std::memory_order_acquire);
+                        ready = ready && settledBeforeNextQuestion == 513u && prompt->bucket == State::Task::ConflictBucket::ReadOnlyRegularFileExists &&
+                                prompt->destinationPath == lastOccupant.native() && ! ShowsCollectionLimit(*prompt) && PromptHasAction(*prompt, Action::Skip);
+                    }
+                    else if (nativeFolder && firstAction == Action::KeepBoth && questions == 2u)
+                    {
+                        ready = ready && prompt->remainingQuestions == collisions - 1u && prompt->applyToAllEligible &&
+                                PromptHasAction(*prompt, Action::Skip) && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u &&
+                                matches(false);
+                    }
+                    const bool accept   = ready && (questions == 1u || (secondQuestion && questions == 2u));
+                    const Action action = ! accept || (cancelLast && questions == 2u) ? Action::Cancel : questions == 1u ? firstAction : Action::Skip;
+                    answered            = Clock::now();
+                    const bool apply    = changeDestination ? questions == 2u : ! serialLimit || questions == 1u;
+                    if (! task.SubmitConflictDecision(generation, action, accept && action == Action::Skip && apply))
+                    {
+                        ready = false;
+                        task.RequestCancel();
+                        return;
+                    }
+                    if (concurrentConsent && questions == 1u && accept)
+                    {
+                        ready = checkConcurrentConsent();
+                        return;
+                    }
+                }
+                if (! stop.stop_requested())
+                    task.RequestCancel();
+            });
+            execution = task.ExecuteOperation();
+        }
+        task.CloseDiscovery();
+        const HRESULT result = task.FinalizeTypedItemResults(execution);
+        const auto finished  = Clock::now();
+        task._resultHr.store(result, std::memory_order_release);
+        const auto summary          = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+        const bool nativeSiblings   = ! mixedNative || std::ranges::all_of(task._sourceItemResultBuilders.begin() + static_cast<std::ptrdiff_t>(collisions),
+                                                                           task._sourceItemResultBuilders.end(),
+                                                                           [](const auto& builder) noexcept
+        {
+            const auto& item = builder.terminal;
+            return item && item->completion == FileOperations::ItemCompletion::Completed && item->publication == FileOperations::PublicationState::Published &&
+                   item->verification == FileOperations::VerificationState::NotRequested && item->walkedOutcomes && item->walkedOutcomes->selectedFile &&
+                   item->walkedOutcomes->completed == 1u && item->walkedOutcomes->skipped == 0u && item->walkedOutcomes->failed == 0u &&
+                   item->walkedOutcomes->indeterminate == 0u;
+        });
+        const auto stages           = task._perf.bridgeStageCreateCount.load(std::memory_order_acquire);
+        const bool readback         = matches(true);
+        const DWORD lastAttributes  = serialLimit ? GetFileAttributesW(lastOccupant.c_str()) : 0u;
+        const bool lastIntact       = ! serialLimit || (lastAttributes != INVALID_FILE_ATTRIBUTES && (lastAttributes & FILE_ATTRIBUTE_READONLY) != 0u);
+        const bool cancelNative     = cancelLast || concurrentConsent || (nativeFolder && firstAction == Action::Cancel);
+        const size_t expectedSkips  = cancelLast ? 513u : cancelNative ? 0u : collisions - (keptBothIndex ? 1u : 0u);
+        const size_t expectedReplay = keptBothIndex ? 1u : 0u;
+        const auto& rootResult      = task._sourceItemResultBuilders.front().terminal;
+        const bool nativeAccounting =
+            ! nativeFolder ||
+            (task._perItemMaxConcurrencyBudget == nativeWorkers && task._debugNativeDeferredCopyCount.load() == expectedDeferred && stages == expectedReplay &&
+             task._perf.bridgePublicationCount.load() == expectedReplay && task._bridgeSourceDirectoryEnumerationCount.load() == 0u &&
+             task._discoveryGrowthAfterCloseCount.load() == 0u && task._discoveredFileCount.load() == count && task._discoveredDirectoryCount.load() == 1u &&
+             task._discoveredTotalBytes.load() == count * payload(0u).size() && task._fileWorkPublishedFiles == count - collisions + expectedReplay &&
+             rootResult && rootResult->publication == (limit ? FileOperations::PublicationState::NotPublished : FileOperations::PublicationState::Published) &&
+             rootResult->sourceDisposition == FileOperations::SourceDisposition::Retained && rootResult->walkedOutcomes &&
+             ! rootResult->walkedOutcomes->selectedFile && (! cancelNative || rootResult->completion == FileOperations::ItemCompletion::Canceled) &&
+             result == (cancelNative ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_FALSE) && summary.warningCount == 0u && summary.errorCount == 0u);
+        const bool skippedExactly =
+            concurrentConsent ? summary.skippedWorkItemCount >= 512u && summary.skippedWorkItemCount <= 513u : summary.skippedWorkItemCount == expectedSkips;
+        const bool passed = questions == ((secondQuestion || concurrentConsent) ? 2u : 1u) && ready && lastIntact && skippedExactly &&
+                            summary.failedWorkItemCount == 0u && summary.indeterminateWorkItemCount == 0u &&
+                            summary.completedWorkItemCount == count - collisions + expectedReplay &&
+                            (cancelNative ? summary.stoppedByUser : summary.quietUserChoice) && nativeSiblings && nativeAccounting &&
+                            (! mixedNative || stages == 0u) && (! move || stages == count - collisions) && readback;
+        const auto micros = [](auto elapsed) { return std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count(); };
+        AppendLog(std::format(
+            L"{} collection folder={} Verify={} mixedNative={} nativeWorkers={} firstAction={} concurrentConsent={} files={} questions={} completed={} "
+            L"skipped={} hr=0x{:08X} untilQuestionUs={} afterAnswerUs={} settledBeforeNextQuestion={} passed={}.",
+            move ? L"Managed Move" : L"Copy",
+            folder,
+            verify,
+            mixedNative,
+            nativeWorkers,
+            static_cast<unsigned>(firstAction),
+            concurrentConsent,
+            count,
+            questions,
+            summary.completedWorkItemCount,
+            summary.skippedWorkItemCount,
+            static_cast<unsigned long>(result),
+            questions ? micros(firstQuestion - started) : 0,
+            questions ? micros(finished - answered) : 0,
+            settledBeforeNextQuestion,
+            passed));
+        if (! passed)
+        {
+            if (nativeFolder)
+                AppendLog(std::format(L"Native folder coverage: valid accounting={}, budget={}, deferred={}, bridge publications={}, bridge listings={}, "
+                                      L"files={}, directories={}, bytes={}, late discovery={}, published files={}",
+                                      nativeAccounting,
+                                      task._perItemMaxConcurrencyBudget,
+                                      task._debugNativeDeferredCopyCount.load(),
+                                      task._perf.bridgePublicationCount.load(),
+                                      task._bridgeSourceDirectoryEnumerationCount.load(),
+                                      task._discoveredFileCount.load(),
+                                      task._discoveredDirectoryCount.load(),
+                                      task._discoveredTotalBytes.load(),
+                                      task._discoveryGrowthAfterCloseCount.load(),
+                                      task._fileWorkPublishedFiles));
+            AppendLog(
+                std::format(L"Copy collection shape assertions: ready={}, native receipts={}, bridge stages={}, readback={}, quiet={}, failed={}, unknown={}",
+                            ready,
+                            nativeSiblings,
+                            stages,
+                            readback,
+                            summary.quietUserChoice,
+                            summary.failedWorkItemCount,
+                            summary.indeterminateWorkItemCount));
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool RunNativeFolderCopySkipReceiptsSelfTest(FolderWindow::FileOperationState& fileOperations,
+                                                           const wil::com_ptr<IFileSystem>& local,
+                                                           const std::filesystem::path& testRoot) noexcept
+{
+    using State  = FolderWindow::FileOperationState;
+    using Action = State::Task::ConflictAction;
+    using Bucket = State::Task::ConflictBucket;
+    wil::com_ptr<IFileSystemIO> io;
+    std::string savedConfiguration;
+    const auto providerInfo = local ? local.try_query<IInformations>() : wil::com_ptr<IInformations>{};
+    if (! providerInfo || ! local.try_query_to(io.put()) || ! BackupPluginConfiguration(providerInfo.get(), savedConfiguration))
+        return false;
+    const auto savedLimit = FileOperations::GetSharedParallelTransferLimit();
+    const auto restore    = wil::scope_exit([&]() noexcept
+    {
+        SetSelfTestSharedTransferLimit(savedLimit);
+        if (! SetPluginConfiguration(providerInfo.get(), savedConfiguration))
+            AppendLog(L"Native folder Skip receipt checks could not restore Local worker settings.");
+    });
+    const FileOperations::QualifiedEndpoint endpoint{
+        .pluginId                 = L"builtin/file-system",
+        .instanceId               = L"host/default",
+        .profileId                = L"local",
+        .rootId                   = L"local-test-volume",
+        .pathIdentity             = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem(),
+        .verificationHostReadback = true,
+        .cancellationRouteClass   = FileOperations::CancellationRouteClass::Bounded,
+    };
+    const auto holds = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string actual;
+        return ReadFileTextFsIo(io, path, actual) && actual == expected;
+    };
+    constexpr std::array siblings{std::pair{L"first.bin", "first sibling payload"}, std::pair{L"second.bin", "second sibling payload"}};
+    constexpr std::wstring_view blocked     = L"blocked-folder";
+    constexpr std::wstring_view occupied    = L"occupied.bin";
+    constexpr std::string_view blockedBytes = "the destination file blocking the source directory";
+    constexpr std::string_view hiddenBytes  = "hidden source file under the skipped directory";
+    constexpr std::string_view newBytes     = "incoming regular file to skip";
+    constexpr std::string_view oldBytes     = "existing regular file to preserve";
+
+    bool allPassed = true;
+    for (const unsigned int workers : {1u, 4u})
+    {
+        const auto configuration = std::format(R"json({{"concurrencyMode":"manual","copyMoveMaxConcurrency":{}}})json", workers);
+        if (! SetPluginConfiguration(providerInfo.get(), configuration))
+            return false;
+        SetSelfTestSharedTransferLimit(workers);
+        for (const bool skipRegular : {false, true})
+        {
+            const auto root        = testRoot / std::format(L"native-folder-skip-{}-{}", workers, skipRegular);
+            const auto source      = root / L"src" / L"batch";
+            const auto destination = root / L"dst" / L"batch";
+            const auto hidden      = source / blocked / L"hidden.bin";
+            const auto cleanup     = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+            if (! RecreateEmptyDirectory(hidden.parent_path()) || ! RecreateEmptyDirectory(destination) || ! WriteFileTextFsIo(io, hidden, hiddenBytes) ||
+                SetFileAttributesW(hidden.c_str(), FILE_ATTRIBUTE_HIDDEN) == FALSE || ! WriteFileTextFsIo(io, destination / blocked, blockedBytes))
+                return false;
+            for (const auto& [leaf, contents] : siblings)
+            {
+                if (! WriteFileTextFsIo(io, source / leaf, contents))
+                    return false;
+            }
+            if (skipRegular && (! WriteFileTextFsIo(io, source / occupied, newBytes) || ! WriteFileTextFsIo(io, destination / occupied, oldBytes)))
+                return false;
+
+            FileOperations::TransferPlan transfer{};
+            transfer.intent                         = FileOperations::TransferIntent::Copy;
+            transfer.strategy                       = FileOperations::OperationStrategy::Copy;
+            transfer.sourceEndpoint                 = endpoint;
+            transfer.destinationEndpoint            = endpoint;
+            transfer.destination.providerFolderPath = destination.parent_path().native();
+            transfer.selectedItems.push_back({.providerPath = source.native()});
+            const auto plans = std::make_shared<const FileOperations::FileOperationPlanGroup>(
+                FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
+            State::Task task(fileOperations);
+            task._operation                = FILESYSTEM_COPY;
+            task._executionMode            = State::ExecutionMode::PerItem;
+            task._flags                    = FILESYSTEM_FLAG_RECURSIVE;
+            task._fileSystem               = local;
+            task._sourcePluginId           = endpoint.pluginId;
+            task._sourcePluginShortId      = L"file";
+            task._sourceInstanceContext    = endpoint.instanceId;
+            task._sourcePaths              = {source};
+            task._sourcePathAttributesHint = {FILE_ATTRIBUTE_DIRECTORY};
+            task._perItemMaxConcurrency    = workers;
+            task.InitializeAdmissionInputs(
+                plans, {.folder = destination.parent_path(), .pluginId = endpoint.pluginId, .pluginShortId = L"file", .instanceContext = endpoint.instanceId});
+            task.InitializeSourceItemResultBuilders();
+            const auto releaseDiagnostics = wil::scope_exit([&]() noexcept { fileOperations.DebugRemoveDiagnosticsForTask(task._taskId); });
+            if (FAILED(task.PrepareMutationInterlockScopes()))
+                return false;
+            task.BeginDiscovery();
+            bool skippedFolder = false;
+            bool skippedFile   = false;
+            size_t questions   = 0u;
+            std::wstring unexpected;
+            HRESULT execution = E_PENDING;
+            {
+                const std::jthread answer([&](std::stop_token stop) noexcept
+                {
+                    const auto deadline = GetTickCount64() + SelfTest::ScaleTimeout(15'000u);
+                    uint64_t generation = 0u;
+                    while (! stop.stop_requested() && GetTickCount64() < deadline)
+                    {
+                        const auto prompt = TryGetConflictPromptCopy(&task);
+                        if (! prompt || ! prompt->buttonsPublishable || prompt->generation == generation)
+                        {
+                            Sleep(5u);
+                            continue;
+                        }
+                        generation = prompt->generation;
+                        ++questions;
+                        const bool folderQuestion = ! skippedFolder && prompt->bucket == Bucket::TypeMismatch &&
+                                                    prompt->sourcePath == (source / blocked).native() &&
+                                                    prompt->destinationPath == (destination / blocked).native();
+                        const bool fileQuestion   = skipRegular && ! skippedFile && prompt->bucket == Bucket::RegularFileExists &&
+                                                    prompt->sourcePath == (source / occupied).native() &&
+                                                    prompt->destinationPath == (destination / occupied).native();
+                        if ((! folderQuestion && ! fileQuestion) || ! PromptHasAction(*prompt, Action::Skip) ||
+                            ! task.SubmitConflictDecision(generation, Action::Skip, false))
+                        {
+                            unexpected = std::format(
+                                L"bucket {} from '{}' to '{}'", static_cast<unsigned int>(prompt->bucket), prompt->sourcePath, prompt->destinationPath);
+                            task.RequestCancel();
+                            return;
+                        }
+                        skippedFolder |= folderQuestion;
+                        skippedFile |= fileQuestion;
+                    }
+                    if (! stop.stop_requested())
+                        task.RequestCancel();
+                });
+                execution = task.ExecuteOperation();
+            }
+            task.CloseDiscovery();
+            const HRESULT result = task.FinalizeTypedItemResults(execution);
+            task._resultHr.store(result, std::memory_order_release);
+            const auto summary           = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+            const auto& receipt          = task._sourceItemResultBuilders.front().terminal;
+            const size_t expectedSkips   = skipRegular ? 2u : 1u;
+            const bool native            = task._perItemMaxConcurrencyBudget == workers && task._bridgeSourceDirectoryEnumerationCount.load() == 0u &&
+                                           task._perf.bridgeStageCreateCount.load() == 0u && task._fileWorkPublishedFiles == siblings.size();
+            const bool typed             = receipt && receipt->publication == FileOperations::PublicationState::Published &&
+                                           receipt->sourceDisposition == FileOperations::SourceDisposition::Retained && receipt->walkedOutcomes &&
+                                           receipt->walkedOutcomes->completed == siblings.size() && receipt->walkedOutcomes->skipped == expectedSkips &&
+                                           receipt->walkedOutcomes->failed == 0u && receipt->walkedOutcomes->indeterminate == 0u;
+            const DWORD hiddenAttributes = GetFileAttributesW(hidden.c_str());
+            const bool disk   = holds(hidden, hiddenBytes) && hiddenAttributes != INVALID_FILE_ATTRIBUTES && (hiddenAttributes & FILE_ATTRIBUTE_HIDDEN) != 0u &&
+                                holds(destination / blocked, blockedBytes) && std::ranges::all_of(siblings, [&](const auto& sibling) noexcept {
+                return holds(source / sibling.first, sibling.second) && holds(destination / sibling.first, sibling.second);
+            }) && (! skipRegular || (holds(source / occupied, newBytes) && holds(destination / occupied, oldBytes)));
+            const bool passed = result == S_FALSE && native && typed && disk && questions == expectedSkips && skippedFolder && skippedFile == skipRegular &&
+                                summary.completedWorkItemCount == siblings.size() && summary.skippedWorkItemCount == expectedSkips &&
+                                summary.failedWorkItemCount == 0u && summary.indeterminateWorkItemCount == 0u && summary.warningCount == 0u &&
+                                summary.errorCount == 0u && summary.quietUserChoice;
+            AppendLog(std::format(L"Native folder Copy Skip receipts: workers={} regularSkip={} questions={} completed={} skipped={} failed={} warnings={} "
+                                  L"status=0x{:08X} native={} typed={} disk={} unexpected='{}' passed={}.",
+                                  workers,
+                                  skipRegular,
+                                  questions,
+                                  summary.completedWorkItemCount,
+                                  summary.skippedWorkItemCount,
+                                  summary.failedWorkItemCount,
+                                  summary.warningCount,
+                                  static_cast<unsigned long>(result),
+                                  native,
+                                  typed,
+                                  disk,
+                                  unexpected,
+                                  passed));
+            allPassed = passed && allPassed;
+        }
+    }
+    return allPassed;
+}
+
+[[nodiscard]] bool RunCollectedSelectedBridgeCopySelfTest(FolderWindow::FileOperationState& fileOperations,
+                                                          const wil::com_ptr<IFileSystem>& localFileSystem,
+                                                          const std::filesystem::path& testRoot) noexcept
+{
+    using State        = FolderWindow::FileOperationState;
+    using Action       = State::Task::ConflictAction;
+    using Completion   = FileOperations::ItemCompletion;
+    using Publication  = FileOperations::PublicationState;
+    using Verification = FileOperations::VerificationState;
+    const auto root    = testRoot / L"collected-selected-files";
+    wil::com_ptr<IFileSystemIO> io;
+    if (! localFileSystem || ! localFileSystem.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
+        return false;
+    const auto cleanup = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const FileOperations::QualifiedEndpoint endpoint{
+        .pluginId                 = L"builtin/file-system",
+        .instanceId               = L"host/default",
+        .profileId                = L"local",
+        .rootId                   = L"local-test-volume",
+        .pathIdentity             = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem(),
+        .verificationHostReadback = true,
+        .cancellationRouteClass   = FileOperations::CancellationRouteClass::Bounded,
+    };
+    constexpr std::array leaves{L"first.txt", L"second.txt", L"independent-a.txt", L"independent-b.txt"};
+    constexpr std::array<std::string_view, 4u> incoming{"first source", "second original source", "independent payload A", "independent payload B"};
+    constexpr std::string_view original = "original destination";
+    const auto holds                    = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string bytes;
+        return ReadFileTextFsIo(io, path, bytes) && bytes == expected;
+    };
+
+    struct Scenario final
+    {
+        bool verify;
+        bool cancel;
+        bool move                  = false;
+        bool replaceDuringQuestion = false;
+        bool stopAfterPublication  = false;
+    };
+    for (const auto& [verify, cancel, move, replaceDuringQuestion, stopAfterPublication] : {Scenario{false, false},
+                                                                                            Scenario{false, true},
+                                                                                            Scenario{true, false},
+                                                                                            Scenario{true, true},
+                                                                                            Scenario{false, false, true},
+                                                                                            Scenario{false, true, true},
+                                                                                            Scenario{true, false, true},
+                                                                                            Scenario{true, true, true},
+                                                                                            Scenario{true, false, true, true},
+                                                                                            Scenario{false, false, false, true},
+                                                                                            Scenario{false, false, true, false, true},
+                                                                                            Scenario{true, false, true, false, true}})
+    {
+        const auto caseRoot =
+            root / std::format(L"verify-{}-cancel-{}-move-{}-swap-{}-stop-{}", verify, cancel, move, replaceDuringQuestion, stopAfterPublication);
+        const auto parked = caseRoot / L"parked.bin";
+        const std::string replacement(original.size(), 'r');
+        const auto source      = caseRoot / L"source";
+        const auto destination = caseRoot / L"destination";
+        if (! RecreateEmptyDirectory(source) || ! RecreateEmptyDirectory(destination) || ! WriteFileTextFsIo(io, destination / leaves[0], original) ||
+            ! WriteFileTextFsIo(io, destination / leaves[1], original))
+            return false;
+
+        FileOperations::TransferPlan transfer{};
+        transfer.intent                         = move ? FileOperations::TransferIntent::Move : FileOperations::TransferIntent::Copy;
+        transfer.strategy                       = move ? FileOperations::OperationStrategy::Managed : FileOperations::OperationStrategy::Copy;
+        transfer.sourceEndpoint                 = endpoint;
+        transfer.destinationEndpoint            = endpoint;
+        transfer.destination.providerFolderPath = destination.native();
+        transfer.options.verifyAfterCopy        = verify;
+        State::Task task(fileOperations);
+        task._operation             = move ? FILESYSTEM_MOVE : FILESYSTEM_COPY;
+        task._executionMode         = State::ExecutionMode::PerItem;
+        task._fileSystem            = localFileSystem;
+        task._sourcePluginId        = endpoint.pluginId;
+        task._sourcePluginShortId   = L"file";
+        task._sourceInstanceContext = endpoint.instanceId;
+        task._perItemMaxConcurrency = 4u;
+        for (const auto* leaf : leaves)
+        {
+            const auto path = source / leaf;
+            if (! WriteFileTextFsIo(io, path, incoming[task._sourcePaths.size()]))
+                return false;
+            task._sourcePaths.push_back(path);
+            task._sourcePathAttributesHint.push_back(FILE_ATTRIBUTE_NORMAL);
+            transfer.selectedItems.push_back({.providerPath = path.native()});
+        }
+        const auto plans = std::make_shared<const FileOperations::FileOperationPlanGroup>(
+            FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
+        task.InitializeAdmissionInputs(
+            plans, {.folder = destination, .pluginId = endpoint.pluginId, .pluginShortId = L"file", .instanceContext = endpoint.instanceId});
+        task.InitializeSourceItemResultBuilders();
+        const auto removeDiagnostics = wil::scope_exit([&]() noexcept { fileOperations.DebugRemoveDiagnosticsForTask(task._taskId); });
+        if (FAILED(task.PrepareMutationInterlockScopes()))
+            return false;
+        // Direct execution bypasses the worker's per-source file-work scope setup.
+        task.BeginDiscovery();
+
+        const auto siblingReceiptValid = [verify, move](const auto& item) noexcept
+        {
+            if (! item || item->completion != Completion::Completed || item->publication != Publication::Published ||
+                item->sourceDisposition != (move ? FileOperations::SourceDisposition::Removed : FileOperations::SourceDisposition::Retained))
+                return false;
+            if (move)
+                return item->strategy == FileOperations::OperationStrategy::Managed && ! item->walkedOutcomes &&
+                       item->verification == (verify ? Verification::Verified : Verification::NotRequested);
+            if (verify)
+                return item->verification == Verification::Verified && ! item->walkedOutcomes;
+            return item->verification == Verification::NotRequested && item->walkedOutcomes && item->walkedOutcomes->selectedFile &&
+                   item->walkedOutcomes->completed == 1u && item->walkedOutcomes->skipped == 0u && item->walkedOutcomes->failed == 0u &&
+                   item->walkedOutcomes->indeterminate == 0u;
+        };
+        const size_t siblingStages = (verify || move) ? 2u : 0u;
+        unsigned int questions     = 0u;
+        bool promptOk              = true;
+        bool stoppedAtPublication  = false;
+        HRESULT execution          = E_PENDING;
+        {
+            const std::jthread answer([&](std::stop_token stop) noexcept
+            {
+                auto& publicationGate     = FolderWindowFileOperationsStateInternal::g_fileOpsLiveOutputPublishedPausePoint;
+                bool publicationGateArmed = false;
+                const auto releaseGate    = wil::scope_exit([&]() noexcept
+                {
+                    if (publicationGateArmed)
+                        publicationGate.Release();
+                });
+                uint64_t answered         = 0u;
+                const ULONGLONG deadline  = GetTickCount64() + SelfTest::ScaleTimeout(30'000u);
+                while (! stop.stop_requested() && GetTickCount64() < deadline)
+                {
+                    if (publicationGateArmed && publicationGate.HasEntered())
+                    {
+                        stoppedAtPublication = ! publicationGate.HasTimedOut();
+                        task.RequestCancel();
+                        return;
+                    }
+                    const auto prompt = TryGetConflictPromptCopy(&task);
+                    if (prompt && prompt->buttonsPublishable && ! prompt->metadataLoading && prompt->generation != answered)
+                    {
+                        Action action = Action::Cancel;
+                        if (questions == 0u)
+                        {
+                            std::scoped_lock lock(task._sourceItemStatusMutex);
+                            const auto& builders         = task._sourceItemResultBuilders;
+                            const bool expectedSource    = std::filesystem::path(prompt->sourcePath) == source / leaves[0];
+                            const auto stages            = task._perf.bridgeStageCreateCount.load(std::memory_order_acquire);
+                            const bool collisionsPending = ! builders[0].terminal && ! builders[1].terminal;
+                            const bool firstSibling      = siblingReceiptValid(builders[2].terminal);
+                            const bool secondSibling     = siblingReceiptValid(builders[3].terminal);
+                            promptOk =
+                                prompt->remainingQuestions == 2u && expectedSource && stages == siblingStages && collisionsPending && firstSibling &&
+                                secondSibling &&
+                                (! move || (PromptHasAction(*prompt, Action::DiscardSource) && PromptHasAction(*prompt, Action::DiscardSourceMatchingNames)));
+                            if (! promptOk)
+                            {
+                                AppendLog(std::format(L"Selected Copy first prompt: remaining={}, expected source={}, stages={}/{}, collisions pending={}, "
+                                                      L"sibling receipts={}/{}",
+                                                      prompt->remainingQuestions,
+                                                      expectedSource,
+                                                      stages,
+                                                      siblingStages,
+                                                      collisionsPending,
+                                                      firstSibling,
+                                                      secondSibling));
+                            }
+                            if (promptOk && ! cancel)
+                                action = Action::KeepBoth;
+                        }
+                        else if (questions == 1u && ! cancel && ! stopAfterPublication)
+                        {
+                            promptOk = prompt->remainingQuestions == 1u && std::filesystem::path(prompt->sourcePath) == source / leaves[1];
+                            if (promptOk && replaceDuringQuestion)
+                            {
+                                const auto path = destination / leaves[1];
+                                std::error_code ec;
+                                const auto timestamp = std::filesystem::last_write_time(path, ec);
+                                promptOk             = ! ec && MoveFileExW(path.c_str(), parked.c_str(), 0u) && WriteFileTextFsIo(io, path, replacement);
+                                if (promptOk)
+                                {
+                                    std::filesystem::last_write_time(path, timestamp, ec);
+                                    promptOk = ! ec && holds(path, replacement) && holds(parked, original);
+                                }
+                            }
+                            if (promptOk)
+                                action = replaceDuringQuestion ? Action::Overwrite : Action::Skip;
+                        }
+                        else
+                            promptOk = false;
+
+                        if (! PromptHasAction(*prompt, action))
+                        {
+                            promptOk = false;
+                            action   = Action::Cancel;
+                        }
+                        if (stopAfterPublication && questions == 0u && action == Action::KeepBoth)
+                        {
+                            // Both siblings have settled. Arm before replay can publish Keep Both.
+                            if (publicationGate.enabled.load(std::memory_order_acquire) || publicationGate.activeWaiters.load(std::memory_order_acquire) != 0u)
+                            {
+                                promptOk = false;
+                                action   = Action::Cancel;
+                            }
+                            else
+                            {
+                                publicationGate.Set(true);
+                                publicationGateArmed = true;
+                            }
+                        }
+                        if (! task.SubmitConflictDecision(prompt->generation, action, false))
+                        {
+                            task.RequestCancel();
+                            break;
+                        }
+                        answered = prompt->generation;
+                        ++questions;
+                    }
+                    Sleep(2u);
+                }
+                if (! stop.stop_requested())
+                    task.RequestCancel();
+            });
+            execution = task.ExecuteOperation();
+        }
+        task.CloseDiscovery();
+
+        const HRESULT finalHr = task.FinalizeTypedItemResults(execution);
+        task._resultHr.store(finalHr, std::memory_order_release);
+        const auto& builders = task._sourceItemResultBuilders;
+        const auto& first    = builders[0].terminal;
+        const auto& second   = builders[1].terminal;
+        bool passed          = promptOk && first && second && holds(destination / leaves[0], original) &&
+                               holds(destination / leaves[1], replaceDuringQuestion ? std::string_view(replacement) : original) &&
+                               holds(destination / leaves[2], incoming[2]) && holds(destination / leaves[3], incoming[3]) &&
+                               (stopAfterPublication || ! first->walkedOutcomes) && ! second->walkedOutcomes && siblingReceiptValid(builders[2].terminal) &&
+                               siblingReceiptValid(builders[3].terminal) &&
+                               task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == siblingStages + (cancel ? 0u : 1u);
+        if (cancel)
+        {
+            const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+            // Two different selected roots finished before Cancel. Preserve the aggregate
+            // while checking the actual user-visible reason and both counts.
+            passed = passed && questions == 1u && finalHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && summary.stoppedByUser && summary.warningCount == 0u &&
+                     summary.errorCount == 0u && summary.completedWorkItemCount == 2u && summary.skippedWorkItemCount == 0u &&
+                     summary.resultSummary ==
+                         FormatStringResource(nullptr, move ? IDS_FMT_FILEOPS_RESULT_CANCELED_MOVED : IDS_FMT_FILEOPS_RESULT_CANCELED_COPIED, 2u, 2u) &&
+                     first->completion == Completion::Canceled && first->publication == Publication::NotPublished &&
+                     first->status == HRESULT_FROM_WIN32(ERROR_CANCELLED) && first->sourceDisposition == FileOperations::SourceDisposition::Retained &&
+                     second->completion == Completion::Canceled && second->sourceDisposition == FileOperations::SourceDisposition::Retained &&
+                     second->status == HRESULT_FROM_WIN32(ERROR_CANCELLED) && second->publication == Publication::NotAttempted &&
+                     ! std::filesystem::exists(destination / L"first (2).txt");
+        }
+        else if (stopAfterPublication)
+        {
+            const auto summary  = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+            const auto keptBoth = destination / L"first (2).txt";
+            passed = passed && stoppedAtPublication && questions == 1u && finalHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && summary.errorCount == 0u &&
+                     summary.completedWorkItemCount == 2u && summary.skippedWorkItemCount == 0u && first->completion == Completion::Canceled &&
+                     first->status == HRESULT_FROM_WIN32(ERROR_CANCELLED) && first->publication == Publication::Published &&
+                     first->sourceDisposition == FileOperations::SourceDisposition::Retained && first->finalDestinationPath == keptBoth.native() &&
+                     holds(keptBoth, incoming[0]) && second->completion == Completion::Canceled && second->status == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+                     second->publication == Publication::NotAttempted && second->sourceDisposition == FileOperations::SourceDisposition::Retained;
+            if (verify)
+            {
+                passed = passed && first->verification == Verification::Canceled && ! first->walkedOutcomes && summary.verificationCanceledItemCount == 1u &&
+                         summary.verifiedItemCount == 2u && summary.warningCount != 0u && summary.copiedSourceRetainedWorkItemCount == 0u &&
+                         summary.resultSummary == LoadStringResource(nullptr, IDS_FILEOPS_RESULT_VERIFICATION_CANCELED);
+            }
+            else
+            {
+                const auto join = [](std::wstring_view firstClause, std::wstring_view secondClause)
+                { return FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, firstClause, secondClause); };
+                const auto caption =
+                    join(join(join(LoadStringResource(nullptr, IDS_FILEOPS_RESULT_STOPPED), FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_MOVED, 2u)),
+                              FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_KEPT, 1u)),
+                         FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_REMAINING, 1u));
+                passed = passed && summary.stoppedByUser && summary.warningCount == 0u && summary.copiedSourceRetainedWorkItemCount == 1u &&
+                         summary.resultSummary == caption && first->verification == Verification::NotRequested && first->walkedOutcomes &&
+                         first->walkedOutcomes->selectedFile && first->walkedOutcomes->completed == 0u && first->walkedOutcomes->copiedSourceRetained == 1u &&
+                         first->walkedOutcomes->intentionalSourceRetained == 0u;
+            }
+            if (! passed)
+                AppendLog(std::format(L"Late Stop result='{}', verified={}, verification canceled={}, warnings={}, kept={}",
+                                      summary.resultSummary,
+                                      summary.verifiedItemCount,
+                                      summary.verificationCanceledItemCount,
+                                      summary.warningCount,
+                                      summary.copiedSourceRetainedWorkItemCount));
+        }
+        else
+        {
+            const auto keptBoth = destination / L"first (2).txt";
+            passed              = passed && questions == 2u && first->completion == Completion::Completed && first->publication == Publication::Published &&
+                                  first->verification == (verify ? Verification::Verified : Verification::NotRequested) &&
+                                  first->finalDestinationPath == keptBoth.native() && holds(keptBoth, incoming[0]);
+            if (replaceDuringQuestion)
+                passed = passed && holds(parked, original) && finalHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && second->completion == Completion::Failed &&
+                         second->status == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && second->publication == Publication::NotPublished &&
+                         second->sourceDisposition == FileOperations::SourceDisposition::Retained;
+            else
+            {
+                const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+                passed = passed && finalHr == S_FALSE && second->completion == Completion::Skipped && second->publication == Publication::NotPublished &&
+                         second->sourceDisposition == FileOperations::SourceDisposition::Retained && second->status == S_FALSE && summary.quietUserChoice &&
+                         summary.completedWorkItemCount == 3u && summary.skippedWorkItemCount == 1u && summary.copiedSourceRetainedWorkItemCount == 0u &&
+                         summary.warningCount == 0u && summary.errorCount == 0u;
+            }
+        }
+        const auto missing = [&](size_t index) noexcept
+        { return GetFileAttributesW((source / leaves[index]).c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND; };
+        passed = passed && holds(source / leaves[1], incoming[1]) &&
+                 ((cancel || stopAfterPublication || ! move) ? holds(source / leaves[0], incoming[0]) : missing(0u)) &&
+                 (move ? missing(2u) && missing(3u) : holds(source / leaves[2], incoming[2]) && holds(source / leaves[3], incoming[3]));
+        if (passed && move && ! cancel && ! stopAfterPublication)
+            passed = first->sourceDisposition == FileOperations::SourceDisposition::Removed &&
+                     second->sourceDisposition == FileOperations::SourceDisposition::Retained;
+        AppendLog(
+            std::format(L"Collected selected {}: Verify={}, cancel={}, swapped={}, stopped at publication={}/{}, status=0x{:08X}, questions={}, passed={}.",
+                        move ? L"Managed Move" : L"Copy",
+                        verify,
+                        cancel,
+                        replaceDuringQuestion,
+                        stoppedAtPublication,
+                        stopAfterPublication,
+                        static_cast<unsigned long>(finalHr),
+                        questions,
+                        passed));
+        if (! passed)
+        {
+            for (size_t i = 0u; i < builders.size(); ++i)
+            {
+                if (const auto& result = builders[i].terminal)
+                    AppendLog(std::format(L"Selected item {} completion={} publication={} source={} verification={} hr=0x{:08X} stages={}",
+                                          i,
+                                          static_cast<unsigned int>(result->completion),
+                                          static_cast<unsigned int>(result->publication),
+                                          static_cast<unsigned int>(result->sourceDisposition),
+                                          static_cast<unsigned int>(result->verification),
+                                          static_cast<unsigned long>(result->status),
+                                          task._perf.bridgeStageCreateCount.load(std::memory_order_acquire)));
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool RunCollectedCopyDestinationHaltSelfTest(FolderWindow::FileOperationState& fileOperations,
+                                                           const wil::com_ptr<IFileSystem>& local,
+                                                           const std::filesystem::path& testRoot) noexcept
+{
+    using State       = FolderWindow::FileOperationState;
+    using Action      = State::Task::ConflictAction;
+    using Completion  = FileOperations::ItemCompletion;
+    using Publication = FileOperations::PublicationState;
+    const auto root   = testRoot / L"collected-destination-halt";
+    wil::com_ptr<IFileSystemIO> io;
+    if (! local || ! local.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
+        return false;
+    const auto cleanup = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const FileOperations::QualifiedEndpoint endpoint{
+        .pluginId                 = L"builtin/file-system",
+        .instanceId               = L"host/default",
+        .profileId                = L"local",
+        .rootId                   = L"local-test-volume",
+        .pathIdentity             = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem(),
+        .verificationHostReadback = true,
+        .cancellationRouteClass   = FileOperations::CancellationRouteClass::Bounded,
+    };
+    constexpr std::array leaves{L"first.txt", L"second.txt", L"independent.txt"};
+    constexpr std::array<std::string_view, 3u> incoming{"incoming first", "incoming second", "independent data"};
+    constexpr std::array<std::string_view, 2u> original{"occupant one", "occupant two"};
+    constexpr HRESULT diskFull   = HRESULT_FROM_WIN32(ERROR_DISK_FULL);
+    constexpr HRESULT changed    = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    constexpr HRESULT canceled   = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    constexpr HRESULT incomplete = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+    auto& nextWriteFailure       = FolderWindowFileOperationsStateInternal::g_fileOpsBridgeNextWriteFailure;
+    const auto holds             = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string bytes;
+        return ReadFileTextFsIo(io, path, bytes) && bytes == expected;
+    };
+    enum class RetryOutcome : uint8_t
+    {
+        FullAgain,
+        Recovered,
+        ChangedDestination,
+        ChangedSource,
+        AbortRetained,
+        AbortUnknown,
+        AbortShortReply,
+        AbortSoftSuccess,
+        AbortContradictory,
+        Cancel,
+    };
+    struct Scenario final
+    {
+        std::wstring_view name;
+        bool folder;
+        RetryOutcome outcome;
+    };
+    constexpr std::array scenarios{
+        Scenario{L"folder-full-again", true, RetryOutcome::FullAgain},
+        Scenario{L"selection-full-again", false, RetryOutcome::FullAgain},
+        Scenario{L"folder-recovered", true, RetryOutcome::Recovered},
+        Scenario{L"selection-recovered", false, RetryOutcome::Recovered},
+        Scenario{L"folder-changed-destination", true, RetryOutcome::ChangedDestination},
+        Scenario{L"folder-changed-source", true, RetryOutcome::ChangedSource},
+        Scenario{L"folder-abort-retained", true, RetryOutcome::AbortRetained},
+        Scenario{L"selection-abort-unknown", false, RetryOutcome::AbortUnknown},
+        Scenario{L"folder-abort-short-reply", true, RetryOutcome::AbortShortReply},
+        Scenario{L"selection-abort-soft-success", false, RetryOutcome::AbortSoftSuccess},
+        Scenario{L"folder-abort-contradictory", true, RetryOutcome::AbortContradictory},
+        Scenario{L"folder-cancel", true, RetryOutcome::Cancel},
+    };
+    uint64_t caseIndex = 0u;
+    for (const Scenario& scenario : scenarios)
+    {
+        const bool folder          = scenario.folder;
+        const auto caseRoot        = root / scenario.name;
+        const auto source          = caseRoot / L"source" / L"payload";
+        const auto destination     = caseRoot / L"destination" / L"payload";
+        const auto destinationRoot = folder ? destination.parent_path() : destination;
+        const auto successor       = caseRoot / L"replacement.txt";
+        const auto parked          = caseRoot / L"parked-original.txt";
+        const bool changedTarget   = scenario.outcome == RetryOutcome::ChangedDestination;
+        const bool changedSource   = scenario.outcome == RetryOutcome::ChangedSource;
+        const bool changedPair     = changedTarget || changedSource;
+        const bool abortRetained   = scenario.outcome == RetryOutcome::AbortRetained;
+        const bool abortUnknown    = scenario.outcome == RetryOutcome::AbortUnknown || scenario.outcome == RetryOutcome::AbortShortReply ||
+                                     scenario.outcome == RetryOutcome::AbortSoftSuccess || scenario.outcome == RetryOutcome::AbortContradictory;
+        const bool unprovedAbort   = abortRetained || abortUnknown;
+        if (! RecreateEmptyDirectory(source) || ! RecreateEmptyDirectory(destination))
+            return false;
+        for (size_t i = 0u; i < leaves.size(); ++i)
+        {
+            if (! WriteFileTextFsIo(io, source / leaves[i], incoming[i]) ||
+                (i < original.size() && ! WriteFileTextFsIo(io, destination / leaves[i], original[i])))
+                return false;
+        }
+        std::wstring retainedLeaf;
+        const auto hasExactDestination = [&](std::string_view first, std::string_view second, bool retainedStage = false) noexcept
+        {
+            std::error_code error;
+            size_t entries = 0u;
+            size_t stages  = 0u;
+            for (std::filesystem::directory_iterator entry(destination, error), end; ! error && entry != end; entry.increment(error))
+            {
+                ++entries;
+                if (entry->path().extension() == L".rs-tmp" && std::filesystem::is_regular_file(entry->symlink_status(error)))
+                {
+                    if (retainedStage)
+                        retainedLeaf = entry->path().filename().native();
+                    ++stages;
+                }
+            }
+            return ! error && entries == leaves.size() + (retainedStage ? 1u : 0u) && stages == (retainedStage ? 1u : 0u) &&
+                   holds(destination / leaves[0], first) && holds(destination / leaves[1], second) && holds(destination / leaves[2], incoming[2]);
+        };
+        std::string successorBytes;
+        const auto replaceWithSameSizeAndTime = [&](const std::filesystem::path& path, std::string_view before) noexcept
+        {
+            std::error_code error;
+            const auto time = std::filesystem::last_write_time(path, error);
+            if (error || ! holds(path, before))
+                return false;
+            successorBytes.assign(before.size(), 'r');
+            if (! WriteFileTextFsIo(io, successor, successorBytes))
+                return false;
+            std::filesystem::last_write_time(successor, time, error);
+            if (error || ! MoveFileExW(MakeExtendedPathForSelfTest(path).c_str(), MakeExtendedPathForSelfTest(parked).c_str(), 0) ||
+                ! MoveFileExW(MakeExtendedPathForSelfTest(successor).c_str(), MakeExtendedPathForSelfTest(path).c_str(), 0))
+                return false;
+            return std::filesystem::last_write_time(path, error) == time && ! error && holds(parked, before) && holds(path, successorBytes);
+        };
+
+        FileOperations::TransferPlan transfer{};
+        transfer.intent                         = FileOperations::TransferIntent::Copy;
+        transfer.strategy                       = FileOperations::OperationStrategy::Copy;
+        transfer.sourceEndpoint                 = endpoint;
+        transfer.destinationEndpoint            = endpoint;
+        transfer.destination.providerFolderPath = destinationRoot.native();
+        transfer.options.verifyAfterCopy        = ! folder;
+        State::Task task(fileOperations);
+        task._taskId         = 0x7E57'B608'0000'0000ull + caseIndex++;
+        task._operation      = FILESYSTEM_COPY;
+        task._executionMode  = State::ExecutionMode::PerItem;
+        task._flags          = folder ? FILESYSTEM_FLAG_RECURSIVE : static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_CONTINUE_ON_ERROR);
+        task._fileSystem     = local;
+        task._sourcePluginId = endpoint.pluginId;
+        task._sourcePluginShortId   = L"file";
+        task._sourceInstanceContext = endpoint.instanceId;
+        if (unprovedAbort)
+        {
+            // None of these replies proves removal of the real private stage.
+            State::Task::DebugStageAbortReply reply{E_ACCESSDENIED, {sizeof(FileSystemConditionalMutationResult), FALSE, TRUE, abortRetained ? TRUE : FALSE}};
+            if (scenario.outcome == RetryOutcome::AbortShortReply)
+                reply = {S_OK, {sizeof(uint32_t), TRUE, FALSE, TRUE}};
+            else if (scenario.outcome == RetryOutcome::AbortSoftSuccess)
+                reply = {S_FALSE, {sizeof(FileSystemConditionalMutationResult), TRUE, FALSE, TRUE}};
+            else if (scenario.outcome == RetryOutcome::AbortContradictory)
+                reply = {S_OK, {sizeof(FileSystemConditionalMutationResult), TRUE, TRUE, TRUE}};
+            task._debugStageAbortReply = reply;
+        }
+        const auto addRoot = [&](const std::filesystem::path& path, DWORD attributes) noexcept
+        {
+            task._sourcePaths.push_back(path);
+            task._sourcePathAttributesHint.push_back(attributes);
+            transfer.selectedItems.push_back({.providerPath = path.native()});
+        };
+        if (folder)
+            addRoot(source, FILE_ATTRIBUTE_DIRECTORY);
+        else
+        {
+            for (const auto* leaf : leaves)
+                addRoot(source / leaf, FILE_ATTRIBUTE_NORMAL);
+        }
+
+        const auto plans = std::make_shared<const FileOperations::FileOperationPlanGroup>(
+            FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
+        task.InitializeAdmissionInputs(plans,
+                                       {.fileSystem      = folder ? local : wil::com_ptr<IFileSystem>{},
+                                        .folder          = destinationRoot,
+                                        .pluginId        = endpoint.pluginId,
+                                        .pluginShortId   = L"file",
+                                        .instanceContext = endpoint.instanceId});
+        task.InitializeSourceItemResultBuilders();
+        const auto releaseDiagnostics = wil::scope_exit([&]() noexcept { fileOperations.DebugRemoveDiagnosticsForTask(task._taskId); });
+        const auto resetWriteFailure  = wil::scope_exit([&]() noexcept { nextWriteFailure.store(S_OK, std::memory_order_release); });
+        if (FAILED(task.PrepareMutationInterlockScopes()))
+            return false;
+        task.BeginDiscovery();
+        bool overwriteReady     = false;
+        bool retryReady         = false;
+        bool successorPublished = false;
+        size_t questions        = 0u;
+        size_t failed           = 0u;
+        HRESULT execution       = E_PENDING;
+        {
+            const std::jthread answer([&](std::stop_token stop) noexcept
+            {
+                uint64_t generation      = 0u;
+                const ULONGLONG deadline = GetTickCount64() + SelfTest::ScaleTimeout(30'000u);
+                while (! stop.stop_requested() && GetTickCount64() < deadline)
+                {
+                    if (const auto prompt = TryGetConflictPromptCopy(&task); prompt && prompt->buttonsPublishable && prompt->generation != generation)
+                    {
+                        generation    = prompt->generation;
+                        Action action = Action::Cancel;
+                        if (++questions == 1u)
+                        {
+                            failed         = std::filesystem::path(prompt->sourcePath) == source / leaves[0] ? 0u : 1u;
+                            overwriteReady = std::filesystem::path(prompt->sourcePath) == source / leaves[failed] &&
+                                             std::filesystem::path(prompt->destinationPath) == destination / leaves[failed] &&
+                                             prompt->remainingQuestions == 2u && prompt->applyToAllEligible && PromptHasAction(*prompt, Action::Overwrite) &&
+                                             task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u &&
+                                             hasExactDestination(original[0], original[1]);
+                            if (overwriteReady)
+                            {
+                                nextWriteFailure.store(diskFull, std::memory_order_release);
+                                action = Action::Overwrite;
+                            }
+                        }
+                        else if (questions == 2u && overwriteReady && ! unprovedAbort)
+                        {
+                            retryReady = prompt->status == diskFull && prompt->bucket == State::Task::ConflictBucket::DiskFull &&
+                                         std::filesystem::path(prompt->sourcePath) == source / leaves[failed] &&
+                                         std::filesystem::path(prompt->destinationPath) == destination / leaves[failed] && prompt->actionCount == 2u &&
+                                         PromptHasAction(*prompt, Action::Retry) && PromptHasAction(*prompt, Action::Cancel) && ! prompt->applyToAllEligible &&
+                                         ! prompt->applyToAllChecked && ! prompt->skipAllEligible && nextWriteFailure.load(std::memory_order_acquire) == S_OK &&
+                                         task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 2u &&
+                                         hasExactDestination(original[0], original[1]);
+                            if (retryReady && scenario.outcome != RetryOutcome::Cancel)
+                            {
+                                action = Action::Retry;
+                                if (scenario.outcome == RetryOutcome::FullAgain)
+                                    nextWriteFailure.store(diskFull, std::memory_order_release);
+                                if (changedPair)
+                                {
+                                    successorPublished = replaceWithSameSizeAndTime((changedSource ? source : destination) / leaves[failed],
+                                                                                    changedSource ? incoming[failed] : original[failed]);
+                                    if (! successorPublished)
+                                        action = Action::Cancel;
+                                }
+                            }
+                        }
+                        if (! task.SubmitConflictDecision(generation, action, action == Action::Overwrite))
+                            break;
+                    }
+                    Sleep(2u);
+                }
+                if (! stop.stop_requested())
+                    task.RequestCancel();
+            });
+            execution = task.ExecuteOperation();
+        }
+        task.CloseDiscovery();
+        const HRESULT finalHr = task.FinalizeTypedItemResults(execution);
+        task._resultHr.store(finalHr, std::memory_order_release);
+
+        std::vector<State::TaskDiagnosticEntry> diagnostics;
+        fileOperations.CollectDiagnostics(diagnostics);
+        const auto haltDiagnostics      = std::ranges::count_if(diagnostics, [&](const auto& entry) noexcept {
+            return entry.taskId == task._taskId && entry.category == L"bridge.conflict.collectedDestinationUnavailable";
+        });
+        const bool exactFullHalt        = haltDiagnostics == 1 && std::ranges::any_of(diagnostics,
+                                                                                      [&](const auto& entry) noexcept
+        {
+            return entry.taskId == task._taskId && entry.category == L"bridge.conflict.collectedDestinationUnavailable" && entry.status == diskFull &&
+                   entry.sourcePath == (source / leaves[failed]).native() && entry.destinationPath == (destination / leaves[failed]).native();
+        });
+        const bool repeated             = scenario.outcome == RetryOutcome::FullAgain;
+        const bool recovered            = scenario.outcome == RetryOutcome::Recovered;
+        const bool stopped              = scenario.outcome == RetryOutcome::Cancel;
+        const HRESULT expectedExecution = repeated || unprovedAbort ? diskFull : changedPair ? changed : stopped ? canceled : S_OK;
+        const HRESULT expectedFinal     = unprovedAbort ? incomplete : expectedExecution;
+        const uint64_t stageCount       = repeated ? 3u : recovered ? 4u : 2u;
+        const auto& builders            = task._sourceItemResultBuilders;
+        const auto& item                = builders[folder ? 0u : failed].terminal;
+        const auto completedPublished   = [](const auto& builder) noexcept
+        {
+            const auto& result = builder.terminal;
+            return result && result->status == S_OK && result->completion == Completion::Completed && result->publication == Publication::Published &&
+                   result->sourceDisposition == FileOperations::SourceDisposition::Retained;
+        };
+        const auto expectedCompletion = unprovedAbort ? Completion::Indeterminate : stopped ? Completion::Canceled : Completion::Failed;
+        const bool haltedAsExpected = item && item->status == expectedFinal && item->completion == expectedCompletion &&
+                                      item->publication == (folder ? Publication::Published : Publication::NotPublished) &&
+                                      item->sourceDisposition == FileOperations::SourceDisposition::Retained &&
+                                      (folder || (builders[1u - failed].terminal && builders[1u - failed].terminal->publication == Publication::NotAttempted));
+        const bool typed            = recovered ? std::ranges::all_of(builders, completedPublished) : haltedAsExpected;
+        const auto expectedStage    = abortRetained ? FileOperations::OwnedStageDisposition::Retained : FileOperations::OwnedStageDisposition::Unknown;
+        const bool stageReceipt     = ! unprovedAbort || (item && item->ownedStageDisposition == expectedStage);
+        const auto summary          = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+        const auto stages           = task._perf.bridgeStageCreateCount.load(std::memory_order_acquire);
+        auto expectedSource         = incoming;
+        auto expectedDestination    = original;
+        if (recovered)
+            expectedDestination = {incoming[0], incoming[1]};
+        else if (changedTarget)
+            expectedDestination[failed] = successorBytes;
+        else if (changedSource)
+            expectedSource[failed] = successorBytes;
+        const bool disk = holds(source / leaves[0], expectedSource[0]) && holds(source / leaves[1], expectedSource[1]) &&
+                          holds(source / leaves[2], expectedSource[2]) && hasExactDestination(expectedDestination[0], expectedDestination[1], unprovedAbort) &&
+                          (! changedPair || holds(parked, changedSource ? incoming[failed] : original[failed]));
+        const bool diagnostic       = repeated || unprovedAbort ? exactFullHalt : haltDiagnostics == 0;
+        const auto abortDiagnostics = std::ranges::count_if(diagnostics,
+                                                            [&](const auto& entry) noexcept
+        {
+            const auto* reportedLeaf = std::get_if<std::wstring>(&entry.userText.argument);
+            return entry.userText.messageId == IDS_FMT_FILEOPS_DIAG_STAGE_CLEANUP_UNCONFIRMED && reportedLeaf && ! retainedLeaf.empty() &&
+                   *reportedLeaf == retainedLeaf && entry.taskId == task._taskId &&
+                   entry.category == (abortUnknown ? L"bridge.stage.abortUnknown" : L"bridge.stage.abortFailed") &&
+                   entry.status == (abortUnknown ? incomplete : E_ACCESSDENIED) && entry.sourcePath == (source / leaves[failed]).native() &&
+                   entry.destinationPath == (destination / leaves[failed]).native();
+        });
+        const bool passed = overwriteReady && retryReady == ! unprovedAbort && (! changedPair || successorPublished) &&
+                            questions == (unprovedAbort ? 1u : 2u) && stages == stageCount && nextWriteFailure.load(std::memory_order_acquire) == S_OK &&
+                            execution == expectedExecution && finalHr == expectedFinal && diagnostic && abortDiagnostics == (unprovedAbort ? 1 : 0) && typed &&
+                            stageReceipt && disk && summary.completedWorkItemCount == (recovered ? 3u : 1u) &&
+                            summary.failedWorkItemCount == (repeated || changedPair ? 1u : 0u) && summary.skippedWorkItemCount == 0u &&
+                            summary.indeterminateWorkItemCount == (unprovedAbort ? 1u : 0u) && summary.retainedOwnedStageCount == (abortRetained ? 1u : 0u) &&
+                            summary.unknownOwnedStageCount == (abortUnknown ? 1u : 0u) &&
+                            ((! recovered && ! stopped) || (summary.warningCount == 0u && summary.errorCount == 0u));
+        AppendLog(std::format(L"Collected replacement destination Retry {}: execution=0x{:08X}, final=0x{:08X}, questions={}, stages={}, "
+                              L"overwriteReady={}, retryReady={}, changedOccupant={}, haltDiagnostics={}, abortDiagnostics={}, "
+                              L"typed={}, stageReceipt={}, disk={}, completed={}, failed={}, indeterminate={}, warnings={}, errors={}, passed={}.",
+                              scenario.name,
+                              static_cast<unsigned long>(execution),
+                              static_cast<unsigned long>(finalHr),
+                              questions,
+                              stages,
+                              overwriteReady,
+                              retryReady,
+                              successorPublished,
+                              haltDiagnostics,
+                              abortDiagnostics,
+                              typed,
+                              stageReceipt,
+                              disk,
+                              summary.completedWorkItemCount,
+                              summary.failedWorkItemCount,
+                              summary.indeterminateWorkItemCount,
+                              summary.warningCount,
+                              summary.errorCount,
+                              passed));
+        if (! passed)
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool RunCollectedBridgeLockedCopySelfTest(FolderWindow::FileOperationState& fileOperations,
+                                                        const wil::com_ptr<IFileSystem>& localFileSystem,
+                                                        const std::filesystem::path& testRoot) noexcept
+{
+    using State  = FolderWindow::FileOperationState;
+    using Action = State::Task::ConflictAction;
+    enum class Scenario : uint8_t
+    {
+        Released,
+        OneStillLocked,
+        ChangedSourceAndDestination,
+        SourceRelockedAfterProbe,
+        DestinationFullAfterPublication,
+        WriteProtectedDestination,
+        NativeReleased
+    };
+    const auto root = testRoot / L"collected-source-locks";
+    wil::com_ptr<IFileSystemIO> io;
+    if (! localFileSystem || ! localFileSystem.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
+        return false;
+    const auto cleanup = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const FileOperations::QualifiedEndpoint endpoint{
+        .pluginId                 = L"builtin/file-system",
+        .instanceId               = L"host/default",
+        .profileId                = L"local",
+        .rootId                   = L"local-test-volume",
+        .pathIdentity             = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem(),
+        .verificationHostReadback = true,
+        .cancellationRouteClass   = FileOperations::CancellationRouteClass::Bounded,
+    };
+    constexpr std::string_view input = "source payload";
+    constexpr std::string_view other = "different data";
+    static_assert(input.size() == other.size());
+    const auto holds = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string bytes;
+        return ReadFileTextFsIo(io, path, bytes) && bytes == expected;
+    };
+    const auto missing = [](const std::filesystem::path& path) noexcept
+    { return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND; };
+    for (const Scenario scenario : {Scenario::Released,
+                                    Scenario::OneStillLocked,
+                                    Scenario::ChangedSourceAndDestination,
+                                    Scenario::SourceRelockedAfterProbe,
+                                    Scenario::DestinationFullAfterPublication,
+                                    Scenario::WriteProtectedDestination,
+                                    Scenario::NativeReleased})
+    {
+        const auto caseRoot              = root / std::to_wstring(static_cast<unsigned int>(scenario));
+        const auto source                = caseRoot / L"source" / L"tree";
+        const auto destinationRoot       = caseRoot / L"destination";
+        const auto destination           = destinationRoot / source.filename();
+        const auto parked                = caseRoot / L"parked-source.txt";
+        const bool native                = scenario == Scenario::NativeReleased;
+        const bool testDrift             = scenario == Scenario::ChangedSourceAndDestination;
+        const bool testRelock            = scenario == Scenario::SourceRelockedAfterProbe;
+        const HRESULT destinationFailure = scenario == Scenario::DestinationFullAfterPublication ? HRESULT_FROM_WIN32(ERROR_DISK_FULL)
+                                           : scenario == Scenario::WriteProtectedDestination     ? HRESULT_FROM_WIN32(ERROR_WRITE_PROTECT)
+                                                                                                 : S_OK;
+        const bool testDestinationHalt   = FAILED(destinationFailure);
+        const size_t lockedCount         = testDestinationHalt ? 2u : testDrift || testRelock ? 3u : 10u;
+        const bool large                 = (native || scenario == Scenario::Released) && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_COLLECTED_10K") == L"1";
+        const size_t unlockedCount       = large                                             ? 10'000u - lockedCount
+                                           : scenario == Scenario::WriteProtectedDestination ? 0u
+                                           : testDestinationHalt || testDrift || testRelock  ? 1u
+                                                                                             : 90u;
+        // Bound the extended fixture to one pair of trees, even on volumes with large allocation units.
+        const auto releaseTrees = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(caseRoot)); });
+        if (! RecreateEmptyDirectory(source) || ! RecreateEmptyDirectory(destination))
+            return false;
+        std::vector<std::filesystem::path> independentLeaves;
+        for (size_t index = 0u; index < unlockedCount; ++index)
+        {
+            const auto& leaf = independentLeaves.emplace_back(std::format(L"zz-independent-{:02}.txt", index));
+            if (! WriteFileTextFsIo(io, source / leaf, input))
+                return false;
+        }
+        std::vector<std::filesystem::path> leaves;
+        std::vector<wil::unique_hfile> locks(lockedCount);
+        for (size_t index = 0u; index < lockedCount; ++index)
+        {
+            const auto& name = leaves.emplace_back(std::format(L"locked-{:02}.txt", index));
+            const auto leaf  = source / name;
+            if (! WriteFileTextFsIo(io, leaf, input))
+                return false;
+            locks[index].reset(
+                CreateFileW(leaf.c_str(), GENERIC_READ, FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+            if (! locks[index])
+                return false;
+        }
+        const auto allIndependentPublished = [&]() noexcept
+        { return std::ranges::all_of(independentLeaves, [&](const auto& leaf) noexcept { return holds(destination / leaf, input); }); };
+
+        FileOperations::TransferPlan transfer{};
+        transfer.intent                         = FileOperations::TransferIntent::Copy;
+        transfer.strategy                       = FileOperations::OperationStrategy::Copy;
+        transfer.sourceEndpoint                 = endpoint;
+        transfer.destinationEndpoint            = endpoint;
+        transfer.selectedItems                  = {{.providerPath = source.native()}};
+        transfer.destination.providerFolderPath = destinationRoot.native();
+        transfer.options.verifyAfterCopy        = scenario == Scenario::OneStillLocked || testRelock;
+        const auto plans                        = std::make_shared<const FileOperations::FileOperationPlanGroup>(
+            FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
+        State::Task task(fileOperations);
+        task._operation                = FILESYSTEM_COPY;
+        task._executionMode            = State::ExecutionMode::PerItem;
+        task._flags                    = scenario == Scenario::WriteProtectedDestination
+                                             ? static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_CONTINUE_ON_ERROR)
+                                             : FILESYSTEM_FLAG_RECURSIVE;
+        task._fileSystem               = localFileSystem;
+        task._sourcePaths              = {source};
+        task._sourcePluginId           = endpoint.pluginId;
+        task._sourcePluginShortId      = L"file";
+        task._sourceInstanceContext    = endpoint.instanceId;
+        task._sourcePathAttributesHint = {FILE_ATTRIBUTE_DIRECTORY};
+        task._perItemMaxConcurrency    = 4u;
+        task.InitializeAdmissionInputs(plans,
+                                       {.fileSystem      = native ? wil::com_ptr<IFileSystem>{} : localFileSystem,
+                                        .folder          = destinationRoot,
+                                        .pluginId        = endpoint.pluginId,
+                                        .pluginShortId   = L"file",
+                                        .instanceContext = endpoint.instanceId});
+        task.InitializeSourceItemResultBuilders();
+        const auto removeDiagnostics = wil::scope_exit([&]() noexcept { fileOperations.DebugRemoveDiagnosticsForTask(task._taskId); });
+        if (FAILED(task.PrepareMutationInterlockScopes()))
+            return false;
+        if (native)
+            task.BeginDiscovery();
+
+        bool intervention      = true;
+        unsigned int questions = 0u;
+        HRESULT execution      = E_PENDING;
+        std::filesystem::path failedRetry;
+        auto& nextWriteFailure       = FolderWindowFileOperationsStateInternal::g_fileOpsBridgeNextWriteFailure;
+        const auto resetWriteFailure = wil::scope_exit([&]() noexcept
+        {
+            if (testDestinationHalt)
+                nextWriteFailure.store(S_OK, std::memory_order_release);
+        });
+        auto& relockGate             = FolderWindowFileOperationsStateInternal::g_fileOpsCollectedCopyLockedRetryPausePoint;
+        const auto releaseGate       = wil::scope_exit([&]() noexcept
+        {
+            if (testRelock)
+                relockGate.Release();
+        });
+        {
+            const std::jthread answer([&](std::stop_token stop) noexcept
+            {
+                uint64_t generation      = 0u;
+                const ULONGLONG deadline = GetTickCount64() + SelfTest::ScaleTimeout(large ? 600'000u : 30'000u);
+                std::filesystem::path relockedLeaf;
+                wil::unique_hfile relock;
+                while (! stop.stop_requested() && GetTickCount64() < deadline)
+                {
+                    if (testRelock && ! relock && relockGate.HasEntered())
+                    {
+                        relock.reset(CreateFileW((source / relockedLeaf).c_str(),
+                                                 GENERIC_READ,
+                                                 FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                 nullptr,
+                                                 OPEN_EXISTING,
+                                                 FILE_ATTRIBUTE_NORMAL,
+                                                 nullptr));
+                        intervention = intervention && static_cast<bool>(relock);
+                        relockGate.Release();
+                    }
+                    const auto prompt = TryGetConflictPromptCopy(&task);
+                    if (prompt && prompt->buttonsPublishable && ! prompt->metadataLoading && prompt->generation != generation)
+                    {
+                        Action answer = Action::Cancel;
+                        if (prompt->bucket != State::Task::ConflictBucket::SharingViolation)
+                            intervention = false;
+                        else if (questions == 0u)
+                        {
+                            intervention = prompt->remainingQuestions == lockedCount && PromptHasAction(*prompt, Action::RetryAllLocked) &&
+                                           allIndependentPublished() &&
+                                           task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == (native ? 0u : unlockedCount) &&
+                                           std::ranges::all_of(leaves, [&](const auto& leaf) noexcept { return missing(destination / leaf); });
+                            if (native)
+                                intervention = intervention && task._debugNativeDeferredCopyCount.load(std::memory_order_acquire) == lockedCount &&
+                                               task._bridgeSourceDirectoryEnumerationCount.load(std::memory_order_acquire) == 0u;
+                            const size_t releaseCount = scenario == Scenario::OneStillLocked ? lockedCount - 1u : lockedCount;
+                            for (size_t index = 0u; index < releaseCount; ++index)
+                                locks[index].reset();
+                            if (testDrift && intervention)
+                            {
+                                intervention = MoveFileExW((source / leaves[0]).c_str(), parked.c_str(), 0u) != FALSE &&
+                                               WriteFileTextFsIo(io, source / leaves[0], other) && WriteFileTextFsIo(io, destination / leaves[1], other);
+                            }
+                            if (testRelock && intervention)
+                            {
+                                relockedLeaf = std::filesystem::path(prompt->sourcePath).filename();
+                                intervention = std::ranges::find(leaves, relockedLeaf) != leaves.end();
+                                if (intervention)
+                                    relockGate.Set(true);
+                            }
+                            if (testDestinationHalt && intervention)
+                            {
+                                failedRetry  = std::filesystem::path(prompt->sourcePath).filename();
+                                intervention = std::ranges::find(leaves, failedRetry) != leaves.end();
+                                if (intervention)
+                                    nextWriteFailure.store(destinationFailure, std::memory_order_release);
+                            }
+                            if (intervention)
+                                answer = Action::RetryAllLocked;
+                        }
+                        else if (questions == 1u && (scenario == Scenario::OneStillLocked || testRelock))
+                        {
+                            const auto& remainingLeaf = testRelock ? relockedLeaf : leaves.back();
+                            intervention              = intervention && prompt->remainingQuestions == 1u && prompt->attemptCount == 1u &&
+                                                        std::filesystem::path(prompt->sourcePath) == source / remainingLeaf &&
+                                                        ! PromptHasAction(*prompt, Action::RetryAllLocked) && PromptHasAction(*prompt, Action::Retry) &&
+                                                        missing(destination / remainingLeaf) && std::ranges::all_of(leaves, [&](const auto& leaf) noexcept {
+                                return leaf == remainingLeaf || holds(destination / leaf, input);
+                            }) && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == unlockedCount + lockedCount - 1u;
+                            if (testRelock)
+                            {
+                                intervention = intervention && relock && ! relockGate.HasTimedOut();
+                                relock.reset();
+                            }
+                            if (intervention)
+                                answer = testRelock ? Action::Retry : Action::Skip;
+                        }
+                        else
+                            intervention = false;
+
+                        if (! task.SubmitConflictDecision(prompt->generation, answer, false))
+                            break;
+                        ++questions;
+                        generation = prompt->generation;
+                    }
+                    Sleep(2u);
+                }
+                if (! stop.stop_requested())
+                    task.RequestCancel();
+            });
+            execution = task.ExecuteOperation();
+        }
+        for (auto& lock : locks)
+            lock.reset();
+        if (native)
+            task.CloseDiscovery();
+        const HRESULT finalHr = task.FinalizeTypedItemResults(execution);
+        task._resultHr.store(finalHr, std::memory_order_release);
+        const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+        bool passed        = intervention && allIndependentPublished();
+        if (scenario == Scenario::Released || native || testRelock)
+            passed = passed && questions == (testRelock ? 2u : 1u) && finalHr == S_OK && summary.completedWorkItemCount == unlockedCount + lockedCount &&
+                     summary.failedWorkItemCount == 0u && summary.skippedWorkItemCount == 0u;
+        else if (scenario == Scenario::OneStillLocked)
+            passed = passed && questions == 2u && summary.completedWorkItemCount == unlockedCount + lockedCount - 1u && summary.failedWorkItemCount == 0u &&
+                     summary.skippedWorkItemCount == 1u;
+        else if (testDestinationHalt)
+        {
+            std::vector<State::TaskDiagnosticEntry> diagnostics;
+            fileOperations.CollectDiagnostics(diagnostics);
+            const bool exactFailure = std::ranges::any_of(diagnostics,
+                                                          [&](const auto& entry) noexcept
+            {
+                return entry.taskId == task._taskId && entry.category == L"bridge.conflict.collectedDestinationUnavailable" &&
+                       entry.status == destinationFailure && entry.sourcePath == (source / failedRetry).native() &&
+                       entry.destinationPath == (destination / failedRetry).native();
+            });
+            std::error_code error;
+            size_t destinationEntries = 0u;
+            for (std::filesystem::directory_iterator entry(destination, error), end; ! error && entry != end; entry.increment(error))
+                ++destinationEntries;
+            const auto& item = task._sourceItemResultBuilders.front().terminal;
+            passed =
+                passed && questions == 1u && execution == destinationFailure && finalHr == destinationFailure && exactFailure &&
+                nextWriteFailure.load(std::memory_order_acquire) == S_OK && item && item->status == destinationFailure &&
+                item->publication == (unlockedCount == 0u ? FileOperations::PublicationState::NotPublished : FileOperations::PublicationState::Published) &&
+                item->sourceDisposition == FileOperations::SourceDisposition::Retained && item->completion == FileOperations::ItemCompletion::Failed &&
+                summary.completedWorkItemCount == unlockedCount && summary.failedWorkItemCount == 1u && summary.skippedWorkItemCount == 0u &&
+                summary.indeterminateWorkItemCount == 0u && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == unlockedCount + 1u &&
+                ! error && destinationEntries == unlockedCount;
+        }
+        else
+            passed = passed && questions == 1u && finalHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && summary.completedWorkItemCount == 2u &&
+                     summary.failedWorkItemCount == 2u && summary.skippedWorkItemCount == 0u && holds(parked, input);
+        for (size_t index = 0u; index < leaves.size(); ++index)
+        {
+            const bool sourceChanged = testDrift && index == 0u;
+            const bool targetChanged = testDrift && index == 1u;
+            const bool skipped       = scenario == Scenario::OneStillLocked && index == lockedCount - 1u;
+            passed                   = passed && holds(source / leaves[index], sourceChanged ? other : input) &&
+                                       (sourceChanged || skipped || testDestinationHalt ? missing(destination / leaves[index])
+                                                                                        : holds(destination / leaves[index], targetChanged ? other : input));
+        }
+        if (native)
+        {
+            const auto leafCount = unlockedCount + lockedCount;
+            std::error_code error;
+            size_t destinationEntries = 0u;
+            for (std::filesystem::directory_iterator entry(destination, error), end; ! error && entry != end; entry.increment(error))
+                ++destinationEntries;
+            const auto& rootResult = task._sourceItemResultBuilders.front().terminal;
+            passed                 = passed && ! error && destinationEntries == leafCount &&
+                                     std::ranges::all_of(independentLeaves, [&](const auto& leaf) noexcept { return holds(source / leaf, input); }) &&
+                                     task._perf.bridgeStageCreateCount.load() == lockedCount && task._perf.bridgePublicationCount.load() == lockedCount &&
+                                     task._bridgeSourceDirectoryEnumerationCount.load() == 0u && task._discoveryGrowthAfterCloseCount.load() == 0u &&
+                                     task._discoveredFileCount.load() == leafCount && task._discoveredDirectoryCount.load() == 1u &&
+                                     task._discoveredTotalBytes.load() == leafCount * input.size() && task._fileWorkPublishedFiles == leafCount && rootResult &&
+                                     rootResult->publication == FileOperations::PublicationState::Published &&
+                                     rootResult->sourceDisposition == FileOperations::SourceDisposition::Retained &&
+                                     rootResult->completion == FileOperations::ItemCompletion::Completed && summary.indeterminateWorkItemCount == 0u &&
+                                     summary.warningCount == 0u && summary.errorCount == 0u;
+            if (! passed)
+                AppendLog(std::format(L"Native lock replay: deferred={}, bridge publications={}, bridge listings={}, discovered files={}, directories={}, "
+                                      L"bytes={}, late discovery={}, published files={}, destination entries={}",
+                                      task._debugNativeDeferredCopyCount.load(),
+                                      task._perf.bridgePublicationCount.load(),
+                                      task._bridgeSourceDirectoryEnumerationCount.load(),
+                                      task._discoveredFileCount.load(),
+                                      task._discoveredDirectoryCount.load(),
+                                      task._discoveredTotalBytes.load(),
+                                      task._discoveryGrowthAfterCloseCount.load(),
+                                      task._fileWorkPublishedFiles,
+                                      destinationEntries));
+        }
+        AppendLog(std::format(
+            L"Collected source locks case {}: execute=0x{:08X}, status=0x{:08X}, questions={}, stages={}, copied={}, skipped={}, failed={}, passed={}.",
+            static_cast<unsigned int>(scenario),
+            static_cast<unsigned long>(execution),
+            static_cast<unsigned long>(finalHr),
+            questions,
+            task._perf.bridgeStageCreateCount.load(std::memory_order_acquire),
+            summary.completedWorkItemCount,
+            summary.skippedWorkItemCount,
+            summary.failedWorkItemCount,
+            passed));
+        if (! passed)
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool RunNestedCollectedBridgeCopySelfTest(FolderWindow::FileOperationState& fileOperations,
+                                                        const wil::com_ptr<IFileSystem>& localFileSystem,
+                                                        const std::filesystem::path& testRoot) noexcept
+{
+    using State  = FolderWindow::FileOperationState;
+    using Action = State::Task::ConflictAction;
+    enum class Scenario : uint8_t
+    {
+        Serial,
+        Parallel,
+        PlainParentSwap,
+        JunctionParentSwap,
+        PlainRootSwap,
+        JunctionRootSwap
+    };
+    const auto root = testRoot / L"nested-collected-copy";
+    wil::com_ptr<IFileSystemIO> io;
+    if (! localFileSystem || ! localFileSystem.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
+        return false;
+    const auto cleanup      = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const auto providerInfo = localFileSystem.try_query<IInformations>();
+    std::string originalConfiguration;
+    if (! providerInfo || ! BackupPluginConfiguration(providerInfo.get(), originalConfiguration))
+    {
+        AppendLog(L"Nested collected Copy: could not read the Local provider configuration.");
+        return false;
+    }
+    const uint32_t originalLimit = FileOperations::GetSharedParallelTransferLimit();
+    bool configurationRestored   = false;
+    const auto restore           = wil::scope_exit([&]() noexcept
+    {
+        SetSelfTestSharedTransferLimit(originalLimit);
+        if (! configurationRestored && ! SetPluginConfiguration(providerInfo.get(), originalConfiguration))
+            AppendLog(L"Nested collected Copy: failed to restore the Local provider configuration.");
+    });
+    if (! SetPluginConfiguration(providerInfo.get(), R"json({"concurrencyMode":"manual","copyMoveMaxConcurrency":2})json"))
+    {
+        AppendLog(L"Nested collected Copy: could not set the Local worker budget.");
+        return false;
+    }
+    SetSelfTestSharedTransferLimit(2u);
+    const FileOperations::QualifiedEndpoint endpoint{
+        .pluginId                 = L"builtin/file-system",
+        .instanceId               = L"host/default",
+        .profileId                = L"local",
+        .rootId                   = L"local-test-volume",
+        .pathIdentity             = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem(),
+        .verificationHostReadback = true,
+        .cancellationRouteClass   = FileOperations::CancellationRouteClass::Bounded,
+    };
+    constexpr std::string_view incoming = "new nested file";
+    constexpr std::string_view original = "existing nested file";
+    const auto holds                    = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string bytes;
+        return ReadFileTextFsIo(io, path, bytes) && bytes == expected;
+    };
+    for (const Scenario scenario :
+         {Scenario::Serial, Scenario::Parallel, Scenario::PlainParentSwap, Scenario::JunctionParentSwap, Scenario::PlainRootSwap, Scenario::JunctionRootSwap})
+    {
+        const bool atRoot          = scenario == Scenario::PlainRootSwap || scenario == Scenario::JunctionRootSwap;
+        const bool plainSwap       = scenario == Scenario::PlainParentSwap || scenario == Scenario::PlainRootSwap;
+        const bool junctionSwap    = scenario == Scenario::JunctionParentSwap || scenario == Scenario::JunctionRootSwap;
+        const bool changedParent   = plainSwap || junctionSwap;
+        const auto caseRoot        = root / std::to_wstring(static_cast<unsigned int>(scenario));
+        const auto source          = caseRoot / L"source" / L"tree";
+        const auto destinationRoot = caseRoot / L"destination";
+        const auto destination     = destinationRoot / source.filename();
+        const auto relativeFile    = atRoot ? std::filesystem::path(L"conflict.txt") : std::filesystem::path(L"00-branch") / L"nested" / L"conflict.txt";
+        const auto sourceFile      = source / relativeFile;
+        const auto occupant        = destination / relativeFile;
+        const std::array additionalLeaves{relativeFile.parent_path() / L"same-folder.txt",
+                                          std::filesystem::path(L"01-branch") / L"nested" / L"other-folder.txt"};
+        const auto parent      = occupant.parent_path();
+        const auto parked      = caseRoot / L"parked";
+        const auto replacement = caseRoot / L"replacement";
+        const auto safeLeaf    = L"zz-independent.txt";
+        if (! RecreateEmptyDirectory(sourceFile.parent_path()) || ! RecreateEmptyDirectory(parent) || ! WriteFileTextFsIo(io, sourceFile, incoming) ||
+            ! WriteFileTextFsIo(io, occupant, original) || ! WriteFileTextFsIo(io, source / safeLeaf, incoming))
+            return false;
+        std::error_code hardLinkError;
+        if (plainSwap &&
+            (! RecreateEmptyDirectory(replacement) || ! Common::Testing::CreateSandboxedHardLink(replacement / occupant.filename(), occupant, hardLinkError)))
+            return false;
+        if (! changedParent)
+        {
+            std::error_code ec;
+            for (const auto& leaf : additionalLeaves)
+            {
+                std::filesystem::create_directories((source / leaf).parent_path(), ec);
+                if (ec)
+                    return false;
+                std::filesystem::create_directories((destination / leaf).parent_path(), ec);
+                if (ec || ! WriteFileTextFsIo(io, source / leaf, incoming) || ! WriteFileTextFsIo(io, destination / leaf, original))
+                    return false;
+            }
+        }
+
+        FileOperations::TransferPlan transfer{};
+        transfer.intent                         = FileOperations::TransferIntent::Copy;
+        transfer.strategy                       = FileOperations::OperationStrategy::Copy;
+        transfer.sourceEndpoint                 = endpoint;
+        transfer.destinationEndpoint            = endpoint;
+        transfer.selectedItems                  = {{.providerPath = source.native()}};
+        transfer.destination.providerFolderPath = destinationRoot.native();
+        transfer.options.verifyAfterCopy        = scenario == Scenario::Serial;
+        const auto plans                        = std::make_shared<const FileOperations::FileOperationPlanGroup>(
+            FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
+        State::Task task(fileOperations);
+        task._operation                = FILESYSTEM_COPY;
+        task._executionMode            = State::ExecutionMode::PerItem;
+        task._flags                    = FILESYSTEM_FLAG_RECURSIVE;
+        task._fileSystem               = localFileSystem;
+        task._sourcePaths              = {source};
+        task._sourcePluginId           = endpoint.pluginId;
+        task._sourcePluginShortId      = L"file";
+        task._sourceInstanceContext    = endpoint.instanceId;
+        task._sourcePathAttributesHint = {FILE_ATTRIBUTE_DIRECTORY};
+        task.InitializeAdmissionInputs(plans,
+                                       {.fileSystem      = localFileSystem,
+                                        .folder          = destinationRoot,
+                                        .pluginId        = endpoint.pluginId,
+                                        .pluginShortId   = L"file",
+                                        .instanceContext = endpoint.instanceId});
+        task.InitializeSourceItemResultBuilders();
+        const auto removeDiagnostics = wil::scope_exit([&]() noexcept { fileOperations.DebugRemoveDiagnosticsForTask(task._taskId); });
+        if (FAILED(task.PrepareMutationInterlockScopes()))
+            return false;
+
+        // A direct executor fixture owns the production runner's discovery and file-work setup.
+        task.BeginDiscovery();
+        uint64_t answeredGeneration = 0u;
+        bool sawDeferredLeaf        = false;
+        bool foldersKnownAtPrompt   = false;
+        uint64_t foldersAtPrompt    = 0u;
+        bool interventionSucceeded  = true;
+        HRESULT execution           = E_PENDING;
+        {
+            const std::jthread answer([&](std::stop_token stop) noexcept
+            {
+                const ULONGLONG deadline = GetTickCount64() + SelfTest::ScaleTimeout(30'000u);
+                while (! stop.stop_requested() && GetTickCount64() < deadline)
+                {
+                    const auto prompt = TryGetConflictPromptCopy(&task);
+                    if (prompt && prompt->buttonsPublishable && ! prompt->metadataLoading && prompt->generation != answeredGeneration)
+                    {
+                        if (answeredGeneration != 0u)
+                        {
+                            interventionSucceeded = false;
+                            break;
+                        }
+                        const std::filesystem::path askedSource(prompt->sourcePath);
+                        const std::filesystem::path askedDestination(prompt->destinationPath);
+                        const bool found     = (askedSource == sourceFile && askedDestination == occupant) ||
+                                               (! changedParent && std::ranges::any_of(additionalLeaves, [&](const auto& leaf) noexcept {
+                            return askedSource == source / leaf && askedDestination == destination / leaf;
+                        }));
+                        foldersKnownAtPrompt = task._copiedFolderCountKnown.load(std::memory_order_acquire);
+                        foldersAtPrompt      = task._copiedFolderCount.load(std::memory_order_acquire);
+                        sawDeferredLeaf = prompt->remainingQuestions == (changedParent ? 1u : 3u) && found && foldersKnownAtPrompt && foldersAtPrompt == 0u &&
+                                          holds(destination / safeLeaf, incoming) && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u;
+                        Action wanted   = Action::Overwrite;
+                        if (plainSwap)
+                        {
+                            wanted = Action::KeepBoth;
+                            // The old file remains at the requested leaf via a pre-created hard link.
+                            interventionSucceeded =
+                                MoveFileExW(parent.c_str(), parked.c_str(), 0u) != FALSE && MoveFileExW(replacement.c_str(), parent.c_str(), 0u) != FALSE;
+                        }
+                        else if (junctionSwap)
+                        {
+                            // The request now goes through a junction to the same exact file.
+                            interventionSucceeded = MoveFileExW(parent.c_str(), parked.c_str(), 0u) != FALSE && TryCreateJunction(parent, parked);
+                        }
+                        if (interventionSucceeded && PromptHasAction(*prompt, wanted) &&
+                            task.SubmitConflictDecision(prompt->generation, wanted, ! changedParent))
+                        {
+                            answeredGeneration = prompt->generation;
+                            continue;
+                        }
+                        break;
+                    }
+                    Sleep(2u);
+                }
+                if (! stop.stop_requested())
+                    task.RequestCancel();
+            });
+            execution = task.ExecuteOperation();
+        }
+        task.CloseDiscovery();
+        const HRESULT finalHr = task.FinalizeTypedItemResults(execution);
+        task._resultHr.store(finalHr, std::memory_order_release);
+        const auto summary          = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+        const bool walkedInParallel = task._bridgeDirectoryEnsureCount.load(std::memory_order_acquire) != 0u;
+        const bool answered         = answeredGeneration != 0u;
+        const uint64_t folders      = task._copiedFolderCount.load(std::memory_order_acquire);
+        const bool foldersKnown     = task._copiedFolderCountKnown.load(std::memory_order_acquire);
+        const bool originalIntact   = holds(sourceFile, incoming);
+        const bool occupantCorrect  = holds(occupant, changedParent ? original : incoming);
+        const bool independentCopy  = holds((atRoot && changedParent ? parked : destination) / safeLeaf, incoming);
+        const bool retained         = finalHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && summary.failedWorkItemCount == 1u &&
+                                      holds(parked / occupant.filename(), original) && ! std::filesystem::exists(parent / L"conflict (2).txt") &&
+                                      ! std::filesystem::exists(parked / L"conflict (2).txt");
+        bool passed = answered && sawDeferredLeaf && interventionSucceeded && originalIntact && occupantCorrect && independentCopy && foldersKnown &&
+                      summary.skippedWorkItemCount == 0u && summary.completedWorkItemCount == (changedParent ? 1u : 4u) &&
+                      (scenario == Scenario::Serial ? ! walkedInParallel : walkedInParallel) &&
+                      (changedParent ? retained && folders == 0u : finalHr == S_OK && summary.failedWorkItemCount == 0u && folders == 5u);
+        if (! changedParent)
+        {
+            for (const auto& leaf : additionalLeaves)
+                passed = passed && holds(source / leaf, incoming) && holds(destination / leaf, incoming);
+        }
+        AppendLog(std::format(L"Nested collected Copy case {}: status=0x{:08X}, answered={}, deferred={}, intervention={}, parallel={}, budget={}, copied={}, "
+                              L"skipped={}, failed={}, "
+                              L"folders at prompt={}/{}, final folders={}/{}, original={}, occupant={}, independent={}, passed={}.",
+                              static_cast<unsigned int>(scenario),
+                              static_cast<unsigned long>(finalHr),
+                              answered,
+                              sawDeferredLeaf,
+                              interventionSucceeded,
+                              walkedInParallel,
+                              task._perItemMaxConcurrencyBudget,
+                              summary.completedWorkItemCount,
+                              summary.skippedWorkItemCount,
+                              summary.failedWorkItemCount,
+                              foldersAtPrompt,
+                              foldersKnownAtPrompt,
+                              folders,
+                              foldersKnown,
+                              originalIntact,
+                              occupantCorrect,
+                              independentCopy,
+                              passed));
+        if (! passed)
+            return false;
+    }
+    configurationRestored = SetPluginConfiguration(providerInfo.get(), originalConfiguration);
+    return configurationRestored;
+}
+
+// The collector may defer a file only while unrelated work can proceed and the queued observations can be proved again.
+[[nodiscard]] bool RunCollectedBridgeCopySelfTest(FolderWindow::FileOperationState& fileOperations,
+                                                  const wil::com_ptr<IFileSystem>& localFileSystem,
+                                                  const std::filesystem::path& testRoot) noexcept
+{
+    using State  = FolderWindow::FileOperationState;
+    using Action = State::Task::ConflictAction;
+    enum class Scenario : uint8_t
+    {
+        Replace,
+        Cancel,
+        ChangedDestination,
+        ChangedSource,
+        KeepBothWithoutDeleteSharing,
+        SkipWithoutDeleteSharing,
+        SkipAfterBothInputsChanged,
+        OverwriteDestinationEditedWhileWaiting,
+        ContinueAfterChangedSource,
+        ContinueAfterLateDestinationLock,
+        SourceReplacedDuringTransfer,
+        OverwriteBlocksLateWriter,
+        RecordLimit,
+        PathLimit,
+        ReleaseOverwriteAuthorityOnSourceLock,
+        PresetSkipAtScale,
+        CapSkipBeforeUnmatchedQuestion,
+        DestinationChangedBeforeQuestion,
+        CancelAfterDeferredPublication,
+    };
+    const auto root = testRoot / L"collected-bridge-copy";
+    wil::com_ptr<IFileSystemIO> io;
+    if (! localFileSystem || ! localFileSystem.try_query_to(io.put()) || ! RecreateEmptyDirectory(root))
+        return false;
+    const auto cleanup = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
+    const FileOperations::QualifiedEndpoint endpoint{
+        .pluginId                 = L"builtin/file-system",
+        .instanceId               = L"host/default",
+        .profileId                = L"local",
+        .rootId                   = L"local-test-volume",
+        .pathIdentity             = FileSystemPathIdentity::OrdinalIgnoreCaseForLocalFileSystem(),
+        .verificationHostReadback = true,
+        .cancellationRouteClass   = FileOperations::CancellationRouteClass::Bounded,
+    };
+    // Direct executions can reuse both the display ID and the default admission key.
+    // The earlier name is never part of the second operation, even while its owner is alive.
+    {
+        const auto publish = [&](State::Task& publisher, const std::filesystem::path& path) noexcept
+        {
+            State::MutationInterlockScopes scopes;
+            auto& scope        = scopes.emplace_back();
+            scope.access       = FileOperations::MutationInterlockAccess::PublishDestination;
+            scope.endpoint     = endpoint;
+            scope.providerPath = path.native();
+            publisher.InstallPreparedMutationInterlockScopes(std::move(scopes), false);
+            publisher.NoteLiveOutputPublished(path.native());
+        };
+        const auto oldPath     = root / L"previous.txt";
+        const auto currentPath = root / L"current.txt";
+        auto previous          = std::make_unique<State::Task>(fileOperations);
+        auto current           = std::make_unique<State::Task>(fileOperations);
+        publish(*previous, oldPath);
+        publish(*current, currentPath);
+        const auto isolated = [&]() noexcept
+        {
+            return fileOperations.MatchPublishedDestination(*current, currentPath.native()) == FileOperations::PriorTaskOutput::SameName &&
+                   fileOperations.MatchPublishedDestination(*current, oldPath.native()) == FileOperations::PriorTaskOutput::None;
+        };
+        const std::weak_ptr<const State::MutationInterlockScopes> oldOwner = previous->LoadMutationInterlockScopes();
+        const bool distinct                                                = isolated();
+        previous.reset();
+        if (! distinct || ! oldOwner.expired() || ! isolated())
+        {
+            AppendLog(L"Collected Copy reused a prior operation's publication index or retained its scopes.");
+            return false;
+        }
+    }
+    constexpr std::string_view incomingBytes          = "incoming file";
+    constexpr std::string_view existingBytes          = "original destination";
+    constexpr std::string_view changedBytes           = "external edit while the first question was open";
+    constexpr std::string_view replacementSourceBytes = "new source!!!";
+    static_assert(replacementSourceBytes.size() == incomingBytes.size());
+    const auto holds = [&](const std::filesystem::path& path, std::string_view expected) noexcept
+    {
+        std::string bytes;
+        return ReadFileTextFsIo(io, path, bytes) && bytes == expected;
+    };
+
+    bool allPassed = true;
+    for (const Scenario scenario : {Scenario::Replace,
+                                    Scenario::Cancel,
+                                    Scenario::ChangedDestination,
+                                    Scenario::ChangedSource,
+                                    Scenario::KeepBothWithoutDeleteSharing,
+                                    Scenario::SkipWithoutDeleteSharing,
+                                    Scenario::SkipAfterBothInputsChanged,
+                                    Scenario::OverwriteDestinationEditedWhileWaiting,
+                                    Scenario::ContinueAfterChangedSource,
+                                    Scenario::ContinueAfterLateDestinationLock,
+                                    Scenario::SourceReplacedDuringTransfer,
+                                    Scenario::OverwriteBlocksLateWriter,
+                                    Scenario::RecordLimit,
+                                    Scenario::PathLimit,
+                                    Scenario::ReleaseOverwriteAuthorityOnSourceLock,
+                                    Scenario::PresetSkipAtScale,
+                                    Scenario::CapSkipBeforeUnmatchedQuestion,
+                                    Scenario::DestinationChangedBeforeQuestion,
+                                    Scenario::CancelAfterDeferredPublication})
+    {
+        const bool testPreset   = scenario == Scenario::PresetSkipAtScale;
+        const bool testCapDrain = scenario == Scenario::CapSkipBeforeUnmatchedQuestion;
+        auto caseRoot           = root / std::to_wstring(static_cast<unsigned int>(testPreset ? Scenario::RecordLimit : scenario));
+        if (scenario == Scenario::PathLimit)
+        {
+            for (unsigned int depth = 0u; depth < 12u; ++depth)
+                caseRoot /= std::wstring(220u, L'a');
+        }
+        const auto source               = caseRoot / L"source" / L"tree";
+        const auto destinationRoot      = caseRoot / L"destination";
+        const auto destination          = destinationRoot / source.filename();
+        const bool expectsLimit         = scenario == Scenario::RecordLimit || scenario == Scenario::PathLimit || testCapDrain;
+        const bool blockReplacement     = scenario == Scenario::KeepBothWithoutDeleteSharing || scenario == Scenario::SkipWithoutDeleteSharing;
+        const bool continueAfterChange  = scenario == Scenario::ContinueAfterChangedSource;
+        const bool testLateLock         = scenario == Scenario::ContinueAfterLateDestinationLock;
+        const bool testSourceSwap       = scenario == Scenario::SourceReplacedDuringTransfer;
+        const bool testLateWriter       = scenario == Scenario::OverwriteBlocksLateWriter;
+        const bool testAuthorityRelease = scenario == Scenario::ReleaseOverwriteAuthorityOnSourceLock;
+        const bool testObservedMetadata = scenario == Scenario::DestinationChangedBeforeQuestion;
+        const bool testPublishedCancel  = scenario == Scenario::CancelAfterDeferredPublication;
+        constexpr size_t recordLimit    = 512u;
+        const size_t collisionCount     = scenario == Scenario::RecordLimit || testPreset ? 2'000u
+                                          : scenario == Scenario::PathLimit               ? 425u
+                                          : testCapDrain                                  ? recordLimit + 1u
+                                          : continueAfterChange || testLateLock           ? 3u
+                                          : testAuthorityRelease                          ? 1u
+                                                                                          : 2u;
+        // The asking pass left all 2,000 pairs intact. Reuse them for the separate preset pass.
+        if (! testPreset &&
+            (! RecreateEmptyDirectory(source) || ! RecreateEmptyDirectory(destination) || ! WriteFileTextFsIo(io, source / L"safe.txt", incomingBytes)))
+            return false;
+        std::vector<std::filesystem::path> collisions;
+        std::vector<wil::unique_hfile> destinationReadHandles;
+        size_t retainedPathBytes  = 0u;
+        const size_t fixtureCount = collisionCount + static_cast<size_t>(testCapDrain);
+        for (size_t index = 0u; index < fixtureCount; ++index)
+        {
+            const auto leaf            = std::filesystem::path(std::format(L"collision-{:04}.txt", index));
+            const auto sourceFile      = source / leaf;
+            const auto destinationFile = destination / leaf;
+            if (! testPreset && (! WriteFileTextFsIo(io, sourceFile, incomingBytes) || ! WriteFileTextFsIo(io, destinationFile, existingBytes)))
+                return false;
+            collisions.push_back(leaf);
+            retainedPathBytes += (sourceFile.native().size() + destinationFile.native().size()) * sizeof(wchar_t);
+            if (blockReplacement)
+            {
+                wil::unique_hfile handle(::CreateFileW(destinationFile.c_str(),
+                                                       FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                                                       FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                       nullptr,
+                                                       OPEN_EXISTING,
+                                                       FILE_ATTRIBUTE_NORMAL,
+                                                       nullptr));
+                if (! handle)
+                    return false;
+                destinationReadHandles.push_back(std::move(handle));
+            }
+        }
+        // The text alone exceeds the byte limit before the collection can reach its separate record limit.
+        if (scenario == Scenario::PathLimit && (collisionCount >= recordLimit || retainedPathBytes <= 4u * 1024u * 1024u))
+            return false;
+
+        std::filesystem::path unmatchedLeaf;
+        if (testCapDrain)
+        {
+            // Select the last collision in the provider's listing. The walker consumes that order.
+            wil::com_ptr<IFilesInformation> listing;
+            unsigned long count = 0u;
+            if (FAILED(localFileSystem->ReadDirectoryInfo(source.c_str(), listing.put())) || ! listing || FAILED(listing->GetCount(&count)))
+                return false;
+            for (unsigned long index = count; index != 0u; --index)
+            {
+                FileInfo* entry = nullptr;
+                if (FAILED(listing->Get(index - 1u, &entry)) || ! entry || entry->FileNameSize % sizeof(wchar_t) != 0u)
+                    return false;
+                const std::filesystem::path leaf(std::wstring_view(entry->FileName, entry->FileNameSize / sizeof(wchar_t)));
+                const auto collision = std::ranges::find(collisions, leaf);
+                if (collision != collisions.end())
+                {
+                    unmatchedLeaf = leaf;
+                    collisions.erase(collision);
+                    break;
+                }
+            }
+            if (unmatchedLeaf.empty() || ! SelfTest::RemoveAll(destination / unmatchedLeaf))
+                return false;
+        }
+        wil::unique_hfile sourceLock;
+        if (testAuthorityRelease || testCapDrain)
+        {
+            sourceLock.reset(CreateFileW((source / (testCapDrain ? unmatchedLeaf : collisions.front())).c_str(),
+                                         GENERIC_READ,
+                                         FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                         nullptr,
+                                         OPEN_EXISTING,
+                                         FILE_ATTRIBUTE_NORMAL,
+                                         nullptr));
+            if (! sourceLock)
+                return false;
+        }
+
+        FileOperations::TransferPlan transfer{};
+        transfer.intent                         = FileOperations::TransferIntent::Copy;
+        transfer.strategy                       = FileOperations::OperationStrategy::Copy;
+        transfer.sourceEndpoint                 = endpoint;
+        transfer.destinationEndpoint            = endpoint;
+        transfer.selectedItems                  = {{.providerPath = source.native()}};
+        transfer.destination.providerFolderPath = destinationRoot.native();
+        transfer.options.verifyAfterCopy        = scenario == Scenario::Replace || testAuthorityRelease || testCapDrain;
+        const auto plans                        = std::make_shared<const FileOperations::FileOperationPlanGroup>(
+            FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
+        State::Task task(fileOperations);
+        task._operation     = FILESYSTEM_COPY;
+        task._executionMode = State::ExecutionMode::PerItem;
+        task._flags         = continueAfterChange || testLateLock ? static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE | FILESYSTEM_FLAG_CONTINUE_ON_ERROR)
+                                                                  : FILESYSTEM_FLAG_RECURSIVE;
+        if (testAuthorityRelease)
+            task._flags = static_cast<FileSystemFlags>(task._flags | FILESYSTEM_FLAG_ALLOW_OVERWRITE);
+        task._fileSystem               = localFileSystem;
+        task._sourcePaths              = {source};
+        task._sourcePluginId           = endpoint.pluginId;
+        task._sourcePluginShortId      = L"file";
+        task._sourceInstanceContext    = endpoint.instanceId;
+        task._sourcePathAttributesHint = {FILE_ATTRIBUTE_DIRECTORY};
+        task._perItemMaxConcurrency    = 4u;
+        task.InitializeAdmissionInputs(plans,
+                                       {.fileSystem      = localFileSystem,
+                                        .folder          = destinationRoot,
+                                        .pluginId        = endpoint.pluginId,
+                                        .pluginShortId   = L"file",
+                                        .instanceContext = endpoint.instanceId});
+        task.InitializeSourceItemResultBuilders();
+        if (testPreset)
+            task.SeedPresetCollisionPolicy(FileOperations::PresetCollisionPolicy::Skip);
+        const auto diagnosticsCleanup = wil::scope_exit([&]() noexcept { fileOperations.DebugRemoveDiagnosticsForTask(task._taskId); });
+        if (FAILED(task.PrepareMutationInterlockScopes()))
+            return false;
+
+        // Direct execution bypasses the worker's per-source lifecycle setup.
+        task.BeginDiscovery();
+        if (testObservedMetadata)
+            SetFileOpsConflictMetadataPauseForSelfTest(true, SelfTest::ScaleTimeout(15'000u));
+        const auto retireMetadataPause = wil::scope_exit([&]() noexcept
+        {
+            if (testObservedMetadata)
+                SetFileOpsConflictMetadataPauseForSelfTest(false);
+        });
+        unsigned int questions         = 0u;
+        const auto countLimitNotices   = [&]() noexcept
+        {
+            std::vector<State::TaskDiagnosticEntry> diagnostics;
+            fileOperations.CollectDiagnostics(diagnostics);
+            return std::ranges::count_if(
+                diagnostics, [&](const auto& entry) noexcept { return entry.taskId == task._taskId && entry.category == L"bridge.conflict.collectionLimit"; });
+        };
+        std::ptrdiff_t firstLimitNotices  = 0;
+        unsigned int visibleNotices       = 0u;
+        bool firstPromptSafe              = false;
+        bool changedDestinationAskedAgain = false;
+        bool interventionSucceeded        = true;
+        bool lateWriterBlocked            = false;
+        bool changedWhileLoading          = false;
+        bool canceledAfterPublish         = false;
+        auto& publishedGate               = FolderWindowFileOperationsStateInternal::g_fileOpsLiveOutputPublishedPausePoint;
+        const auto releasePublishedGate   = wil::scope_exit([&]() noexcept
+        {
+            if (testPublishedCancel)
+                publishedGate.Release();
+        });
+        std::filesystem::path changedLeaf;
+        wil::unique_hfile lateDestinationLock;
+        HRESULT execution = E_PENDING;
+        auto& ioGate      = FolderWindowFileOperationsStateInternal::g_fileOpsProgressIoGateForSelfTest;
+        {
+            const std::jthread answer([&](std::stop_token stop) noexcept
+            {
+                bool lateWriterArmed        = false;
+                const auto releaseGate      = wil::scope_exit([&]() noexcept
+                {
+                    if (lateWriterArmed)
+                        ioGate.Release();
+                });
+                uint64_t answeredGeneration = 0u;
+                const ULONGLONG deadline    = GetTickCount64() + SelfTest::ScaleTimeout(60'000u);
+                while (! stop.stop_requested())
+                {
+                    if (GetTickCount64() >= deadline)
+                    {
+                        interventionSucceeded = false;
+                        task.RequestCancel();
+                        break;
+                    }
+                    if (testPublishedCancel && ! canceledAfterPublish && publishedGate.HasEntered())
+                    {
+                        canceledAfterPublish = true;
+                        task.RequestCancel();
+                        publishedGate.Release();
+                    }
+                    if (lateWriterArmed && ioGate.HasEntered(task._taskId))
+                    {
+                        if (testSourceSwap)
+                        {
+                            const auto liveSource = source / changedLeaf;
+                            const auto parked     = caseRoot / L"parked-source.txt";
+                            interventionSucceeded =
+                                MoveFileExW(liveSource.c_str(), parked.c_str(), 0u) != FALSE && WriteFileTextFsIo(io, liveSource, replacementSourceBytes);
+                        }
+                        else
+                        {
+                            const auto liveDestination = destination / changedLeaf;
+                            wil::unique_hfile competingWriter(CreateFileW(liveDestination.c_str(),
+                                                                          GENERIC_WRITE,
+                                                                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                                          nullptr,
+                                                                          OPEN_EXISTING,
+                                                                          FILE_ATTRIBUTE_NORMAL,
+                                                                          nullptr));
+                            lateWriterBlocked = ! competingWriter && GetLastError() == ERROR_SHARING_VIOLATION;
+                        }
+                        ioGate.Release();
+                        lateWriterArmed = false;
+                    }
+                    if (testObservedMetadata && ! changedWhileLoading && HasFileOpsConflictMetadataPauseEnteredForSelfTest())
+                    {
+                        // The normal test accessor deliberately hides the non-actionable
+                        // loading state. Read that state only after the worker reaches the
+                        // pause, and release the arbiter before any filesystem call.
+                        std::filesystem::path observedPath;
+                        {
+                            std::scoped_lock lock(task._conflictArbiter.mutex);
+                            const auto& loading = task._conflictArbiter.prompt;
+                            if (loading.active && loading.metadataLoading && ! loading.buttonsPublishable)
+                                observedPath = loading.destinationPath;
+                        }
+                        changedLeaf           = observedPath.filename();
+                        interventionSucceeded = observedPath.parent_path() == destination && std::ranges::find(collisions, changedLeaf) != collisions.end() &&
+                                                holds(observedPath, existingBytes) && SelfTest::WriteTextFile(observedPath, changedBytes) &&
+                                                holds(observedPath, changedBytes);
+                        changedWhileLoading   = true;
+                        if (! interventionSucceeded)
+                        {
+                            AppendLog(L"Collected Copy could not edit the exact occupied destination during the metadata pause.");
+                            task.RequestCancel();
+                        }
+                        ReleaseFileOpsConflictMetadataPauseForSelfTest();
+                    }
+                    const auto prompt = TryGetConflictPromptCopy(&task);
+                    if (prompt && prompt->buttonsPublishable && ! prompt->metadataLoading && prompt->generation != answeredGeneration)
+                    {
+                        if (ShowsCollectionLimit(*prompt))
+                            ++visibleNotices;
+                        const auto leaf = std::filesystem::path(prompt->sourcePath).filename();
+                        if (questions == 0u)
+                        {
+                            // Observe the limit before replying. Later Skip notes may evict
+                            // the original notice from the bounded diagnostic history.
+                            firstLimitNotices = countLimitNotices();
+                            firstPromptSafe   = prompt->remainingQuestions == collisionCount && holds(destination / L"safe.txt", incomingBytes) &&
+                                                task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u;
+                            if (testAuthorityRelease)
+                            {
+                                // An open that denies delete sharing fails while replacement authority is retained.
+                                wil::unique_hfile destinationProbe(CreateFileW((destination / collisions.front()).c_str(),
+                                                                               FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                                                                               FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                                               nullptr,
+                                                                               OPEN_EXISTING,
+                                                                               FILE_ATTRIBUTE_NORMAL,
+                                                                               nullptr));
+                                interventionSucceeded = destinationProbe && leaf == collisions.front() && prompt->remainingQuestions == 0u &&
+                                                        prompt->bucket == State::Task::ConflictBucket::SharingViolation &&
+                                                        PromptHasAction(*prompt, Action::Retry) && ! PromptHasAction(*prompt, Action::RetryAllLocked);
+                            }
+                            else if (scenario == Scenario::ChangedDestination || scenario == Scenario::ChangedSource)
+                            {
+                                changedLeaf = leaf == collisions.front() ? collisions.back() : collisions.front();
+                                interventionSucceeded =
+                                    SelfTest::WriteTextFile((scenario == Scenario::ChangedSource ? source : destination) / changedLeaf, changedBytes);
+                            }
+                            else if (scenario == Scenario::OverwriteDestinationEditedWhileWaiting || scenario == Scenario::SkipAfterBothInputsChanged)
+                            {
+                                changedLeaf           = leaf;
+                                interventionSucceeded = SelfTest::WriteTextFile(destination / changedLeaf, changedBytes);
+                                if (scenario == Scenario::SkipAfterBothInputsChanged)
+                                    interventionSucceeded = SelfTest::WriteTextFile(source / changedLeaf, changedBytes) && interventionSucceeded;
+                            }
+                            else if (testPublishedCancel)
+                            {
+                                changedLeaf = leaf;
+                                publishedGate.Set(true);
+                            }
+                            else if (testObservedMetadata)
+                            {
+                                interventionSucceeded =
+                                    interventionSucceeded && changedWhileLoading && leaf == changedLeaf && prompt->sourceMetadata.sizeKnown &&
+                                    prompt->sourceMetadata.sizeBytes == incomingBytes.size() && prompt->destinationMetadata.sizeKnown &&
+                                    prompt->destinationMetadata.sizeBytes == existingBytes.size() && holds(destination / changedLeaf, changedBytes);
+                            }
+                            else if ((testLateWriter || testSourceSwap) && ! lateWriterArmed)
+                            {
+                                changedLeaf           = leaf;
+                                lateWriterArmed       = ioGate.Arm(true);
+                                interventionSucceeded = lateWriterArmed;
+                            }
+                            else if (testCapDrain)
+                            {
+                                interventionSucceeded = prompt->bucket == State::Task::ConflictBucket::RegularFileExists &&
+                                                        std::ranges::find(collisions, leaf) != collisions.end() && prompt->remainingQuestions == 0u;
+                                changedLeaf           = leaf == collisions.front() ? collisions[1] : collisions.front();
+                            }
+                        }
+                        else if (testCapDrain && questions == 1u)
+                        {
+                            uint64_t appliedSkips = 0u;
+                            {
+                                std::scoped_lock lock(task._conflictArbiter.mutex);
+                                for (const auto& aggregate : task._conflictArbiter.cachedAggregates)
+                                {
+                                    if (const auto& decision = aggregate.record.acceptedDecision; decision && decision->action == Action::Skip)
+                                        appliedSkips += decision->appliedCount;
+                                }
+                            }
+                            // With only one spill file, all these applied skips must be queued work.
+                            // Editing it now must not cause another attempt or a stale-source failure.
+                            interventionSucceeded = interventionSucceeded && appliedSkips == recordLimit && leaf == unmatchedLeaf &&
+                                                    prompt->bucket == State::Task::ConflictBucket::SharingViolation &&
+                                                    ! PromptHasAction(*prompt, Action::RetryAllLocked) &&
+                                                    SelfTest::WriteTextFile(source / changedLeaf, changedBytes);
+                        }
+                        else if (testPreset)
+                            interventionSucceeded = false;
+                        else if (scenario == Scenario::ChangedDestination)
+                            changedDestinationAskedAgain = leaf == changedLeaf && prompt->remainingQuestions == 1u;
+                        else if (continueAfterChange && questions == 1u)
+                        {
+                            changedLeaf           = leaf;
+                            interventionSucceeded = SelfTest::WriteTextFile(source / changedLeaf, changedBytes) && interventionSucceeded;
+                        }
+                        else if (testLateLock && questions == 1u)
+                        {
+                            changedLeaf = leaf;
+                            lateDestinationLock.reset(CreateFileW((destination / changedLeaf).c_str(),
+                                                                  FILE_READ_DATA,
+                                                                  FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                                  nullptr,
+                                                                  OPEN_EXISTING,
+                                                                  FILE_ATTRIBUTE_NORMAL,
+                                                                  nullptr));
+                            interventionSucceeded = static_cast<bool>(lateDestinationLock);
+                        }
+
+                        Action wanted = Action::Skip;
+                        switch (scenario)
+                        {
+                            case Scenario::Replace:
+                            case Scenario::OverwriteBlocksLateWriter:
+                            case Scenario::ContinueAfterChangedSource:
+                            case Scenario::ContinueAfterLateDestinationLock:
+                            case Scenario::SourceReplacedDuringTransfer:
+                            case Scenario::CancelAfterDeferredPublication:
+                            case Scenario::DestinationChangedBeforeQuestion:
+                            case Scenario::OverwriteDestinationEditedWhileWaiting: wanted = Action::Overwrite; break;
+                            case Scenario::ChangedDestination: wanted = questions == 0u ? Action::Overwrite : Action::Skip; break;
+                            case Scenario::Cancel: wanted = Action::Cancel; break;
+                            case Scenario::KeepBothWithoutDeleteSharing: wanted = Action::KeepBoth; break;
+                            case Scenario::ChangedSource:
+                            case Scenario::SkipWithoutDeleteSharing:
+                            case Scenario::SkipAfterBothInputsChanged:
+                            case Scenario::RecordLimit:
+                            case Scenario::PathLimit:
+                            case Scenario::ReleaseOverwriteAuthorityOnSourceLock:
+                            case Scenario::PresetSkipAtScale:
+                            case Scenario::CapSkipBeforeUnmatchedQuestion: break;
+                        }
+                        const Action choice   = PromptHasAction(*prompt, wanted) ? wanted : Action::Cancel;
+                        interventionSucceeded = interventionSucceeded && choice == wanted;
+                        const bool applyToAll = testLateLock ? questions == 1u
+                                                             : questions == 0u && scenario != Scenario::Cancel && ! continueAfterChange &&
+                                                                   ! testAuthorityRelease && ! testObservedMetadata && ! testPublishedCancel;
+                        if (task.SubmitConflictDecision(prompt->generation, choice, applyToAll))
+                        {
+                            ++questions;
+                            answeredGeneration = prompt->generation;
+                        }
+                    }
+                    Sleep(2u);
+                }
+            });
+            execution = task.ExecuteOperation();
+        }
+        task.CloseDiscovery();
+        sourceLock.reset();
+        const HRESULT finalHr = task.FinalizeTypedItemResults(execution);
+        task._resultHr.store(finalHr, std::memory_order_release);
+        const unsigned int expectedQuestions = testPreset                                                                 ? 0u
+                                               : continueAfterChange                                                      ? 3u
+                                               : scenario == Scenario::ChangedDestination || testLateLock || testCapDrain ? 2u
+                                                                                                                          : 1u;
+        bool passed = questions == expectedQuestions && interventionSucceeded && holds(destination / L"safe.txt", incomingBytes) &&
+                      (expectsLimit || testAuthorityRelease || testPreset || firstPromptSafe) &&
+                      (scenario != Scenario::ChangedDestination || changedDestinationAskedAgain) && (! testLateWriter || lateWriterBlocked);
+        if (scenario == Scenario::ChangedSource)
+        {
+            std::scoped_lock lock(task._inFlightFilesMutex);
+            const auto rows        = std::span(task._inFlightFiles).first(task._inFlightFileCount);
+            const auto staleSource = (source / changedLeaf).native();
+            passed                 = passed && std::ranges::any_of(rows, [&](const auto& entry) noexcept {
+                return entry.sourcePath == staleSource && entry.explicitLifecycle && entry.terminal && ! entry.publicationCounted;
+            });
+        }
+        const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+        if (scenario == Scenario::Cancel)
+            passed = passed && finalHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && summary.skippedWorkItemCount == 0u && summary.completedWorkItemCount == 1u &&
+                     summary.stoppedByUser && summary.warningCount == 0u && summary.errorCount == 0u &&
+                     summary.resultSummary == FormatStringResource(nullptr, IDS_FMT_FILEOPS_RESULT_CANCELED_COPIED_UNKNOWN_TOTAL, 1u, 0u);
+        else if (testPublishedCancel)
+            passed = passed && canceledAfterPublish && ! publishedGate.HasTimedOut() && finalHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+                     summary.completedWorkItemCount == 2u && summary.skippedWorkItemCount == 0u && summary.failedWorkItemCount == 0u &&
+                     summary.indeterminateWorkItemCount == 0u && summary.stoppedByUser &&
+                     summary.resultSummary == FormatStringResource(nullptr, IDS_FMT_FILEOPS_RESULT_CANCELED_COPIED_UNKNOWN_TOTAL, 2u, 0u);
+        else if (scenario == Scenario::Replace || scenario == Scenario::KeepBothWithoutDeleteSharing || testLateWriter)
+            passed = passed && finalHr == S_OK && summary.skippedWorkItemCount == 0u && summary.failedWorkItemCount == 0u;
+        else if (continueAfterChange || testLateLock)
+            passed = passed && finalHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && summary.completedWorkItemCount == 3u &&
+                     summary.skippedWorkItemCount == 0u && summary.failedWorkItemCount == 1u;
+        else if (scenario == Scenario::ChangedSource)
+            passed = passed && FAILED(finalHr) && summary.failedWorkItemCount == 1u && summary.skippedWorkItemCount == 1u;
+        else if (scenario == Scenario::OverwriteDestinationEditedWhileWaiting)
+            passed = passed && FAILED(finalHr) && summary.failedWorkItemCount == 1u && summary.skippedWorkItemCount == 0u;
+        else if (testObservedMetadata)
+            passed = passed && FAILED(finalHr) && summary.completedWorkItemCount == 1u && summary.failedWorkItemCount == 1u &&
+                     summary.skippedWorkItemCount == 0u && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u;
+        else if (testSourceSwap)
+            passed = passed && finalHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) && summary.completedWorkItemCount == 1u && summary.failedWorkItemCount == 1u &&
+                     summary.skippedWorkItemCount == 0u && holds(caseRoot / L"parked-source.txt", incomingBytes) &&
+                     task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 2u;
+        else if (scenario == Scenario::ChangedDestination)
+            passed = passed && summary.failedWorkItemCount == 0u && summary.skippedWorkItemCount == 1u;
+        else if (testAuthorityRelease)
+            passed = passed && summary.failedWorkItemCount == 0u && summary.skippedWorkItemCount == 1u &&
+                     task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u;
+        else if (testCapDrain)
+            passed = passed && summary.failedWorkItemCount == 0u && summary.skippedWorkItemCount == collisionCount + 1u &&
+                     task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u && holds(source / unmatchedLeaf, incomingBytes) &&
+                     GetFileAttributesW((destination / unmatchedLeaf).c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+        else if (testPreset)
+            passed = passed && summary.failedWorkItemCount == 0u && summary.skippedWorkItemCount == collisionCount + 1u &&
+                     task._perf.conflictPromptCount == 0u && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 0u;
+        else
+            passed = passed && summary.skippedWorkItemCount == collisionCount && summary.failedWorkItemCount == 0u;
+        const bool sourceEdited =
+            scenario == Scenario::ChangedSource || scenario == Scenario::SkipAfterBothInputsChanged || continueAfterChange || testSourceSwap || testCapDrain;
+        const bool destinationEdited = scenario == Scenario::ChangedDestination || scenario == Scenario::OverwriteDestinationEditedWhileWaiting ||
+                                       testObservedMetadata || scenario == Scenario::SkipAfterBothInputsChanged;
+        const bool replaced =
+            scenario == Scenario::Replace || scenario == Scenario::ChangedDestination || continueAfterChange || testLateWriter || testLateLock;
+        for (const auto& leaf : collisions)
+        {
+            auto expectedSource = incomingBytes;
+            if (sourceEdited && leaf == changedLeaf)
+                expectedSource = testSourceSwap ? replacementSourceBytes : changedBytes;
+            auto expectedDestination = replaced ? incomingBytes : existingBytes;
+            if (testPublishedCancel && leaf == changedLeaf)
+                expectedDestination = incomingBytes;
+            if (destinationEdited && leaf == changedLeaf)
+                expectedDestination = changedBytes;
+            if ((continueAfterChange || testLateLock) && leaf == changedLeaf)
+                expectedDestination = existingBytes;
+            passed = passed && holds(source / leaf, expectedSource) && holds(destination / leaf, expectedDestination);
+            if (scenario == Scenario::KeepBothWithoutDeleteSharing)
+            {
+                const auto keepBothLeaf = std::format(L"{} (2){}", leaf.stem().native(), leaf.extension().native());
+                passed                  = passed && holds(destination / keepBothLeaf, incomingBytes);
+            }
+        }
+        const auto retainedNotices = countLimitNotices();
+        passed = passed && firstLimitNotices == (expectsLimit ? 1 : 0) && visibleNotices == (expectsLimit ? 1u : 0u) && retainedNotices <= firstLimitNotices;
+        AppendLog(std::format(L"Collected Bridge Copy case {}: status=0x{:08X}, questions={}, independent before prompt={}, completed={}, skipped={}, "
+                              L"failures={}, unknown={}, stopped={}, warnings={}, errors={}, capsAtPrompt={}, capsVisible={}, capsRetained={}, passed={}.",
+                              static_cast<unsigned int>(scenario),
+                              static_cast<unsigned long>(finalHr),
+                              questions,
+                              firstPromptSafe,
+                              summary.completedWorkItemCount,
+                              summary.skippedWorkItemCount,
+                              summary.failedWorkItemCount,
+                              summary.indeterminateWorkItemCount,
+                              summary.stoppedByUser,
+                              summary.warningCount,
+                              summary.errorCount,
+                              firstLimitNotices,
+                              visibleNotices,
+                              retainedNotices,
+                              passed));
+        allPassed = passed && allPassed;
+    }
+    // Let each independent fixture record its evidence even if an earlier assertion failed.
+    const bool nested      = RunNestedCollectedBridgeCopySelfTest(fileOperations, localFileSystem, testRoot);
+    const bool locked      = RunCollectedBridgeLockedCopySelfTest(fileOperations, localFileSystem, testRoot);
+    const bool selection   = RunCollectedSelectedBridgeCopySelfTest(fileOperations, localFileSystem, testRoot);
+    const bool shapes      = RunCollectedCopyShapeChecks(fileOperations, localFileSystem, testRoot);
+    const bool nativeSkips = RunNativeFolderCopySkipReceiptsSelfTest(fileOperations, localFileSystem, testRoot);
+    const bool halts       = RunCollectedCopyDestinationHaltSelfTest(fileOperations, localFileSystem, testRoot);
+    const bool paired      = RunLocalFolderCopyRouteComparison(fileOperations, localFileSystem, testRoot);
+    AppendLog(std::format(
+        L"Collected Copy checks: cases={}, nested={}, locked={}, selection={}, shapes={}, native folder skips={}, destination halts={}, Local folder pair={}.",
+        allPassed,
+        nested,
+        locked,
+        selection,
+        shapes,
+        nativeSkips,
+        halts,
+        paired));
+    return allPassed && nested && locked && selection && shapes && nativeSkips && halts && paired;
+}
+
+// I63 B6.5 (D-13): four pairs drive each preset against same-size/equal-time, older, newer and different-size files.
+// Ask preserves both items' facts on Issues (B3.3). Replace older replaces just the older destination and asks about the other three.
 [[nodiscard]] bool RunFileOperationPresetCollisionPolicySelfTest(FolderWindow::FileOperationState& fileOperations,
                                                                  const wil::com_ptr<IFileSystem>& localFileSystem,
                                                                  const std::filesystem::path& testRoot) noexcept
@@ -3398,12 +7295,18 @@ struct KeepAwakeSelfTestApi final
     {
         const wchar_t* name = L"";
         Preset preset       = Preset::Ask;
+        std::optional<CollisionPair> singlePair{};
+        bool nativeCopy = false;
     };
     static constexpr std::array kScenarios{
         Scenario{L"ask", Preset::Ask},
         Scenario{L"skip", Preset::Skip},
         Scenario{L"replace-older", Preset::ReplaceOlder},
         Scenario{L"keep-both", Preset::KeepBoth},
+        Scenario{L"single-ask-same", Preset::Ask, CollisionPair::SameSizeAndDate},
+        Scenario{L"single-ask-older", Preset::Ask, CollisionPair::DestinationOlder},
+        Scenario{L"single-replace-older", Preset::ReplaceOlder, CollisionPair::DestinationOlder},
+        Scenario{L"single-native-replace-older", Preset::ReplaceOlder, CollisionPair::DestinationOlder, true},
     };
     constexpr uint64_t kBaseTicks = 133'500'000'000'000'000ull;
     constexpr uint64_t kDayTicks  = 864'000'000'000ull;
@@ -3434,10 +7337,13 @@ struct KeepAwakeSelfTestApi final
         const auto destinationFolder = caseRoot / L"destination";
         if (! RecreateEmptyDirectory(sourceFolder) || ! RecreateEmptyDirectory(destinationFolder))
             return false;
+        std::span<const CollisionPair> pairs(kPairs);
+        if (scenario.singlePair)
+            pairs = pairs.subspan(static_cast<size_t>(*scenario.singlePair), 1u);
         std::vector<std::filesystem::path> sources;
-        for (size_t index = 0u; index < kPairs.size(); ++index)
+        for (size_t index = 0u; index < pairs.size(); ++index)
         {
-            const CollisionPair pair        = kPairs[index];
+            const CollisionPair pair        = pairs[index];
             const auto source               = sourceFolder / std::format(L"track-{:02}.bin", index);
             const auto destination          = destinationFolder / source.filename();
             const uint64_t destinationTicks = pair == CollisionPair::DestinationOlder   ? kBaseTicks - kDayTicks
@@ -3484,7 +7390,7 @@ struct KeepAwakeSelfTestApi final
             task._sourcePathAttributesHint.push_back(GetFileAttributesW(source.c_str()));
         }
         task.InitializeAdmissionInputs(plans,
-                                       {.fileSystem      = localFileSystem,
+                                       {.fileSystem      = scenario.nativeCopy ? wil::com_ptr<IFileSystem>{} : localFileSystem,
                                         .folder          = destinationFolder,
                                         .pluginId        = endpoint.pluginId,
                                         .pluginShortId   = L"file",
@@ -3495,10 +7401,14 @@ struct KeepAwakeSelfTestApi final
         if (FAILED(task.PrepareMutationInterlockScopes()))
             return false;
 
+        // Direct execution bypasses ThreadMain. Open one scope per selected root
+        // so the native replacement receipt can be joined to the exact file.
+        task.BeginDiscovery();
         // Every question that is still asked is answered Skip; a question without Skip is answered Cancel so the case
         // cannot hang.
         std::atomic<unsigned int> answered{0u};
         std::atomic<bool> skipOffered{true};
+        std::atomic<bool> singleMenuCorrect{true};
         HRESULT executeHr = E_PENDING;
         {
             const std::jthread responder([&](const std::stop_token stop) noexcept
@@ -3513,6 +7423,12 @@ struct KeepAwakeSelfTestApi final
                         const bool offered    = std::find(prompt->actions.begin(), offeredEnd, Action::Skip) != offeredEnd;
                         if (! offered)
                             skipOffered.store(false, std::memory_order_release);
+                        if (scenario.singlePair && (! PromptHasAction(*prompt, Action::Overwrite) || ! PromptHasAction(*prompt, Action::KeepBoth) ||
+                                                    ! PromptHasAction(*prompt, Action::Cancel) || ! prompt->applyToAllEligible ||
+                                                    PromptHasAction(*prompt, Action::SkipSameSizeAndDate) || PromptHasAction(*prompt, Action::ReplaceOlder) ||
+                                                    PromptHasAction(*prompt, Action::ReplaceNewer) || PromptHasAction(*prompt, Action::ReplaceSmaller) ||
+                                                    PromptHasAction(*prompt, Action::ReplaceLarger)))
+                            singleMenuCorrect.store(false, std::memory_order_release);
                         if (task.SubmitConflictDecision(prompt->generation, offered ? Action::Skip : Action::Cancel, false))
                         {
                             answeredGeneration = prompt->generation;
@@ -3524,6 +7440,7 @@ struct KeepAwakeSelfTestApi final
             });
             executeHr = task.ExecuteOperation();
         }
+        task.CloseDiscovery();
         const HRESULT finalHr = task.FinalizeTypedItemResults(executeHr);
         task._resultHr.store(finalHr, std::memory_order_release);
         const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
@@ -3533,9 +7450,9 @@ struct KeepAwakeSelfTestApi final
         size_t expectedSkipped  = 0u;
         size_t expectedKeptBoth = 0u;
         bool bytesMatch         = true;
-        for (size_t index = 0u; index < kPairs.size(); ++index)
+        for (size_t index = 0u; index < pairs.size(); ++index)
         {
-            const CollisionPair pair = kPairs[index];
+            const CollisionPair pair = pairs[index];
             const bool replaced      = scenario.preset == Preset::ReplaceOlder && pair == CollisionPair::DestinationOlder;
             const bool keptBoth      = scenario.preset == Preset::KeepBoth;
             const bool asked         = scenario.preset == Preset::Ask || (scenario.preset == Preset::ReplaceOlder && ! replaced);
@@ -3583,18 +7500,24 @@ struct KeepAwakeSelfTestApi final
         const bool seeded            = task._conflictArbiter.presetPolicy == scenario.preset &&
                                        (task._conflictArbiter.PolicyGeneration(State::Task::ConflictArbiter::Policy::ReplaceOlder) ==
                                         State::Task::ConflictArbiter::kPresetPolicyGeneration) == (scenario.preset == Preset::ReplaceOlder);
-        const bool prompts           = skipOffered.load(std::memory_order_acquire) && answered.load(std::memory_order_acquire) == expectedPrompts &&
-                                       task._perf.conflictPromptCount == expectedPrompts;
+        const bool prompts           = skipOffered.load(std::memory_order_acquire) && singleMenuCorrect.load(std::memory_order_acquire) &&
+                                       answered.load(std::memory_order_acquire) == expectedPrompts && task._perf.conflictPromptCount == expectedPrompts;
         const auto& accepted         = summary.issueDiagnostics;
         const uint64_t replacedOlder = CountTestPolicyApplications(accepted, task._taskId, Action::ReplaceOlder);
         const bool counts  = summary.skippedItemCount == expectedSkipped && summary.publishedItemCount == expectedReplaced + expectedKeptBoth &&
                              summary.failedItemCount == 0u && CountTestPolicyApplications(accepted, task._taskId, Action::SkipSameSizeAndDate) == 0u &&
-                             replacedOlder == expectedReplaced;
-        const bool entries = destinationEntries == kPairs.size() + expectedKeptBoth && keptBothEntries == expectedKeptBoth && leftoverEntries == 0u;
-        const bool facts   = scenario.preset != Preset::Ask || factRecords >= kPairs.size();
-        const bool matches = seeded && prompts && counts && entries && facts && bytesMatch && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                             replacedOlder == expectedReplaced && summary.confirmedOlderReplacementCount == expectedReplaced;
+        const bool entries = destinationEntries == pairs.size() + expectedKeptBoth && keptBothEntries == expectedKeptBoth && leftoverEntries == 0u;
+        const bool facts   = scenario.preset != Preset::Ask || factRecords >= pairs.size();
+        const bool route =
+            ! scenario.nativeCopy ||
+            (task._perf.bridgeStageCreateCount.load() == 0u && task._sourceItemResultBuilders.size() == 1u && task._sourceItemResultBuilders.front().terminal &&
+             task._sourceItemResultBuilders.front().terminal->walkedOutcomes && task._sourceItemResultBuilders.front().terminal->walkedOutcomes->selectedFile &&
+             task._sourceItemResultBuilders.front().terminal->walkedOutcomes->completed == 1u);
+        const bool matches = seeded && prompts && counts && entries && facts && bytesMatch && route && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED);
         AppendLog(std::format(L"Preset collision policy {}: execute=0x{:08X} final=0x{:08X} prompts={}/{} skipOffered={} skipped={}/{} published={}/{} "
-                              L"replacedOlder={} failed={} entries={} keptBoth={} leftovers={} factRecords={} seeded={} bytes={} passed={}",
+                              L"olderRules={} confirmedOlder={} route={} stages={} callbacks={} failed={} entries={} keptBoth={} leftovers={} factRecords={} "
+                              L"seeded={} bytes={} passed={}",
                               scenario.name,
                               static_cast<unsigned long>(executeHr),
                               static_cast<unsigned long>(finalHr),
@@ -3606,6 +7529,10 @@ struct KeepAwakeSelfTestApi final
                               summary.publishedItemCount,
                               expectedReplaced + expectedKeptBoth,
                               replacedOlder,
+                              summary.confirmedOlderReplacementCount,
+                              route,
+                              task._perf.bridgeStageCreateCount.load(),
+                              task._perf.fileWorkCallbackCount.load(),
                               summary.failedItemCount,
                               destinationEntries,
                               keptBothEntries,
@@ -3935,6 +7862,7 @@ struct KeepAwakeSelfTestApi final
 // refusal. Where an existing destination file is replaced, at an ordinary destination or at one that cannot identify
 // items either, the same-file probe answers before the source is removed. A collision answered Skip keeps both files.
 // A source that is the destination file itself under another name (a junction) is never removed.
+// Copy handles a plain source normally, and refuses a source with a named stream or Mark of the Web before staging.
 [[nodiscard]] bool RunFileOperationIdentityLessSourceMoveSelfTest(FolderWindow::FileOperationState& fileOperations,
                                                                   const wil::com_ptr<IFileSystem>& localFileSystem,
                                                                   const std::filesystem::path& testRoot) noexcept
@@ -3956,7 +7884,12 @@ struct KeepAwakeSelfTestApi final
     {
         FileUnchanged,           // removed after the publication proof
         FileChanged,             // grows between the copy and its removal: kept
+        CancelBoundCleanup,      // published but canceled before opening the exact deletion
+        CancelByNameCleanup,     // published but canceled before deleting by checked facts
         FileWithStream,          // carries an alternate data stream this route does not copy: kept
+        CopyPlain,               // by-name Copy of the ordinary data stream succeeds
+        CopyWithStream,          // by-name Copy cannot preserve a named stream: no publication
+        CopyWithMarker,          // by-name Copy cannot preserve Mark of the Web: no publication
         FileOpenFails,           // the location refuses the open: the refusal stays
         FolderEmptied,           // a folder the Move empties: removed
         FolderGainsItem,         // a folder that gains an item before its removal: kept with that item
@@ -3976,7 +7909,12 @@ struct KeepAwakeSelfTestApi final
     static constexpr std::array kScenarios{
         Scenario{L"file-unchanged", Shape::FileUnchanged},
         Scenario{L"file-changed", Shape::FileChanged},
+        Scenario{L"cancel-bound-cleanup", Shape::CancelBoundCleanup},
+        Scenario{L"cancel-by-name-cleanup", Shape::CancelByNameCleanup},
         Scenario{L"file-with-stream", Shape::FileWithStream},
+        Scenario{L"copy-plain", Shape::CopyPlain},
+        Scenario{L"copy-with-stream", Shape::CopyWithStream},
+        Scenario{L"copy-with-marker", Shape::CopyWithMarker},
         Scenario{L"file-open-fails", Shape::FileOpenFails},
         Scenario{L"folder-emptied", Shape::FolderEmptied},
         Scenario{L"folder-gains-item", Shape::FolderGainsItem},
@@ -4009,32 +7947,36 @@ struct KeepAwakeSelfTestApi final
         DWORD written = 0u;
         return file.is_valid() && WriteFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) != FALSE && written == bytes.size();
     };
-    // A named stream on the file, as a downloaded file's Mark of the Web would be.
-    const auto addStream = [](const std::filesystem::path& path) noexcept
+    const auto addStream = [](const std::filesystem::path& path, std::wstring_view name, std::string_view bytes) noexcept
     {
-        const std::wstring streamPath = path.native() + L":note";
+        const std::wstring streamPath = path.native() + std::wstring(name);
         const wil::unique_hfile stream(CreateFileW(streamPath.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-        constexpr std::string_view kNote = "note";
-        DWORD written                    = 0u;
-        return stream.is_valid() && WriteFile(stream.get(), kNote.data(), static_cast<DWORD>(kNote.size()), &written, nullptr) != FALSE &&
-               written == kNote.size();
+        DWORD written = 0u;
+        return stream.is_valid() && WriteFile(stream.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) != FALSE &&
+               written == bytes.size();
     };
 
     bool passed            = true;
     unsigned int caseIndex = 0u;
     for (const Scenario& scenario : kScenarios)
     {
-        const bool folder           = scenario.shape == Shape::FolderEmptied || scenario.shape == Shape::FolderGainsItem;
-        const bool unenforced       = scenario.shape == Shape::SharingUnenforced;
-        const bool noDestinationIds = scenario.shape == Shape::ReplaceWithoutIds || scenario.shape == Shape::ReplaceWithoutIdsLong ||
-                                      scenario.shape == Shape::PreauthorizedWithoutIds || unenforced;
-        const bool replace          = noDestinationIds || scenario.shape == Shape::ReplaceWithIds;
-        const bool sameFile         = scenario.shape == Shape::SameFileTwoNames;
-        const bool collides         = replace || sameFile || scenario.shape == Shape::SkipExisting;
-        const bool pauseAtCleanup   = scenario.shape == Shape::FileChanged || scenario.shape == Shape::FolderGainsItem;
-        const auto caseRoot         = root / std::format(L"case-{}", caseIndex++);
-        auto sourceFolder           = caseRoot / L"source";
-        auto destinationFolder      = caseRoot / L"destination";
+        const bool marker                  = scenario.shape == Shape::CopyWithMarker;
+        const bool copy                    = marker || scenario.shape == Shape::CopyPlain || scenario.shape == Shape::CopyWithStream;
+        const bool hasStream               = marker || scenario.shape == Shape::FileWithStream || scenario.shape == Shape::CopyWithStream;
+        const std::wstring_view streamName = marker ? L":Zone.Identifier" : L":note";
+        const std::string_view streamBytes = marker ? "[ZoneTransfer]\r\nZoneId=3\r\n" : "note";
+        const bool folder                  = scenario.shape == Shape::FolderEmptied || scenario.shape == Shape::FolderGainsItem;
+        const bool unenforced              = scenario.shape == Shape::SharingUnenforced;
+        const bool noDestinationIds        = scenario.shape == Shape::ReplaceWithoutIds || scenario.shape == Shape::ReplaceWithoutIdsLong ||
+                                             scenario.shape == Shape::PreauthorizedWithoutIds || unenforced;
+        const bool replace                 = noDestinationIds || scenario.shape == Shape::ReplaceWithIds;
+        const bool sameFile                = scenario.shape == Shape::SameFileTwoNames;
+        const bool collides                = replace || sameFile || scenario.shape == Shape::SkipExisting;
+        const bool cancelAtCleanup         = scenario.shape == Shape::CancelBoundCleanup || scenario.shape == Shape::CancelByNameCleanup;
+        const bool pauseAtCleanup          = cancelAtCleanup || scenario.shape == Shape::FileChanged || scenario.shape == Shape::FolderGainsItem;
+        const auto caseRoot                = root / std::format(L"case-{}", caseIndex++);
+        auto sourceFolder                  = caseRoot / L"source";
+        auto destinationFolder             = caseRoot / L"destination";
         if (scenario.shape == Shape::ReplaceWithoutIdsLong)
         {
             for (unsigned int level = 0u; level < 6u; ++level)
@@ -4057,11 +7999,13 @@ struct KeepAwakeSelfTestApi final
         }
         else if (! RecreateEmptyDirectory(folder ? selected : sourceFolder) || ! RecreateEmptyDirectory(destinationFolder) ||
                  ! WriteFileTextFsIo(io, sourceFile, sourceBytes) || (collides && ! WriteFileTextFsIo(io, publishedFile, occupantBytes)) ||
-                 (scenario.shape == Shape::FileWithStream && ! addStream(sourceFile)))
+                 (hasStream && ! addStream(sourceFile, streamName, streamBytes)))
             return false;
-        // Only the source's location cannot identify items; for one Replace case neither location can.
-        RedSalamander::TestSupport::ScopedEnvironmentVariable identitySupport(kSelfTestEnvBindIdentityUnsupportedPath,
-                                                                              (noDestinationIds ? caseRoot : sourceFolder).native());
+        // Except for the exact cleanup case, only the source location lacks IDs, or both lack IDs for a Replace case.
+        const auto identityUnsupported = (noDestinationIds ? caseRoot : sourceFolder).native();
+        RedSalamander::TestSupport::ScopedEnvironmentVariable identitySupport(
+            kSelfTestEnvBindIdentityUnsupportedPath,
+            scenario.shape == Shape::CancelBoundCleanup ? std::nullopt : std::optional<std::wstring_view>(identityUnsupported));
         // The probe's control answers as a location that admits a second open of a held file would.
         SetFileOpsSameFileProbeSharingUnenforcedForSelfTest(unenforced);
         const auto restoreSharing = wil::scope_exit([]() noexcept { SetFileOpsSameFileProbeSharingUnenforcedForSelfTest(false); });
@@ -4079,8 +8023,8 @@ struct KeepAwakeSelfTestApi final
         // The Local destination proves what it publishes; the source-side route requires that proof.
         endpoint.verificationHostReadback = true;
         FileOperations::TransferPlan transfer{};
-        transfer.intent                         = FileOperations::TransferIntent::Move;
-        transfer.strategy                       = FileOperations::OperationStrategy::Managed;
+        transfer.intent                         = copy ? FileOperations::TransferIntent::Copy : FileOperations::TransferIntent::Move;
+        transfer.strategy                       = copy ? FileOperations::OperationStrategy::Copy : FileOperations::OperationStrategy::Managed;
         transfer.sourceEndpoint                 = endpoint;
         transfer.destinationEndpoint            = endpoint;
         transfer.selectedItems                  = {{.providerPath = selected.native()}};
@@ -4088,7 +8032,7 @@ struct KeepAwakeSelfTestApi final
         const auto plans                        = std::make_shared<const FileOperations::FileOperationPlanGroup>(
             FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
         State::Task task(fileOperations);
-        task._operation                     = FILESYSTEM_MOVE;
+        task._operation                     = copy ? FILESYSTEM_COPY : FILESYSTEM_MOVE;
         task._flags                         = scenario.shape == Shape::PreauthorizedWithoutIds ? FILESYSTEM_FLAG_ALLOW_OVERWRITE : FILESYSTEM_FLAG_NONE;
         task._executionMode                 = State::ExecutionMode::PerItem;
         task._fileSystem                    = localFileSystem;
@@ -4112,16 +8056,16 @@ struct KeepAwakeSelfTestApi final
         if (FAILED(prepareHr) && scenario.shape != Shape::FileOpenFails && ! sameFile)
             return false;
 
-        // The deterministic "changed in between" seam: the bridge stops just before it removes the first source by name.
+        // Pause after publication, just before the bridge can remove the original.
         if (pauseAtCleanup)
             SetFileOpsBridgeMoveSourceCleanupPauseForSelfTest(true, 30'000ull);
         // A second thread answers decisions (Replace or Skip for the collision cases, Cancel for any other, which is
-        // unexpected) and, at the pause, changes the source and releases the bridge.
+        // unexpected) and, at the pause, changes the source or cancels before releasing the bridge.
         const Action wantedAnswer = replace || sameFile ? Action::Overwrite : Action::Skip;
         std::atomic<unsigned int> answered{0u};
         std::atomic<bool> answerOffered{true};
         std::atomic<bool> pauseEntered{false};
-        std::atomic<bool> changedInPause{false};
+        std::atomic<bool> actedAtPause{false};
         HRESULT executeHr = prepareHr;
         if (SUCCEEDED(prepareHr))
         {
@@ -4132,9 +8076,17 @@ struct KeepAwakeSelfTestApi final
                 {
                     if (pauseAtCleanup && ! pauseEntered.load(std::memory_order_acquire) && HasFileOpsBridgeMoveSourceCleanupPauseEnteredForSelfTest())
                     {
-                        const bool changed =
-                            scenario.shape == Shape::FileChanged ? append(sourceFile, appendedBytes) : WriteFileTextFsIo(io, addedFile, sourceBytes);
-                        changedInPause.store(changed, std::memory_order_release);
+                        bool acted = false;
+                        if (cancelAtCleanup)
+                        {
+                            task.RequestCancel();
+                            acted = true;
+                        }
+                        else
+                        {
+                            acted = scenario.shape == Shape::FileChanged ? append(sourceFile, appendedBytes) : WriteFileTextFsIo(io, addedFile, sourceBytes);
+                        }
+                        actedAtPause.store(acted, std::memory_order_release);
                         pauseEntered.store(true, std::memory_order_release);
                         ReleaseFileOpsBridgeMoveSourceCleanupPauseForSelfTest();
                     }
@@ -4166,8 +8118,10 @@ struct KeepAwakeSelfTestApi final
         const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
 
         const unsigned int prompts = answered.load(std::memory_order_acquire);
-        const bool paused          = pauseEntered.load(std::memory_order_acquire) && changedInPause.load(std::memory_order_acquire);
+        const bool paused          = pauseEntered.load(std::memory_order_acquire) && actedAtPause.load(std::memory_order_acquire);
         bool outcome               = false;
+        std::vector<State::TaskDiagnosticEntry> retentionDiagnostics;
+        fileOperations.CollectDiagnostics(retentionDiagnostics);
         switch (scenario.shape)
         {
             case Shape::FileUnchanged:
@@ -4179,10 +8133,51 @@ struct KeepAwakeSelfTestApi final
                           summary.publishedItemCount == 1u && summary.removedSourceCount == 0u && summary.retainedSourceCount == 1u &&
                           summary.failedItemCount == 0u;
                 break;
+            case Shape::CancelBoundCleanup:
+            case Shape::CancelByNameCleanup:
+            {
+                const auto& item = task._sourceItemResultBuilders.front().terminal;
+                outcome = prompts == 0u && paused && holds(sourceFile, sourceBytes) && holds(publishedFile, sourceBytes) &&
+                          finalHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && item && item->walkedOutcomes &&
+                          item->walkedOutcomes->intentionalSourceRetained == 0u && summary.stoppedByUser && ! summary.quietUserChoice &&
+                          summary.publishedItemCount == 1u && summary.retainedSourceCount == 1u && summary.removedSourceCount == 0u &&
+                          summary.copiedSourceRetainedWorkItemCount == 1u && summary.completedWorkItemCount == 0u && summary.failedWorkItemCount == 0u &&
+                          summary.indeterminateWorkItemCount == 0u && summary.warningCount == 0u && summary.errorCount == 0u &&
+                          summary.resultSummary.contains(FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_KEPT, 1ull)) &&
+                          ! summary.resultSummary.contains(FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_MOVED, 0ull));
+                break;
+            }
             case Shape::FileWithStream:
                 outcome = prompts == 0u && holds(sourceFile, sourceBytes) && holds(publishedFile, sourceBytes) && summary.publishedItemCount == 1u &&
                           summary.removedSourceCount == 0u && summary.retainedSourceCount == 1u && summary.failedItemCount == 0u;
                 break;
+            case Shape::CopyPlain:
+                outcome = prompts == 0u && finalHr == S_OK && holds(sourceFile, sourceBytes) && holds(publishedFile, sourceBytes) &&
+                          task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u && summary.publishedItemCount == 1u &&
+                          summary.removedSourceCount == 0u && summary.failedItemCount == 0u;
+                break;
+            case Shape::CopyWithStream:
+            case Shape::CopyWithMarker:
+            {
+                constexpr HRESULT refused   = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                const auto& item            = task._sourceItemResultBuilders.front().terminal;
+                const bool localizedRefusal = std::ranges::count_if(retentionDiagnostics,
+                                                                    [&](const State::TaskDiagnosticEntry& diagnostic) noexcept
+                {
+                    return diagnostic.taskId == task._taskId && diagnostic.category == L"bridge.metadata.copyByNameRefused" && diagnostic.status == refused &&
+                           diagnostic.severity == State::DiagnosticSeverity::Error && diagnostic.userText.messageId == IDS_FILEOPS_DIAG_COPY_METADATA_BY_NAME &&
+                           diagnostic.sourcePath == sourceFile.native() && diagnostic.destinationPath == publishedFile.native();
+                }) == 1;
+                std::error_code inventoryError;
+                const bool emptyDestination = std::filesystem::is_empty(MakeExtendedPathForSelfTest(destinationFolder), inventoryError) && ! inventoryError;
+                outcome = prompts == 0u && finalHr == refused && localizedRefusal && holds(sourceFile, sourceBytes) &&
+                          SelfTest::FileContentsEqual(sourceFile.native() + std::wstring(streamName), streamBytes) && emptyDestination &&
+                          task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 0u && summary.publishedItemCount == 0u &&
+                          summary.removedSourceCount == 0u && summary.failedItemCount == 1u && item && item->status == refused &&
+                          item->completion == FileOperations::ItemCompletion::Failed && item->publication == FileOperations::PublicationState::NotPublished &&
+                          item->sourceDisposition == FileOperations::SourceDisposition::Retained;
+                break;
+            }
             case Shape::FileOpenFails:
                 outcome = prompts == 0u && FAILED(executeHr) && executeHr != HRESULT_FROM_WIN32(ERROR_CANCELLED) && holds(sourceFile, sourceBytes) &&
                           absent(publishedFile) && summary.publishedItemCount == 0u && summary.removedSourceCount == 0u;
@@ -4221,14 +8216,13 @@ struct KeepAwakeSelfTestApi final
                 outcome = holds(publishedFile, sourceBytes) && holds(sourceFile, sourceBytes) && summary.removedSourceCount == 0u;
                 break;
         }
-        std::vector<State::TaskDiagnosticEntry> retentionDiagnostics;
-        fileOperations.CollectDiagnostics(retentionDiagnostics);
         const bool retentionReasonsLocalized = std::ranges::all_of(retentionDiagnostics, [&](const State::TaskDiagnosticEntry& entry) noexcept {
             return entry.taskId != task._taskId || entry.category != L"bridge.move.sourceRetained" || entry.userText.messageId != 0u;
         });
         const bool matches                   = outcome && (pauseAtCleanup ? paused : true) && retentionReasonsLocalized;
-        AppendLog(std::format(L"Identity-less source Move {}: execute=0x{:08X} final=0x{:08X} prompts={} paused={} published={} removed={} retained={} "
+        AppendLog(std::format(L"Identity-less source {} {}: execute=0x{:08X} final=0x{:08X} prompts={} paused={} published={} removed={} retained={} "
                               L"failed={} passed={}",
+                              copy ? L"Copy" : L"Move",
                               scenario.name,
                               static_cast<unsigned long>(executeHr),
                               static_cast<unsigned long>(finalHr),
@@ -4607,15 +8601,16 @@ struct KeepAwakeSelfTestApi final
         input.status = S_OK;
         if (operation == FILESYSTEM_COPY)
         {
-            if (! expect(input, PublicationState::Unknown, SourceDisposition::Retained, ItemCompletion::Canceled, HRESULT_FROM_WIN32(ERROR_CANCELLED)))
+            if (! expect(input, PublicationState::Unknown, SourceDisposition::Retained, ItemCompletion::Indeterminate, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)))
                 return false;
         }
         else if (operation == FILESYSTEM_DELETE)
         {
-            if (! expect(input, PublicationState::NotAttempted, SourceDisposition::Unknown, ItemCompletion::Canceled, HRESULT_FROM_WIN32(ERROR_CANCELLED)))
+            if (! expect(
+                    input, PublicationState::NotAttempted, SourceDisposition::Unknown, ItemCompletion::Indeterminate, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)))
                 return false;
         }
-        else if (! expect(input, PublicationState::Unknown, SourceDisposition::Unknown, ItemCompletion::Canceled, HRESULT_FROM_WIN32(ERROR_CANCELLED)))
+        else if (! expect(input, PublicationState::Unknown, SourceDisposition::Unknown, ItemCompletion::Indeterminate, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)))
         {
             return false;
         }
@@ -4635,8 +8630,35 @@ struct KeepAwakeSelfTestApi final
     if (! operationFamily(FILESYSTEM_COPY) || ! operationFamily(FILESYSTEM_MOVE) || ! operationFamily(FILESYSTEM_DELETE))
         return false;
 
-    // S_FALSE is only a skip when no receipt contradicts that interpretation. Known receipt truth
-    // remains governed by the mutation and HRESULT, as in the existing callback reducer.
+    // Neither S_FALSE nor a Skip on another child proves what happened in this attempt.
+    Input rawStatus{};
+    rawStatus.operation = FILESYSTEM_MOVE;
+    rawStatus.phase     = ExecutionPhase::MutationPossible;
+    rawStatus.status    = S_FALSE;
+    if (! expect(rawStatus, PublicationState::Unknown, SourceDisposition::Unknown, ItemCompletion::Indeterminate, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)))
+        return false;
+    rawStatus.status                = HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION);
+    rawStatus.receiptState          = ReceiptState::Known;
+    rawStatus.partiallySkipped      = true;
+    rawStatus.cancellationRequested = true;
+    if (! expect(rawStatus, PublicationState::NotPublished, SourceDisposition::Retained, ItemCompletion::Failed, rawStatus.status))
+        return false;
+
+    // A folder's work counts cannot overwrite its recovery facts. An unwalked atomic folder
+    // rename contributes only the unit the provider reported.
+    FileOperations::FileOperationItemResult folder{};
+    folder.completion        = ItemCompletion::Completed;
+    folder.publication       = PublicationState::Published;
+    folder.sourceDisposition = SourceDisposition::Removed;
+    if (FileOperationItemResultReducer::ObserveWork(FILESYSTEM_MOVE, folder).completed != 1u)
+        return false;
+    folder.completion        = ItemCompletion::Failed;
+    folder.sourceDisposition = SourceDisposition::Retained;
+    folder.walkedOutcomes    = FileOperations::FileOperationWorkOutcomes{.completed = 8u, .skipped = 1u, .failed = 1u};
+    const auto mixedWork     = FileOperationItemResultReducer::ObserveWork(FILESYSTEM_MOVE, folder);
+    if (mixedWork.completed != 8u || mixedWork.skipped != 1u || mixedWork.failed != 1u || mixedWork.indeterminate != 0u)
+        return false;
+
     Input knownSkipStatus{};
     knownSkipStatus.operation            = FILESYSTEM_COPY;
     knownSkipStatus.phase                = ExecutionPhase::MutationPossible;
@@ -4868,7 +8890,9 @@ struct KeepAwakeSelfTestApi final
                             return false;
 
                         contradiction.phase = ExecutionPhase::Preparing;
-                        const bool skipped  = skipFlags != 0u;
+                        // An earlier decision cannot hide a separate setup failure or a cancellation.
+                        // A refusal the user resolved by skipping has its own terminal S_FALSE.
+                        const bool skipped = skipFlags != 0u && (status == S_OK || status == S_FALSE);
                         if (! expect(contradiction,
                                      PublicationState::NotAttempted,
                                      SourceDisposition::Retained,
@@ -5102,7 +9126,10 @@ struct KeepAwakeSelfTestApi final
             task.RequestCancel();
         }
 
-        const HRESULT finalHr = task.FinalizeTypedItemResults(S_OK);
+        // Task::Run translates a successful provider return after a durable Cancel
+        // before finalization. With a delivered callback its own result still wins.
+        const HRESULT executionStatus = omitTerminalCallback ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
+        const HRESULT finalHr         = task.FinalizeTypedItemResults(executionStatus);
         const FileOperations::FileOperationItemResult* item =
             task._sourceItemResultBuilders.size() == 1u && task._sourceItemResultBuilders.front().terminal.has_value()
                 ? std::addressof(task._sourceItemResultBuilders.front().terminal.value())
@@ -5115,9 +9142,21 @@ struct KeepAwakeSelfTestApi final
                  ? item->publication == FileOperations::PublicationState::Unknown && item->sourceDisposition == FileOperations::SourceDisposition::Unknown
                  : item->publication == FileOperations::PublicationState::NotAttempted &&
                        item->sourceDisposition == FileOperations::SourceDisposition::Unknown);
-        return (! sendCommittedThenNull || (priorHr == S_OK && priorReceiptObserved && ! task._sourceItemResultBuilders.front().mutation.has_value())) &&
-               (omitTerminalCallback || canceledCallbackHr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) && finalHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
-               expectedAxes && recovery == FileSystemRouteContract::MutationClassification::Indeterminate;
+        const bool passed =
+            (! sendCommittedThenNull || (priorHr == S_OK && priorReceiptObserved && ! task._sourceItemResultBuilders.front().mutation.has_value())) &&
+            (omitTerminalCallback || canceledCallbackHr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) && finalHr == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+            expectedAxes && recovery == FileSystemRouteContract::MutationClassification::Indeterminate;
+        if (! passed)
+            AppendLog(std::format(L"Canceled receipt task mismatch: op={} earlierCommit={} omittedCallback={} acknowledgement=0x{:08X} "
+                                  L"execution=0x{:08X} aggregate=0x{:08X} expectedAxes={}.",
+                                  static_cast<unsigned>(operation),
+                                  sendCommittedThenNull,
+                                  omitTerminalCallback,
+                                  static_cast<unsigned long>(canceledCallbackHr),
+                                  static_cast<unsigned long>(executionStatus),
+                                  static_cast<unsigned long>(finalHr),
+                                  expectedAxes));
+        return passed;
     };
 
     for (const FileSystemOperation operation : {FILESYSTEM_MOVE, FILESYSTEM_DELETE})
@@ -5132,51 +9171,74 @@ struct KeepAwakeSelfTestApi final
 // callback and dense aggregate reducer, rather than validating only the pure classifier.
 [[nodiscard]] bool RunFileOperationReceiptStatusTaskSelfTest(FolderWindow::FileOperationState& fileOperations) noexcept
 {
-    using Task = FolderWindow::FileOperationState::Task;
-    for (const bool committed : {false, true})
+    using Task       = FolderWindow::FileOperationState::Task;
+    using Completion = FileOperations::ItemCompletion;
+    struct CopyReceiptCase final
     {
-        for (const HRESULT callbackStatus : {S_OK, S_FALSE})
+        bool committed;
+        bool explicitSkip;
+        HRESULT callbackStatus;
+        HRESULT expectedItemStatus;
+        HRESULT expectedAggregate;
+        Completion expectedCompletion;
+    };
+    constexpr std::array copyCases{
+        CopyReceiptCase{false, false, S_OK, S_OK, S_OK, Completion::Completed},
+        CopyReceiptCase{false, false, S_FALSE, E_UNEXPECTED, E_UNEXPECTED, Completion::Failed},
+        CopyReceiptCase{false, true, S_FALSE, S_FALSE, S_FALSE, Completion::Skipped},
+        CopyReceiptCase{true, false, S_OK, S_OK, S_OK, Completion::Completed},
+        CopyReceiptCase{true, false, S_FALSE, S_FALSE, S_OK, Completion::Completed},
+        CopyReceiptCase{true, true, S_FALSE, S_FALSE, S_FALSE, Completion::Skipped},
+    };
+    for (const auto& test : copyCases)
+    {
+        auto taskStorage    = std::make_unique<Task>(fileOperations);
+        Task& task          = *taskStorage;
+        task._operation     = FILESYSTEM_COPY;
+        task._executionMode = FolderWindow::FileOperationState::ExecutionMode::BulkItems;
+        task._sourcePaths   = {L"C:\\fileops-receipt-status.bin"};
+        FileOperations::TransferPlan transfer{};
+        transfer.intent                         = FileOperations::TransferIntent::Copy;
+        transfer.strategy                       = FileOperations::OperationStrategy::Native;
+        transfer.selectedItems                  = {{.providerPath = L"/fileops-receipt-status/source.bin"}};
+        transfer.destination.providerFolderPath = L"/fileops-receipt-status/destination";
+        task.StorePlans(std::make_shared<const FileOperations::FileOperationPlanGroup>(
+            FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}}));
+        task.InitializeSourceItemResultBuilders();
+        task.MarkSourceItemsMutationPossible();
+        // This is the per-root decision recorded by FileSystemIssue before the
+        // provider reports its independent completion and mutation receipt.
+        task._sourceItemResultBuilders.front().explicitSkipObserved = test.explicitSkip;
+        const FileSystemItemMutationResult receipt{
+            sizeof(FileSystemItemMutationResult), TRUE, test.committed ? TRUE : FALSE, TRUE, FileSystemOwnedStageDisposition::NotApplicable};
+        task._dbgCallbackActiveScopeCount.fetch_add(1u, std::memory_order_relaxed);
+        const HRESULT observed = task.FileSystemItemCompleted(FILESYSTEM_COPY, 0u, nullptr, nullptr, test.callbackStatus, &receipt, nullptr, nullptr);
+        task._dbgCallbackActiveScopeCount.fetch_sub(1u, std::memory_order_relaxed);
+        const HRESULT aggregate = task.FinalizeTypedItemResults(test.callbackStatus);
+        const auto& terminal    = task._sourceItemResultBuilders.front().terminal;
+        if (observed != S_OK || ! terminal || aggregate != test.expectedAggregate || terminal->status != test.expectedItemStatus ||
+            terminal->completion != test.expectedCompletion || terminal->sourceDisposition != FileOperations::SourceDisposition::Retained ||
+            terminal->publication != (test.committed ? FileOperations::PublicationState::Published : FileOperations::PublicationState::NotPublished))
         {
-            auto taskStorage    = std::make_unique<Task>(fileOperations);
-            Task& task          = *taskStorage;
-            task._operation     = FILESYSTEM_COPY;
-            task._executionMode = FolderWindow::FileOperationState::ExecutionMode::BulkItems;
-            task._sourcePaths   = {L"C:\\fileops-receipt-status.bin"};
-            FileOperations::TransferPlan transfer{};
-            transfer.intent                         = FileOperations::TransferIntent::Copy;
-            transfer.strategy                       = FileOperations::OperationStrategy::Native;
-            transfer.selectedItems                  = {{.providerPath = L"/fileops-receipt-status/source.bin"}};
-            transfer.destination.providerFolderPath = L"/fileops-receipt-status/destination";
-            task.StorePlans(std::make_shared<const FileOperations::FileOperationPlanGroup>(
-                FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}}));
-            task.InitializeSourceItemResultBuilders();
-            task.MarkSourceItemsMutationPossible();
-            const FileSystemItemMutationResult receipt{
-                sizeof(FileSystemItemMutationResult), TRUE, committed ? TRUE : FALSE, TRUE, FileSystemOwnedStageDisposition::NotApplicable};
-            task._dbgCallbackActiveScopeCount.fetch_add(1u, std::memory_order_relaxed);
-            const HRESULT observed = task.FileSystemItemCompleted(FILESYSTEM_COPY, 0u, nullptr, nullptr, callbackStatus, &receipt, nullptr, nullptr);
-            task._dbgCallbackActiveScopeCount.fetch_sub(1u, std::memory_order_relaxed);
-            const HRESULT expectedStatus  = callbackStatus;
-            const auto expectedCompletion = callbackStatus == S_FALSE               ? FileOperations::ItemCompletion::Skipped
-                                            : (committed || callbackStatus == S_OK) ? FileOperations::ItemCompletion::Completed
-                                                                                    : FileOperations::ItemCompletion::Failed;
-            const HRESULT aggregate       = task.FinalizeTypedItemResults(callbackStatus);
-            const auto& terminal          = task._sourceItemResultBuilders.front().terminal;
-            // The callback acknowledges delivery; its return value does not echo the provider's
-            // item status. That status is retained in the dense result and task aggregate.
-            if (observed != S_OK || ! terminal || aggregate != expectedStatus || terminal.value().status != expectedStatus ||
-                terminal.value().completion != expectedCompletion || terminal.value().sourceDisposition != FileOperations::SourceDisposition::Retained ||
-                terminal.value().publication != (committed ? FileOperations::PublicationState::Published : FileOperations::PublicationState::NotPublished))
-            {
-                AppendLog(std::format(L"Receipt task mismatch: committed={} callback=0x{:08X} acknowledgement=0x{:08X} aggregate=0x{:08X}",
-                                      committed,
-                                      static_cast<unsigned long>(callbackStatus),
-                                      static_cast<unsigned long>(observed),
-                                      static_cast<unsigned long>(aggregate)));
-                return false;
-            }
+            AppendLog(std::format(L"Receipt task mismatch: committed={} explicitSkip={} callback=0x{:08X} acknowledgement=0x{:08X} "
+                                  L"aggregate=0x{:08X} expected=0x{:08X}.",
+                                  test.committed,
+                                  test.explicitSkip,
+                                  static_cast<unsigned long>(test.callbackStatus),
+                                  static_cast<unsigned long>(observed),
+                                  static_cast<unsigned long>(aggregate),
+                                  static_cast<unsigned long>(test.expectedAggregate)));
+            return false;
         }
     }
+    constexpr std::array receiptStatuses{
+        std::pair{S_OK, false},
+        std::pair{S_FALSE, false},
+        std::pair{S_FALSE, true},
+        std::pair{E_FAIL, false},
+        std::pair{HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY), false},
+        std::pair{HRESULT_FROM_WIN32(ERROR_CANCELLED), false},
+    };
     for (const FileSystemOperation operation : {FILESYSTEM_COPY, FILESYSTEM_MOVE, FILESYSTEM_DELETE})
     {
         // The third variant controls valid no-commit truth. The fourth proves that the
@@ -5185,7 +9247,7 @@ struct KeepAwakeSelfTestApi final
         {
             if (variant == 3u && operation != FILESYSTEM_DELETE)
                 continue;
-            for (const HRESULT callbackStatus : {S_OK, S_FALSE, E_FAIL, HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY), HRESULT_FROM_WIN32(ERROR_CANCELLED)})
+            for (const auto& [callbackStatus, explicitSkip] : receiptStatuses)
             {
                 for (const bool laterCancel : {false, true})
                 {
@@ -5213,6 +9275,7 @@ struct KeepAwakeSelfTestApi final
                     task.StorePlans(std::make_shared<const FileOperations::FileOperationPlanGroup>(FileOperations::FileOperationPlanGroup{std::move(plan)}));
                     task.InitializeSourceItemResultBuilders();
                     task.MarkSourceItemsMutationPossible();
+                    task._sourceItemResultBuilders.front().explicitSkipObserved = explicitSkip;
                     const FileSystemItemMutationResult receipt{sizeof(FileSystemItemMutationResult),
                                                                TRUE,
                                                                variant == 3u ? TRUE : FALSE,
@@ -5230,7 +9293,7 @@ struct KeepAwakeSelfTestApi final
                         task.RequestCancel();
                     const HRESULT aggregate        = task.FinalizeTypedItemResults(callbackStatus);
                     const auto& terminal           = task._sourceItemResultBuilders.front().terminal;
-                    const bool skipped             = callbackStatus == S_FALSE;
+                    const bool skipped             = explicitSkip;
                     const bool canceled            = callbackStatus == HRESULT_FROM_WIN32(ERROR_CANCELLED);
                     const bool successfulCopyNoop  = operation == FILESYSTEM_COPY && variant == 2u && callbackStatus == S_OK;
                     const HRESULT expectedStatus   = contradictory               ? HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)
@@ -5255,14 +9318,15 @@ struct KeepAwakeSelfTestApi final
                         terminal.value().completion != expectedCompletion || terminal.value().publication != expectedPublication ||
                         terminal.value().sourceDisposition != expectedSource || terminal.value().ownedStageDisposition != expectedStage)
                     {
-                        AppendLog(std::format(
-                            L"Receipt contradiction task mismatch: op={} variant={} callback=0x{:08X} laterCancel={} aggregate=0x{:08X} expected=0x{:08X}",
-                            static_cast<unsigned>(operation),
-                            variant,
-                            static_cast<unsigned long>(callbackStatus),
-                            laterCancel,
-                            static_cast<unsigned long>(aggregate),
-                            static_cast<unsigned long>(expectedStatus)));
+                        AppendLog(std::format(L"Receipt contradiction task mismatch: op={} variant={} callback=0x{:08X} explicitSkip={} laterCancel={} "
+                                              L"aggregate=0x{:08X} expected=0x{:08X}",
+                                              static_cast<unsigned>(operation),
+                                              variant,
+                                              static_cast<unsigned long>(callbackStatus),
+                                              explicitSkip,
+                                              laterCancel,
+                                              static_cast<unsigned long>(aggregate),
+                                              static_cast<unsigned long>(expectedStatus)));
                         return false;
                     }
                 }
@@ -5622,6 +9686,94 @@ struct KeepAwakeSelfTestApi final
                 return false;
         }
     }
+    // A previous leaf was copied and explicitly kept. Cancel on the next leaf must
+    // show that copy, without inventing a moved file or an undiscovered remainder.
+    for (const bool folder : {false, true})
+    {
+        auto storage        = std::make_unique<Task>(fileOperations);
+        Task& task          = *storage;
+        task._taskId        = 0x7E57'57A7'1000'0000ull + static_cast<uint64_t>(folder);
+        task._operation     = FILESYSTEM_MOVE;
+        task._executionMode = ExecutionMode::PerItem;
+        task._sourcePaths   = {std::filesystem::path(L"C:\\kept-source")};
+        if (! folder)
+            task._sourcePaths.emplace_back(L"C:\\untouched-source");
+        task.InitializeSourceItemResultBuilders();
+        task.EnterSourceItemsMutationGate();
+        task.MarkSourceItemMutationPossible(0u);
+        FileOperations::FileOperationItemResult kept{};
+        kept.sourceIndex       = 0u;
+        kept.finalSourcePath   = task._sourcePaths.front().native();
+        kept.publication       = PublicationState::Published;
+        kept.sourceDisposition = SourceDisposition::Retained;
+        kept.completion        = folder ? ItemCompletion::Canceled : ItemCompletion::Completed;
+        kept.status            = folder ? canceled : S_OK;
+        kept.verification      = FileOperations::VerificationState::NotApplicable;
+        if (folder)
+        {
+            kept.walkedOutcomes.emplace();
+            kept.walkedOutcomes->copiedSourceRetained      = 1u;
+            kept.walkedOutcomes->intentionalSourceRetained = 1u;
+        }
+        else
+        {
+            task._copyOnlyMoveDisclosed = true;
+            kept.strategy               = FileOperations::OperationStrategy::CopyOnly;
+        }
+        if (! task.StoreTypedItemResult(kept))
+            return false;
+        task.RequestCancel();
+        task._resultHr.store(task.FinalizeTypedItemResults(canceled), std::memory_order_release);
+        const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+        fileOperations.DebugRemoveDiagnosticsForTask(task._taskId);
+        if (! summary.stoppedByUser || summary.warningCount != 0u || summary.errorCount != 0u ||
+            ! summary.resultSummary.contains(FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_KEPT, 1ull)) ||
+            summary.resultSummary.contains(FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_MOVED, 0ull)) ||
+            summary.resultSummary.contains(FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_REMAINING, 1ull)) == folder)
+        {
+            AppendLog(std::format(L"Stopped Move lost retained copy or invented a remainder (folder={}, result='{}').", folder, summary.resultSummary));
+            return false;
+        }
+    }
+
+    for (const bool known : {true, false})
+    {
+        auto storage        = std::make_unique<Task>(fileOperations);
+        Task& task          = *storage;
+        task._taskId        = 0x7E57'57A7'2000'0000ull + static_cast<uint64_t>(known);
+        task._operation     = FILESYSTEM_COPY;
+        task._executionMode = ExecutionMode::PerItem;
+        task._sourcePaths   = {std::filesystem::path(L"C:\\canceled-folder")};
+        task.InitializeSourceItemResultBuilders();
+        task.EnterSourceItemsMutationGate();
+        task.MarkSourceItemMutationPossible(0u);
+        FileOperations::FileOperationItemResult item{};
+        item.sourceIndex       = 0u;
+        item.finalSourcePath   = task._sourcePaths.front().native();
+        item.publication       = known ? PublicationState::Published : PublicationState::Unknown;
+        item.sourceDisposition = SourceDisposition::Retained;
+        item.completion        = ItemCompletion::Canceled;
+        item.status            = canceled;
+        item.walkedOutcomes    = FileOperations::FileOperationWorkOutcomes{.completed = 2u, .failed = 1u, .indeterminate = known ? 0u : 1u};
+        if (! task.StoreTypedItemResult(item))
+            return false;
+        task.RequestCancel();
+        task._resultHr.store(task.FinalizeTypedItemResults(canceled), std::memory_order_release);
+        const auto summary = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
+        fileOperations.DebugRemoveDiagnosticsForTask(task._taskId);
+        const HRESULT expected   = HRESULT_FROM_WIN32(known ? ERROR_PARTIAL_COPY : ERROR_IO_INCOMPLETE);
+        const auto copied        = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_COPIED, 2ull);
+        const auto failed        = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_FAILED, 1ull);
+        const bool captionAgrees = known ? summary.resultSummary.contains(copied) && summary.resultSummary.contains(failed)
+                                         : summary.resultSummary == LoadStringResource(nullptr, IDS_FILEOPS_RESULT_UNKNOWN);
+        if (summary.resultHr != expected || summary.stoppedByUser || summary.quietUserChoice || summary.completedWorkItemCount != 2u ||
+            summary.failedWorkItemCount != 1u || summary.warningCount + summary.errorCount == 0u || ! captionAgrees)
+        {
+            AppendLog(std::format(L"Canceled folder lost its failed work or unknown outcome (known={}, result='{}').", known, summary.resultSummary));
+            return false;
+        }
+    }
+
     return run(FILESYSTEM_DELETE, ExecutionMode::BulkItems, Stop::UserCancel) && run(FILESYSTEM_RENAME, ExecutionMode::PerItem, Stop::UserCancel);
 }
 
@@ -6023,7 +10175,7 @@ struct KeepAwakeSelfTestApi final
                                              ? FormatStringResource(nullptr,
                                                                     move ? IDS_FMT_FILEOPS_RESULT_CANCELED_MOVED : IDS_FMT_FILEOPS_RESULT_CANCELED_COPIED,
                                                                     static_cast<unsigned long>(firstBlocker),
-                                                                    static_cast<unsigned long>(kRootCount))
+                                                                    static_cast<unsigned long>(kRootCount - firstBlocker))
                                              : std::wstring{};
     if (summary->resultSummary != canceledSummary || summary->unknownPublicationItemCount != 0u || summary->unknownSourceCount != 0u ||
         summary->indeterminateItemCount != 0u || ! summary->unknownSourcePaths.empty() || summary->publishedItemCount != firstBlocker ||

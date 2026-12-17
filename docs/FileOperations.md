@@ -1,6 +1,14 @@
 # File Operations (Copy/Move/Delete)
 
-RedSalamander runs long operations in the background and shows progress in a dedicated UI.
+Select files in one pane and open the destination in the other. You can keep working while files transfer.
+
+| To… | Use |
+|---|---|
+| [Copy or move](#copy-and-move-between-panes) | **F5** to copy, **F6** to move. If Preview covers the destination, check the folder in the dialog first. |
+| Review the destination and choose what happens to matching names | **Shift+F5** or **Shift+F6** |
+| [Delete](#delete-vs-permanent-delete) | **F8** to use the Recycle Bin where available. **Shift+F8** asks to delete permanently. |
+| Keep both files when a Move finds a matching name | **Skip item** leaves the source and destination unchanged. **Keep both** moves the source under a new name. |
+| [Keep the destination and remove the source](#keep-the-destination-and-remove-the-source) | **Delete this source file** applies once. When available, **Collision rules → Delete source files with matching names…** applies to the whole Move. This can discard files with different contents. Folders and links are excluded. |
 
 ![File operations popup](res/file-operations-popup.png)
 
@@ -19,7 +27,7 @@ The **File Operations** popup opens automatically when an operation is still run
 - **Exiting while operations run**: RedSalamander asks whether to cancel all operations and exit (it does not ask when every task is already stopping). After you accept, it closes as soon as the tasks have stopped; waiting tasks never start. Until then, closing again just brings this popup forward, and the pane refuses new copy, move, delete, rename, **Create Folder**, **Pack**, and **Unpack** commands and explains that the app is closing. Operations running in a Compare Directories window count too: they are canceled with the others and RedSalamander waits for them before closing.
 - **Closing a Compare Directories window while its operations run**: the Compare window has its own operations popup. Closing it asks whether to cancel them and close the window; choose Cancel to keep them running. After you accept, the window closes once they have stopped, and new operations in that window are refused until then.
 - **Queue / Parallel**:
-  - **Queue** runs tasks sequentially, one after another.
+  - **Queue** runs tasks one at a time. If a question holds up other tasks, the card shows how many are waiting. Answer it or cancel that task to let the queue continue.
   - **Parallel** allows multiple tasks to run at the same time.
   - The popup remembers this choice for future work, including after a restart. A fresh profile uses **Queue**.
   - **Start** in the options for a copy or move can choose a different mode for that task.
@@ -80,7 +88,10 @@ its current folder. RedSalamander checks the target name just before asking the 
 by another client after that check can still be replaced by the server.
 If RedSalamander finds that the chosen name is already taken, **Keep both** uses a new name and preserves the existing item.
 RedSalamander checks the exact spelling for case-only changes. A result it cannot verify appears as
-**Outcome unknown** with details in the File Operations popup.
+**Outcome unknown** with details in the File Operations popup. Refresh the folder before trying
+again. If a network interruption stopped a case-only rename, look for the original name,
+the requested spelling and a sibling ending in `.rs-bak`. That sibling can hold your only
+copy. Check its contents before deleting or renaming anything.
 
 ### Informational task cards
 
@@ -143,8 +154,9 @@ Pausing preserves the known counts and progress. Resume continues the same task:
 
 ![Paused copy with its progress retained](res/file-operations-paused.png)
 
-A queued task waits for admission; **Start now** can request that it start without
-waiting for the preceding task:
+A task that needs an answer keeps its place in the queue. Its card shows how many
+other tasks are waiting. Answer on the card or over the pane to let work continue.
+On a queued task, **Start now** requests an earlier start.
 
 ![Copy waiting in the queue](res/file-operations-queued.png)
 
@@ -160,23 +172,108 @@ If a task hits a conflict (destination exists, read-only, access denied, sharing
 - **Skip item**
 - **Cancel**
 
+If two selected files would end up with the same name, RedSalamander protects the file
+it saved first. **Replace** and **Delete this source file** stay unavailable for the
+second file, even if you checked **Apply to all**. Choose **Keep both** where available
+to give it a new name, or **Skip item** to leave the second original alone.
+
+When copying files between local folders, RedSalamander can finish independent files
+before asking about matching names. This also works for some Moves that copy files first.
+A direct rename still asks as it goes.
+
+When you copy one folder into an existing folder on the same local drive, files directly
+inside it can wait for an answer while other files copy. With **Verify** on, files in
+existing subfolders can wait too. **Conflicts left to check** includes the current file.
+If the list fills up or a file needs an immediate decision, you may see a question earlier.
+
+**Skip item** with **Apply to all** covers matching conflicts already on the list and any
+that follow. A Skip rule for writable files doesn’t skip a read-only destination. If you
+cancel at the next question, completed files stay in place and settled skips still count.
+
+A folder copy can also collect source files it couldn’t open because
+they were in use and whose destination names were free. If **Retry all locked** appears, close
+those files in the other app. It checks each collected lock once. Unchanged files that are still
+busy stay on the list. **Retry** checks just the file shown.
+
+If space runs out while replacing a collected file, RedSalamander may offer **Retry** after
+clearing its partial copy. Free some space first. Retry replaces the file only if both files are
+unchanged. If the retry fails, the drive disconnects or it becomes write-protected, the batch
+stops. Completed copies stay in place. Check the destination before copying the remaining files.
+
+If a Move cannot confirm whether an original was removed, choose **Check original location**
+from the card’s menu. Compare the original with the destination and read **Details** before
+deciding what to do. **Mark checked and dismiss** closes the card and leaves both locations alone.
+
+A FAT32 drive cannot store a file of 4 GiB or more. The file stays at its original
+location and other eligible files can continue. Freeing space does not change this limit.
+
 Use **Apply to all** to repeat an eligible choice for similar conflicts in this task. When only Skip
-can repeat, the checkbox reads **Apply to all when skipping**. For a full destination, use
-**Skip remaining at this destination** to skip later items that encounter the same storage error.
+can repeat, the checkbox reads **Apply to all when skipping**. If the destination is full, free some space
+and choose **Retry**. **Skip when full** skips this item and any later item that runs out
+of space at the same destination during this task. Smaller files may still fit.
+
+If access is denied, check permissions for the location shown and choose **Retry**. The
+remaining count includes the blocked item. A selected folder counts once.
 
 If a destination cannot keep both a file's EFS encryption and its sparse allocation, the task explains
 both effects in one question before writing the file's contents. For Move, **Copy and keep source**
 writes the destination copy and keeps the original encrypted file.
 
-When you **move** a file and a file with the same name already exists at the destination, **Delete source** keeps the existing file as it is, copies nothing, and sends the file you were moving to the Recycle Bin. When offered, **Delete source** appears after **Skip** for a single file or a file in a folder merge. RedSalamander checks both files again before removing the source. If either file changed, could not be verified, or is the same file under another name, it keeps the source. When both files have the same size, tick **Apply to all** to repeat **Delete source** for later eligible same-size pairs in this Move. Modification dates can differ. The size comparison uses file metadata.
+If a copy needs to download an online-only file, choose **Download and continue**
+or **Cancel**. Canceling here leaves the original and any existing destination
+unchanged. Agreeing to download a file doesn’t approve losing its extra data.
 
-For a move from the native C: volume to a direct SMB destination, **Delete source** requires the destination to be registered for separate storage. The registration covers a verified directory and its descendants. [Configure verified SMB destinations](SettingsFile.md#verified-smb-destinations).
+If a file’s protection or streams cannot be checked, that file stays in place. Check access
+to the original and try again. A share that cannot identify the original may also prevent
+the transfer of an encrypted or online-only file.
 
-When RedSalamander knows Recycle is unavailable at the source, it offers **Permanently delete** and **Cancel**. Approval covers eligible sources at that location for the rest of the task. If the Recycle Bin refuses an individual file, for example because it is too large, the task also offers **Keep source** for that file. A file that changed after you answered, or that might be the existing file itself under another name, is kept, and the task says why. **Delete source** is offered only when RedSalamander can tell that the two names are really two different files.
+If you stop a Move after a file arrives but before verification finishes, the original stays in place. Check both files before removing either one.
+
+If the copy has arrived but the original could not be removed, **Retry removal** tries
+only that last step. **Keep original** leaves both files in place. If RedSalamander
+cannot confirm the outcome, check both locations before doing anything else.
+A Move to another drive may leave the original without its read-only protection if
+Windows cannot restore it. If you see that warning, check the original file and
+turn **Read-only** back on in **Properties** if needed.
+
+#### Keep the destination and remove the source
+
+During a Move, **Delete this source file** keeps the existing destination and sends only the
+source file to the Recycle Bin. **Apply to all** never repeats this action.
+
+To apply this choice to matching files for the rest of the Move, open **Collision rules**.
+If **Delete source files with matching names…** is available, choose it and confirm.
+**The files can have different contents, sizes and dates.**
+The full name, including the extension, must match under the destination folder’s naming rules.
+A Windows short name cannot authorize bulk removal. Folders merge as usual. The rule
+excludes links, file/folder mismatches and earlier outputs from this task. If RedSalamander
+cannot exclude an earlier output, it withholds the rule. A change to either file while you
+answer prevents automatic removal. All task-wide source removal rules require stable
+identities and revisions for both files. **Delete this source file** may still be available for an individually checked pair on
+a share that cannot provide stable identities. RedSalamander keeps the source if it detects a
+change or cannot tell the files apart. The source can still
+change between the last check and Windows recycling it. A successful removal reads
+**Source removed · destination kept**. It does not mean the contents matched.
+If Windows reports that the original was permanently removed instead of recycled, RedSalamander
+reports a failure and leaves the destination alone. Check Details for the affected file.
+
+For a move from the native C: volume to a direct SMB destination, **Delete this source file** requires the destination to be registered for separate storage. The registration covers a verified directory and its descendants. [Configure verified SMB destinations](SettingsFile.md#verified-smb-destinations).
+
+When RedSalamander knows Recycle is unavailable at the source, it offers **Permanently delete** and
+**Cancel**. Approval covers eligible sources at that location for the rest of the task. An individual
+consent question, for example when a file is too large to recycle or its path is too long, also offers
+**Keep source**. When Recycle fails and the task cannot safely offer permanent deletion, it reports
+the problem. A file that changed after you answered, or might be the same file under another name,
+is kept and the task says why.
+
+#### Compare matching files
 
 When a file with the same name already exists, the question shows the size and date of both files and how they compare: the file being copied or moved is **Newer** or **Older**, **Larger** or **Smaller** than the existing one, and the existing file's line says the opposite. When both have the same size and date, one line says **Same size and date** instead. This compares size and date only, not the content of the files. Dates within two seconds of each other count as the same, because some disks store dates only that precisely. **One hour apart, same size** appears when the two dates differ by exactly one hour: some disks and servers shift file times when daylight-saving time changes, so the files may be the same.
 
-**Collision rules.** A rule answers the displayed pair and applies to matching pairs later in the task. If several rules fit the displayed pair, open **Collision rules...** to choose.
+**Collision rules.** A rule answers the displayed pair and applies to matching pairs later in the task.
+The prompt for a single selected regular file keeps the ordinary actions. If several rules fit the
+displayed pair, open **Collision rules…** to choose. The matching-name Delete source rule always
+appears in that menu when offered.
 
 - **Replace** rules replace destination files that are older, newer, smaller or larger than their sources.
 - **Skip all with the same size and date** skips pairs with both facts in common. Skipping during a Move keeps the source.
@@ -198,7 +295,7 @@ When a task waits for your decision about a folder that one of the panes shows (
 - **F6** (or **Shift+F6**) on the question sends the focus back to the pane without answering: the question stays over the pane and on the task card and does not take the focus again; click it when you want to answer it there. While the question has the focus, the main window's keyboard shortcuts do not reach it, so press **F6** first to use them (for example to open the File Operations window).
 - When the question over the pane is answered while it still has the focus, the focus goes back to the pane. If you moved the focus somewhere else in the meantime, it stays where you put it. **Alt+F4** while the question has the focus closes the window, as it would from the pane.
 - If you move the pane to another folder, the question leaves the pane and stays on the task card; come back and it returns. While a dialog of the main window is open (for example **Change Attributes**), the question waits until the dialog is closed.
-- **Apply this choice to remaining similar conflicts** is the same choice on the task card and over the pane: changing it in one place changes it in the other.
+- **Apply to all** stays in sync between the task card and the pane. Changing it in either place updates both.
 - While any decision is waiting, the status bar of each pane shows **N decision(s) pending — click to open**, even when you closed the File Operations window; click it to open the window. When decisions start to wait while you work in the main window, the File Operations window's taskbar button flashes once (once for a series of questions, not once per question).
 - To keep questions only on the task cards, turn off **Also show file-operation questions over the pane** in **Preferences -> File Operations**.
 
@@ -206,12 +303,12 @@ Confirmations asked before a task starts (for example **Copy with Options** or a
 
 ### Results: warnings, errors and notes
 
-A finished card counts only what needs your attention: **Warnings: N** and **Errors: N**, shown only when they are not zero. Everything else the task recorded is a **note**, an expected outcome rather than a problem:
+The card shows **Warnings** and **Errors** only when their counts are greater than zero. Open **Details** to see notes about the operation.
 
-- a question you answered (for example **Replace** on an existing file, or **Queue after these tasks** when another task works in the same place);
-- items you chose to skip (`Skipped N item(s) at your request.`) and links skipped because of the link setting;
-- permissions the copy inherited from the destination folder, and a destination that does not keep timestamps and permissions;
-- a Move that could only be done as a copy, when the confirmation already said so.
+- Questions you answered, such as **Replace** or **Queue after these tasks**
+- Files you chose to skip and links skipped by your link setting
+- Inherited permissions, unsupported metadata and the number of folders whose dates or attributes could not be restored
+- Files copied with your agreement when Move was unavailable
 
 Notes never count as warnings, never keep a successful card open, and are always kept in the task log and in **Export issues**. To see them on the cards (`Notes: N`, and as **Last note** when there is no warning) and in the issues pane, turn on **Show informational notes from file operations** in Preferences -> File Operations.
 
@@ -223,19 +320,32 @@ The [capture provenance](res/file-operations-wrapped-note.provenance.json) ident
 the invented Workshop fixture. Its layout assertions require the complete note
 to fit, occupy multiple lines and precede the progress bar.
 
-A task whose items all succeeded reads **Completed** (or **Completed with warnings** when it recorded warnings). **Completed with skipped items** means some items were skipped, by you or by a failure; the card stays so you can review it. A real failure is always counted, even when the task went on with the other items.
+A Skip you choose counts as a completed decision. For example, **9 moved · 1 skipped**
+means both conflicting files were kept. If another file failed, the result might read
+**8 moved · 1 skipped · 1 failed**. Open **Issues** for the file and reason. A copy that
+arrived with the original kept is counted separately. If RedSalamander cannot confirm
+removal, check both locations before acting again.
+
+If a file blocks a folder and you choose **Skip**, that folder counts once. Its contents
+stay in place. The result still shows the files that copied. If you stop the task after
+an error, the card keeps the known counts and leaves out any unknown remainder.
 
 ![Completed copy result](res/file-operations-completed.png)
 
-The completed example shows a clean terminal result. Warnings, skipped items or
-retained Move sources can keep a result available for review as described above.
+The completed example shows a clean terminal result. Failures and uncertain results stay available for
+review. If you pasted a Cut selection and some originals remain, the Completed entry
+keeps the recovery commands even with automatic dismissal on. You can cut the retained
+items again when RedSalamander can still identify all of them.
 
 ### What a copy keeps
 
-A copy keeps the file content, timestamps and attributes, alternate data streams, extended attributes and the **Mark of the Web** (the mark Windows puts on downloaded files), including when it overwrites an existing file. Permissions come from the destination folder, as in File Explorer: that is a note, not a warning. Two cases are warnings, because you may need to act on them:
+A copy tries to keep timestamps, attributes, named streams, extended attributes and the **Mark of the Web**, which identifies files downloaded from the internet. Files usually inherit permissions from the destination folder. You’ll see a warning if this replaces permissions set specifically on the original.
 
-- a file whose own permissions you set (inheritance disabled) gets the destination folder's permissions instead;
-- the destination cannot keep the Mark of the Web, alternate data streams or extended attributes (for example a FAT or exFAT drive, or a share without stream support). The copy itself completes, and the card names what was not kept.
+On some network shares, RedSalamander can copy every file but can’t safely identify a new folder again after filling it. That folder keeps its new dates. Check the task log for the number of affected folders. Existing folders keep their own settings.
+
+If RedSalamander knows a destination cannot store a download marker, another named stream or an extended attribute, it asks before publishing the copy. Choose **Copy anyway** to accept the listed losses, **Skip item** to leave that file alone, or **Cancel** to stop. **Apply to all** covers the same losses at that destination during this task. If you agree to lose a download marker and a later file would lose another stream too, you’ll be asked again.
+
+Some copies, including direct local copies, can discover a loss only after writing the file. The copy stays in place and the card reports what was lost.
 
 If a Move discovers one of these losses while the copy is still staged, **Skip item** leaves both the original and any existing destination file in place. The rest of the task can continue.
 
@@ -245,10 +355,36 @@ If a Move discovers one of these losses after publishing the destination, RedSal
 
 These commands use the **focused pane** as the source and the **other pane’s current folder** as the destination:
 
-- **Copy to other pane**: `F5`
-- **Move to other pane**: `F6`
+- Press `F5` to **copy to the other pane**.
+- Press `F6` to **move to the other pane**.
 
-Notes:
+If Preview covers the other folder, check the destination in the options dialog. A remote
+destination includes its provider and any mount, so you can distinguish folders with the
+same name. **Cancel** leaves Preview open and the files unchanged. Switch to the Folder
+tab to see the destination directly. Use `Shift+F5` or `Shift+F6` to review the same options
+with the folder visible.
+
+You can browse elsewhere during a transfer. The task keeps the destination you chose.
+When F5 or F6 starts directly with at least 128 ordinary files from one folder on fixed
+local drives, you may see **Preparing**. You can cancel at this stage before any files
+change. If the task detects that someone replaced the destination folder while it waited,
+it stops. Check the folder before trying again. A local Move also leaves a file alone if
+it detects that someone replaced the original under the same name.
+
+Under **If a file exists**, leave **Ask** selected or choose **Skip**, **Keep both** or
+**Replace older destination** for this task. The last choice replaces a writable file
+only when the incoming file is newer and RedSalamander can safely replace the existing
+one. Other conflicts still ask. The next command starts at **Ask**.
+
+**Replaced older files** counts confirmed replacements among published destination files.
+A rule can apply even if a later change prevents the replacement. You can review
+those decisions in **Issues**.
+
+To review a command before it starts, go to **Preferences → Confirmation**. Turn on
+**Copy**, **Move**, **Paste**, **Drag and drop**, or **Delete (Recycle Bin)**. All five
+start off. For example, turn on **Move** to review F6 while keeping Cut and Paste quick.
+Turn on **Paste** to review a pasted move before it consumes the Cut list. An existing
+dialog counts once. Permanent deletion still requires confirmation.
 
 - If both panes point to the same effective destination folder, RedSalamander blocks the operation to prevent accidental self-copy/self-move.
 - To make a copy beside the original, hold Ctrl while dragging the item into the same folder. RedSalamander gives the copy a new name.
@@ -259,13 +395,27 @@ Notes:
 
 ## Delete vs permanent delete
 
+- For an online-only file, RedSalamander asks Windows to avoid downloading the contents when checking or deleting it. Windows and the sync service control what happens when the file goes to the Recycle Bin.
 - **Move to Recycle Bin** in ViewerSpace asks before sending the selection to the Windows Recycle Bin. Cancel is the default.
 - **Delete** (`Del` / `F8`) uses the Recycle Bin where supported. When RedSalamander already knows some selected items cannot be recycled, it asks for permanent deletion before starting. On a mixed selection, the question identifies the items to be permanently deleted and gives the number to be recycled. **Cancel** leaves the whole selection in place.
+  A read-only file that can be recycled normally needs no extra approval. If Windows refuses
+  a long path, **Skip** keeps that file and lets the remaining items go to the Recycle Bin.
+  Permanent deletion of that long path requires a separate choice.
+
   After a refused Recycle attempt, the original must still be present for permanent deletion to be offered. When Windows specifically reports that the source has no Recycle Bin, the question offers **Permanently delete** and **Cancel**. Approval covers eligible items at that source location for the rest of the task.
   For an item-specific refusal or when the location's availability is unknown, **Skip** keeps the item and continues the task. On an eligible multi-item Delete, **Delete all remaining permanently** can cover later refused items at the same location that pass their own checks. A per-item folder question shows its count and size when they can be determined. Permanent deletion of a folder includes its contents. If a checked item changed after the Recycle refusal, the task keeps it and stops. With **Continue on error** enabled, a refused Recycle attempt leaves the original in place, records the failure and continues. If Windows permanently removes an item while attempting to recycle it, the task records a failed item with its source removed.
   Context-menu, Find and Viewer Recycle can group items from the same Local folder into a batch.
+  If Windows gives conflicting results for an item, check its original location and the
+  Recycle Bin. RedSalamander won’t retry it or offer permanent deletion.
   A command that asks before starting still asks once for the request.
-- **Permanent Delete** (`Shift+F8` / `Shift+Del`): asks for confirmation, then bypasses the Recycle Bin. The confirmation keeps the captured provider path spelling; mixed or unknown locations use a Multiple locations summary instead of a guessed common folder.
+- **Permanent Delete** (`Shift+F8` / `Shift+Del`) asks for confirmation and bypasses the Recycle Bin.
+  The dialog shows the selected provider path or **Multiple locations**.
+  If a read-only item stops a folder deletion, check the selected folder and the item named
+  in the question. The count, when available, shows what has already been deleted in that
+  folder. **Skip** keeps the rest of that folder and continues with the next selection.
+For example, **1 deleted · 1 skipped** means one item was removed and the rest of the
+folder was left in place. **Cancel** stops further deletions. Neither choice restores
+items already removed.
 
 ## Progress UI: tasks, pause, cancel, mode, speed limit
 
@@ -286,7 +436,7 @@ This page owns host-wide defaults that apply to newly created tasks (the label i
 - **Verify copied files** (Verification): after a file is copied, compares the copy with the original, which may read every copied byte again. Off by default. With it on, a task's bar has two halves, copying then verifying; a divider in the verifying color separates them, and the verifying half fills with hatching in that color. A finished task reads **100%** only when everything was verified; otherwise its card says **Not verified** or **Verified N%** next to the bar. **Copy with Options** (`Shift+F5`) and **Move with Options** (`Shift+F6`) can change it for a single task without changing Preferences.
 - **Default speed limit** (Bandwidth) sets the initial speed for Copy and Move. Choose **Unlimited**, a preset through `1 GiB/s`, or a custom rate. In **Copy with Options** and **Move with Options**, choose a preset or use **Custom…** to edit the rate for that transfer. Canceling the editor keeps the selected rate. Accept the start options to apply the rate to the task.
 - **Custom limit** accepts inputs such as `128 KiB/s`, `5 MiB/s` or `1 GiB/s`.
-- **Auto-dismiss successful tasks** (Advanced): automatically clears completed tasks that succeeded or were canceled, and closes the popup when nothing remains.
+- **Auto-dismiss successful tasks** (Advanced): clears successful and canceled tasks, including deliberate skips. A pasted Cut with remaining originals stays available for recovery.
 - **Copy links** (Advanced) chooses how Copy handles link objects. **Provider default** uses the source plugin’s setting, **Preserve** copies the links, and **Skip** leaves them out. **Copy with Options** can change the choice for one transfer.
 - **Show informational notes from file operations** (Advanced): shows notes about expected outcomes (inherited permissions, questions you answered, skipped links) on task cards and in the issues pane. Off by default; the notes are always kept in the task log (see [Results: warnings, errors and notes](#results-warnings-errors-and-notes)).
 - **Also show file-operation questions over the pane** (Advanced): when a task waits for your decision about a folder a pane shows, the question also appears over that pane (see [Answering a question from the pane](#answering-a-question-from-the-pane)). On by default; the question always stays on the task card.
@@ -334,6 +484,8 @@ and paths. The [capture provenance](res/file-operations-issues.provenance.json) 
 
 ## Leftovers from an interrupted copy or move
 
+If a replacement runs out of space and RedSalamander cannot confirm removal of the temporary file, it stops. Open **Details** for the filename and check both copies before trying again.
+
 If a copy or move is interrupted before it can clean up (for example when RedSalamander closes unexpectedly), a temporary file can be left next to the destination. RedSalamander recognizes these files by the generated names it gives them and never hides them. An incomplete file ends in `.rs-tmp` after a long random token, for example `harbor-timelapse.mp4.60d51a8a47eba25f7f7b699fb5137228_0.rs-tmp`. These files are not hidden: they show up in panes, Find Files and Compare Directories like any other item, with a warning icon and the label **Possibly incomplete file (left by an interrupted copy or move)**. RedSalamander also recognizes the temporary names it uses on remote and device locations (FTP, SFTP and SCP uploads, S3 backups, MTP device writes). A backup or rename leftover (a name ending in `.rs-bak` after the random token, an S3 `.rs-bak-…` key or a `.redsalamander-rollback-…` file) can be the only complete copy of a file, so it is labeled **Possibly an original kept by an interrupted copy or move** instead: check it before deleting anything. The mark is based on the name only, so it is a hint rather than proof, and RedSalamander never deletes or repairs these files on its own.
 
 - Selecting, viewing, opening, copying, exporting and reading the properties of a marked file work as usual, with no extra question. **Properties** adds a **File Operations** section that explains why the file is marked.
@@ -350,7 +502,11 @@ When you move a file to such a share and a file with that name is already there,
 
 When you move a folder to such a share and a folder with that name is already there, the two folders are merged, as on any other drive: the folder itself raises no question, and each file that is already there asks what to do, with the choices above. A file you skip stays in the source folder, and that folder is kept; a source folder that the move emptied is removed. A folder moved onto a file with the same name offers **Keep both**, **Skip** and **Cancel**. If the folder on the share is a link, the move stops before anything changes.
 
-When you move files from such a share, each file is copied and then removed from the share. Before the copy starts, RedSalamander notes the file's size, dates and attributes (and its file number when the share reports one); after the copy is complete it removes the file only if these are unchanged, and asks nothing more. A file that changed in the meantime, that another program is using, or that has extra data a copy from such a share does not carry (alternate data streams such as the downloaded-from-the-internet mark, extended attributes, encryption, or a cloud placeholder) stays on the share, and the finished move says why: **Copied; source kept**. A moved folder is removed from the share only when it is empty. If the destination is such a share as well and you chose **Replace**, RedSalamander first checks that the file it replaced was not the source itself under another name; if it cannot tell, the source stays. A change that keeps a file's size, dates and attributes cannot be noticed.
+**Copy** can read ordinary files from these shares. If RedSalamander can open a source only by name and finds a download marker, another data stream or extended attributes that it cannot carry over, it stops that copy. The original and any existing destination stay in place.
+
+**Move** checks the source file’s size, dates, attributes and file number when available. It removes the original only after delivering the copy and checking those facts again. If the file changed, is in use, or has extra data that the copy could not carry, you’ll see **Copied; source kept** and the reason. A change that preserves all the facts the share reports can go undetected.
+
+A folder is removed only when empty. After **Replace**, the original stays if RedSalamander cannot establish that the old destination and source were different files. If the source cannot be inspected, is encrypted, or is an online-only placeholder that can only be opened by name, the operation stops before reading the file’s contents.
 
 Some network shares (for example some NAS devices) cannot tell RedSalamander which file a name refers to. On such a share a permanent delete asks once more, on its own card: **Delete by name** or **Cancel** (the default). If a selected item changed while that question waited, nothing is deleted. Right before each selected item is deleted it is checked again: a file must still have the same size, dates and attributes (and the same file number when the share reports one). For a selected folder, RedSalamander lists everything inside it when it asks, and deletes only what it listed: if anything in the folder changed or was added by the time the delete starts, nothing is deleted; each item inside is checked again right before it is deleted, and an item added while the delete runs is never deleted: it is kept, with the folder that holds it (the delete then says how many of the listed items it deleted and that the folder and the rest were kept). An item that changed is not deleted, and RedSalamander asks what to do next. Two limits remain: a change that keeps a file's size and dates cannot be noticed, so such a file is deleted with its new content; and some network shares report a recent change late, so a delete that should have been refused may instead stop after deleting part of the folder. A folder with more than 200,000 items, more than 32 MiB of item paths in all, or nested more than 128 levels deep, cannot be deleted by name: delete its subfolders separately; the same holds for a Recycle Bin delete that falls back to deleting by name, which then says why. After an item-specific or unclassified Recycle refusal, the task offers **Delete by name**, **Skip** for that item and, on eligible multi-item tasks, **Delete all remaining by name**. When the source location is known to have no Recycle Bin, the location-scoped **Permanently delete** question explains the same checks by name. If another RedSalamander operation is working on the item or its folder, the delete by name is refused; an operation started later that works in that folder waits for the delete and offers Cancel while waiting. Large folders are listed and deleted several items at a time, as an ordinary delete is. A file another program has open is not deleted: if the program opened it after you answered, close the program and choose **Retry**; if it was already open when the delete started, the delete stops with both reasons in its details, so close the program and start the delete again. An archive's delete-after-packing or delete-after-unpacking never deletes by name on such a share. Moving, renaming or overwriting a leftover on such a share still needs File Explorer.
 
@@ -372,7 +528,14 @@ Folder view supports a basic Explorer-style clipboard for **Windows paths**:
 Limitations:
 
 - Clipboard Copy and Cut are available for Windows paths in the built-in local filesystem. On other providers these shortcuts leave the current clipboard intact. Paste Shortcut also requires a local destination.
-- Clipboard paste queues a File Operations task. Destination conflicts use the same inline questions as F5 and F6. If the clipboard changes before a cut selection's Move can start, the files stay in place and RedSalamander keeps the newer clipboard contents.
+- Clipboard paste queues a File Operations task. Destination conflicts use the same inline questions as F5 and F6. If the clipboard changes before a cut selection's Move can start, the files stay in place and RedSalamander keeps the newer clipboard contents. If you cancel before the clipboard is used, you can paste the same Cut selection again once the task has stopped.
+
+## Change attributes
+
+Use `Ctrl+F8` for the selected files or folders. Enable **Include subdirectories** to
+apply changes below the selected folders. **Cancel** on the File Operations card stops
+further changes. Items already updated stay changed. If nothing changes, the command
+finishes quietly. Check the named file if the task reports a read-only restoration failure.
 
 ## Creating files from ShellNew templates
 
@@ -381,6 +544,8 @@ Files -> New lists Windows ShellNew templates for local folders. Template entrie
 ## ZIP Pack / Unpack
 
 When replacing an existing extracted file, Unpack keeps a competing change and reports a conflict.
+
+**Delete archive after unpacking** requires separate permanent-delete approval and a surviving file for every payload. RedSalamander keeps the selected archives if the mask excludes a file, an archive produces no files, a conflict skips an entry, or a later extraction overwrites an earlier result. It also keeps the archives if it cannot verify and hold all the outputs through cleanup, including operations with more than 4,096 output files. If recovery copies remain, the pane shows their paths.
 
 Use **Files -> Pack** (`Alt+F5`) and choose ZIP or 7z for the selected local files and folders. Pack uses the focused item when nothing is selected. Use **Files -> Unpack** (`Alt+F6`) on a focused or selected ZIP archive to extract it to a destination folder.
 

@@ -347,7 +347,7 @@ Watcher rules:
 - The RedSalamander hot-reload flow owns the main document. The RedMonitor watcher owns the independent viewer profile.
 
 Merge policy after a valid external reload:
-- Disk is authoritative for persisted main-app user-editable sections such as `theme`, `ui`, `plugins`, `connections`, `extensions`, `shortcuts`, `cache`, `fileOperations`, `compareDirectories`, `hotPaths`, `mainMenu`, `startup`, `search`, and folder preference fields.
+- Disk is authoritative for persisted main-app user-editable sections such as `theme`, `ui`, `plugins`, `connections`, `extensions`, `shortcuts`, `cache`, `fileOperations`, `confirmations`, `compareDirectories`, `hotPaths`, `mainMenu`, `startup`, `search`, and folder preference fields.
 - RedSalamander Preferences persists the main document. RedMonitor migration can read the historical Monitor section from a legacy main file.
 - Runtime session state is preserved for already-open windows and current pane navigation.
 - Preserved runtime window placements are the placements of currently open modeless/top-level windows already running in the process.
@@ -1031,6 +1031,22 @@ object tokens are task state and are never persisted as Preferences.
   - `deleteRecycleBinMaxConcurrency`
   - `recycleBinBatchSize`
   - `searchMaxDirectoryWalkers`
+
+## Confirmation
+
+Preferences **Confirmation** stores optional prompts for routine file operations under `confirmations.confirmOn`.
+
+| Field | Type and default | When enabled |
+|---|---|---|
+| `copy` | Boolean, `false` | Ask before a routine Copy. |
+| `move` | Boolean, `false` | Ask before a routine Move. |
+| `paste` | Boolean, `false` | Ask before pasting files or folders. |
+| `dragDrop` | Boolean, `false` | Ask before a file transfer started by drag and drop. |
+| `delete` | Boolean, `false` | Ask before ordinary deletion to the Recycle Bin. |
+
+Routine Copy and Move include pane commands, including F5/F6, and Find results transferred to the other pane. Paste and drag and drop use their own switches even when the underlying transfer is a Copy or Move. Explicit folder pickers, Compare review, inline rename, and archive cleanup retain their own decisions. Each operation has one origin for optional confirmation.
+
+An absent or non-object `confirmations` or `confirmOn` uses the defaults. Missing or non-Boolean values use `false` independently, and the loader ignores unknown members inside these two objects. The canonical writer emits the enabled fields and omits the entire section when all five are off. `HasNonDefaultConfirmationSettings` supplies the common pruning rule. Mandatory conflict, safety, and permanent-delete decisions continue to follow the [File Operations contract](../FileSystem/FileSystem_FileOperations.md).
 
 ## Folders (multi-pane)
 

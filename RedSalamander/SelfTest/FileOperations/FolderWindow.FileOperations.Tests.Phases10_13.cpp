@@ -1207,6 +1207,7 @@ case SelfTestState::Step::Phase10_PermanentDelete:
             if (prompt.presentation != expectedPresentation || prompt.title != expectedTitle || prompt.buttons != HOST_PROMPT_BUTTONS_OK_CANCEL ||
                 ! prompt.hasFileOperationOptions || prompt.fileOperationOptions.sizeBytes != sizeof(HostFileOperationPromptOptions) ||
                 prompt.fileOperationOptions.linkPolicy != HOST_FILE_OPERATION_LINK_PRESERVE ||
+                prompt.fileOperationOptions.collisionPolicy != HOST_FILE_OPERATION_COLLISION_ASK ||
                 prompt.fileOperationOptions.executionMode != HOST_FILE_OPERATION_EXECUTION_PARALLEL ||
                 prompt.fileOperationOptions.verificationAvailability != expectedVerificationAvailability)
             {
@@ -1274,6 +1275,7 @@ case SelfTestState::Step::Phase10_PermanentDelete:
         HostFileOperationPromptOptions acceptedOptions{};
         acceptedOptions.sizeBytes       = sizeof(acceptedOptions);
         acceptedOptions.linkPolicy      = HOST_FILE_OPERATION_LINK_SKIP;
+        acceptedOptions.collisionPolicy = HOST_FILE_OPERATION_COLLISION_SKIP;
         acceptedOptions.verifyAfterCopy = 1u;
         // A capability response that exceeded the confirmation budget keeps the user's Verify
         // intent intact; execution, not the prompt, resolves exact proof availability.
@@ -1307,6 +1309,11 @@ case SelfTestState::Step::Phase10_PermanentDelete:
         if (! capturedPlans || capturedPlans->empty())
         {
             Fail(L"Accepted Copy confirmation did not publish an immutable plan group.");
+            return true;
+        }
+        if (capturedTask->_conflictArbiter.presetPolicy != FileOperations::PresetCollisionPolicy::Skip)
+        {
+            Fail(L"Accepted Copy confirmation did not seed the Skip policy before starting.");
             return true;
         }
         for (const FileOperations::FileOperationPlan& plan : *capturedPlans)
@@ -1821,11 +1828,20 @@ case SelfTestState::Step::Phase10_PermanentDelete:
 }
 case SelfTestState::Step::Phase10_DeferredConsentAndRecycleEscalation:
 {
-    constexpr wchar_t kRecycleFailurePathEnvVar[] = L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_PATH";
-    const ULONGLONG nowTick                       = GetTickCount64();
+    constexpr wchar_t kRecycleFailurePathEnvVar[]       = L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_PATH";
+    constexpr wchar_t kRecycleLongPathEnvVar[]          = L"REDSALAMANDER_FILEOPS_RECYCLE_LONG_PATH";
+    constexpr wchar_t kRecycleRenameWitnessPathEnvVar[] = L"REDSALAMANDER_FILEOPS_RECYCLE_RENAME_WITNESS_PATH";
+    const ULONGLONG nowTick                             = GetTickCount64();
     if (HasTimedOut(state, nowTick, 120'000ull))
     {
+        if (state.stepState >= 11 && state.taskA)
+        {
+            if (auto* task = state.fileOps->FindTask(state.taskA.value()))
+                task->RequestCancel();
+        }
         static_cast<void>(SetEnvironmentVariableW(kRecycleFailurePathEnvVar, nullptr));
+        static_cast<void>(SetEnvironmentVariableW(kRecycleLongPathEnvVar, nullptr));
+        static_cast<void>(SetEnvironmentVariableW(kRecycleRenameWitnessPathEnvVar, nullptr));
         SetFileOpsRecycleDeleteReceiptFaultForSelfTest(FileOpsRecycleDeleteReceiptFaultForSelfTest::None);
         ReleaseFileOpsRecycleEscalationBeforeBindPauseForSelfTest();
         SetFileOpsRecycleEscalationBeforeBindPauseForSelfTest(false);
@@ -1840,6 +1856,20 @@ case SelfTestState::Step::Phase10_DeferredConsentAndRecycleEscalation:
     const std::filesystem::path escalationSource = state.tempRoot / L"recycle-escalation.bin";
     const std::filesystem::path swapSource       = state.tempRoot / L"recycle-swap.bin";
     const std::filesystem::path swapOriginal     = state.tempRoot / L"recycle-swap-original.bin";
+    const std::filesystem::path longSource       = state.tempRoot / std::wstring(180u, L'l') / (std::wstring(100u, L'f') + L".bin");
+    const std::filesystem::path ordinarySource   = state.tempRoot / L"recycle-long-sibling.bin";
+    const std::filesystem::path readonlySource   = state.tempRoot / L"recycle-long-readonly-sibling.bin";
+    const auto witnessPath             = [](const std::filesystem::path& path) { return std::filesystem::path(path.native() + L".selftest-recycled"); };
+    const auto clearLongRecycleFixture = [&]() noexcept
+    {
+        static_cast<void>(SetEnvironmentVariableW(kRecycleLongPathEnvVar, nullptr));
+        static_cast<void>(SetEnvironmentVariableW(kRecycleRenameWitnessPathEnvVar, nullptr));
+        if (GetFileAttributesW(readonlySource.c_str()) != INVALID_FILE_ATTRIBUTES)
+            static_cast<void>(SetFileAttributesW(readonlySource.c_str(), FILE_ATTRIBUTE_NORMAL));
+        const auto readonlyWitness = witnessPath(readonlySource);
+        if (GetFileAttributesW(readonlyWitness.c_str()) != INVALID_FILE_ATTRIBUTES)
+            static_cast<void>(SetFileAttributesW(readonlyWitness.c_str(), FILE_ATTRIBUTE_NORMAL));
+    };
 
     if (state.stepState == 0)
     {
@@ -2449,6 +2479,112 @@ case SelfTestState::Step::Phase10_DeferredConsentAndRecycleEscalation:
         }
         static_cast<void>(SetEnvironmentVariableW(kRecycleFailurePathEnvVar, nullptr));
         AppendLog(L"Phase10 exact Recycle Skip retained the real file and linked its result");
+        state.stepState = 11;
+        return false;
+    }
+
+    if (state.stepState == 11)
+    {
+        const auto siblings = std::format(L"{}|{}", ordinarySource.native(), readonlySource.native());
+        if (longSource.native().size() <= MAX_PATH || ! WriteTestFile(longSource, 1536u) || ! WriteTestFile(ordinarySource, 1024u) ||
+            ! WriteTestFile(readonlySource, 2048u) || ! SetFileAttributesW(readonlySource.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE) ||
+            ! SetEnvironmentVariableW(kRecycleLongPathEnvVar, longSource.c_str()) ||
+            ! SetEnvironmentVariableW(kRecycleRenameWitnessPathEnvVar, siblings.c_str()))
+        {
+            clearLongRecycleFixture();
+            Fail(L"Could not prepare the long Recycle file and its short siblings.");
+            return true;
+        }
+        state.taskA = StartFileOperationAndGetId(state.fileOps,
+                                                 FILESYSTEM_DELETE,
+                                                 FolderWindow::Pane::Left,
+                                                 std::nullopt,
+                                                 state.fsLocal,
+                                                 {longSource, ordinarySource, readonlySource},
+                                                 {},
+                                                 FILESYSTEM_FLAG_USE_RECYCLE_BIN,
+                                                 false,
+                                                 0,
+                                                 FolderWindow::FileOperationState::ExecutionMode::BulkItems);
+        if (! state.taskA)
+        {
+            clearLongRecycleFixture();
+            Fail(L"Could not admit the long Recycle fixture.");
+            return true;
+        }
+        state.stepState = 12;
+        return false;
+    }
+    if (state.stepState == 12)
+    {
+        auto* task        = state.fileOps->FindTask(state.taskA.value());
+        const auto prompt = TryGetConflictPromptCopy(task);
+        if (! prompt)
+            return false;
+        if (! prompt->deferredConsent || prompt->status != COPYENGINE_E_RECYCLE_PATH_TOO_LONG || prompt->sourcePath != longSource.native() ||
+            prompt->bucket != ConflictBucket::RecycleFailed || ! prompt->sourceIdentity || prompt->applyToAllEligible || prompt->skipAllEligible ||
+            prompt->defaultAction != ConflictAction::Cancel || prompt->escapeAction != ConflictAction::Cancel ||
+            ! PromptHasAction(*prompt, ConflictAction::PermanentDelete) || ! PromptHasAction(*prompt, ConflictAction::Skip) ||
+            PromptHasAction(*prompt, ConflictAction::PermanentDeleteAll))
+        {
+            task->RequestCancel();
+            clearLongRecycleFixture();
+            Fail(L"The long-path refusal must prompt for that exact item with Cancel as its default.");
+            return true;
+        }
+        task->DebugSubmitCurrentConflictDecision(ConflictAction::Skip, false);
+        state.stepState = 13;
+        return false;
+    }
+    if (state.stepState == 13)
+    {
+        const auto completed = state.completedTasks.find(state.taskA.value());
+        if (completed == state.completedTasks.end())
+            return false;
+        const auto ordinaryWitness     = witnessPath(ordinarySource);
+        const auto readonlyWitness     = witnessPath(readonlySource);
+        const DWORD readonlyAttributes = GetFileAttributesW(readonlyWitness.c_str());
+        std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> summaries;
+        state.fileOps->CollectCompletedTasks(summaries);
+        const auto result      = std::ranges::find_if(summaries, [&](const auto& summary) noexcept { return summary.taskId == state.taskA.value(); });
+        const auto& completion = completed->second;
+        const auto hasResult   = [&](size_t index,
+                                     const std::filesystem::path& path,
+                                     HRESULT status,
+                                     FileOperations::ItemCompletion itemCompletion,
+                                     FileOperations::SourceDisposition disposition) noexcept
+        {
+            const auto& item = completion.sourceItemResults[index];
+            return item && item->finalSourcePath == path.native() && item->status == status && item->completion == itemCompletion &&
+                   item->sourceDisposition == disposition;
+        };
+        const bool exactResults = completion.sourceItemResults.size() == 3u &&
+                                  hasResult(0u, longSource, S_FALSE, FileOperations::ItemCompletion::Skipped, FileOperations::SourceDisposition::Retained) &&
+                                  hasResult(1u, ordinarySource, S_OK, FileOperations::ItemCompletion::Completed, FileOperations::SourceDisposition::Removed) &&
+                                  hasResult(2u, readonlySource, S_OK, FileOperations::ItemCompletion::Completed, FileOperations::SourceDisposition::Removed);
+        const bool exactSummary =
+            result != summaries.end() && result->skippedItemCount == 1u && result->removedSourceCount == 2u && result->unknownSourceCount == 0u;
+        const bool retainedLong     = FilesEqualBytes(longSource, skipReference);
+        const bool ordinaryRecycled = FileSizeEquals(ordinaryWitness, 1024u) && GetFileAttributesW(ordinarySource.c_str()) == INVALID_FILE_ATTRIBUTES;
+        const bool readOnlyRecycled = FileSizeEquals(readonlyWitness, 2048u) && readonlyAttributes != INVALID_FILE_ATTRIBUTES &&
+                                      (readonlyAttributes & FILE_ATTRIBUTE_READONLY) != 0u &&
+                                      GetFileAttributesW(readonlySource.c_str()) == INVALID_FILE_ATTRIBUTES;
+        clearLongRecycleFixture();
+        if (completion.hr != S_FALSE || completion.consentPromptCount != 1u || completion.conflictPromptCount != 0u || ! exactResults || ! exactSummary ||
+            ! retainedLong || ! ordinaryRecycled || ! readOnlyRecycled)
+        {
+            Fail(std::format(L"Long Recycle Skip did not retain the exact long file and recycle both short items (hr=0x{:08X}, consents={}, conflicts={}, "
+                             L"results={}, summary={}, retainedLong={}, ordinaryRecycled={}, readOnlyRecycled={}).",
+                             static_cast<unsigned long>(completion.hr),
+                             completion.consentPromptCount,
+                             completion.conflictPromptCount,
+                             exactResults,
+                             exactSummary,
+                             retainedLong,
+                             ordinaryRecycled,
+                             readOnlyRecycled));
+            return true;
+        }
         NextStep(state, SelfTestState::Step::Phase10_RecycleDestroyedIsNeverRecycled);
         return false;
     }
@@ -5120,17 +5256,40 @@ case SelfTestState::Step::Phase10_ClipboardAdmissionAndRetainedActions:
 
     FolderWindow::FileOperationState::Task r1aCanceledTask(*state.fileOps);
     r1aCanceledTask._operation   = FILESYSTEM_MOVE;
-    r1aCanceledTask._sourcePaths = {std::filesystem::path(L"r1a-canceled-root-a"), std::filesystem::path(L"r1a-canceled-root-b")};
+    r1aCanceledTask._sourcePaths = {std::filesystem::path(L"r1a-canceled-root-a"),
+                                    std::filesystem::path(L"r1a-canceled-root-b"),
+                                    std::filesystem::path(L"r1a-canceled-root-c"),
+                                    std::filesystem::path(L"r1a-canceled-root-d")};
+    FileOperations::TransferPlan nativeRoots{};
+    nativeRoots.strategy = FileOperations::OperationStrategy::Native;
+    nativeRoots.selectedItems.resize(2u);
+    FileOperations::TransferPlan managedRoot{};
+    managedRoot.strategy = FileOperations::OperationStrategy::Managed;
+    managedRoot.selectedItems.resize(1u);
+    FileOperations::TransferPlan copyOnlyRoot{};
+    copyOnlyRoot.strategy = FileOperations::OperationStrategy::CopyOnly;
+    copyOnlyRoot.selectedItems.resize(1u);
+    auto canceledPlans = std::make_shared<FileOperations::FileOperationPlanGroup>();
+    canceledPlans->emplace_back(std::move(nativeRoots));
+    canceledPlans->emplace_back(std::move(managedRoot));
+    canceledPlans->emplace_back(std::move(copyOnlyRoot));
+    r1aCanceledTask.StorePlans(std::move(canceledPlans));
     r1aCanceledTask.InitializeSourceItemResultBuilders();
     static_cast<void>(r1aCanceledTask.FinalizeTypedItemResults(HRESULT_FROM_WIN32(ERROR_CANCELLED)));
-    const bool canceledPreparingDense = std::ranges::all_of(r1aCanceledTask._sourceItemResultBuilders,
-                                                            [](const auto& builder) noexcept
+    const bool canceledPreparingDense  = std::ranges::all_of(r1aCanceledTask._sourceItemResultBuilders,
+                                                             [](const auto& builder) noexcept
     {
         return builder.terminal.has_value() && builder.terminal->status == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
                builder.terminal->publication == FileOperations::PublicationState::NotAttempted &&
                builder.terminal->sourceDisposition == FileOperations::SourceDisposition::Retained &&
                builder.terminal->completion == FileOperations::ItemCompletion::Canceled;
     });
+    const auto& canceledResults        = r1aCanceledTask._sourceItemResultBuilders;
+    const bool canceledStrategiesMatch = canceledPreparingDense && canceledResults.size() == 4u &&
+                                         canceledResults[0].terminal->strategy == FileOperations::OperationStrategy::Native &&
+                                         canceledResults[1].terminal->strategy == FileOperations::OperationStrategy::Native &&
+                                         canceledResults[2].terminal->strategy == FileOperations::OperationStrategy::Managed &&
+                                         canceledResults[3].terminal->strategy == FileOperations::OperationStrategy::CopyOnly;
 
     FolderWindow::FileOperationState::Task r1aDuplicateTask(*state.fileOps);
     r1aDuplicateTask._operation   = FILESYSTEM_COPY;
@@ -5194,9 +5353,115 @@ case SelfTestState::Step::Phase10_ClipboardAdmissionAndRetainedActions:
         return true;
     }
     if (r1aPendingResultCount != 0u || r1aTerminalStoreCount != kR1aBuilderCount || ! duplicateStorePreservedFirst ||
-        clipboardGateMutationPermitCount != kR1aGateDecisionCount / 2u || ! canceledPreparingDense)
+        clipboardGateMutationPermitCount != kR1aGateDecisionCount / 2u || ! canceledStrategiesMatch)
     {
         Fail(L"R1a terminal funnel still permits E_PENDING synthesis, terminal overwrite, or mutation after a failed clipboard gate.");
+        return true;
+    }
+
+    // Cancel with an unchanged Cut before its readiness gate opens. Paste may then reserve that
+    // same sequence. Cancel the retry from inside its successful clear to check the late receipt.
+    constexpr uint32_t kCanceledSequence = 0xF4500104u;
+    constexpr HRESULT kCanceled          = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    auto readinessRelease                = std::make_shared<std::atomic<bool>>(false);
+    auto clearCalls                      = std::make_shared<unsigned int>(0u);
+    const auto startCut = [&](uint32_t sequence, std::function<HRESULT()> clear, std::function<HRESULT()> ready = {}, HRESULT* admitHr = nullptr)
+    {
+        return StartFileOperationAndGetId(state.fileOps,
+                                          FILESYSTEM_MOVE,
+                                          FolderWindow::Pane::Left,
+                                          FolderWindow::Pane::Right,
+                                          state.fsLocal,
+                                          {duplicateSource},
+                                          destinationRoot,
+                                          FILESYSTEM_FLAG_NONE,
+                                          false,
+                                          0u,
+                                          FolderWindow::FileOperationState::ExecutionMode::PerItem,
+                                          false,
+                                          state.fsLocal,
+                                          {},
+                                          sequence,
+                                          std::move(clear),
+                                          std::move(ready),
+                                          admitHr);
+    };
+    const auto canceledBeforeReady = startCut(kCanceledSequence,
+                                              [clearCalls]() noexcept
+    {
+        ++*clearCalls;
+        return S_OK;
+    },
+                                              [readinessRelease]() noexcept
+    {
+        readinessRelease->wait(false, std::memory_order_acquire);
+        return S_OK;
+    });
+    auto* const pendingCut         = canceledBeforeReady ? state.fileOps->FindTask(canceledBeforeReady.value()) : nullptr;
+    if (pendingCut)
+        pendingCut->RequestCancel();
+    readinessRelease->store(true, std::memory_order_release);
+    readinessRelease->notify_all();
+    const auto waitForCut = [&](uint64_t id)
+    {
+        return RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept { return state.completedTasks.contains(id); },
+                                                             {.timeout = SelfTest::Scale(std::chrono::seconds(10)), .operationName = L"Cut cancellation"});
+    };
+    if (! pendingCut || ! waitForCut(canceledBeforeReady.value()).conditionMet || *clearCalls != 0u ||
+        state.completedTasks.at(canceledBeforeReady.value()).hr != kCanceled)
+    {
+        Fail(L"Cut canceled before readiness called its clipboard barrier or failed to stop.");
+        return true;
+    }
+
+    std::optional<uint64_t> lateCut;
+    lateCut = startCut(kCanceledSequence,
+                       [&]() noexcept
+    {
+        ++*clearCalls;
+        if (auto* running = lateCut ? state.fileOps->FindTask(lateCut.value()) : nullptr)
+            running->RequestCancel();
+        return S_OK;
+    });
+    if (! lateCut || ! waitForCut(lateCut.value()).conditionMet || *clearCalls != 1u || state.completedTasks.at(lateCut.value()).hr != kCanceled ||
+        ! FileSizeEquals(duplicateSource, 4096u) || std::filesystem::exists(destinationRoot / duplicateSource.filename()))
+    {
+        Fail(L"Cut canceled at a successful clipboard clear failed to release in order or changed a file.");
+        return true;
+    }
+    state.fileOps->CollectCompletedTasks(summaries);
+    const auto lateSummary   = std::ranges::find(summaries, lateCut.value(), &FolderWindow::FileOperationState::CompletedTaskSummary::taskId);
+    HRESULT consumedReentry  = S_OK;
+    HRESULT ambiguousReentry = S_OK;
+    if (lateSummary == summaries.end() || ! lateSummary->clipboardMoveConsumed ||
+        ! state.fileOps->DebugValidateRetainedSourceActionForSelfTest(lateCut.value(), state.fsLocal.get()) ||
+        startCut(kCanceledSequence, []() noexcept { return E_UNEXPECTED; }, {}, &consumedReentry) ||
+        consumedReentry != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) ||
+        startCut(kFailedClearSequence, []() noexcept { return E_UNEXPECTED; }, {}, &ambiguousReentry) ||
+        ambiguousReentry != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
+    {
+        Fail(L"Cut lost the late consumption receipt or reused a consumed or ambiguous sequence.");
+        return true;
+    }
+
+    // The completed task must hold identity bytes only. Move the original aside and confirm
+    // that a replacement at the same name is refused, then put the original fixture back.
+    const auto savedOriginal = sourceRoot / L"late-cut-original.bin";
+    std::error_code recoveryError;
+    std::filesystem::rename(duplicateSource, savedOriginal, recoveryError);
+    if (recoveryError)
+    {
+        Fail(L"Late Cut recovery kept the source open after completion.");
+        return true;
+    }
+    const bool replacementRejected =
+        WriteTestFile(duplicateSource, 4096u) && ! state.fileOps->DebugValidateRetainedSourceActionForSelfTest(lateCut.value(), state.fsLocal.get());
+    std::filesystem::remove(duplicateSource, recoveryError);
+    if (! recoveryError)
+        std::filesystem::rename(savedOriginal, duplicateSource, recoveryError);
+    if (! replacementRejected || recoveryError || ! state.fileOps->DebugValidateRetainedSourceActionForSelfTest(lateCut.value(), state.fsLocal.get()))
+    {
+        Fail(L"Late Cut recovery did not distinguish the original source from its same-name replacement.");
         return true;
     }
 
@@ -7784,10 +8049,10 @@ case SelfTestState::Step::Phase11_BridgeMultiFolderParallelCopyInFlightLines:
     const auto metadataSummary = std::find_if(metadataSummaries.begin(), metadataSummaries.end(), [&](const auto& value) noexcept {
         return state.taskA.has_value() && value.taskId == state.taskA.value();
     });
-    // I35 R5.4: unbound created-directory metadata joins the one per-task note; no Warning per directory.
+    // I35 R5.4: Count just the folder note. A generic file note does not prove folder disclosure.
     const auto directoryMetadataNotes =
         metadataSummary == metadataSummaries.end() ? 0 : std::ranges::count_if(metadataSummary->issueDiagnostics, [](const auto& issue) noexcept {
-        return issue.category == L"metadata.basic.unsupported" && issue.severity == FolderWindow::FileOperationState::DiagnosticSeverity::Info;
+        return issue.category == L"metadata.directory.unsupported" && issue.severity == FolderWindow::FileOperationState::DiagnosticSeverity::Info;
     });
     const bool directoryMetadataWarning = metadataSummary != metadataSummaries.end() && std::ranges::any_of(metadataSummary->issueDiagnostics,
                                                                                                             [](const auto& issue) noexcept
@@ -7797,7 +8062,7 @@ case SelfTestState::Step::Phase11_BridgeMultiFolderParallelCopyInFlightLines:
     });
     if (directoryMetadataNotes != 1 || directoryMetadataWarning)
     {
-        Fail(std::format(L"Bridge multi-folder copy expected exactly one per-task metadata note and no metadata Warning (notes={}, warning={}).",
+        Fail(std::format(L"Bridge multi-folder copy expected exactly one per-task folder metadata note and no metadata Warning (notes={}, warning={}).",
                          directoryMetadataNotes,
                          directoryMetadataWarning));
         return true;

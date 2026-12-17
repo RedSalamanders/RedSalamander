@@ -141,9 +141,15 @@ Describe 'Reviewed R0e source identity' {
         $root=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
         $source=[IO.File]::ReadAllText((Join-Path $root 'RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Phases05_06.cpp'))
         $identity = Get-RSR0eCaseIdentity -Candidate -SourceText $source
-        $identity.full | Should Be 'EB404DC94BFC5AA942620D902A12A4CD793CB45A11CCC195D745F5E120D26361'
+        $identity.full | Should Be '484F5EC065FD2F3BFCC694527623DD434190881C1E1D63E9ED69618FAD73CEFF'
         $identity.prefix | Should Be 'E5BDBF77A737E15012F0FD30DA7741B07739ECD83393B62623CD3FB9B59BBA59'
-        $identity.suffix | Should Be 'A4E48DE1092DFF6E90B5ADEA848BF0C95452CE3CDF75BEE5CD8D134EC01CE68D'
+        $identity.suffix | Should Be '4AAB5F35C042B20731A4A54C6F4D4DCE223B01CE568AD51F40844D4AD0F97D3D'
+        $mutated=$source.Replace('freshAtomicWriter.ProbeCount() == 1u', 'freshAtomicWriter.ProbeCount() == 2u')
+        $mutated | Should Not Be $source
+        Assert-R0eThrows { Get-RSR0eCaseIdentity $mutated -Candidate } 'R0e'
+        $mutated=$source.Replace('chooseRetry && ! scenario.rewriteDestination', 'chooseRetry')
+        $mutated | Should Not Be $source
+        Assert-R0eThrows { Get-RSR0eCaseIdentity $mutated -Candidate } 'R0e'
         $mutated=$source.Replace("kR0ePerfIterations = 4'096u", "kR0ePerfIterations = 4'095u")
         $mutated | Should Not Be $source
         Assert-R0eThrows { Get-RSR0eCaseIdentity $mutated } 'R0e'

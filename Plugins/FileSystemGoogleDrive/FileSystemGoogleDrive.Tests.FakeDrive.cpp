@@ -5,6 +5,7 @@
 #include "LoopbackHttpFixture.h"
 
 #include "FileSystemGoogleDrive.h"
+#include "PlugInterfaces/FileSystemWriterReplacement.h"
 
 #include <algorithm>
 #include <atomic>
@@ -17,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -247,6 +249,34 @@ public:
         }
     }
 
+    enum class OccupantChange
+    {
+        Identity,
+        Revision,
+    };
+
+    // Keep the entire timestamp-based observation fixed while replacing one proof key.
+    [[nodiscard]] bool ChangeOccupantAtSameTime(std::string_view path, OccupantChange change, std::vector<uint8_t> bytes)
+    {
+        std::scoped_lock lock(_mutex);
+        DriveFile* file = FindByPathLocked(path);
+        if (! file || file->mimeType == kFolderMime)
+            return false;
+        if (change == OccupantChange::Identity)
+            file->id = std::format("gd-{}", ++_nextId);
+        else
+            file->version = ++_nextVersion;
+        file->bytes = std::move(bytes);
+        return true;
+    }
+
+    [[nodiscard]] std::optional<DriveFile> SnapshotFile(std::string_view path) const
+    {
+        std::scoped_lock lock(_mutex);
+        const DriveFile* file = FindByPathLocked(path);
+        return file ? std::optional(*file) : std::nullopt;
+    }
+
     [[nodiscard]] bool SeedDuplicate(std::string_view path)
     {
         std::scoped_lock lock(_mutex);
@@ -266,6 +296,16 @@ public:
         std::scoped_lock lock(_mutex);
         const DriveFile* file = FindByPathLocked(path);
         return file != nullptr && ! file->trashed;
+    }
+
+    [[nodiscard]] bool AddLateChildAfterMoveFrom(std::string_view path)
+    {
+        std::scoped_lock lock(_mutex);
+        const DriveFile* folder = FindByPathLocked(path);
+        if (! folder || folder->mimeType != kFolderMime)
+            return false;
+        _lateChildParentId = folder->id;
+        return true;
     }
 
     void MutationCommitFailureSnapshot(FileSystemOperation operation, bool arm, unsigned int& requests, unsigned int& commits)
@@ -800,12 +840,19 @@ private:
                 file.parents.push_back(add);
             }
         }
-        if (const std::string remove = request.Query("removeParents"); ! remove.empty())
+        const std::string remove = request.Query("removeParents");
+        if (! remove.empty())
         {
             std::erase(file.parents, remove);
         }
         Touch(file);
-        return JsonResponse(200, FileJsonLocked(file));
+        auto response = JsonResponse(200, FileJsonLocked(file));
+        if (! _lateChildParentId.empty() && remove == _lateChildParentId)
+        {
+            DriveFile& child = AddLocked("late.bin", std::exchange(_lateChildParentId, {}), false);
+            child.bytes      = {0x69u};
+        }
+        return response;
     }
 
     [[nodiscard]] LoopbackHttpResponse HandleCopyLocked(const LoopbackHttpRequest& request, const DriveFile& source)
@@ -887,6 +934,7 @@ private:
     std::string _origin;
     std::vector<DriveFile> _files;
     std::map<std::string, UploadSession> _uploads;
+    std::string _lateChildParentId;
     unsigned int _nextId         = 0u;
     unsigned int _nextVersion    = 1u;
     bool _failCopyAfterCommit    = false;
@@ -1177,6 +1225,207 @@ void RunDriveStalledRequestCancelSelfTests(unsigned int& passed, unsigned int& f
         DebugCheck(false, L"Google Drive stalled-request proof should not throw std::exception", passed, failed);
     }
 }
+void RunDriveMoveMergeSelfTests(unsigned int& passed, unsigned int& failed) noexcept
+{
+    struct MoveReceipt final : IFileSystemCallback
+    {
+        HRESULT status = E_PENDING;
+        std::optional<FileSystemItemMutationResult> result;
+
+        HRESULT STDMETHODCALLTYPE FileSystemProgress(FileSystemOperation,
+                                                     unsigned long,
+                                                     unsigned long,
+                                                     uint64_t,
+                                                     uint64_t,
+                                                     const wchar_t*,
+                                                     const wchar_t*,
+                                                     uint64_t,
+                                                     uint64_t,
+                                                     FileSystemOptions*,
+                                                     uint64_t,
+                                                     void*) noexcept override
+        {
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FileSystemItemCompleted(FileSystemOperation,
+                                                          unsigned long,
+                                                          const wchar_t*,
+                                                          const wchar_t*,
+                                                          HRESULT itemStatus,
+                                                          const FileSystemItemMutationResult* receipt,
+                                                          FileSystemOptions*,
+                                                          void*) noexcept override
+        {
+            status = itemStatus;
+            if (receipt)
+                result = *receipt;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FileSystemShouldCancel(BOOL* cancel, void*) noexcept override
+        {
+            *cancel = FALSE;
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FileSystemIssue(FileSystemOperation,
+                                                  const wchar_t*,
+                                                  const wchar_t*,
+                                                  HRESULT,
+                                                  FileSystemIssueAction* action,
+                                                  IFileSystemBoundObject** expectedDestination,
+                                                  FileSystemOptions*,
+                                                  void*) noexcept override
+        {
+            *action              = FileSystemIssueAction::Cancel;
+            *expectedDestination = nullptr;
+            return S_OK;
+        }
+    };
+
+    try
+    {
+        FakeDriveEndpoint endpoint;
+        if (! DebugCheck(SUCCEEDED(endpoint.Start()), L"Google Drive Move merge fixture should start", passed, failed))
+            return;
+        const std::wstring origin = endpoint.Origin();
+        ConfigureFakeDrive(origin.c_str(), true);
+        const auto restore = wil::scope_exit([&]() noexcept
+        {
+            ConfigureFakeDrive(nullptr, false);
+            endpoint.Stop();
+        });
+        wil::com_ptr<FileSystemGoogleDrive> fileSystem;
+        fileSystem.attach(new (std::nothrow) FileSystemGoogleDrive(nullptr));
+        if (! DebugCheck(fileSystem && SUCCEEDED(fileSystem->SetConfiguration(R"({"connectTimeoutMs":2000,"requestTimeoutMs":3000})")),
+                         L"Google Drive Move merge fixture should configure an instance",
+                         passed,
+                         failed))
+            return;
+
+        constexpr wchar_t kMyDrive[]     = L"/@conn:google-drive-selftest";
+        constexpr wchar_t kSharedDrive[] = L"/@conn:google-drive-shared-selftest";
+        FileSystemArenaOwner arena;
+        wil::com_ptr<IFileSystemRouteCapabilities> route;
+        if (! DebugCheck(SUCCEEDED(arena.Initialize(8192u)) && fileSystem.try_query_to(route.put()), L"Drive should expose typed route facts", passed, failed))
+            return;
+        FileSystemRouteFacts myDrive{.sizeBytes = sizeof(FileSystemRouteFacts)};
+        FileSystemRouteFacts sharedDrive{.sizeBytes = sizeof(FileSystemRouteFacts)};
+        const HRESULT myRouteHr     = route->GetRouteFacts(kMyDrive, FILESYSTEM_MOVE, arena.Get(), &myDrive);
+        const std::wstring myRootId = myDrive.rootId ? myDrive.rootId : L"";
+        const HRESULT sharedRouteHr = route->GetRouteFacts(kSharedDrive, FILESYSTEM_MOVE, arena.Get(), &sharedDrive);
+        DebugCheck(myRouteHr == S_OK && sharedRouteHr == S_OK && myDrive.nativeMoveOperation && sharedDrive.nativeMoveOperation && ! myRootId.empty() &&
+                       sharedDrive.rootId && myRootId != sharedDrive.rootId,
+                   L"My Drive and shared Drive should describe distinct roots with same-root Native Move",
+                   passed,
+                   failed);
+
+        for (const bool shared : {false, true})
+        {
+            const std::string fixture       = shared ? "/shared-merge" : "/my-merge";
+            const std::wstring providerRoot = std::wstring(shared ? kSharedDrive : kMyDrive) + (shared ? L"/shared-merge" : L"/my-merge");
+            const std::string sourceNested  = fixture + "/source/nested";
+            const std::string targetNested  = fixture + "/target/source/nested";
+            endpoint.Drive().SeedFile(sourceNested + "/initial.bin", {0x4bu});
+            endpoint.Drive().SeedFolder(targetNested);
+            if (! DebugCheck(endpoint.Drive().AddLateChildAfterMoveFrom(sourceNested), L"Arm the late child after the source listing", passed, failed))
+                return;
+
+            const auto source = providerRoot + L"/source";
+            const auto target = providerRoot + L"/target";
+            MoveReceipt capture;
+            const wchar_t* sources[] = {source.c_str()};
+            const HRESULT moved = shared
+                                      ? fileSystem->MoveItems(sources, 1u, target.c_str(), FILESYSTEM_FLAG_NONE, nullptr, &capture, nullptr)
+                                      : fileSystem->MoveItem(source.c_str(), (target + L"/source").c_str(), FILESYSTEM_FLAG_NONE, nullptr, &capture, nullptr);
+            DebugCheck(moved == S_OK && capture.status == S_OK && capture.result && capture.result->outcomeKnown && capture.result->mutationCommitted &&
+                           capture.result->originalStillPresent && endpoint.Server().RequestCount("DELETE") == 0u &&
+                           endpoint.Drive().Exists(sourceNested + "/late.bin") && ! endpoint.Drive().Exists(sourceNested + "/initial.bin") &&
+                           endpoint.Drive().Exists(targetNested + "/initial.bin") && ! endpoint.Drive().Exists(targetNested + "/late.bin"),
+                       L"A Native Move merge must preserve a child added after listing and report the retained source folder",
+                       passed,
+                       failed);
+        }
+
+        const auto patchRequests = endpoint.Server().RequestCount("PATCH");
+        const HRESULT cross      = fileSystem->MoveItem(L"/@conn:google-drive-selftest/my-merge/source",
+                                                        L"/@conn:google-drive-shared-selftest/shared-merge/foreign",
+                                                        FILESYSTEM_FLAG_NONE,
+                                                        nullptr,
+                                                        nullptr,
+                                                        nullptr);
+        DebugCheck(cross == HRESULT_FROM_WIN32(ERROR_NOT_SAME_DEVICE) && endpoint.Server().RequestCount("PATCH") == patchRequests,
+                   L"A Native Move cannot cross My Drive and a shared root",
+                   passed,
+                   failed);
+
+        CancelControl cancelled;
+        cancelled.abortRequested.store(true, std::memory_order_release);
+        FileSystemOptions options{};
+        options.sizeBytes        = sizeof(options);
+        options.linkPolicy       = FILESYSTEM_LINK_PRESERVE;
+        options.operationControl = &cancelled;
+        const HRESULT canceled   = fileSystem->MoveItem(L"/@conn:google-drive-selftest/my-merge/source",
+                                                        L"/@conn:google-drive-selftest/my-merge/target/source",
+                                                        FILESYSTEM_FLAG_NONE,
+                                                        &options,
+                                                        nullptr,
+                                                        nullptr);
+        DebugCheck(canceled == HRESULT_FROM_WIN32(ERROR_CANCELLED) && endpoint.Server().RequestCount("PATCH") == patchRequests &&
+                       endpoint.Server().RequestCount("DELETE") == 0u && endpoint.Drive().Exists("/my-merge/source/nested/late.bin"),
+                   L"A cancelled Native Move merge must leave the source and unpublished child in place",
+                   passed,
+                   failed);
+
+        MoveReceipt wholeFolder;
+        const HRESULT rehome = fileSystem->MoveItem(L"/@conn:google-drive-selftest/my-merge/source",
+                                                    L"/@conn:google-drive-selftest/my-merge/free-target",
+                                                    FILESYSTEM_FLAG_NONE,
+                                                    nullptr,
+                                                    &wholeFolder,
+                                                    nullptr);
+        DebugCheck(rehome == S_OK && wholeFolder.status == S_OK && wholeFolder.result && wholeFolder.result->mutationCommitted &&
+                       ! wholeFolder.result->originalStillPresent && endpoint.Server().RequestCount("PATCH") == patchRequests + 1u &&
+                       ! endpoint.Drive().Exists("/my-merge/source") && endpoint.Drive().Exists("/my-merge/free-target/nested/late.bin"),
+                   L"A free destination should still allow one Native Move of a whole subtree",
+                   passed,
+                   failed);
+
+        // The fake service lists children in seed order. Transfer one child before a later
+        // directory-on-file collision, and retain every live path from the grouped operation.
+        endpoint.Drive().SeedFile("/partial-merge/source/a-moved.bin", {0x61u});
+        endpoint.Drive().SeedFile("/partial-merge/source/z-clash/keep.bin", {0x62u});
+        endpoint.Drive().SeedFile("/partial-merge/target/source/z-clash", {0x63u});
+        MoveReceipt partial;
+        const HRESULT partialHr = fileSystem->MoveItem(L"/@conn:google-drive-selftest/partial-merge/source",
+                                                       L"/@conn:google-drive-selftest/partial-merge/target/source",
+                                                       FILESYSTEM_FLAG_NONE,
+                                                       nullptr,
+                                                       &partial,
+                                                       nullptr);
+        DebugCheck(partialHr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) && partial.status == partialHr && partial.result && ! partial.result->outcomeKnown &&
+                       partial.result->originalStillPresent,
+                   L"A later collision must yield an indeterminate merge receipt",
+                   passed,
+                   failed);
+        DebugCheck(endpoint.Drive().Exists("/partial-merge/target/source/a-moved.bin") && ! endpoint.Drive().Exists("/partial-merge/source/a-moved.bin") &&
+                       endpoint.Drive().Exists("/partial-merge/source/z-clash/keep.bin") && endpoint.Drive().Exists("/partial-merge/target/source/z-clash") &&
+                       endpoint.Server().RequestCount("DELETE") == 0u,
+                   L"The partial merge must keep the published child, untouched collision and remaining source",
+                   passed,
+                   failed);
+    }
+    catch (const std::bad_alloc&)
+    {
+        std::terminate();
+    }
+    catch (const std::exception&)
+    {
+        DebugCheck(false, L"Google Drive Move merge selftest should finish without exceptions", passed, failed);
+    }
+}
+
 void RunDriveRenameCollisionSelfTests(unsigned int& passed, unsigned int& failed) noexcept
 {
     try
@@ -1291,6 +1540,112 @@ void RunDriveRenameCollisionSelfTests(unsigned int& passed, unsigned int& failed
     }
 }
 
+void RunDriveReplacementObservationSelfTests(FakeDriveEndpoint& endpoint, FileSystemGoogleDrive& fileSystem, unsigned int& passed, unsigned int& failed)
+{
+    using FileSystemWriterReplacement::Observation;
+    constexpr std::string_view kFakePath = "/observed-occupant.txt";
+    constexpr wchar_t kPath[]            = L"/@conn:google-drive-selftest/observed-occupant.txt";
+    constexpr HRESULT kMismatch          = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    const std::vector<uint8_t> originalBytes(64u, 0x31u);
+    const std::vector<uint8_t> changedBytes(64u, 0x52u);
+    const std::vector<uint8_t> uploadedBytes(64u, 0x73u);
+    auto& drive        = endpoint.Drive();
+    const auto observe = [&](Observation& observed)
+    {
+        return fileSystem.GetFileBasicInformation(kPath, &observed.basic) == S_OK && observed.basic.sizeBytes == sizeof(observed) &&
+               observed.objectBytes != 0u && observed.revisionBytes != 0u && observed.basic.lastWriteTime != 0;
+    };
+    const auto open = [&](wil::com_ptr<IFileWriter>& writer, wil::com_ptr<IFileWriterExpectedReplacement>& replacement)
+    {
+        return fileSystem.CreateFileWriter(kPath, FILESYSTEM_FLAG_ALLOW_OVERWRITE, writer.put()) == S_OK && writer &&
+               writer->QueryInterface(IID_PPV_ARGS(replacement.put())) == S_OK && replacement;
+    };
+    const auto write = [&](IFileWriter& writer)
+    {
+        unsigned long written = 0u;
+        return writer.Write(uploadedBytes.data(), static_cast<unsigned long>(uploadedBytes.size()), &written) == S_OK && written == uploadedBytes.size();
+    };
+    const auto uploadRequests  = [&]() noexcept { return endpoint.Server().RequestCount("PATCH") + endpoint.Server().RequestCount("PUT"); };
+    const auto storedUnchanged = [&](const DriveFile& expected)
+    {
+        const auto actual = drive.SnapshotFile(kFakePath);
+        return actual && actual->id == expected.id && actual->version == expected.version && actual->modified == expected.modified &&
+               actual->bytes == expected.bytes;
+    };
+
+    for (const auto change : {FakeDrive::OccupantChange::Identity, FakeDrive::OccupantChange::Revision})
+    {
+        drive.SeedFile(kFakePath, originalBytes);
+        FileSystemBasicInformationWithSize metadata{};
+        if (! DebugCheck(fileSystem.GetFileBasicInformation(kPath, &metadata.basic) == S_OK && metadata.logicalSizeBytes == originalBytes.size(),
+                         L"Drive should return the observed size with the basic file metadata",
+                         passed,
+                         failed))
+            return;
+        Observation expected{};
+        const auto before = drive.SnapshotFile(kFakePath);
+        if (! DebugCheck(before && observe(expected) && drive.ChangeOccupantAtSameTime(kFakePath, change, changedBytes),
+                         L"Google Drive replacement test should capture the original and change one proof key",
+                         passed,
+                         failed))
+            return;
+
+        Observation current{};
+        const auto changed         = drive.SnapshotFile(kFakePath);
+        const bool changedIdentity = change == FakeDrive::OccupantChange::Identity;
+        if (! DebugCheck(changed && observe(current) && current.basic.lastWriteTime == expected.basic.lastWriteTime && before->modified == changed->modified &&
+                             (before->id != changed->id) == changedIdentity && (before->version != changed->version) == ! changedIdentity &&
+                             changed->bytes == changedBytes,
+                         L"Google Drive fixture must preserve the observed timestamp while changing just the ID or revision",
+                         passed,
+                         failed))
+            return;
+
+        wil::com_ptr<IFileWriter> writer;
+        wil::com_ptr<IFileWriterExpectedReplacement> replacement;
+        const auto requestsBefore = uploadRequests();
+        if (! DebugCheck(open(writer, replacement) && replacement->SetExpectedReplacement(&expected.basic) == kMismatch && uploadRequests() == requestsBefore &&
+                             storedUnchanged(changed.value()),
+                         L"Google Drive should refuse same-time replacement handoffs before writing or uploading",
+                         passed,
+                         failed))
+            return;
+    }
+
+    Observation expected{};
+    wil::com_ptr<IFileWriter> writer;
+    wil::com_ptr<IFileWriterExpectedReplacement> replacement;
+    if (! DebugCheck(observe(expected) && open(writer, replacement) && replacement->SetExpectedReplacement(&expected.basic) == S_OK && write(*writer) &&
+                         drive.ChangeOccupantAtSameTime(kFakePath, FakeDrive::OccupantChange::Revision, originalBytes),
+                     L"Google Drive should accept the current observation and then see an independent revision before commit",
+                     passed,
+                     failed))
+        return;
+    const auto beforeCommit         = drive.SnapshotFile(kFakePath);
+    const auto requestsBeforeCommit = uploadRequests();
+    if (! DebugCheck(beforeCommit && writer->Commit() == kMismatch && uploadRequests() == requestsBeforeCommit && storedUnchanged(beforeCommit.value()),
+                     L"Google Drive should recheck the writer's pinned revision before opening an upload",
+                     passed,
+                     failed))
+        return;
+
+    replacement.reset();
+    writer.reset();
+    Observation fresh{};
+    if (! DebugCheck(observe(fresh) && open(writer, replacement) && replacement->SetExpectedReplacement(&fresh.basic) == S_OK && write(*writer) &&
+                         writer->Commit() == S_OK,
+                     L"Google Drive should allow replacement after an explicitly fresh observation",
+                     passed,
+                     failed))
+        return;
+    const auto committed = drive.SnapshotFile(kFakePath);
+    DebugCheck(committed && committed->id == beforeCommit->id && committed->version != beforeCommit->version && committed->bytes == uploadedBytes &&
+                   uploadRequests() > requestsBeforeCommit,
+               L"Google Drive should publish exactly the staged bytes under the approved ID",
+               passed,
+               failed);
+}
+
 // R0-RC4: SetExpectedReplacement with a zero host timestamp is refused instead of replacing the
 // object the writer observed when it opened.
 void RunDriveZeroTimestampReplaceSelfTests(unsigned int& passed, unsigned int& failed) noexcept
@@ -1353,6 +1708,9 @@ void RunDriveZeroTimestampReplaceSelfTests(unsigned int& passed, unsigned int& f
                    passed,
                    failed);
         DebugCheck(endpoint.Drive().Exists("/occupant.txt"), L"R0-RC4: the Google Drive occupant must survive the refused replace", passed, failed);
+        replacement.reset();
+        writer.reset();
+        RunDriveReplacementObservationSelfTests(endpoint, *fileSystem, passed, failed);
     }
     catch (const std::bad_alloc&)
     {
@@ -1479,7 +1837,9 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RedSalamanderGoogleDriveR0fCo
     *passed = 0u;
     *failed = 0u;
     FileSystemGoogleDriveSelfTest::RunDriveStalledRequestCancelSelfTests(*passed, *failed);
+    FileSystemGoogleDriveSelfTest::RunDriveMoveMergeSelfTests(*passed, *failed);
     FileSystemGoogleDriveSelfTest::RunDriveRenameCollisionSelfTests(*passed, *failed);
+    FileSystemGoogleDriveSelfTest::RunDriveZeroTimestampReplaceSelfTests(*passed, *failed);
     return *failed == 0u ? S_OK : E_FAIL;
 }
 

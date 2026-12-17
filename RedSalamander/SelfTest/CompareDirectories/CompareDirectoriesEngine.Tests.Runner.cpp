@@ -375,6 +375,7 @@ constexpr std::wstring_view kCompareCaseNames[] = {
     L"mtp_overwrite_delete_original_failure_keeps_original_and_allows_retry",
     L"mtp_overwrite_journal_write_failure_aborts_before_upload",
     L"mtp_overwrite_journal_recovers_rename_temp_failure",
+    L"mtp_overwrite_disconnect_preserves_competing_destination",
     L"mtp_r0c_exact_recovery_identity",
     L"mtp_overwrite_journal_destination_identity_mismatch_quarantines",
     L"mtp_overwrite_journal_replay_temp_cleanup_delete_failure_retries",

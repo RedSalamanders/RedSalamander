@@ -151,6 +151,10 @@ enum class FileSystemFileWorkPhase : uint32_t
     ObjectCompleted,
     // Delete refused the opened object's read-only attribute. Observation only; it authorizes no retry.
     ReadOnlyDeleteBlocked,
+    // Optional supplement after Published. A staged regular file replaced its approved occupant.
+    ReplacedExpectedFile,
+    // Copy accepted one Skip for an ordinary directory. No publication or descendant count.
+    DirectorySkipped,
 };
 
 enum class FileSystemFileWorkKind : uint32_t
@@ -169,6 +173,8 @@ enum class FileSystemFileWorkDisposition : uint32_t
     Skipped,
     Failed,
     Canceled,
+    // Ends a native attempt without counting the leaf. The accepting host owns its final outcome.
+    Deferred,
 };
 
 struct FileSystemFileWorkProgress
@@ -1159,6 +1165,22 @@ struct FileSystemBasicInformation
     unsigned long attributes = 0; // FILE_ATTRIBUTE_* flags
 };
 
+// Read-only GetFileBasicInformation request. Its exact record size distinguishes it
+// from the basic request and the larger conditional-writer observation. The size is
+// informational only, never an object identity or permission to replace a file.
+struct FileSystemBasicInformationWithSize
+{
+    FileSystemBasicInformation basic{.sizeBytes = sizeof(FileSystemBasicInformationWithSize)};
+    uint64_t logicalSizeBytes = UINT64_MAX; // unknown, including when a provider only fills the prefix
+
+    static void SetSizeIfRequested(FileSystemBasicInformation& info, uint64_t bytes) noexcept
+    {
+        if (info.sizeBytes == sizeof(FileSystemBasicInformationWithSize))
+            reinterpret_cast<FileSystemBasicInformationWithSize*>(&info)->logicalSizeBytes = bytes;
+    }
+};
+static_assert(offsetof(FileSystemBasicInformationWithSize, basic) == 0u);
+
 // Optional writer contract for atomic-final writers on providers that cannot bind destination
 // objects (no IFileSystemObjectBinding). When the host grants Overwrite or Replace read-only on such
 // a route, it calls SetExpectedReplacement once, after CreateFileWriter and before the first Write,
@@ -1207,6 +1229,11 @@ enum FileSystemBindFlags : uint32_t
     FILESYSTEM_BIND_PUBLICATION   = 0x20,
     FILESYSTEM_BIND_READ_REVISION = 0x40, // Require an immutable version snapshot for this regular file.
     FILESYSTEM_BIND_PIN_DIRECTORY = 0x80, // Bind a plain directory with listing access and deny write and delete sharing.
+    // Built-in Local only. The host requests this with DELETE for an explicit cross-volume Move of a regular file.
+    // DeleteIfUnchanged can remove the read-only original on this exact binding after publication and verification.
+    FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP = 0x100,
+    // Built-in Local only. Request exactly with NO_FOLLOW and READ_METADATA for a plain directory's basic information.
+    FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA = 0x200,
 };
 
 enum FileSystemLinkKind : uint32_t
@@ -1283,6 +1310,23 @@ struct FileSystemBoundObjectSnapshot
     uint64_t committedSizeBytes; // UINT64_MAX when not applicable or unknown.
 };
 
+// Optional single-file Recycle witness. Exactly one of expectedObject or corroboration is provided.
+// The provider borrows the input only for this call. At the final Shell pre-delete callback, after
+// notifying the caller, it reopens the actual Shell item's file-system path without following the
+// leaf. It requires the expected regular object/revision and size/time, or the exact corroboration
+// from ResolveDeleteIdentity. An unproved or changed item is a known no-commit with
+// ERROR_REVISION_MISMATCH. The Shell executes the Recycle separately after a successful observation.
+interface __declspec(uuid("886ee749-06ad-430d-83a3-5107e92b47ae")) __declspec(novtable) IFileSystemGuardedRecycle : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE RecycleIfSourceUnchanged(const wchar_t* path,
+                                                               const FileSystemBoundObjectSnapshot* expectedObject,
+                                                               const FileSystemDeleteIdentity* corroboration,
+                                                               __int64 expectedLastWriteTime,
+                                                               const FileSystemOptions* options,
+                                                               IFileSystemCallback* callback,
+                                                               void* cookie) noexcept = 0;
+};
+
 enum FileSystemContentProofAlgorithm : uint32_t
 {
     FILESYSTEM_CONTENT_PROOF_NONE       = 0,
@@ -1328,6 +1372,25 @@ struct FileSystemConditionalMutationResult
     BOOL originalStillPresent;
     BOOL outcomeKnown;
 };
+
+// Only a complete, successful exact-object removal may permit another publication attempt.
+// An inconsistent reply cannot tell the caller where the partial data went.
+[[nodiscard]] inline constexpr FileSystemOwnedStageDisposition FileSystemClassifyOwnedStageAbort(HRESULT status,
+                                                                                                 const FileSystemConditionalMutationResult& result) noexcept
+{
+    if (result.sizeBytes == sizeof(result) && result.outcomeKnown == TRUE)
+    {
+        if (status == S_OK && result.mutationCommitted == TRUE && result.originalStillPresent == FALSE)
+        {
+            return FileSystemOwnedStageDisposition::Removed;
+        }
+        if (result.mutationCommitted == FALSE && result.originalStillPresent == TRUE)
+        {
+            return FileSystemOwnedStageDisposition::Retained;
+        }
+    }
+    return FileSystemOwnedStageDisposition::Unknown;
+}
 
 // Optional ABI-v2 binding surface. BindObject is always no-follow; providers that cannot guarantee
 // that return ERROR_NOT_SUPPORTED. ERROR_NOT_SUPPORTED from BindObject means the object cannot be
@@ -1594,6 +1657,66 @@ interface __declspec(uuid("145b7908-1876-4c76-9900-88961d43f2ab")) __declspec(no
                                                          FileSystemMetadataTransferPhase phase,
                                                          const FileSystemOptions* options,
                                                          FileSystemMetadataTransferResult* result) noexcept                                = 0;
+};
+
+// Optional handoff of untouched regular children during a Native Copy into an existing
+// directory. Borrowed for this call only. TRUE transfers exactly that leaf to the host.
+// FALSE leaves normal inline handling in place. The attempt owns no stage or open file.
+// After its workers join, the provider returns the native status and progress to the host
+// once, before reporting root completion. Finish supplies the combined status and just
+// the deferred mutation facts. The provider merges those facts into its own receipt.
+interface __declspec(novtable) IFileSystemDeferredCopyFiles
+{
+    virtual BOOL STDMETHODCALLTYPE TryDeferCopyFile(const wchar_t* sourcePath, const wchar_t* destinationPath, HRESULT reason, void* cookie) noexcept = 0;
+    virtual HRESULT STDMETHODCALLTYPE FinishDeferredCopyFiles(
+        HRESULT nativeStatus, uint64_t completedBytes, uint64_t nextLogicalLeafId, void* cookie, FileSystemItemMutationResult* receipt) noexcept = 0;
+};
+
+// Borrowed for one provider Copy invocation, including its recursive workers.
+// ConfirmCopyMetadataLoss covers only MOTW, alternate streams, and extended attributes.
+// S_OK accepts the exact loss mask, S_FALSE skips the file, and ERROR_CANCELLED stops the task.
+interface __declspec(novtable) IFileSystemCopyMetadataConsent
+{
+    // Only S_OK authorizes a recall. Asking to download never grants permission to omit metadata.
+    virtual HRESULT STDMETHODCALLTYPE ConfirmCopyHydration(const wchar_t*, const wchar_t*, uint64_t, void*) noexcept
+    {
+        return HRESULT_FROM_WIN32(ERROR_FILE_OFFLINE);
+    }
+    virtual HRESULT STDMETHODCALLTYPE ConfirmCopyMetadataLoss(
+        const wchar_t* sourcePath, const wchar_t* destinationPath, uint32_t knownLossMask, void* cookie) noexcept = 0;
+    // Called at most once before the item completion. Only actual losses expressly accepted on
+    // every affected object may appear here. The ordinary mutation receipt still carries all loss.
+    virtual void STDMETHODCALLTYPE ReportCopyMetadataConsent(uint32_t acceptedOnlyLossMask, void* cookie) noexcept = 0;
+    virtual IFileSystemDeferredCopyFiles* STDMETHODCALLTYPE DeferredCopyFiles() noexcept
+    {
+        return nullptr;
+    }
+};
+
+interface __declspec(uuid("6d5bd8b2-1418-4c38-84f3-ac4089b44150")) __declspec(novtable) IFileSystemCopyWithMetadataConsent : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE CopyItemWithMetadataConsent(const wchar_t* sourcePath,
+                                                                  const wchar_t* destinationPath,
+                                                                  FileSystemFlags flags,
+                                                                  const FileSystemOptions* options,
+                                                                  IFileSystemCallback* callback,
+                                                                  void* cookie,
+                                                                  IFileSystemTaskTransferBudget* budget,
+                                                                  IFileSystemCopyMetadataConsent* consent) noexcept = 0;
+};
+
+// Same callbacks and operation scope as MoveItem. The caller lends a regular-file
+// source binding for this call only. Each rename must use a handle proved to be
+// that file. A mismatch or unavailable proof never permits a pathname retry.
+interface __declspec(uuid("c7c5b988-1495-4cda-ac32-5b5dff603186")) __declspec(novtable) IFileSystemMoveWithExpectedSource : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE MoveItemWithExpectedSource(const wchar_t* sourcePath,
+                                                                 const wchar_t* destinationPath,
+                                                                 FileSystemFlags flags,
+                                                                 const FileSystemOptions* options,
+                                                                 IFileSystemCallback* callback,
+                                                                 void* cookie,
+                                                                 IFileSystemBoundObject* expectedSource) noexcept = 0;
 };
 
 // Optional item stream operations interface for filesystem plugins.

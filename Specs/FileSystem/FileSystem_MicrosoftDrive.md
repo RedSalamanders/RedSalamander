@@ -157,14 +157,21 @@ Behavior notes:
 - `GetItemProperties` returns structured properties for both files and folders using all Microsoft Graph item metadata the plugin has available, including general identity/path/type data, drive/remote identifiers, timestamps, facets, hashes, and size for files. Missing Graph fields are omitted rather than reported as placeholder values.
 - File reads resolve `@microsoft.graph.downloadUrl` and then use ranged HTTP reads against that download URL.
 - A known nonempty size supplied through `IFileWriterExpectedSize` releases the temporary reservation before the first Write.
-  The writer streams through an upload session. Other writes stage data into a local temporary file. The provider uses
+  The writer streams intermediate fragments through an upload session and holds the last fragment in memory until
+  `Commit` validates the exact byte count. A known-size writer reserves at most the smaller of one configured
+  fragment and the expected input size. A declared zero size accepts only an empty stream. Excess input fails
+  during Write and short input fails at Commit. Other writes stage data into a local temporary file. The provider uses
   the Common delete-on-close reservation helper with the `rsm` prefix. A failed reopen deletes the reservation, and normal
   close removes the staged pathname through the WIL-owned handle.
   - Up to 250 MiB: simple upload (`/content`)
   - Above 250 MiB: upload session with chunked PUTs
-- Every upload-session `202 Accepted` response must contain valid `nextExpectedRanges`. The writer resumes from
-  the lowest server-acknowledged missing offset, rejects non-progress/out-of-range/contradictory ranges, and
-  accepts completion only through a final `200`/`201` after all declared bytes are acknowledged.
+- Every intermediate upload-session `202 Accepted` response must contain valid `nextExpectedRanges`. The writer resumes
+  from the lowest missing offset and rejects non-progress, out-of-range and contradictory acknowledgements. Commit sends
+  the last fragment or the simple content PUT once. A final `200`/`201` confirms publication when the returned
+  drive item identifies the file and reports the exact expected size. Missing or contradictory size leaves
+  the publication unproved. A definitive refusal or
+  a valid acknowledgement of an incomplete session permits private session cleanup. A lost or ambiguous final reply
+  returns `ERROR_IO_INCOMPLETE`, preserves the session and possible publication, and prevents another Commit attempt.
 - Same-drive move and rename use Graph `PATCH`. `FILESYSTEM_MOVE_NATIVE_ONLY` selects this
   item-ID-preserving provider route for both single and batch Move. It performs no payload
   copy/delete fallback, and an unknown `moveMode` fails with `E_INVALIDARG` before Graph I/O.
@@ -174,10 +181,10 @@ Behavior notes:
   exact requested parent ID. A missing, mismatched, or inconclusive reconciliation preserves the original PATCH
   failure. Completed HTTP conflicts such as `409 nameAlreadyExists` retain their existing error mapping and do not pay
   a reconciliation GET.
-- Item-ID DELETE is idempotent. `204` and direct `404/itemNotFound` both satisfy the requested postcondition. After a
-  failed DELETE transport, one by-ID GET that reports not-found proves the commit and returns success; a still-present
-  item or inconclusive probe preserves the original transport failure. Ordinary successful PATCH and DELETE paths add
-  no reconciliation request.
+- The provider sends one DELETE for the accepted item ID. `204` and direct `404/itemNotFound` both satisfy the requested
+  postcondition. A `429` is a known refusal. After a lost or ambiguous reply, a by-ID GET can confirm absence without
+  sending another DELETE. A still-present item or inconclusive probe leaves the result indeterminate, since the original
+  request can still commit. Ordinary successful PATCH and DELETE paths add no reconciliation request.
 - The public Delete entry point is the ordinary Graph Recycle route. It requires
   `FILESYSTEM_FLAG_USE_RECYCLE_BIN` and rejects a call without that flag before Graph I/O.
   The provider resolves the accepted path to a stable item ID, deletes and reconciles only that ID,
@@ -296,18 +303,15 @@ read by ID must prove the requested spelling in the captured parent. A dispatche
 without that proof stays indeterminate. This token grants no replacement authority.
 OneDrive Business and SharePoint require separate route qualification.
 
-The plugin advertises `IFileSystemAtomicWriter`: a simple upload is one PUT (with
-`If-None-Match: *` unless overwrite was granted) and an upload session's item appears only when the
-session completes under the requested conflict behavior, so the host bridge publishes new names
-into Graph destinations through the provider writer. A replacement granted through the host
-bridge (R3-1) is conditional: the writer receives the occupant the user saw
-(`IFileWriterExpectedReplacement`), resolves the item again before publication, refuses a vanished
-or changed item with `ERROR_REVISION_MISMATCH`, and sends `If-Match` with the item's eTag on the
-content PUT and on upload-session creation (`412` -> `ERROR_REVISION_MISMATCH`, nothing replaced).
-The host's token is the occupant's last-write time: when that token or the live item's timestamp is
-zero there is no identity to compare, and the writer refuses with `ERROR_REVISION_MISMATCH` before
-any upload instead of pinning `If-Match` to whichever item is live (R0-RC4, the same rule as the
-Dummy and Curl writers).
+The bridge uses `IFileSystemAtomicWriter` to create new files on OneDrive and SharePoint.
+A simple upload uses `If-None-Match: *`. The session route rejects collisions at the requested
+name. The writer returns false for overwrite capability. A matching timestamp cannot identify
+the item shown to the user. An `If-Match` check at [session creation](https://learn.microsoft.com/en-us/graph/api/driveitem-createuploadsession?view=graph-rest-1.0)
+cannot by itself establish the revision consumed by our final range request. Until the writer
+can bind approval through publication, the bridge withholds Replace and Replace read-only.
+Offer Keep both where a sibling can be created, Skip and Cancel. A rejected
+`IFileWriterExpectedReplacement` call also prevents further Write or Commit on that writer.
+Native item moves and Rename keep their own identity and revision checks.
 
 Content proof (R3-2). The item Graph returns when an upload completes (simple PUT, upload session,
 streaming session) carries `file.hashes`: `sha256Hash` and `quickXorHash` on OneDrive for Business
@@ -322,8 +326,10 @@ Cancellation containment (R0f-Graph). The route advertises `routeClass:"provider
 `deadline:true`, `abort:false`, and `providerWatchdogTimeoutMs` =
 `GraphProviderWatchdogTimeoutMs(connectTimeoutMs, requestTimeoutMs)` = 2 x connect + 2 x request
 (the WinHTTP resolve, connect, send, and receive timeouts of one attempt; 140 s with the default
-timeouts; transport failures are never retried, only 429/5xx throttle replies are). Mechanism: the
-mutation entry points (`CopyItem`, `MoveItem`, `RenameItem`, `DeleteItem`, `CopyItems`,
+timeouts). Metadata requests and intermediate upload fragments may retry a 429/503/504 response within their existing
+budgets. The generic request error mapping reports HTTP 429 as the HTTP facility HRESULT for 429 (`0x801901AD`). The
+writer sends the final publishing PUT once, and item deletion sends one DELETE. Those paths use their own outcome checks.
+Transport failures are never retried. The mutation entry points (`CopyItem`, `MoveItem`, `RenameItem`, `DeleteItem`, `CopyItems`,
 `MoveItems`, `DeleteItems`, `RenameItems`) keep the owning call's `FileSystemOptions` on the
 current thread (`GraphOperationOptionsScope`); `SendHttpRequest` polls the host's operation
 control before each attempt, between request-body chunks, between response chunks, and while
@@ -340,8 +346,9 @@ DELETE, simple content upload, upload sessions with Content-Range chunks, ranged
 plugin is redirected to it through the test-only `ConfigureFakeGraph` seam, which also bypasses
 the OAuth token and uses the synthetic `/@conn:microsoft-drive-selftest` context) proves that a
 canceled Recycle whose children listing is still arriving returns `ERROR_CANCELLED` within a few
-read chunks and deletes nothing, and that a request the server never answers returns within the
-declared bound with the host's verdict after Cancel and as a transport failure without it; FileOps
+read chunks and deletes nothing. Once a DELETE has reached a silent server, neither Cancel
+nor timeout establishes that the item survived. Return within the provider bound with
+`ERROR_IO_INCOMPLETE` unless the by-ID check confirms removal. Send one DELETE per item. FileOps
 `R0fGraph_FakeGraphReadWriteCreateRenameRecycle` proves cross-provider Copy both ways
 (byte-exact), provider CreateDirectory, ordinary host inline Rename, and Recycle through tasks on the same fixture.
 The host Rename checks the terminal publication receipt and the old and new names.
@@ -378,9 +385,9 @@ Credential-boundary and merge coverage is deterministic and does not require liv
   16 cleanup DELETEs, one validation GET per overwritten child, and the 130% advisory ceiling above.
   Mutation-reconciliation coverage injects pre-commit and committed-then-transport-failure outcomes for overwrite
   backup PATCH, primary PATCH, and DELETE. It proves exact name/parent matching, no incorrect rollback or orphaned
-  backup, direct already-gone DELETE success, a first DELETE that commits but returns `503` followed by an automatic
-  retry that receives `404/itemNotFound`, original-failure preservation when the item remains, exactly one by-ID GET
-  for each ambiguous transport, zero reconciliation GETs for ordinary success/direct-or-retried DELETE not-found, and
+  backup and direct already-gone DELETE success. A DELETE that commits but returns `503` is reconciled by ID,
+  with no second DELETE. A still-present or unreadable item leaves the removal unconfirmed. Verify a by-ID
+  check on ambiguous replies when control permits, no reconciliation GETs on ordinary success or direct not-found, and
   no extra GET for a definitive late-destination `409` conflict.
   Ranged-reader coverage accepts one exact `206` control and rejects missing/malformed/
   shifted totals, short/oversized bodies, inconsistent lengths, invalid full-body `200`

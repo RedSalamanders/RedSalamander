@@ -3,6 +3,8 @@
 #include "FileOperationTraversalPolicy.h"
 #include "FileSystem.Internal.h"
 #include "Helpers.h"
+#include "LocalExtendedAttributes.h"
+#include "LocalFileIdentity.h"
 #include "PathUtils.h"
 #include "SynchronousIoCancelWatch.h"
 #include "UriEncoding.h"
@@ -93,8 +95,12 @@ constexpr std::wstring_view kStagedCopyPromoteFailPathEnvVar     = L"REDSALAMAND
 constexpr std::wstring_view kStagedCopyPromoteFailFiredEnvVar    = L"REDSALAMANDER_FILEOPS_STAGED_COPY_PROMOTE_FAIL_FIRED";
 constexpr std::wstring_view kFinalAttributesFailPathEnvVar       = L"REDSALAMANDER_FILEOPS_FINAL_ATTRIBUTES_FAIL_PATH";
 constexpr std::wstring_view kFinalAttributesFailFiredEnvVar      = L"REDSALAMANDER_FILEOPS_FINAL_ATTRIBUTES_FAIL_FIRED";
+constexpr std::wstring_view kMetadataInspectFailPathEnvVar       = L"REDSALAMANDER_FILEOPS_METADATA_INSPECT_FAIL_PATH";
+constexpr std::wstring_view kMetadataInspectFailFiredEnvVar      = L"REDSALAMANDER_FILEOPS_METADATA_INSPECT_FAIL_FIRED";
 constexpr std::wstring_view kMetadataForcePresentMaskEnvVar      = L"REDSALAMANDER_FILEOPS_METADATA_FORCE_PRESENT_MASK";
 constexpr std::wstring_view kMetadataFailMaskEnvVar              = L"REDSALAMANDER_FILEOPS_METADATA_FAIL_MASK";
+constexpr std::wstring_view kMetadataBackupWriteFailPathEnvVar   = L"REDSALAMANDER_FILEOPS_METADATA_BACKUP_WRITE_FAIL_PATH";
+constexpr std::wstring_view kMetadataBackupWriteFailFiredEnvVar  = L"REDSALAMANDER_FILEOPS_METADATA_BACKUP_WRITE_FAIL_FIRED";
 constexpr std::wstring_view kStageIdentityUnsupportedPathEnvVar  = L"REDSALAMANDER_FILEOPS_STAGE_IDENTITY_UNSUPPORTED_PATH";
 constexpr std::wstring_view kStageIdentityUnsupportedFiredEnvVar = L"REDSALAMANDER_FILEOPS_STAGE_IDENTITY_UNSUPPORTED_FIRED";
 // I35: emulates a redirector without FileIdInfo (the NAS probe of 2026-10-11) for every path at or
@@ -112,16 +118,19 @@ constexpr std::wstring_view kRecycleUnsupportedPathEnvVar     = L"REDSALAMANDER_
 // I35 R7.3: a smaller entry bound for the listing of a folder deleted by name (a number of entries).
 constexpr std::wstring_view kDeleteByNameEntryBudgetEnvVar = L"REDSALAMANDER_FILEOPS_BYNAME_ENTRY_BUDGET";
 // I35 R7.3: the listing of a folder deleted by name reports no file index (a redirector without id listings).
-constexpr std::wstring_view kDeleteByNameListWithoutIndexEnvVar = L"REDSALAMANDER_FILEOPS_BYNAME_LIST_WITHOUT_INDEX";
-constexpr std::wstring_view kRenameCommittedFailurePathEnvVar   = L"REDSALAMANDER_FILEOPS_RENAME_COMMITTED_FAILURE_PATH";
-constexpr std::wstring_view kRenameCommittedFailureFiredEnvVar  = L"REDSALAMANDER_FILEOPS_RENAME_COMMITTED_FAILURE_FIRED";
-constexpr std::wstring_view kRenameExFailurePathEnvVar          = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_PATH";
-constexpr std::wstring_view kRenameExFailureErrorEnvVar         = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_ERROR";
-constexpr std::wstring_view kRenameExFailureFiredEnvVar         = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_FIRED";
-constexpr std::wstring_view kDeleteCommittedFailurePathEnvVar   = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_FAILURE_PATH";
-constexpr std::wstring_view kDeleteCommittedFailureFiredEnvVar  = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_FAILURE_FIRED";
-constexpr std::wstring_view kDeleteCommittedRetainedPathEnvVar  = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_RETAINED_PATH";
-constexpr std::wstring_view kDeleteCommittedRetainedFiredEnvVar = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_RETAINED_FIRED";
+constexpr std::wstring_view kDeleteByNameListWithoutIndexEnvVar   = L"REDSALAMANDER_FILEOPS_BYNAME_LIST_WITHOUT_INDEX";
+constexpr std::wstring_view kRenameCommittedFailurePathEnvVar     = L"REDSALAMANDER_FILEOPS_RENAME_COMMITTED_FAILURE_PATH";
+constexpr std::wstring_view kRenameCommittedFailureFiredEnvVar    = L"REDSALAMANDER_FILEOPS_RENAME_COMMITTED_FAILURE_FIRED";
+constexpr std::wstring_view kRenameExFailurePathEnvVar            = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_PATH";
+constexpr std::wstring_view kRenameExFailureErrorEnvVar           = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_ERROR";
+constexpr std::wstring_view kRenameExFailureFiredEnvVar           = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_FIRED";
+constexpr std::wstring_view kDeleteCommittedFailurePathEnvVar     = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_FAILURE_PATH";
+constexpr std::wstring_view kDeleteCommittedFailureFiredEnvVar    = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_FAILURE_FIRED";
+constexpr std::wstring_view kDeleteCommittedRetainedPathEnvVar    = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_RETAINED_PATH";
+constexpr std::wstring_view kDeleteCommittedRetainedFiredEnvVar   = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_RETAINED_FIRED";
+constexpr std::wstring_view kReadOnlyMoveFallbackPathEnvVar       = L"REDSALAMANDER_FILEOPS_READONLY_MOVE_FALLBACK_PATH";
+constexpr std::wstring_view kReadOnlyMoveFallbackFiredEnvVar      = L"REDSALAMANDER_FILEOPS_READONLY_MOVE_FALLBACK_FIRED";
+constexpr std::wstring_view kReadOnlyMoveRestoreFailurePathEnvVar = L"REDSALAMANDER_FILEOPS_READONLY_MOVE_RESTORE_FAILURE_PATH";
 
 [[nodiscard]] uint32_t ReadSelfTestMetadataMask(std::wstring_view name) noexcept
 {
@@ -2959,37 +2968,14 @@ private:
     bool _hasOperationOptions = false;
 };
 
-struct LocalObjectIdentityPayload final
-{
-    std::array<unsigned char, 8> namespaceTag{{'R', 'S', 'L', 'F', 'I', 'D', '2', 0}};
-    uint64_t volumeSerialNumber = 0;
-    FILE_ID_128 fileId{};
-};
-static_assert(sizeof(LocalObjectIdentityPayload) == 32u);
-
-constexpr std::array<unsigned char, 8> kPersistentFileIdNamespace{{'R', 'S', 'L', 'F', 'I', 'D', '2', 0}};
-constexpr std::array<unsigned char, 8> kRetainedHandleNamespace{{'R', 'S', 'L', 'H', 'N', 'D', '1', 0}};
-
-[[nodiscard]] bool IsRetainedHandleIdentity(const LocalObjectIdentityPayload& identity) noexcept
-{
-    return identity.namespaceTag == kRetainedHandleNamespace;
-}
-
-[[nodiscard]] HRESULT MakePersistentLocalObjectIdentity(const FILE_ID_INFO& fileIdInfo, LocalObjectIdentityPayload& identity) noexcept
-{
-    const bool emptyFileId =
-        std::all_of(std::begin(fileIdInfo.FileId.Identifier), std::end(fileIdInfo.FileId.Identifier), [](BYTE value) noexcept { return value == 0u; });
-    if (emptyFileId)
-    {
-        identity = {};
-        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-    }
-
-    identity.namespaceTag       = kPersistentFileIdNamespace;
-    identity.volumeSerialNumber = fileIdInfo.VolumeSerialNumber;
-    identity.fileId             = fileIdInfo.FileId;
-    return S_OK;
-}
+using Common::LocalFileIdentity::IsRetainedHandleIdentity;
+using Common::LocalFileIdentity::kPersistentFileIdNamespace;
+using Common::LocalFileIdentity::kRetainedHandleNamespace;
+using Common::LocalFileIdentity::LocalFileRevision;
+using Common::LocalFileIdentity::LocalObjectIdentityPayload;
+using Common::LocalFileIdentity::MakePersistentLocalObjectIdentity;
+using Common::LocalFileIdentity::QueryExactLocalObjectIdentity;
+using Common::LocalFileIdentity::ReadLocalFileRevision;
 
 [[nodiscard]] HRESULT MakeRetainedHandleIdentity(LocalObjectIdentityPayload& identity) noexcept
 {
@@ -3006,28 +2992,6 @@ constexpr std::array<unsigned char, 8> kRetainedHandleNamespace{{'R', 'S', 'L', 
     static_assert(sizeof(nonce) == sizeof(identity.fileId));
     std::memcpy(&identity.fileId, &nonce, sizeof(nonce));
     return S_OK;
-}
-
-[[nodiscard]] HRESULT QueryExactLocalObjectIdentity(HANDLE file, LocalObjectIdentityPayload& identity) noexcept
-{
-    identity = {};
-    if (file == nullptr || file == INVALID_HANDLE_VALUE)
-    {
-        return HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
-    }
-
-    FILE_ID_INFO fileIdInfo{};
-    if (GetFileInformationByHandleEx(file, FileIdInfo, &fileIdInfo, sizeof(fileIdInfo)) == FALSE)
-    {
-        const DWORD error = GetLastError();
-        if (error == ERROR_INVALID_PARAMETER || error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED)
-        {
-            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-        }
-        return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
-    }
-
-    return MakePersistentLocalObjectIdentity(fileIdInfo, identity);
 }
 
 [[nodiscard]] HRESULT QueryPersistentIdentityFromRetainedHandle(HANDLE file, LocalObjectIdentityPayload& identity) noexcept
@@ -3163,6 +3127,9 @@ interface __declspec(uuid("c1884e97-02e5-4c89-99b0-a619e8f78625")) __declspec(no
            left.lastWriteTime == right.lastWriteTime && left.fileSizeBytes == right.fileSizeBytes && left.fileIndex == right.fileIndex;
 }
 
+// FileRenameInformationEx flag FILE_RENAME_IGNORE_READONLY_ATTRIBUTE (MS-FSCC 2.4.43).
+constexpr DWORD kRenameIgnoreReadOnlyAttribute = 0x00000040u;
+
 constexpr size_t kBackupStreamHeaderBytes         = offsetof(WIN32_STREAM_ID, cStreamName);
 constexpr DWORD kBackupMetadataMaxStreamNameBytes = 64u * 1024u;
 constexpr size_t kBackupMetadataIoBufferBytes     = 64u * 1024u;
@@ -3250,6 +3217,46 @@ constexpr uint32_t kMetadataBackupFeatures        = FILESYSTEM_METADATA_MOTW | F
     return S_OK;
 }
 
+// S_OK consumes the EA payload and updates its length after filtering. S_FALSE
+// leaves the stream untouched for the normal transfer path, including non-NTFS.
+[[nodiscard]] HRESULT ReadNtfsBackupAttributes(
+    HANDLE file, void*& context, WIN32_STREAM_ID& stream, std::unique_ptr<std::byte[]>& buffer, bool* containsKernelRecords = nullptr) noexcept
+{
+    if (stream.dwStreamId != BACKUP_EA_DATA)
+        return S_FALSE;
+
+    std::array<wchar_t, 32u> fsName{};
+    if (! GetVolumeInformationByHandleW(file, nullptr, 0u, nullptr, nullptr, nullptr, fsName.data(), static_cast<DWORD>(fsName.size())) ||
+        ! OrdinalString::EqualsNoCase(fsName.data(), L"NTFS"))
+        return S_FALSE;
+
+    // The advertised filesystem name alone cannot identify a Windows local volume.
+    // A GUID path requires a locally mounted volume, even through a mapped drive.
+    std::array<wchar_t, 64u> path{};
+    if (GetFinalPathNameByHandleW(file, path.data(), static_cast<DWORD>(path.size()), VOLUME_NAME_GUID | FILE_NAME_OPENED) == 0u)
+        return S_FALSE;
+
+    if (stream.Size.QuadPart < 0 || static_cast<uint64_t>(stream.Size.QuadPart) > kBackupMetadataIoBufferBytes || stream.dwStreamNameSize != 0u)
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    const auto length = static_cast<DWORD>(stream.Size.QuadPart);
+    if (! buffer)
+        buffer.reset(new (std::nothrow) std::byte[length]);
+    if (! buffer)
+        return E_OUTOFMEMORY;
+
+    DWORD bytesRead = 0u;
+    RETURN_IF_FAILED(BackupReadExact(file, context, buffer.get(), length, bytesRead));
+    if (bytesRead != length)
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    const auto kept = Common::LocalExtendedAttributes::FilterNtfsBackup({buffer.get(), length});
+    if (! kept)
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    stream.Size.QuadPart = static_cast<LONGLONG>(kept->bytes);
+    if (containsKernelRecords)
+        *containsKernelRecords = kept->containsKernelRecords;
+    return S_OK;
+}
+
 [[nodiscard]] uint32_t BackupStreamMetadataFeature(const WIN32_STREAM_ID& stream, std::wstring_view streamName) noexcept
 {
     if (stream.dwStreamId == BACKUP_EA_DATA)
@@ -3312,6 +3319,16 @@ constexpr uint32_t kMetadataBackupFeatures        = FILESYSTEM_METADATA_MOTW | F
                 return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
             }
         }
+        std::unique_ptr<std::byte[]> attributes;
+        hr = ReadNtfsBackupAttributes(source.get(), readContext, stream, attributes);
+        if (FAILED(hr))
+            return hr;
+        if (hr == S_OK)
+        {
+            if (stream.Size.QuadPart != 0)
+                presentFeatures |= FILESYSTEM_METADATA_EXTENDED_ATTRIBUTES;
+            continue;
+        }
         presentFeatures |= BackupStreamMetadataFeature(stream, name);
         hr = SkipBackupPayload(source.get(), readContext, static_cast<uint64_t>(stream.Size.QuadPart));
         if (FAILED(hr))
@@ -3321,7 +3338,10 @@ constexpr uint32_t kMetadataBackupFeatures        = FILESYSTEM_METADATA_MOTW | F
     }
 }
 
-[[nodiscard]] HRESULT CopyBackupMetadataStreams(HANDLE exactSource, HANDLE exactDestination, FileSystemMetadataTransferResult& result) noexcept
+[[nodiscard]] HRESULT CopyBackupMetadataStreams(HANDLE exactSource,
+                                                HANDLE exactDestination,
+                                                [[maybe_unused]] const wchar_t* sourcePath,
+                                                FileSystemMetadataTransferResult& result) noexcept
 {
     wil::unique_handle source;
     wil::unique_handle destination;
@@ -3351,6 +3371,10 @@ constexpr uint32_t kMetadataBackupFeatures        = FILESYSTEM_METADATA_MOTW | F
     {
         return E_OUTOFMEMORY;
     }
+    bool canWrite = true;
+#if defined(ENABLE_TESTS)
+    bool wroteAlternateStream = false;
+#endif
     for (;;)
     {
         WIN32_STREAM_ID stream{};
@@ -3381,50 +3405,74 @@ constexpr uint32_t kMetadataBackupFeatures        = FILESYSTEM_METADATA_MOTW | F
             }
         }
         const std::wstring_view name(reinterpret_cast<const wchar_t*>(nameBytes.data()), nameBytes.size() / sizeof(wchar_t));
+        bool containsKernelRecords = false;
+        hr                         = ReadNtfsBackupAttributes(source.get(), readContext, stream, buffer, &containsKernelRecords);
+        if (FAILED(hr))
+            return hr;
+        const bool bufferedAttributes = hr == S_OK;
+        if (bufferedAttributes && stream.Size.QuadPart == 0)
+            continue;
         const uint32_t feature      = BackupStreamMetadataFeature(stream, name);
         const uint64_t payloadBytes = static_cast<uint64_t>(stream.Size.QuadPart);
-        if (feature == 0u)
+        uint64_t remaining          = bufferedAttributes ? 0u : payloadBytes;
+        result.attemptedFeatures |= feature;
+        if (feature == 0u || ! canWrite)
         {
-            hr = SkipBackupPayload(source.get(), readContext, payloadBytes);
-            if (FAILED(hr))
-            {
-                return hr;
-            }
+            // BackupWrite may have left its context mid-record. Inventory the remaining
+            // source records so a class omitted after the failure still reaches the receipt.
+            result.lostFeatures |= feature;
+            RETURN_IF_FAILED(SkipBackupPayload(source.get(), readContext, remaining));
             continue;
         }
 
-        result.attemptedFeatures |= feature;
-        hr = BackupWriteExact(destination.get(), writeContext, &stream, static_cast<DWORD>(kBackupStreamHeaderBytes));
+#if defined(ENABLE_TESTS)
+        if (feature == FILESYSTEM_METADATA_ALTERNATE_STREAMS && wroteAlternateStream &&
+            ConsumeMatchingPathInjectionForSelfTest(
+                sourcePath, kMetadataBackupWriteFailPathEnvVar, kMetadataBackupWriteFailFiredEnvVar, L"FileOps.Local.MetadataBackupWriteFailed"))
+            hr = HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
+        else
+#endif
+            hr = BackupWriteExact(destination.get(), writeContext, &stream, static_cast<DWORD>(kBackupStreamHeaderBytes));
         if (SUCCEEDED(hr) && ! nameBytes.empty())
         {
             hr = BackupWriteExact(destination.get(), writeContext, nameBytes.data(), static_cast<DWORD>(nameBytes.size()));
         }
-        uint64_t remaining = payloadBytes;
+        if (SUCCEEDED(hr) && bufferedAttributes)
+            hr = BackupWriteExact(destination.get(), writeContext, buffer.get(), static_cast<DWORD>(payloadBytes));
         while (SUCCEEDED(hr) && remaining != 0u)
         {
             const DWORD chunk = static_cast<DWORD>(std::min<uint64_t>(remaining, kBackupMetadataIoBufferBytes));
             DWORD bytesRead   = 0u;
-            hr                = BackupReadExact(source.get(), readContext, buffer.get(), chunk, bytesRead);
-            if (SUCCEEDED(hr) && bytesRead != chunk)
-            {
-                hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-            }
-            if (SUCCEEDED(hr))
-            {
-                hr = BackupWriteExact(destination.get(), writeContext, buffer.get(), chunk);
-            }
-            remaining -= SUCCEEDED(hr) ? chunk : 0u;
+            RETURN_IF_FAILED(BackupReadExact(source.get(), readContext, buffer.get(), chunk, bytesRead));
+            if (bytesRead != chunk)
+                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            remaining -= chunk;
+            hr = BackupWriteExact(destination.get(), writeContext, buffer.get(), chunk);
         }
         if (FAILED(hr))
         {
+            canWrite = false;
             result.lostFeatures |= feature;
             if (SUCCEEDED(result.firstFailure))
             {
                 result.firstFailure = hr;
             }
-            return S_OK;
+            RETURN_IF_FAILED(SkipBackupPayload(source.get(), readContext, remaining));
+            continue;
         }
-        result.preservedFeatures |= feature;
+#if defined(ENABLE_TESTS)
+        wroteAlternateStream = wroteAlternateStream || feature == FILESYSTEM_METADATA_ALTERNATE_STREAMS;
+#endif
+        // User-mode writes of other $Kernel. attributes can succeed without setting
+        // their values. Keep application records, but never attest full preservation.
+        if (containsKernelRecords)
+        {
+            result.lostFeatures |= feature;
+            if (SUCCEEDED(result.firstFailure))
+                result.firstFailure = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        }
+        else
+            result.preservedFeatures |= feature;
     }
 }
 
@@ -3564,6 +3612,61 @@ constexpr std::wstring_view kStageCleanupDelayFiredEnvVar = L"REDSALAMANDER_FILE
     return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
 }
 
+[[nodiscard]] HRESULT DeleteReadOnlyMoveSourceHandle(HANDLE file, const FILE_BASIC_INFO& basic, [[maybe_unused]] const wchar_t* path) noexcept
+{
+#if defined(ENABLE_TESTS)
+    const bool injectLegacyFailure = ConsumeMatchingPathInjectionForSelfTest(
+        path, kReadOnlyMoveFallbackPathEnvVar, kReadOnlyMoveFallbackFiredEnvVar, L"FileOps.Local.ReadOnlyMoveFallbackInjected");
+#else
+    constexpr bool injectLegacyFailure = false;
+#endif
+    FILE_DISPOSITION_INFO_EX disposition{};
+    disposition.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
+    if (! injectLegacyFailure && SetFileInformationByHandle(file, FileDispositionInfoEx, &disposition, sizeof(disposition)) != FALSE)
+        return S_OK;
+
+    const DWORD extendedError = injectLegacyFailure ? ERROR_NOT_SUPPORTED : GetLastError();
+    if (extendedError != ERROR_INVALID_PARAMETER && extendedError != ERROR_INVALID_FUNCTION && extendedError != ERROR_NOT_SUPPORTED &&
+        extendedError != ERROR_CALL_NOT_IMPLEMENTED)
+        return HRESULT_FROM_WIN32(extendedError != ERROR_SUCCESS ? extendedError : ERROR_GEN_FAILURE);
+
+    // The fallback changes per-file metadata. Other hard-link names must keep their protection.
+    FILE_STANDARD_INFO standard{};
+    if (! GetFileInformationByHandleEx(file, FileStandardInfo, &standard, sizeof(standard)) || standard.NumberOfLinks != 1u || standard.DeletePending != FALSE)
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+
+    FILE_BASIC_INFO writable{};
+    writable.FileAttributes = basic.FileAttributes & ~FILE_ATTRIBUTE_READONLY;
+    if (writable.FileAttributes == 0u)
+        writable.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    if (SetFileInformationByHandle(file, FileBasicInfo, &writable, sizeof(writable)) == FALSE)
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    FILE_DISPOSITION_INFO fallback{TRUE};
+    if (! injectLegacyFailure && SetFileInformationByHandle(file, FileDispositionInfo, &fallback, sizeof(fallback)) != FALSE)
+        return S_OK;
+
+    const DWORD deleteError = injectLegacyFailure ? ERROR_ACCESS_DENIED : GetLastError();
+#if defined(ENABLE_TESTS)
+    const bool injectRestoreFailure = injectLegacyFailure && ConsumeMatchingPathInjectionForSelfTest(path,
+                                                                                                     kReadOnlyMoveRestoreFailurePathEnvVar,
+                                                                                                     kReadOnlyMoveFallbackFiredEnvVar,
+                                                                                                     L"FileOps.Local.ReadOnlyMoveRestoreFailureInjected");
+#else
+    constexpr bool injectRestoreFailure = false;
+#endif
+    FILE_BASIC_INFO restore{};
+    restore.FileAttributes = basic.FileAttributes;
+    if (injectRestoreFailure || SetFileInformationByHandle(file, FileBasicInfo, &restore, sizeof(restore)) == FALSE)
+    {
+        const DWORD restoreError = injectRestoreFailure ? ERROR_WRITE_FAULT : GetLastError();
+        Debug::Warning(
+            L"FileSystem: failed to restore read-only attributes on the retained Move source (delete error={}, restore error={}).", deleteError, restoreError);
+        return HRESULT_FROM_WIN32(restoreError != ERROR_SUCCESS ? restoreError : ERROR_GEN_FAILURE);
+    }
+    return HRESULT_FROM_WIN32(deleteError != ERROR_SUCCESS ? deleteError : ERROR_GEN_FAILURE);
+}
+
 [[nodiscard]] HRESULT DeletePathOnlyWhenPersistentIdentityMatches(const std::wstring& path, const LocalObjectIdentityPayload& expectedIdentity) noexcept
 {
     if (path.empty() || IsRetainedHandleIdentity(expectedIdentity))
@@ -3593,28 +3696,10 @@ constexpr std::wstring_view kStageCleanupDelayFiredEnvVar = L"REDSALAMANDER_FILE
     return DeleteExactHandle(file.get());
 }
 
-using LocalFileRevision = std::array<int64_t, 4>;
-
-[[nodiscard]] HRESULT ReadLocalFileRevision(HANDLE file, int64_t sizeBytes, LocalFileRevision& revision) noexcept
-{
-    FILE_BASIC_INFO basic{};
-    if (GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic)) == FALSE)
-    {
-        const DWORD error = GetLastError();
-        return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
-    }
-    if (basic.ChangeTime.QuadPart <= 0 || basic.LastWriteTime.QuadPart <= 0)
-    {
-        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-    }
-
-    revision = {basic.CreationTime.QuadPart, basic.LastWriteTime.QuadPart, basic.ChangeTime.QuadPart, sizeBytes};
-    return S_OK;
-}
-
 [[nodiscard]] HRESULT OpenLocalChildNoFollow(
     HANDLE parent, std::wstring_view child, ACCESS_MASK access, ULONG share, ULONG flags, wil::unique_handle& handle) noexcept;
-[[nodiscard]] HRESULT CreateLocalBoundObject(wil::unique_handle file, const wchar_t* path, FileSystemBindFlags flags, IFileSystemBoundObject** bound) noexcept;
+[[nodiscard]] HRESULT CreateLocalBoundObject(
+    wil::unique_handle file, const wchar_t* path, FileSystemBindFlags flags, IFileSystemBoundObject** bound, DWORD* attributesAtOpen = nullptr) noexcept;
 
 [[nodiscard]] DWORD LocalBindingShareMode(FileSystemBindFlags flags) noexcept
 {
@@ -3634,7 +3719,7 @@ using LocalFileRevision = std::array<int64_t, 4>;
     if ((flags & (FILESYSTEM_BIND_DELETE | FILESYSTEM_BIND_RENAME | FILESYSTEM_BIND_PUBLICATION)) != 0u)
         access |= DELETE;
     // Exact replacement may need to clear the read-only attribute on the retained destination.
-    if ((flags & FILESYSTEM_BIND_PUBLICATION) != 0u)
+    if ((flags & (FILESYSTEM_BIND_PUBLICATION | FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP | FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA)) != 0u)
         access |= FILE_WRITE_ATTRIBUTES;
     return access;
 }
@@ -4105,7 +4190,7 @@ public:
         {
             return E_INVALIDARG;
         }
-        if ((_grantedFlags & FILESYSTEM_BIND_PUBLICATION) == 0u || ! _file)
+        if ((_grantedFlags & (FILESYSTEM_BIND_PUBLICATION | FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA)) == 0u || ! _file)
         {
             return E_ACCESSDENIED;
         }
@@ -4194,6 +4279,11 @@ public:
             snapshot->allocatedSizeBytes = static_cast<uint64_t>(compression.CompressedFileSize.QuadPart);
         }
 
+#if defined(ENABLE_TESTS)
+        if (ConsumeMatchingPathInjectionForSelfTest(
+                _path.c_str(), kMetadataInspectFailPathEnvVar, kMetadataInspectFailFiredEnvVar, L"FileOps.Local.MetadataInspectionFailed"))
+            return HRESULT_FROM_WIN32(ERROR_READ_FAULT);
+#endif
         uint32_t backupFeatures = snapshot->presentFeatures;
         const HRESULT streamHr  = InspectBackupMetadataStreams(_file.get(), backupFeatures);
         if (FAILED(streamHr))
@@ -4353,7 +4443,7 @@ public:
 #endif
             if (! skipAbsentBackupStreams)
         {
-            backupHr = CopyBackupMetadataStreams(_file.get(), destinationHandle.get(), *result);
+            backupHr = CopyBackupMetadataStreams(_file.get(), destinationHandle.get(), _path.c_str(), *result);
         }
         if (FAILED(backupHr))
         {
@@ -4365,6 +4455,7 @@ public:
                 result->firstFailure = backupHr;
             }
         }
+        result->preservedFeatures &= ~result->lostFeatures;
 
         // BackupWrite may update the archive/basic state while materializing named streams. Apply
         // ordinary attributes and timestamps after it, while preserving provider-managed flags
@@ -4533,6 +4624,9 @@ public:
         FILE_BASIC_INFO rootBasic{};
         if (GetFileInformationByHandleEx(_file.get(), FileBasicInfo, &rootBasic, sizeof(rootBasic)) == FALSE)
             return HRESULT_FROM_WIN32(GetLastError());
+        const bool removeReadOnlyMoveSource =
+            (_grantedFlags & FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP) != 0u && flags == FILESYSTEM_FLAG_NONE && _kind == FILESYSTEM_BOUND_REGULAR_FILE &&
+            (rootBasic.FileAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_READONLY;
         const bool directoryLink = _kind == FILESYSTEM_BOUND_LINK && (rootBasic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
         const bool completionKnown =
             _kind != FILESYSTEM_BOUND_OTHER && (_kind != FILESYSTEM_BOUND_REGULAR_FILE || _committedSizeBytes != std::numeric_limits<uint64_t>::max());
@@ -4572,7 +4666,7 @@ public:
             static_cast<void>(options->fileWorkCallback->FileSystemReportFileWork(&report, options->fileWorkCookie));
         };
         reportWork(FileSystemFileWorkPhase::ScopeSupported);
-        if ((rootBasic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0u && (flags & FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY) == 0u)
+        if ((rootBasic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0u && (flags & FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY) == 0u && ! removeReadOnlyMoveSource)
         {
             // The exact cleanup primitive may ignore readonly for its already-authorized internal
             // compensation. Public conditional deletion needs a separate explicit readonly grant,
@@ -4622,7 +4716,7 @@ public:
             return S_OK;
         }
 #endif
-        const HRESULT deleteHr = DeleteExact(result);
+        const HRESULT deleteHr = DeleteExactImpl(result, removeReadOnlyMoveSource ? &rootBasic : nullptr);
         if (deleteHr == S_OK && result->outcomeKnown == TRUE && result->mutationCommitted == TRUE && result->originalStillPresent == FALSE)
             reportWork(FileSystemFileWorkPhase::ObjectCompleted);
         return deleteHr;
@@ -4702,6 +4796,16 @@ public:
             return hr;
         }
 
+        hr = ClearTemporaryAttributes();
+        if (SUCCEEDED(hr))
+        {
+            hr = FileSystemCheckOperationControl(options);
+        }
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+
         FileSystemExpectedOccupant current{};
         bool identityAvailable = false;
         hr                     = ReadLocalOccupantFacts(finalPath, current, identityAvailable);
@@ -4714,7 +4818,8 @@ public:
             return hr;
         }
         // A location that now identifies the item is no longer the one the decision was made for.
-        if (identityAvailable || ! LocalOccupantFactsEqual(current, *expected))
+        if (identityAvailable || (current.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u ||
+            ! LocalOccupantFactsEqual(current, *expected))
         {
             Debug::Perf::Emit(L"FileOps.Local.ExpectedOccupantChanged", finalPath, 0u, 0u, 0u, HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
@@ -4725,43 +4830,12 @@ public:
             return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
         }
 
-        // A replacing rename does not pass a read-only occupant. Clear the attribute by name for the
-        // rename only, and put it back when the rename does not commit.
-        constexpr unsigned long kSettableAttributes = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE |
-                                                      FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | FILE_ATTRIBUTE_OFFLINE;
-        const std::wstring extendedFinal            = FileSystemInternal::ToExtendedPath(finalPath);
-        bool readOnlyCleared                        = false;
-        const auto restoreReadOnly                  = wil::scope_exit([&]() noexcept
-        {
-            if (readOnlyCleared)
-            {
-                static_cast<void>(SetFileAttributesW(extendedFinal.c_str(), current.attributes & kSettableAttributes));
-            }
-        });
-        if (readOnly)
-        {
-            const unsigned long writable = current.attributes & kSettableAttributes & ~static_cast<unsigned long>(FILE_ATTRIBUTE_READONLY);
-            if (SetFileAttributesW(extendedFinal.c_str(), writable != 0u ? writable : FILE_ATTRIBUTE_NORMAL) == FALSE)
-            {
-                const DWORD error = GetLastError();
-                return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_ACCESS_DENIED);
-            }
-            readOnlyCleared = true;
-        }
-
-        hr = ClearTemporaryAttributes();
-        if (SUCCEEDED(hr))
-        {
-            hr = FileSystemCheckOperationControl(options);
-        }
-        if (FAILED(hr))
-        {
-            return hr;
-        }
-
+        // The extended rename checks destination attribute access itself. A by-name attribute
+        // clear or restore could act on a different file, so an unsupported flag is a refusal.
+        const DWORD renameFlags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | (readOnly ? kRenameIgnoreReadOnlyAttribute : 0u);
         FileSystemConditionalMutationResult publishResult{};
         publishResult.sizeBytes = sizeof(publishResult);
-        const HRESULT publishHr = RenameExactTo(finalPath, TRUE, &publishResult);
+        const HRESULT publishHr = RenameExactToWithFlags(finalPath, renameFlags, &publishResult);
         if (publishResult.outcomeKnown == FALSE && FAILED(publishHr) && OwnedStageStillAtItsName())
         {
             // A stage without a persistent identity cannot be reconciled by identity, and a refused
@@ -4771,8 +4845,6 @@ public:
         }
         if (publishResult.outcomeKnown == FALSE)
         {
-            // The occupant may already be replaced: its attribute is not written back.
-            readOnlyCleared      = false;
             result->outcomeKnown = FALSE;
             return FAILED(publishHr) ? publishHr : HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
         }
@@ -4781,7 +4853,6 @@ public:
             return FAILED(publishHr) ? publishHr : E_UNEXPECTED;
         }
 
-        readOnlyCleared              = false;
         _ownedStage                  = false;
         result->mutationCommitted    = TRUE;
         result->originalStillPresent = FALSE;
@@ -4792,6 +4863,11 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE RenameExactTo(const wchar_t* destinationPath, BOOL replaceIfExists, FileSystemConditionalMutationResult* result) noexcept override
+    {
+        return RenameExactToWithFlags(destinationPath, replaceIfExists != FALSE ? FILE_RENAME_FLAG_REPLACE_IF_EXISTS : 0u, result);
+    }
+
+    HRESULT RenameExactToWithFlags(const wchar_t* destinationPath, DWORD flags, FileSystemConditionalMutationResult* result) noexcept
     {
         const HRESULT resultHr = InitializeMutationResult(result);
         if (FAILED(resultHr))
@@ -4825,7 +4901,7 @@ public:
         }
         std::memset(buffer.get(), 0, bufferBytes);
         auto* renameInfo           = reinterpret_cast<FILE_RENAME_INFO*>(buffer.get());
-        renameInfo->Flags          = replaceIfExists != FALSE ? FILE_RENAME_FLAG_REPLACE_IF_EXISTS : 0u;
+        renameInfo->Flags          = flags;
         renameInfo->RootDirectory  = nullptr;
         renameInfo->FileNameLength = static_cast<DWORD>(fileNameBytes);
         std::memcpy(renameInfo->FileName, extendedDestination.data(), fileNameBytes);
@@ -4844,13 +4920,13 @@ public:
             renamed = SetFileInformationByHandle(_file.get(), FileRenameInfoEx, renameInfo, static_cast<DWORD>(bufferBytes)) != FALSE;
             error   = renamed ? ERROR_SUCCESS : GetLastError();
         }
-        if (! renamed &&
+        if (! renamed && (flags & ~static_cast<DWORD>(FILE_RENAME_FLAG_REPLACE_IF_EXISTS)) == 0u &&
             (error == ERROR_INVALID_PARAMETER || error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED || error == ERROR_CALL_NOT_IMPLEMENTED))
         {
             // A rejected information class permits one legacy call with the same handle and replacement policy.
             Debug::Perf::EmitCounter(L"FileOps.Local.RenameLegacyFallback");
             renameInfo->Flags           = 0u;
-            renameInfo->ReplaceIfExists = static_cast<BOOLEAN>(replaceIfExists != FALSE);
+            renameInfo->ReplaceIfExists = static_cast<BOOLEAN>((flags & FILE_RENAME_FLAG_REPLACE_IF_EXISTS) != 0u);
             renamed                     = SetFileInformationByHandle(_file.get(), FileRenameInfo, renameInfo, static_cast<DWORD>(bufferBytes)) != FALSE;
             error                       = renamed ? ERROR_SUCCESS : GetLastError();
         }
@@ -4874,11 +4950,12 @@ public:
             bool sameAtOriginal                 = false;
             const HRESULT destinationHr         = PathRefersToThisObject(extendedDestination, caseOnly, sameAtDestination);
             const bool atDestination            = SUCCEEDED(destinationHr) && sameAtDestination;
-            const HRESULT originalHr            = ! atDestination || caseOnly ? PathRefersToThisObject(extendedOriginal, caseOnly, sameAtOriginal) : S_FALSE;
+            const HRESULT originalHr            = PathRefersToThisObject(extendedOriginal, caseOnly, sameAtOriginal);
+            const bool collision                = error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS;
 
-            // A case-insensitive open can find the same object under either spelling. Require the reported
-            // leaf spelling and rule out a second matching name before reducing a case-only result.
-            if (atDestination && (! caseOnly || (SUCCEEDED(originalHr) && ! sameAtOriginal)))
+            // A second hard link can carry the same ID even when the rename failed. Require proof
+            // that the object left its original name, using exact spelling for case-only renames.
+            if (! collision && atDestination && SUCCEEDED(originalHr) && ! sameAtOriginal)
             {
                 _path                        = destinationPath;
                 result->mutationCommitted    = TRUE;
@@ -4886,7 +4963,7 @@ public:
                 return S_OK;
             }
 
-            if (SUCCEEDED(originalHr) && sameAtOriginal && (! caseOnly || (SUCCEEDED(destinationHr) && ! sameAtDestination)))
+            if (SUCCEEDED(originalHr) && sameAtOriginal && (collision || (! atDestination && (! caseOnly || SUCCEEDED(destinationHr)))))
             {
                 return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
             }
@@ -4904,6 +4981,11 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE DeleteExact(FileSystemConditionalMutationResult* result) noexcept override
+    {
+        return DeleteExactImpl(result, nullptr);
+    }
+
+    HRESULT DeleteExactImpl(FileSystemConditionalMutationResult* result, const FILE_BASIC_INFO* readOnlyMoveSource) noexcept
     {
         const HRESULT resultHr = InitializeMutationResult(result);
         if (FAILED(resultHr))
@@ -4928,7 +5010,8 @@ public:
             }
         }
 #endif
-        HRESULT deleteHr = DeleteExactHandle(_file.get());
+        HRESULT deleteHr =
+            readOnlyMoveSource ? DeleteReadOnlyMoveSourceHandle(_file.get(), *readOnlyMoveSource, _path.c_str()) : DeleteExactHandle(_file.get());
 #if defined(ENABLE_TESTS)
         if (SUCCEEDED(deleteHr) &&
             ConsumeMatchingPathInjectionForSelfTest(
@@ -5455,7 +5538,7 @@ private:
     std::wstring _path;
 };
 
-class Win32FileWriter final : public IFileWriter, public ILocalFileWriterAllocation
+class Win32FileWriter final : public IFileWriter, public IFileWriterExpectedSize, public ILocalFileWriterAllocation
 {
 public:
     Win32FileWriter(wil::unique_handle file, std::wstring path, const FileSystemOptions* options) noexcept
@@ -5508,9 +5591,25 @@ public:
             AddRef();
             return S_OK;
         }
+        if (riid == __uuidof(IFileWriterExpectedSize))
+        {
+            *ppvObject = static_cast<IFileWriterExpectedSize*>(this);
+            AddRef();
+            return S_OK;
+        }
 
         *ppvObject = nullptr;
         return E_NOINTERFACE;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetExpectedSize(uint64_t sizeBytes) noexcept override
+    {
+        if (! _file || _committed)
+            return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+        RETURN_IF_FAILED(FileSystemCheckOperationControl(OperationOptions()));
+        RETURN_IF_FAILED(FileSystemInternal::ValidateLocalVolumeFileSize(_file.get(), sizeBytes));
+        _expectedSize = sizeBytes;
+        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE ReserveAllocation(uint64_t sizeBytes) noexcept override
@@ -5648,6 +5747,15 @@ public:
             return HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
         }
 
+        if (_expectedSize.has_value())
+        {
+            LARGE_INTEGER actualSize{};
+            if (! GetFileSizeEx(_file.get(), &actualSize))
+                return HRESULT_FROM_WIN32(GetLastError());
+            if (actualSize.QuadPart < 0 || static_cast<uint64_t>(actualSize.QuadPart) != *_expectedSize)
+                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+        }
+
         if (FlushFileBuffers(_file.get()) == 0)
         {
             return HRESULT_FROM_WIN32(GetLastError());
@@ -5723,8 +5831,9 @@ private:
     std::wstring _path;
     std::wstring _finalPath;
     bool _allowReplaceReadOnly = false;
-    bool _replaceOnCommit      = false;
-    bool _committed            = false;
+    std::optional<uint64_t> _expectedSize;
+    bool _replaceOnCommit = false;
+    bool _committed       = false;
     FileSystemOptions _operationOptions{};
     bool _hasOperationOptions = false;
 
@@ -6768,6 +6877,21 @@ bool FileSystemInternal::IsRemoteStoragePath(std::wstring_view path) noexcept
     return ! driveRoot.empty() && GetDriveTypeW(driveRoot.c_str()) == DRIVE_REMOTE;
 }
 
+HRESULT FileSystemInternal::ClassifyLocalVolumeFileSize(std::wstring_view fileSystemName, uint64_t sizeBytes) noexcept
+{
+    return sizeBytes >= kFat32FileSizeLimit && OrdinalString::EqualsNoCase(fileSystemName, L"FAT32") ? HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) : S_OK;
+}
+
+HRESULT FileSystemInternal::ValidateLocalVolumeFileSize(HANDLE destination, uint64_t sizeBytes) noexcept
+{
+    if (sizeBytes < kFat32FileSizeLimit)
+        return S_OK;
+    std::array<wchar_t, MAX_PATH + 1u> fileSystemName{};
+    if (! GetVolumeInformationByHandleW(destination, nullptr, 0u, nullptr, nullptr, nullptr, fileSystemName.data(), static_cast<DWORD>(fileSystemName.size())))
+        return S_OK; // An unknown volume keeps the normal transfer path and its actual I/O status.
+    return ClassifyLocalVolumeFileSize(fileSystemName.data(), sizeBytes);
+}
+
 HRESULT FileSystemInternal::CaptureLocalDirectoryIdentity(IFileSystemBoundObject* published,
                                                           const std::wstring& path,
                                                           LocalDirectoryIdentity& identity) noexcept
@@ -7016,6 +7140,19 @@ HRESULT STDMETHODCALLTYPE FileSystem::QueryInterface(REFIID riid, void** ppvObje
         return S_OK;
     }
 
+    if (riid == __uuidof(IFileSystemCopyWithMetadataConsent))
+    {
+        *ppvObject = static_cast<IFileSystemCopyWithMetadataConsent*>(this);
+        AddRef();
+        return S_OK;
+    }
+    if (riid == __uuidof(IFileSystemMoveWithExpectedSource))
+    {
+        *ppvObject = static_cast<IFileSystemMoveWithExpectedSource*>(this);
+        AddRef();
+        return S_OK;
+    }
+
     if (riid == __uuidof(IFileSystemCorroboratedRename))
     {
         *ppvObject = static_cast<IFileSystemCorroboratedRename*>(this);
@@ -7039,6 +7176,13 @@ HRESULT STDMETHODCALLTYPE FileSystem::QueryInterface(REFIID riid, void** ppvObje
     if (riid == __uuidof(IFileSystemIdentityDelete))
     {
         *ppvObject = static_cast<IFileSystemIdentityDelete*>(this);
+        AddRef();
+        return S_OK;
+    }
+
+    if (riid == __uuidof(IFileSystemGuardedRecycle))
+    {
+        *ppvObject = static_cast<IFileSystemGuardedRecycle*>(this);
         AddRef();
         return S_OK;
     }
@@ -7924,6 +8068,11 @@ HRESULT STDMETHODCALLTYPE FileSystem::ReadUnidentifiedMetadataFeatures(const wch
     {
         features |= FILESYSTEM_METADATA_PLACEHOLDER;
     }
+#if defined(ENABLE_TESTS)
+    if (ConsumeMatchingPathInjectionForSelfTest(
+            path, kMetadataInspectFailPathEnvVar, kMetadataInspectFailFiredEnvVar, L"FileOps.Local.ByNameMetadataInspectionFailed"))
+        return HRESULT_FROM_WIN32(ERROR_READ_FAULT);
+#endif
     const HRESULT streamHr = InspectBackupMetadataStreams(file.get(), features);
     if (FAILED(streamHr))
     {
@@ -7936,6 +8085,34 @@ HRESULT STDMETHODCALLTYPE FileSystem::ReadUnidentifiedMetadataFeatures(const wch
 
 HRESULT STDMETHODCALLTYPE FileSystem::BindObject(const wchar_t* path, FileSystemBindFlags flags, IFileSystemBoundObject** bound) noexcept
 {
+    return FileSystemInternal::BindLocalObject(path, flags, bound, nullptr);
+}
+
+#ifdef ENABLE_TESTS
+DWORD FileSystemInternal::NativeCopyRecallAttributesForSelfTest(const wchar_t* path) noexcept
+{
+    DWORD attributes = 0u;
+    if (MatchesPersistentTestPath(path, L"REDSALAMANDER_FILEOPS_NATIVE_COPY_RECALL_OPEN_SOURCE"))
+        attributes |= FILE_ATTRIBUTE_RECALL_ON_OPEN;
+    if (MatchesPersistentTestPath(path, L"REDSALAMANDER_FILEOPS_NATIVE_COPY_RECALL_SOURCE"))
+        attributes |= FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    return attributes;
+}
+
+void FileSystemInternal::ObserveLocalDeleteOpenForSelfTest(const wchar_t* path, DWORD access, DWORD openFlags) noexcept
+{
+    if (! MatchesPersistentTestPath(path, L"REDSALAMANDER_FILEOPS_DELETE_NO_RECALL_PROBE"))
+        return;
+    const bool safe =
+        (access & (GENERIC_READ | FILE_READ_DATA)) == 0u && (openFlags & FILE_FLAG_OPEN_NO_RECALL) != 0u && (openFlags & FILE_FLAG_OPEN_REPARSE_POINT) != 0u;
+    static_cast<void>(
+        SetEnvironmentVariableW(safe ? L"REDSALAMANDER_FILEOPS_DELETE_NO_RECALL_OBSERVED" : L"REDSALAMANDER_FILEOPS_DELETE_RECALL_CAPABLE_OPEN", L"1"));
+}
+#endif
+
+HRESULT FileSystemInternal::BindLocalObject(
+    const wchar_t* path, FileSystemBindFlags flags, IFileSystemBoundObject** bound, DWORD* attributesAtOpen, bool noRecall) noexcept
+{
     if (bound == nullptr)
     {
         return E_POINTER;
@@ -7947,15 +8124,37 @@ HRESULT STDMETHODCALLTYPE FileSystem::BindObject(const wchar_t* path, FileSystem
     }
 
     constexpr uint32_t knownFlags = FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_DELETE |
-                                    FILESYSTEM_BIND_RENAME | FILESYSTEM_BIND_PUBLICATION | FILESYSTEM_BIND_READ_REVISION | FILESYSTEM_BIND_PIN_DIRECTORY;
+                                    FILESYSTEM_BIND_RENAME | FILESYSTEM_BIND_PUBLICATION | FILESYSTEM_BIND_READ_REVISION | FILESYSTEM_BIND_PIN_DIRECTORY |
+                                    FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP | FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA;
     const uint32_t requestedFlags = static_cast<uint32_t>(flags);
     if ((requestedFlags & ~knownFlags) != 0u || (requestedFlags & FILESYSTEM_BIND_NO_FOLLOW) == 0u)
     {
         return E_INVALIDARG;
     }
+    constexpr uint32_t directoryRestoreFlags = FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA;
+    if ((requestedFlags & FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA) != 0u && requestedFlags != directoryRestoreFlags)
+        return E_INVALIDARG;
     const std::wstring extendedPath = FileSystemInternal::ToExtendedPath(path);
+    if ((flags & FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP) != 0u)
+    {
+        constexpr uint32_t cleanupFlags = FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_READ_CONTENT |
+                                          FILESYSTEM_BIND_READ_REVISION | FILESYSTEM_BIND_DELETE | FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP;
+        if ((flags & FILESYSTEM_BIND_DELETE) == 0u || (flags & ~cleanupFlags) != 0u)
+            return E_INVALIDARG;
+        if (FileSystemInternal::IsRemoteStoragePath(extendedPath))
+            return E_INVALIDARG;
+        // This is an access hint only. The exact no-follow handle decides the object's kind and attributes.
+        const DWORD attributes = GetFileAttributesW(extendedPath.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_READONLY)
+            flags = static_cast<FileSystemBindFlags>(flags & ~FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP);
+    }
+    constexpr uint32_t metadataOrDeleteFlags =
+        FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_DELETE | FILESYSTEM_BIND_PIN_DIRECTORY;
+    const bool metadataOrDeleteOnly = (requestedFlags & ~metadataOrDeleteFlags) == 0u;
     const DWORD desiredAccess       = LocalBindingAccess(flags);
     const DWORD shareMode           = LocalBindingShareMode(flags);
+    const DWORD openFlags = noRecall || metadataOrDeleteOnly ? kLocalNoFollowNoRecallOpenFlags : FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
     wil::unique_handle file;
 #if defined(ENABLE_TESTS)
     if ((requestedFlags & FILESYSTEM_BIND_DELETE) != 0u && MatchesPersistentTestPath(path, kBindDeleteAccessDeniedPathEnvVar))
@@ -7971,8 +8170,12 @@ HRESULT STDMETHODCALLTYPE FileSystem::BindObject(const wchar_t* path, FileSystem
     else
 #endif
     {
-        file.reset(CreateFileW(
-            extendedPath.c_str(), desiredAccess, shareMode, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+#ifdef ENABLE_TESTS
+        ObserveLocalDeleteOpenForSelfTest(path, desiredAccess, openFlags);
+        if ((desiredAccess & (GENERIC_READ | FILE_READ_DATA)) != 0u && NativeCopyRecallAttributesForSelfTest(path) != 0u)
+            static_cast<void>(SetEnvironmentVariableW(L"REDSALAMANDER_FILEOPS_NATIVE_COPY_RECALL_READ_OPENED", L"1"));
+#endif
+        file.reset(CreateFileW(extendedPath.c_str(), desiredAccess, shareMode, nullptr, OPEN_EXISTING, openFlags, nullptr));
     }
     if (! file)
     {
@@ -7989,13 +8192,102 @@ HRESULT STDMETHODCALLTYPE FileSystem::BindObject(const wchar_t* path, FileSystem
         return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_FILE_NOT_FOUND);
     }
 
-    return CreateLocalBoundObject(std::move(file), path, flags, bound);
+    return CreateLocalBoundObject(std::move(file), path, flags, bound, attributesAtOpen);
+}
+
+HRESULT FileSystemInternal::BindNativeMoveSource(const wchar_t* path, IFileSystemBoundObject& expected, IFileSystemBoundObject** bound) noexcept
+{
+    if (! bound)
+        return E_POINTER;
+    *bound = nullptr;
+    // Keep existing content readers and writers compatible. DELETE access plus
+    // no delete sharing pins this leaf through the one handle-based rename.
+    const std::wstring extended = ToExtendedPath(path);
+    wil::unique_handle handle(CreateFileW(extended.c_str(),
+                                          FILE_READ_ATTRIBUTES | DELETE,
+                                          FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                          nullptr,
+                                          OPEN_EXISTING,
+                                          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+                                          nullptr));
+    if (! handle)
+        return HRESULT_FROM_WIN32(GetLastError());
+    constexpr auto flags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_RENAME);
+    DWORD attributes     = 0u;
+    wil::com_ptr_nothrow<IFileSystemBoundObject> current;
+    const HRESULT hr = CreateLocalBoundObject(std::move(handle), path, flags, current.put(), &attributes);
+    if (hr != S_OK || ! current)
+        return FAILED(hr) ? hr : E_UNEXPECTED;
+    BOOL same = FALSE;
+    if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u || current->IsSameObject(&expected, &same) != S_OK || same != TRUE)
+        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    *bound = current.detach();
+    return S_OK;
+}
+
+HRESULT FileSystemInternal::ReopenNativeCopySource(const wchar_t* path,
+                                                   IFileSystemBoundObject& metadata,
+                                                   uint64_t expectedSize,
+                                                   IFileSystemBoundObject** bound) noexcept
+{
+    if (! bound)
+        return E_POINTER;
+    *bound = nullptr;
+    wil::com_ptr_nothrow<ILocalBoundObjectControl> control;
+    RETURN_IF_FAILED(metadata.QueryInterface(__uuidof(ILocalBoundObjectControl), control.put_void()));
+    if (! control)
+        return E_UNEXPECTED;
+
+    HANDLE duplicate = INVALID_HANDLE_VALUE;
+    RETURN_IF_FAILED(control->DuplicateExactHandle(&duplicate));
+    const wil::unique_handle metadataHandle(duplicate);
+    LARGE_INTEGER size{};
+    if (! GetFileSizeEx(metadataHandle.get(), &size))
+    {
+        const DWORD error = GetLastError();
+        return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
+    }
+    if (size.QuadPart < 0 || static_cast<uint64_t>(size.QuadPart) != expectedSize)
+        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+
+    // Reopen the accepted object, even if the pathname changes after its final check.
+    constexpr auto flags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA);
+    wil::unique_handle content;
+#ifdef ENABLE_TESTS
+    if (NativeCopyRecallAttributesForSelfTest(path) != 0u)
+        static_cast<void>(SetEnvironmentVariableW(L"REDSALAMANDER_FILEOPS_NATIVE_COPY_RECALL_READ_OPENED", L"1"));
+#endif
+    RETURN_IF_FAILED(ReopenExactFile(metadataHandle.get(), LocalBindingAccess(flags), content));
+    return CreateLocalBoundObject(std::move(content), path, flags, bound);
 }
 
 namespace
 {
-[[nodiscard]] HRESULT CreateLocalBoundObject(wil::unique_handle file, const wchar_t* path, FileSystemBindFlags flags, IFileSystemBoundObject** bound) noexcept
+[[nodiscard]] HRESULT CreateLocalBoundObject(
+    wil::unique_handle file, const wchar_t* path, FileSystemBindFlags flags, IFileSystemBoundObject** bound, DWORD* attributesAtOpen) noexcept
 {
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    const auto readAttributes = [&]() noexcept -> HRESULT
+    {
+        if (GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) == FALSE)
+        {
+            const DWORD error = GetLastError();
+            return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
+        }
+        return S_OK;
+    };
+    const bool restoringDirectory = (flags & FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA) != 0u;
+    if (restoringDirectory)
+    {
+        const HRESULT hr = readAttributes();
+        if (FAILED(hr))
+            return hr;
+        // A changed occupant must not be reported as missing identity support. That status can
+        // suppress further metadata rebinds for the whole walk.
+        if ((attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY)
+            return HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+    }
+
     LocalObjectIdentityPayload identity{};
     HRESULT identityHr = S_OK;
 #if defined(ENABLE_TESTS)
@@ -8014,11 +8306,11 @@ namespace
         return identityHr;
     }
 
-    FILE_ATTRIBUTE_TAG_INFO attributes{};
-    if (GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) == FALSE)
+    if (! restoringDirectory)
     {
-        const DWORD error = GetLastError();
-        return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
+        const HRESULT hr = readAttributes();
+        if (FAILED(hr))
+            return hr;
     }
 
     FileSystemBoundObjectKind kind = FILESYSTEM_BOUND_OTHER;
@@ -8038,6 +8330,8 @@ namespace
     if ((flags & FILESYSTEM_BIND_PIN_DIRECTORY) != 0u &&
         (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY)
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if ((flags & FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP) != 0u && (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u)
+        return HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
 
     uint64_t committedSizeBytes = std::numeric_limits<uint64_t>::max();
     if (kind == FILESYSTEM_BOUND_REGULAR_FILE)
@@ -8076,6 +8370,8 @@ namespace
         return E_OUTOFMEMORY;
     }
     *bound = impl;
+    if (attributesAtOpen)
+        *attributesAtOpen = attributes.FileAttributes;
     return S_OK;
 }
 } // namespace
@@ -8244,7 +8540,7 @@ HRESULT FileSystemInternal::ListLocalDeleteManifest(HANDLE folder,
                                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                           nullptr,
                                           OPEN_EXISTING,
-                                          FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                          kLocalNoFollowNoRecallOpenFlags,
                                           nullptr));
                 if (! owned)
                 {
@@ -8643,7 +8939,7 @@ HRESULT STDMETHODCALLTYPE FileSystem::ResolveDeleteIdentity(const wchar_t* path,
                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                         nullptr,
                                         OPEN_EXISTING,
-                                        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                        FileSystemInternal::kLocalNoFollowNoRecallOpenFlags,
                                         nullptr));
     // ERROR_NOT_SUPPORTED is this contract's answer for an object with an exact identity; a location that
     // refuses the open itself reports an open failure.
@@ -8667,7 +8963,7 @@ HRESULT STDMETHODCALLTYPE FileSystem::ResolveDeleteIdentity(const wchar_t* path,
                                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                                nullptr,
                                                OPEN_EXISTING,
-                                               FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                               FileSystemInternal::kLocalNoFollowNoRecallOpenFlags,
                                                nullptr));
         FileSystemInternal::LocalDeleteManifest manifest;
         FileSystemInternal::LocalDeleteManifestListing listingOptions{};
@@ -8822,9 +9118,8 @@ HRESULT STDMETHODCALLTYPE FileSystem::CreateExclusiveWriter(const wchar_t* stage
         abortResult.sizeBytes                  = sizeof(abortResult);
         const FileSystemOptions cleanupOptions = MakeOwnedStageCleanupOptions(options);
         const HRESULT abortHr                  = stage->AbortOwnedObject(&cleanupOptions, &abortResult);
-        return abortResult.outcomeKnown == FALSE || FAILED(abortHr) || abortResult.mutationCommitted == FALSE || abortResult.originalStillPresent != FALSE
-                   ? HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)
-                   : E_OUTOFMEMORY;
+        return FileSystemClassifyOwnedStageAbort(abortHr, abortResult) != FileSystemOwnedStageDisposition::Removed ? HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)
+                                                                                                                   : E_OUTOFMEMORY;
     }
 
     *writer     = fileWriter;

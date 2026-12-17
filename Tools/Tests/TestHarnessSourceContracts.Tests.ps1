@@ -667,8 +667,8 @@ Describe 'Microsoft Drive credential-boundary source contracts' {
         $source | Should Match 'struct ValidatedPreauthenticatedUploadUrl'
         $source | Should Match 'ValidateGraphApiUrl\(rawUrl, graphUrl\)'
         $source | Should Match 'ValidatePreauthenticatedUploadUrl\(\s*rawUploadUrl,\s*mode,\s*uploadUrlOut\s*\)'
-        $source | Should Match 'ParseUploadUrl\(\s*sessionResponse\.body,\s*_fileSystem->Mode\(\),\s*_uploadUrl\s*\)'
-        $source | Should Match 'ParseUploadUrl\(\s*sessionResponse\.body,\s*_fileSystem->Mode\(\),\s*uploadUrl\s*\)'
+        # Streaming and staged sessions both validate into the typed URL before dispatch.
+        ([regex]::Matches($source, 'ParseUploadUrl\(\s*sessionResponse\.body,\s*_fileSystem->Mode\(\),\s*_uploadUrl\s*\)')).Count | Should Be 2
         $source | Should Match 'SendPreauthenticatedUploadRequest'
         $source | Should Match 'WINHTTP_DISABLE_REDIRECTS'
         $source | Should Match 'Common::Paging::WideContinuationGuard pager'
@@ -4298,16 +4298,34 @@ Specs\TestRuns\local_scratch
 
         # One governed provider call is one discovery scope. A single-root entry point reports and
         # closes its own root; a bulk entry point aggregates its roots and closes the call once.
-        # CopyItem's legacy and budget adapters delegate the same call to one owner;
-        # neither adapter may bypass that owner or publish a second closure.
+        # Each Copy or Delete adapter delegates to the same owner for its operation.
+        # Check both the forwarding arguments and the single closing scope.
         $closureByEntryPoint = @{
-            'MoveItem'    = 'ReportTopLevelDiscovery'
             'CopyItems'   = 'ReportCallDiscoveryClosed'
             'MoveItems'   = 'ReportCallDiscoveryClosed'
-            'DeleteItem'  = 'ReportDeleteDiscoveryClosed'
             'DeleteItems' = 'ReportDeleteDiscoveryClosed'
         }
 
+        $deleteImpl = [regex]::Match($source, 'HRESULT\s+FileSystem::DeleteItemImpl\([\s\S]*?\n\}\r?\n')
+        $deleteImpl.Success | Should Be $true
+        $deleteImpl.Value | Should Match 'context\.deleteDiscovery\s*=\s*&discovery'
+        $deleteImpl.Value | Should Match 'scope_exit\([\s\S]*?ReportDeleteDiscoveryClosed\(context,\s*discovery\)'
+        [regex]::Matches($deleteImpl.Value, 'ReportDeleteDiscoveryClosed\(').Count | Should Be 1
+        $deleteRoutes = @{
+            'DeleteItem' = 'flags,\s*options,\s*callback,\s*cookie,\s*nullptr'
+            'RecycleIfSourceUnchanged' = 'FILESYSTEM_FLAG_USE_RECYCLE_BIN,\s*options,\s*callback,\s*cookie,\s*&expectation'
+        }
+        foreach ($entryPoint in $deleteRoutes.Keys) {
+            $adapter = [regex]::Match($source, 'HRESULT STDMETHODCALLTYPE\s+FileSystem::' + $entryPoint + '\([\s\S]*?\n\}\r?\n')
+            $adapter.Success | Should Be $true
+            $adapter.Value | Should Match ('return\s+DeleteItemImpl\(path,\s*' + $deleteRoutes[$entryPoint] + '\);')
+            [regex]::Matches($adapter.Value, 'DeleteItemImpl\(').Count | Should Be 1
+            $adapter.Value | Should Not Match 'ReportDeleteDiscoveryClosed|ReportTopLevelDiscovery|scope_exit'
+        }
+
+        $consentCopy = [regex]::Match($source, 'HRESULT STDMETHODCALLTYPE\s+FileSystem::CopyItemWithMetadataConsent\([\s\S]*?\n\}\r?\n')
+        $consentCopy.Success | Should Be $true
+        $consentCopy.Value | Should Match 'return\s+CopyItemImpl\(sourcePath,\s*destinationPath,\s*flags,\s*options,\s*callback,\s*cookie,\s*budget,\s*consent\);'
         $legacyCopy = [regex]::Match($source, 'HRESULT STDMETHODCALLTYPE\s+FileSystem::CopyItem\([\s\S]*?\n\}\r?\n')
         $budgetCopy = [regex]::Match($source, 'HRESULT STDMETHODCALLTYPE\s+FileSystem::CopyItemWithTaskBudget\([\s\S]*?\n\}\r?\n')
         $copyImpl = [regex]::Match($source, 'HRESULT\s+FileSystem::CopyItemImpl\([\s\S]*?\n\}\r?\n')
@@ -4318,7 +4336,8 @@ Specs\TestRuns\local_scratch
         $budgetCopy.Value | Should Match $budgetRoute
         ($legacyCopy.Value -replace 'CopyItemImpl\(', 'OtherImpl(') | Should Not Match $legacyRoute
         ($budgetCopy.Value -replace ',\s*budget\);', ', nullptr);') | Should Not Match $budgetRoute
-        foreach ($body in @($legacyCopy.Value, $budgetCopy.Value)) {
+        foreach ($body in @($legacyCopy.Value, $budgetCopy.Value, $consentCopy.Value)) {
+            [regex]::Matches($body, 'CopyItemImpl\(').Count | Should Be 1
             $body | Should Not Match 'ReportRawDiscoveryProgress|ReportTopLevelDiscovery|scope_exit'
         }
         $copyImpl.Value | Should Match 'SingleDiscoveryState\s+discovery'
@@ -4326,8 +4345,27 @@ Specs\TestRuns\local_scratch
         $copyImpl.Value | Should Match 'scope_exit\([\s\S]*?ReportRawDiscoveryProgress\(context,\s*0u,\s*0u,\s*0u,\s*0u,\s*true\)'
         $copyImpl.Value | Should Match 'ReportTopLevelDiscovery'
         $copyImpl.Value | Should Match 'recursiveDiscoveryOwner[\s\S]*?discovery\.closeAttempted[\s\S]*?break'
-        $moveBody = [regex]::Match($source, 'HRESULT STDMETHODCALLTYPE\s+FileSystem::MoveItem\([\s\S]*?\n\}\r?\n')
+        # Native workers must settle their deferred children before the folder's only mutation receipt.
+        [regex]::Matches($copyImpl.Value, 'FinishDeferredCopyFiles\s*\(').Count | Should Be 1
+        $copyImpl.Value | Should Match 'FinishDeferredCopyFiles\s*\([\s\S]*?SnapshotTrackedItemMutation\s*\([\s\S]*?ReportItemCompleted\s*\('
+        $copyImpl.Value | Should Match 'anyDeferred\.load\([^)]*\)\s*\|\|\s*SUCCEEDED\(itemHr\)\)\s*\{?\s*break'
+        # Both Move entry points share one discovery owner. Only the guarded entry point requires a source binding.
+        $moveRoutes = @{ 'MoveItem' = 'nullptr'; 'MoveItemWithExpectedSource' = 'expectedSource' }
+        foreach ($entryPoint in $moveRoutes.Keys) {
+            $pattern = 'HRESULT STDMETHODCALLTYPE\s+FileSystem::' + $entryPoint + '\([\s\S]*?\n\}\r?\n'
+            $adapter = [regex]::Match($source, $pattern)
+            $adapter.Success | Should Be $true
+            $adapter.Value | Should Match ('return\s+MoveItemImpl\(sourcePath,\s*destinationPath,\s*flags,\s*options,\s*callback,\s*cookie,\s*' + $moveRoutes[$entryPoint] + '\);')
+            [regex]::Matches($adapter.Value, 'MoveItemImpl\(').Count | Should Be 1
+            $adapter.Value | Should Not Match 'ReportRawDiscoveryProgress|ReportTopLevelDiscovery|scope_exit'
+            if ($entryPoint -eq 'MoveItemWithExpectedSource') {
+                $adapter.Value | Should Match 'if\s*\(!\s*expectedSource\)\s*\{?\s*return E_POINTER;'
+            }
+        }
+        $moveBody = [regex]::Match($source, 'HRESULT\s+FileSystem::MoveItemImpl\([\s\S]*?\n\}\r?\n')
         $moveBody.Success | Should Be $true
+        $moveBody.Value | Should Match 'context\.expectedMoveSource\s*=\s*expectedSource'
+        $moveBody.Value | Should Match 'ReportTopLevelDiscovery'
         $moveBody.Value | Should Match 'SingleDiscoveryState\s+discovery'
         $moveBody.Value | Should Match 'context\.singleDiscovery\s*=\s*&discovery'
         $moveBody.Value | Should Match 'scope_exit\([\s\S]*?ReportRawDiscoveryProgress\(context,\s*0u,\s*0u,\s*0u,\s*0u,\s*true\)'
@@ -4579,12 +4617,40 @@ Specs\TestRuns\local_scratch
 
         ([regex]::Matches($source, '\[\[nodiscard\]\]\s+ConflictActionPolicy\s+BuildConflictActionPolicy')).Count | Should Be 1
         $source | Should Match 'SetConflictPromptLocked\([\s\S]{0,1200}const\s+ConflictActionPolicy&\s+actionPolicy'
-        $source | Should Match 'const\s+ConflictActionPolicy\s+actionPolicy\s*=[\s\S]{0,500}BuildConflictActionPolicy'
-        $source | Should Match 'LoadEligibleConflictDecisionFromCacheLocked\(\s*task,\s*perItemCookie,\s*decisionScope,\s*promptDestinationPath,\s*itemComparison\.size\);\s*cachedDecision\s*!=\s*nullptr\s*&&\s*IsCachedActionOffered\(actionPolicy,\s*bucket,\s*cachedDecision->action\)'
+        $begin = [regex]::Match($source, '(?ms)^\[\[nodiscard\]\]\s+ConflictPromptBeginResult\s+BeginConflictPrompt\((?<body>.*?)^\}')
+        $begin.Success | Should Be $true
+        $beginBody = $begin.Groups['body'].Value
+        # Contextual rules use current comparison facts through the shared action policy.
+        # Scoped answers still require an eligible cache entry and a currently offered action.
+        $beginBody | Should Match 'itemComparison\s*=\s*FileOperations::CompareConflictItems\(\s*sourceMetadata\.sizeKnown,\s*sourceMetadata\.sizeBytes,\s*sourceMetadata\.lastWriteTime,\s*destinationMetadata\.sizeKnown,\s*destinationMetadata\.sizeBytes,\s*destinationMetadata\.lastWriteTime\)'
+        $beginBody | Should Match 'const\s+auto\s+buildActionPolicy\s*=\s*\[&\]\(bool\s+contextualRulesEligible\)\s+noexcept\s*\{\s*return\s+BuildConflictActionPolicy\([^;]+\bitemComparison,\s*contextualRulesEligible,'
+        $beginBody | Should Match 'const\s+ConflictActionPolicy\s+actionPolicy\s*=\s*buildActionPolicy\(decisionScope\.applyToAllEligible\);'
+        # A name saved earlier by this task bypasses both contextual grants and the ordinary cache.
+        $beginBody | Should Match 'MatchPublishedDestination\(task,\s*promptDestinationPath\)'
+        $beginBody | Should Match 'if\s*\(protectEarlierOutput\)\s*\{\s*allowRetry\s*=\s*false;\s*allowDiscardSource\s*=\s*false;\s*promptOptions\.allowDestructiveReplacement\s*=\s*false;\s*decisionScope\.applyToAllEligible\s*=\s*false;'
+        # A cap spill can settle only a cached regular-file Skip. A different matching rule
+        # blocks ordinary cache fallback, and a miss leaves the conflict for final replay.
+        $beginBody | Should Match 'if\s*\(!\s*ignoreCachedDecision\s*&&\s*!\s*protectEarlierOutput\s*&&\s*\(!\s*promptOptions\.cachedSkipOnly\s*\|\|\s*bucket\s*==\s*ConflictBucket::RegularFileExists\)\)\s*\{\s*const\s+auto\s+match\s*=\s*LoadConflictPolicyGrantLocked\(task\._conflictArbiter,\s*bucket,\s*decisionScope,\s*actionPolicy\);'
+        # A collected Local Move may recognize an original pinned before any delivery.
+        # The exception is for that exact matching-name rule after bounded index overflow.
+        $source | Should Match 'collectMove\s*&&\s*occupied\s*&&\s*occupied->providerPath\s*==\s*target\s*&&\s*proof->destination.identity\)[^}]+observedTarget\s*=\s*\*proof->destination.identity;[^}]+proof->admittedMoveDestination\s*=\s*original\.boundObject\s*&&\s*!\s*original\.identity\.objectId\.empty\(\)\s*&&\s*!\s*original\.identity\.pathProfileId\.empty\(\)\s*&&\s*original\.identity\.pathProfileId\s*==\s*observedTarget\.pathProfileId\s*&&\s*original\.identity\.objectId\s*==\s*observedTarget\.objectId;'
+        $source | Should Match '\.originalMoveDestination\s*=\s*collision\.admittedMoveDestination\s*&&\s*!\s*changed,'
+        $beginBody | Should Match 'originalNamePair\s*=\s*promptOptions\.originalMoveDestination\s*&&\s*!\s*ignoreCachedDecision\s*&&\s*allowDiscardSource\s*&&\s*offeredSourceRemoval\s*&&\s*offeredSourceRemoval->matchingNames\s*&&\s*!\s*aliasRisk\s*&&\s*prior\s*==\s*FileOperations::PriorTaskOutput::Uncertain\s*&&\s*task\._liveOutputIndexOverflowed\.load\(std::memory_order_acquire\)\s*&&\s*selectedAdmission->interlock\s*&&\s*!\s*selectedAdmission->interlock->sharedDestinationNames;'
+        $beginBody | Should Match 'repeatNameRule\s*=\s*originalNamePair\s*&&\s*match\.rule\s*==\s*ConflictAction::DiscardSourceMatchingNames;'
+        $beginBody | Should Match 'policyGrant\s*=\s*mayRepeatDestructiveCollision\s*\|\|\s*repeatNameRule\s*\|\|\s*!\s*IsDestructiveCollisionChoice\(match\.rule\)\s*\?\s*match\.rule\s*:\s*ConflictAction::None;\s*const\s+bool\s+matchingPolicy\s*=\s*!\s*match\.disagreement\s*&&\s*policyGrant\s*!=\s*ConflictAction::None;'
+        $beginBody | Should Match 'if\s*\(matchingPolicy\s*&&\s*\(!\s*promptOptions\.cachedSkipOnly\s*\|\|\s*ConflictPolicyItemAction\(policyGrant\)\s*==\s*ConflictAction::Skip\)\)'
+        $beginBody | Should Match 'if\s*\(const\s+auto\*\s+cachedDecision\s*=\s*match\.disagreement\s*\|\|\s*matchingPolicy\s*\?\s*nullptr\s*:\s*LoadEligibleConflictDecisionFromCacheLocked\(\s*task,\s*perItemCookie,\s*decisionScope,\s*promptDestinationPath\);\s*cachedDecision\s*!=\s*nullptr\s*&&\s*IsCachedActionOffered\(actionPolicy,\s*bucket,\s*cachedDecision->action\)\s*&&\s*\(!\s*promptOptions\.cachedSkipOnly\s*\|\|\s*cachedDecision->action\s*==\s*ConflictAction::Skip\)\s*&&\s*\(mayRepeatDestructiveCollision\s*\|\|\s*!\s*IsDestructiveCollisionChoice\(cachedDecision->action\)\)\)'
+        $beginBody | Should Match 'if\s*\(promptOptions\.cachedSkipOnly\)\s*\{\s*lock\.unlock\(\);\s*ClearConflictPrompt\(task\);\s*return\s*\{ConflictAction::None,\s*false,\s*false,\s*bucket,\s*decisionScope\};\s*\}\s*(?://[^\r\n]+\s*)?SetConflictPromptLocked\('
+        $grant = [regex]::Match($source, '(?ms)^\[\[nodiscard\]\]\s+MatchedConflictRule\s+LoadConflictPolicyGrantLocked\((?<body>.*?)^\}')
+        $grant.Success | Should Be $true
+        $grant.Groups['body'].Value | Should Match 'if\s*\(generation\s*!=\s*0u\s*&&\s*offered\.Contains\(rule\.action\)\)\s*match\.Add\(rule\.action,\s*generation\);'
+        $scopedDecision = [regex]::Match($source, '(?ms)^\[\[nodiscard\]\]\s+const\s+Task::CachedConflictDecision\*\s+LoadEligibleConflictDecisionFromCacheLocked\((?<body>.*?)^\}')
+        $scopedDecision.Success | Should Be $true
+        $scopedDecision.Groups['body'].Value | Should Match 'if\s*\(!\s*entry\.has_value\(\)\s*\|\|\s*!\s*ConflictCacheEntryMatchesScope\(entry\.value\(\),\s*scope\)\)\s*\{\s*continue;\s*\}\s*if\s*\(IsCachedConflictDecisionEligible\(task,\s*perItemCookie,\s*scope,\s*conflictDestinationPath,\s*entry->action\)\)\s*\{\s*return\s*&entry\.value\(\);'
         $offered = [regex]::Match($source, '(?s)bool\s+IsCachedActionOffered\([^{};]*\)\s+noexcept\s*\{(?<body>[^{}]*)\}')
         $offered.Success | Should Be $true
         $offered.Groups['body'].Value | Should Match 'return\s+policy\.Contains\(action\)\s*\|\|\s*\(bucket\s*==\s*ConflictBucket::DiskFull\s*&&\s*action\s*==\s*ConflictAction::Skip\s*&&\s*policy\.skipAllEligible\s*&&\s*policy\.Contains\(ConflictAction::SkipAll\)\);'
-        $source | Should Match 'SetConflictPromptLocked\([\s\S]{0,500}actionPolicy'
+        $beginBody | Should Match 'SetConflictPromptLocked\([^;]+\bsingleRegularFile\s*\?\s*buildActionPolicy\(false\)\s*:\s*actionPolicy,'
         $popup | Should Match 'CopyPublishedConflictPolicy'
         $popup | Should Match 'task\.conflict\.primaryActions'
         $popup | Should Match 'task\.conflict\.overflowActionCount'
@@ -4611,7 +4677,15 @@ Specs\TestRuns\local_scratch
         $header | Should Match 'struct\s+MutationInterlockAdmission[\s\S]{0,180}key\s*=\s*0u[\s\S]{0,180}shared_ptr<const\s+MutationInterlockScopes>\s+scopes'
         $header | Should Match 'RunConcurrently'
         $header | Should Match 'kMaxLivePublishedScopes\s*=\s*256u'
-        $header | Should Match 'struct\s+LivePublishedScope[\s\S]{0,320}admissionKey[\s\S]{0,240}providerPath'
+        $liveScope = [regex]::Match($header, '(?ms)^    struct LivePublishedScope final\s*\{.*?^    \};')
+        $liveScope.Success | Should Be $true
+        $liveScope.Value | Should Match 'std::weak_ptr<const\s+MutationInterlockScopes>\s+scopes'
+        $liveScope.Value | Should Match 'size_t\s+scopeIndex[\s\S]{0,80}std::wstring\s+providerPath'
+        $liveScope.Value | Should Match 'owner\.key\s*!=\s*admissionKey[\s\S]{0,100}scopeIndex\s*>=\s*owner\.scopes->size\(\)'
+        $liveScope.Value | Should Match 'scopes\.owner_before\(owner\.scopes\)\s*\|\|\s*owner\.scopes\.owner_before\(scopes\)'
+        $queue | Should Match 'entry\.Resolve\(\*admission\)'
+        $queue | Should Match 'published\.Resolve\(\*publisher->admission\)'
+        $queue | Should Match 'entry\.scopes\.expired\(\)'
         $header | Should Match '_liveOutputIndexOverflowed'
         $queue | Should Match 'prepared\s*&&\s*other\.admission->key\s*>\s*admission->key\s*&&\s*!\s*newerPeerNameable\(other\)'
         $queue | Should Match 'HasPublishedOverlapPredecessor[\s\S]{0,850}relations\.predecessorKeys[\s\S]{0,420}published\.admission->key\s*==\s*key'
@@ -4662,10 +4736,10 @@ Specs\TestRuns\local_scratch
         $scopeMatch = [regex]::Match($source, '(?s)bool\s+ConflictCacheEntryMatchesScope\([^{};]*\)\s+noexcept\s*\{(?<body>[^{}]*)\}')
         $scopeMatch.Success | Should Be $true
         $scopeMatch.Groups['body'].Value | Should Match 'return\s+ConflictScopesHaveSameRepeatKey\(entry\.scope,\s*scope,\s*entry\.action\)\s*&&\s*\(entry\.action\s*!=\s*ConflictAction::KeepBoth\s*\|\|\s*entry\.scope\.keepBothContext\s*==\s*scope\.keepBothContext\);'
-        $lookup = [regex]::Match($source, '(?s)const Task::CachedConflictDecision\*\s+LoadEligibleConflictDecisionFromCacheLocked\([^;]*?\)\s+noexcept\s*\{(?<body>.*?)(?=\r?\n// Q2:)')
+        $lookup = [regex]::Match($source, '(?ms)^\[\[nodiscard\]\]\s+const\s+Task::CachedConflictDecision\*\s+LoadEligibleConflictDecisionFromCacheLocked\([^;]*?\)\s+noexcept\s*\{(?<body>.*?)^\}')
         $lookup.Success | Should Be $true
-        $lookup.Groups['body'].Value | Should Match 'ConflictCacheEntryMatchesScope\(entry\.value\(\),\s*scope\)'
-        $lookup.Groups['body'].Value | Should Match 'IsCachedConflictDecisionEligible\(task,\s*perItemCookie,\s*scope,\s*conflictDestinationPath,\s*entry->action,\s*sizeRelation\)'
+        $lookup.Groups['body'].Value | Should Match 'if\s*\(!\s*entry\.has_value\(\)\s*\|\|\s*!\s*ConflictCacheEntryMatchesScope\(entry\.value\(\),\s*scope\)\)\s*\{\s*continue;\s*\}'
+        $lookup.Groups['body'].Value | Should Match 'if\s*\(IsCachedConflictDecisionEligible\(task,\s*perItemCookie,\s*scope,\s*conflictDestinationPath,\s*entry->action\)\)\s*\{\s*return\s*&entry\.value\(\);'
         $source | Should Not Match '(?<!Eligible)LoadConflictDecisionFromCache'
         # Definition, the prompt lookup, and the Q2 Recycle-grant probe that skips the folder size walk.
         ([regex]::Matches($source, 'LoadEligibleConflictDecisionFromCacheLocked\(')).Count | Should Be 3
@@ -4713,7 +4787,9 @@ Specs\TestRuns\local_scratch
         $queue | Should Match 'SameInterlockIdentity\(needle\.root->retained\.authority\.identity,\s*current->retained\.authority\.identity\)'
         $queue | Should Match 'MutationScopesOverlap\(leftScope,\s*rightScope\)'
         $runtime | Should Match 'waitForOthers\s*=\s*!\s*inlineRename\s*&&\s*options\.executionMode\s*==\s*FileOperations::ExecutionMode::Queue'
-        $bridge | Should Match 'route\.fallbackSiblingFlags\s*=\s*static_cast<FileSystemFlags>\([\s\S]{0,220}effectiveBits\s*&\s*~\([\s\S]{0,180}FILESYSTEM_FLAG_ALLOW_OVERWRITE[\s\S]{0,180}FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY'
+        $bridge | Should Match 'replacementFlags\s*=\s*static_cast<uint32_t>\(FILESYSTEM_FLAG_ALLOW_OVERWRITE\)\s*\|\s*static_cast<uint32_t>\(FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY\)'
+        $bridge | Should Match 'creationBits\s*=\s*static_cast<uint32_t>\(taskFlags\)\s*&\s*~replacementFlags;\s*uint32_t\s+effectiveBits\s*=\s*creationBits;\s*if\s*\(overwriteGranted\s*\|\|\s*replaceReadOnlyGranted\)'
+        $bridge | Should Match 'route\.fallbackSiblingFlags\s*=\s*static_cast<FileSystemFlags>\(creationBits\)'
         $bridge | Should Match 'useAtomicFinalWriter\s*=\s*writerRoute\.useAtomicFinalWriter[\s\S]{0,1900}const\s+FileSystemFlags\s+writerFlags\s*=\s*useAtomicFinalWriter\s*\?\s*writerRoute\.effectiveFinalFlags\s*:\s*writerRoute\.fallbackSiblingFlags'
         $bridge | Should Not Match 'fallbackSiblingFlags\s*=\s*static_cast<FileSystemFlags>\([\s\S]{0,220}\|\s*static_cast<uint32_t>\(FILESYSTEM_FLAG_ALLOW_OVERWRITE\)'
         $storage | Should Match 'else\s+if\s*\(\s*busTypeKnown\s*&&\s*busType\s*==\s*BusTypeNvme\s*\)'
@@ -4785,7 +4861,9 @@ Specs\TestRuns\local_scratch
         $s3 | Should Match 'RunDirectoryTransferProbeContractSelfTest'
         $s3 | Should Match 'candidate\.metrics\.refreshCount\s*==\s*kObjectCount\s*&&\s*candidate\.metrics\.probeCount\s*==\s*kObjectCount\s*\*\s*2u'
         $s3 | Should Match 'metrics\.refreshCount\s*==\s*2u\s*&&\s*metrics\.probeCount\s*==\s*4u[\s\S]{0,180}interactive Retry'
-        $s3 | Should Match 'metrics\.refreshCount\s*==\s*3u\s*&&\s*metrics\.probeCount\s*==\s*11u'
+        $s3 | Should Match 'kExpectedRefreshes\s*=\s*3u;\s*constexpr uint64_t kExpectedProbes\s*=\s*3u\s*\+\s*4u\s*\+\s*4u\s*\+\s*2u;'
+        $s3 | Should Match 'metrics\.refreshCount\s*==\s*kExpectedRefreshes\s*&&\s*metrics\.probeCount\s*==\s*kExpectedProbes'
+        $s3 | Should Match 'CheckCurrentKeyDeleteWitness\(fs, destination\.bucketCtx, destination\.bucket, blocker\)[\s\S]{0,180}\+\+destinationProbeMetrics\.probeCount'
         $s3 | Should Match 'FileOps\.S3\.DirectoryTransfer\.DestinationProbeCount'
         $s3 | Should Match 'FileOps\.S3\.DirectoryTransfer\.DestinationProbeUs'
         $s3 | Should Match 'FileOps\.S3\.DirectoryTransfer\.DestinationRefreshCount'
@@ -4793,17 +4871,32 @@ Specs\TestRuns\local_scratch
         $s3 | Should Match 'FileOps\.S3\.DirectoryTransfer\.PublicationUs'
         $s3 | Should Match 'FileOps\.S3\.DirectoryTransfer\.RelayFallbackCount'
         $s3 | Should Match 'FileOps\.S3\.DirectoryTransfer\.PublicationConflictCount'
-        $s3 | Should Match 'late no-overwrite MOVE publication should preserve the concurrent destination and source'
-        $s3 | Should Match 'late no-overwrite COPY publication should preserve the concurrent destination and source'
+        foreach ($move in @('false', 'true')) {
+            foreach ($flags in @('FILESYSTEM_FLAG_NONE', 'FILESYSTEM_FLAG_ALLOW_OVERWRITE')) {
+                $s3 | Should Match ([regex]::Escape("std::pair{$move, $flags}"))
+            }
+        }
+        $s3 | Should Match 'a destination first observed absent should preserve a racing object and the source'
+        $s3 | Should Match 'const bool destinationMustNotExist\s*=\s*!\s*observedDestination\.exists'
+        $s3 | Should Match 'ReplacementRace::SameEtagBeforeWitness, ReplacementRace::DifferentEtagAfterWitness'
+        $s3 | Should Match 'Move must keep the successor, source and recovery backup'
+        ([regex]::Matches($s3Api, 'req\.SetIfMatch\(ToAwsString\(replacement->etag\)\)')).Count | Should Be 3
+        ([regex]::Matches($s3Api, 'replacement->revalidate\(\)')).Count | Should Be 3
         $s3 | Should Match 'explicitly rejects conditional relay publication'
         $s3 | Should Match 'late conditional conflict should re-enter the normal decision path and honor Skip'
-        $s3 | Should Match 'late conditional conflict should re-enter the normal decision path and honor Overwrite'
+        $s3 | Should Match 'late conditional conflict should ask about the racing object and honor Overwrite, including with overwrite pre-authorized'
         $s3 | Should Match 'Publication\.Candidate'
         $s3 | Should Match 'conditional publication candidate; fixed 3-ms publication latency'
         $s3Factory | Should Match 'RedSalamanderS3DirectoryTransferProbeSelfTests'
         $pluginContractTests | Should Match 'RedSalamanderS3DirectoryTransferProbeSelfTests'
         ([regex]::Matches($s3Api, 'req\.SetIfNoneMatch\("\*"\)')).Count | Should Be 4
-        ([regex]::Matches($s3Api, 'HresultFromS3ConditionalPublicationError\(err, destinationMustNotExist\)')).Count | Should Be 4
+        # All four conditional publishers must distinguish a lost reply from a real conflict.
+        ([regex]::Matches($s3Api, 'HresultFromConditionalWriteError\(err, destinationMustNotExist\)')).Count | Should Be 4
+        $s3Api | Should Match 'HresultFromConditionalWriteError\([\s\S]{0,950}ERROR_IO_INCOMPLETE[\s\S]{0,120}HresultFromS3ConditionalPublicationError\(error, destinationMustNotExist\)'
+        ([regex]::Matches($s3Api, 'if \(conditional\)\s+return publish\(GetS3PublicationClient\(')).Count | Should Be 3
+        $s3Api | Should Match 'GetS3Client\(fs, session\.ctx, conditional \? S3RequestRetries::Disabled'
+        $wire = Get-RSText -Path 'Plugins\FileSystemS3\FileSystemS3.Tests.FakeS3.cpp'
+        $wire | Should Match 'CheckS3LostCreateOnlyPublication\(endpoint,'
         $s3Io | Should Match 'debugTransport->put\([\s\S]{0,220}!\s*_allowOverwrite\)'
         $s3Io | Should Match 'debugTransport->complete\([\s\S]{0,180}!\s*_allowOverwrite\)'
         $s3Io | Should Match 'small-object no-overwrite publication should reject a destination injected after preflight'
@@ -5034,12 +5127,19 @@ Specs\TestRuns\local_scratch
         $search | Should Match 'if\s*\(\s*SUCCEEDED\(queued\.status\)\s*\)\s*\{\s*result\.status\s*=\s*S_OK;'
 
         $bridge | Should Match 'struct\s+ManagedSourceCleanupRecord\s+final[\s\S]{0,240}FileOperations::BoundObjectAuthority\s+authority'
-        $bridge | Should Match 'FinalizeManagedSourceCleanup[\s\S]{0,6200}cleanupRecord\.authority\.boundObject->DeleteIfUnchanged'
-        $bridge | Should Match 'ClassifyManagedCleanupMutation[\s\S]{0,7000}action\s*==\s*ConflictAction::Retry[\s\S]{0,240}\+\+cleanupRecord\.retryCount[\s\S]{0,120}continue;'
+        $managedCleanup = [regex]::Match($bridge, '(?ms)^    \[\[nodiscard\]\]\s+HRESULT\s+FinalizeManagedSourceCleanup\([^;]*?\)\s+noexcept\s*\{(?<body>.*?)^    \}')
+        $managedCleanup.Success | Should Be $true
+        $managedCleanup.Groups['body'].Value | Should Match 'cleanupRecord\.authority\.boundObject->DeleteIfUnchanged[\s\S]*?ClassifyManagedCleanupMutation[\s\S]*?\.removalOnly\s*=\s*true[\s\S]*?if\s*\(action\s*==\s*ConflictAction::Retry\s*&&\s*allowRetry\)\s*\{\s*\+\+cleanupRecord\.retryCount;\s*continue;\s*\}'
         $bridge | Should Not Match 'RetryTransientCleanupProbe|DeleteCopiedSourcePathNoRecursive|ReaderMatchesHash|ReadersHaveEqualContent|sourceRead\s*!=\s*destinationRead'
-        $bridge | Should Match 'HRESULT\s+PublishOwnedStage\([\s\S]{0,7800}outcomeKnown\s*==\s*FALSE[\s\S]{0,3600}mutationCommitted\s*!=\s*FALSE'
+        $filePublication = [regex]::Match($bridge, '(?ms)^    \[\[nodiscard\]\]\s+HRESULT\s+PublishOwnedStage\([^;]*?\)\s+noexcept\s*\{(?<body>.*?)^    \}')
+        $filePublication.Success | Should Be $true
+        $filePublication.Groups['body'].Value | Should Match 'return\s+PublishOwnedStageAs\(\s*&ownedStage,\s*\{[^}]*?\.expectedDestination\s*=\s*expectedDestination,\s*\.expectedOccupant\s*=\s*expectedOccupant,[^}]*\},\s*publishedAuthority,\s*promoted,\s*ownedStageCleanupAllowed,\s*retryKeepBothName\);'
+        $ownedPublication = [regex]::Match($bridge, '(?ms)^    \[\[nodiscard\]\]\s+HRESULT\s+PublishOwnedStageAs\([^;]*?\)\s+noexcept\s*\{(?<body>.*?)^    \}')
+        $ownedPublication.Success | Should Be $true
+        $publicationBody = $ownedPublication.Groups['body'].Value
+        $publicationBody | Should Match 'if\s*\(publicationResult\.outcomeKnown\s*==\s*FALSE\)\s*\{[\s\S]{0,440}RecordOwnedStageDisposition\(OwnedStageDisposition::Unknown\);\s*destinationPublicationUnknown\.store\(true,\s*std::memory_order_release\);\s*ownedStageCleanupAllowed\s*=\s*false;[\s\S]{0,1200}return\s+HRESULT_FROM_WIN32\(ERROR_IO_INCOMPLETE\);\s*\}\s*if\s*\(publicationResult\.mutationCommitted\s*!=\s*FALSE\)\s*\{[\s\S]{0,200}promoted\s*=\s*true;\s*ownedStageCleanupAllowed\s*=\s*false;'
         # I63 B2: Replace at a destination the location cannot identify goes through the provider's expected-occupant contract.
-        $bridge | Should Match 'expectedOccupantRoute[\s\S]{0,600}expectedOccupantPublication->PublishOverExpectedOccupant\(ownedStage'
+        $publicationBody | Should Match 'expectedOccupantRoute[\s\S]{0,600}expectedOccupantPublication->PublishOverExpectedOccupant\(ownedStage'
         $bridge | Should Match 'replaceRefused\s*=\s*hr\s*==\s*HRESULT_FROM_WIN32\(ERROR_REVISION_MISMATCH\)\s*&&\s*txn\.expectedOccupant\.has_value\(\)'
         $bridge | Should Match 'HRESULT\s+PumpAndPublishFile\([\s\S]{0,6000}PumpAndPublishFileOnce\('
         $bridge | Should Match 'if\s*\(txn\.useIdentityOwnedStage\)[\s\S]{0,1600}PublishOwnedStage\('
@@ -5049,7 +5149,10 @@ Specs\TestRuns\local_scratch
         $bridge | Should Not Match 'CopyFileWithBuffer|bridge\.CopyPath\('
         $bridge | Should Match 'class\s+PerItemExecutionPolicy[\s\S]{0,240}virtual\s+HRESULT\s+Process\(size_t\s+index\)\s+noexcept\s*=\s*0'
         $bridge | Should Match 'class\s+QualifiedItemPolicy\s+final\s*:\s*public\s+PerItemExecutionPolicy'
-        $bridge | Should Match 'const\s+HRESULT\s+itemHr\s*=\s*itemPolicy\.Process\(index\)'
+        # The serial result also covers previously collected Skips settled by an answer at the cap.
+        $bridge | Should Match 'HRESULT\s+itemHr\s*=\s*itemPolicy\.Process\(index\);\s*if\s*\(SUCCEEDED\(itemHr\)\s*&&\s*previousPending\s*!=\s*0u\s*&&\s*previousPending\s*==\s*deferredSelectedFiles\.size\(\)\)\s*itemHr\s*=\s*settleCapSkips\(\);\s*if\s*\(FAILED\(itemHr\)\)\s*\{\s*firstFailure\.store\(itemHr,'
+        $bridge | Should Match 'if\s*\(answer\.action\s*!=\s*ConflictAction::Skip\)\s*continue;\s*const\s+HRESULT\s+status\s*=\s*itemPolicy\.Process\(pending\.index,\s*&pending\.proof,\s*&answer\);\s*if\s*\(FAILED\(status\)\)\s*return\s+status;\s*pending\.proof\.settled\s*=\s*true;'
+        $bridge | Should Match 'if\s*\(settledSkip\s*&&\s*\(!\s*selectedReplay\s*\|\|\s*settledSkip->action\s*!=\s*ConflictAction::Skip\s*\|\|\s*!\s*settledSkip->fromCache\)\)\s*return\s+E_UNEXPECTED;'
         $bridge | Should Match 'StartJob\(Task\*\s+task,[\s\S]{0,260}PerItemExecutionPolicy&\s+itemPolicy,[\s\S]{0,80}std::atomic<HRESULT>&\s+firstFailure'
         $bridge | Should Match 'Non-owning stack references\.[\s\S]{0,120}WaitJob and Shutdown join every callback'
         $bridge | Should Not Match 'std::function<HRESULT\(size_t\)>|const\s+auto\s+processIndex\s*='
@@ -5157,7 +5260,7 @@ Specs\TestRuns\local_scratch
         $itemProperties | Should Match 'HasPossibleArtifactName\(workItem->itemPath\.filename\(\)\.native\(\)\)[\s\S]{0,900}CaptureProviderObjectCandidate'
         $itemProperties | Should Match 'AppendItemPropertiesArtifactExplanation\(_doc,\s*_artifactExplanation\)'
         $itemProperties | Should Match 'const HRESULT guardHr\s*=\s*_mutationGuard\(\)'
-        $fileSystemCommands | Should Match 'CommandChangeAttributes[\s\S]{0,6000}!\s*options\.includeSubdirectories[\s\S]{0,600}ConfirmExternalArtifactTouch\(pane,\s*paths,\s*&artifactTouchReceipt\)[\s\S]{0,9000}RevalidateDirectMutationArtifactGuard[\s\S]{0,800}ApplyChangeAttributesToPath'
+        $fileSystemCommands | Should Match 'CommandChangeAttributes[\s\S]{0,6000}state\.changeAttributesThread\s*=\s*std::jthread[\s\S]{0,3800}!\s*recursive\)\s*workItems\s*=\s*paths;[\s\S]{0,1700}PrepareDirectMutationArtifactGuard\(workItems,[\s\S]{0,1800}RevalidateDirectMutationArtifactGuard[\s\S]{0,800}ApplyChangeAttributesToPath'
         $fileSystemCommands | Should Match 'CollectRecursiveChangeAttributesPaths[\s\S]{0,1800}PrepareDirectMutationArtifactGuard[\s\S]{0,1800}RevalidateDirectMutationArtifactGuard[\s\S]{0,600}ApplyChangeAttributesToPath'
         $fileSystemCommands | Should Match 'CommandChangeCase[\s\S]{0,12000}ChangeCase::BuildRenameOperations[\s\S]{0,1200}PostMessagePayload\(ownerHwnd,\s*WndMsg::kChangeCaseCompleted'
         $fileSystemHandlers | Should Match 'OnChangeCaseCompleted[\s\S]{0,1800}AdmitScheduledRename\([\s\S]{0,300}RenameOrigin::ChangeCase'
@@ -5178,8 +5281,14 @@ Specs\TestRuns\local_scratch
         $runtime | Should Not Match 'if \(openLocationPath\.has_value\(\)\)[\s\S]{0,160}IDS_FILEOPS_ARTIFACT_BLOCKED_NEXT_OPEN_LOCATION'
         # R-1: closing a blocked prompt is a refusal the prompt already explained; no caller shows a second alert.
         $runtime | Should Match 'HRESULT FolderWindow::FileOperationState::ConfirmExternalArtifactTouch[\s\S]{0,4000}!\s*request\.allItemsRevalidatable\s*&&\s*confirmHr\s*==\s*HRESULT_FROM_WIN32\(ERROR_NOT_SUPPORTED\)[\s\S]{0,300}return FolderWindow::kFileOperationRefusedAlreadyReported'
-        $fileSystemCommands | Should Match 'FAILED\(artifactTouchHr\)\s*&&\s*artifactTouchHr\s*!=\s*kFileOperationRefusedAlreadyReported'
-        $fileSystemCommands | Should Match 'hr\s*==\s*S_FALSE\s*\|\|\s*hr\s*==\s*FolderWindow::kFileOperationRefusedAlreadyReported\s*\?\s*HRESULT_FROM_WIN32\(ERROR_CANCELLED\)'
+        $changeAttributes = [regex]::Match($fileSystemCommands, '(?ms)^void FolderWindow::CommandChangeAttributes\([^;]*?\)\s*\{(?<body>.*?)^\}')
+        $changeAttributes.Success | Should Be $true
+        $changeAttributesBody = $changeAttributes.Groups['body'].Value
+        $changeAttributesBody | Should Match 'hr\s*=\s*PrepareDirectMutationArtifactGuard\(workItems,\s*&artifactGuard\);\s*if\s*\(hr\s*!=\s*S_OK\)\s*\{[\s\S]{0,300}operationHr\s*=\s*hr\s*==\s*S_FALSE\s*\|\|\s*hr\s*==\s*FolderWindow::kFileOperationRefusedAlreadyReported\s*\?\s*HRESULT_FROM_WIN32\(ERROR_CANCELLED\)\s*:\s*hr;\s*if\s*\(operationHr\s*!=\s*HRESULT_FROM_WIN32\(ERROR_CANCELLED\)\s*&&\s*operationHr\s*!=\s*E_ABORT\)\s*\{\s*RecordChangeAttributesFailure\(report,\s*operationHr\);'
+        $changeAttributesBody | Should Match 'completed->hr\s*=\s*operationHr;\s*completed->report\s*=\s*std::move\(report\);'
+        $attributesCompleted = [regex]::Match($fileSystemCommands, '(?ms)^LRESULT FolderWindow::OnChangeAttributesCompleted\([^;]*?\)\s+noexcept\s*\{(?<body>.*?)^\}')
+        $attributesCompleted.Success | Should Be $true
+        $attributesCompleted.Groups['body'].Value | Should Match 'else\s+if\s*\(payload->report\.failures\s*!=\s*0u\s*\|\|\s*SUCCEEDED\(payload->hr\)\)\s*ShowChangeAttributesReportOverlay\(\*this,\s*payload->pane,\s*payload->report\);'
         $fileSystemCommands | Should Match 'FormatStringResource\(nullptr,\s*IDS_FMT_FILEOPS_ARTIFACT_TOUCH_FAILED'
         $fileSystemCommands | Should Not Match 'FormatStringResource\(nullptr,\s*IDS_FMT_FILEOPS_ARTIFACT_TOUCH_BLOCKED'
         $folderViewMenus | Should Match 'AppendArtifactContextMenu[\s\S]{0,2200}capabilities\.openLocation[\s\S]{0,200}IDS_FILEOPS_ARTIFACT_ACTION_OPEN_LOCATION'
@@ -5278,9 +5387,20 @@ Specs\TestRuns\local_scratch
         $localInternal | Should Not Match 'MakeOwnedStageCleanupOptions|OwnedStageCleanupTimeout'
         ([regex]::Matches($localFileOps, 'AbortOwnedObject\(&cleanupOptions')).Count | Should BeGreaterThan 2
         $localCore | Should Match 'MakeOwnedStageCleanupOptions[\s\S]{0,300}AbortOwnedObject\(&cleanupOptions'
-        $hostState | Should Match 'MakeOwnedStageCleanupOptions\(&options\)[\s\S]{0,160}AbortOwnedObject\(&cleanupOptions'
+        $hostAbort = [regex]::Match($hostState, '(?s)bool AbortOwnedStage\(.*?\n    \}').Value
+        # The test-only fault can retain a real file for inspection. Check the production branch on its own.
+        $productionAbort = $hostAbort -replace '(?s)#ifdef ENABLE_TESTS(?:(?!#endif).)*#endif', ''
+        $productionAbort | Should Match 'MakeOwnedStageCleanupOptions\(&options\)[\s\S]{0,160}ownedStage\.AbortOwnedObject\(&cleanupOptions, &abortResult\)'
+        $hostState | Should Match '(?s)if \(\(replaceRefused \|\| retrySourceOpen\) &&\s*\(ownedStageCleanupIndeterminate\.load\([^;]+?\|\| destinationPublicationUnknown\.load\([^;]+?\{\s*finalStatus = RecordWalkFailure\(HRESULT_FROM_WIN32\(ERROR_IO_INCOMPLETE\)\);\s*return finalStatus;\s*\}\s*if \(retrySourceOpen\)'
 
-        $s3 | Should Match 'S3TransferCommitResult[\s\S]{0,260}primaryMutationCommitted[\s\S]{0,120}cleanupStatus'
+        $commitFields = [regex]::Match($s3, 'struct S3TransferCommitResult\s*\{([^}]+)\}').Groups[1].Value
+        foreach ($field in @('primaryMutationCommitted', 'sourceRemovalIndeterminate', 'publicationIndeterminate', 'rollbackStatus', 'cleanupStatus')) {
+            $commitFields | Should Match ("\b{0}\b" -f $field)
+        }
+        $s3 | Should Match 'DeleteOwnedS3Revision\([^{}]+\{\s*const HRESULT hr = CheckOwnedS3Revision\([^;]+;\s*if \(FAILED\(hr\)\)\s*return hr;\s*return DeleteS3Object'
+        $s3 | Should Match 'CheckOwnedS3Revision\(fs, source, object\.sourceKey, object\.sizeBytes, restoredRevision, journal\.sourceRevisionMetrics, true\)'
+        $removeSource = [regex]::Match($s3, 'const auto removeSource = \[&\]\(const PublishedDestination& delivery\)[\s\S]*?\r?\n        };').Value
+        $removeSource | Should Match 'CheckOwnedS3Revision\(fs, destination, delivery\.destinationKey,[^;]*delivery\.revision, &deliveryWitness, true\);[\s\S]*?return failCopy\(HRESULT_FROM_WIN32\(ERROR_IO_INCOMPLETE\), false\);[\s\S]*?CheckCurrentKeyDeleteWitness\(fs, source\.bucketCtx,[\s\S]*?DeleteS3Object\(fs, source\.bucketCtx'
         $s3 | Should Match 'BuildTransferMutationResult[\s\S]{0,900}FileSystemOwnedStageDisposition::Retained'
         ([regex]::Matches($s3, 'BuildTransferMutationResult\(commitResult,')).Count | Should BeGreaterThan 3
         $s3 | Should Match 'FileSystemItemCompleted\([\s\S]{0,300}mutationResult'
@@ -5300,6 +5420,7 @@ Specs\TestRuns\local_scratch
 
     It 'keeps File Operations scheduler failure policy local and the worker start gate cancelable' {
         $state = Get-RSText -Path 'RedSalamander\FolderWindow.FileOperations.State.cpp'
+        $runtime = Get-RSText -Path 'RedSalamander\FolderWindow.FileOperations.State.Runtime.cpp'
         $fairstream = Get-RSText -Path 'RedSalamander\SelfTest\FileOperations\FolderWindow.FileOperations.Tests.Fairstream.cpp'
 
         $state | Should Match 'enum class FailurePolicy[\s\S]{0,160}RecordOnly[\s\S]{0,80}CancelTask'
@@ -5310,15 +5431,27 @@ Specs\TestRuns\local_scratch
         $threadMainStart | Should BeGreaterThan -1
         $threadMainEnd | Should BeGreaterThan $threadMainStart
         $threadMainBlock = $state.Substring($threadMainStart, $threadMainEnd - $threadMainStart)
-        $threadMainBlock | Should Match 'std::stop_callback'
-        $threadMainBlock | Should Match '_workerReleased\.store\(true[\s\S]{0,120}_workerReleased\.notify_all\(\)'
-        $threadMainBlock | Should Match '_workerReleased\.wait\(false,'
+        $threadMainBlock | Should Match 'std::stop_callback\s+stopWake\(\s*stopToken,\s*\[this\]\(\)\s*noexcept\s*\{[\s\S]{0,1000}WakeWorkerForCancellation\(\);'
+        $threadMainBlock | Should Match '_workerReleased\.wait\(false,\s*std::memory_order_acquire\)'
+        $threadMainBlock | Should Not Match '_workerReleased\.store\(true'
         $requestCancelStart = $state.IndexOf('void FolderWindow::FileOperationState::Task::RequestCancel() noexcept')
         $requestCancelEnd = $state.IndexOf('void FolderWindow::FileOperationState::Task::SetPaused(', $requestCancelStart)
         $requestCancelStart | Should BeGreaterThan -1
         $requestCancelEnd | Should BeGreaterThan $requestCancelStart
         $requestCancelBlock = $state.Substring($requestCancelStart, $requestCancelEnd - $requestCancelStart)
-        $requestCancelBlock | Should Match '_workerReleased\.store\(true[\s\S]{0,120}_workerReleased\.notify_all\(\)'
+        $requestCancelBlock | Should Match '_cancelled\.store\(true,\s*std::memory_order_release\);[\s\S]{0,850}WakeWorkerForCancellation\(\);'
+        $requestCancelBlock | Should Not Match '_workerReleased\.store\(true'
+        $cancelWake = [regex]::Match($runtime, '(?ms)^void FolderWindow::FileOperationState::Task::WakeWorkerForCancellation\(\) noexcept\s*\{(?<body>.*?)^\}')
+        $cancelWake.Success | Should Be $true
+        $cancelWake.Groups['body'].Value | Should Match 'if\s*\(_clipboardMoveAdmission\)\s*\{\s*CompleteClipboardMoveAdmission\(HRESULT_FROM_WIN32\(ERROR_CANCELLED\),\s*false\);\s*return;\s*\}\s*_workerReleased\.store\(true,\s*std::memory_order_release\);\s*_workerReleased\.notify_all\(\);'
+        $cutComplete = [regex]::Match($runtime, '(?ms)^void FolderWindow::FileOperationState::Task::CompleteClipboardMoveAdmission\([^)]*\) noexcept\s*\{(?<body>.*?)^\}')
+        $cutComplete.Success | Should Be $true
+        $cutCompleteBody = $cutComplete.Groups['body'].Value
+        # Cancellation may abandon Waiting, but Consuming belongs to the clipboard caller.
+        # Both release paths publish their result before waking the worker.
+        $cutCompleteBody | Should Match 'expected\s*=\s*barrierInvoked\s*\?\s*ClipboardMovePhase::Consuming\s*:\s*ClipboardMovePhase::Waiting;\s*const\s+ClipboardMovePhase\s+terminal\s*=\s*barrierInvoked\s*\?\s*ClipboardMovePhase::Settled\s*:\s*ClipboardMovePhase::Abandoned;'
+        $cutCompleteBody | Should Match 'if\s*\(!\s*_clipboardMovePhase\.compare_exchange_strong\(expected,\s*terminal,\s*std::memory_order_acq_rel\)\)\s*\{\s*return;\s*\}\s*_clipboardMoveConsumptionStatus\.store\(status,\s*std::memory_order_release\);\s*_clipboardMoveConsumed\.store\(consumed,\s*std::memory_order_release\);[\s\S]{0,1000}_workerReleased\.store\(true,\s*std::memory_order_release\);\s*_workerReleased\.notify_all\(\);'
+        $runtime | Should Match 'expected\s*=\s*Task::ClipboardMovePhase::Waiting;\s*if\s*\(!\s*task->_clipboardMovePhase\.compare_exchange_strong\(expected,\s*Task::ClipboardMovePhase::Consuming,\s*std::memory_order_acq_rel\)\)\s*return;\s*const\s+HRESULT\s+barrierHr\s*=\s*barrier\(\);[\s\S]{0,600}CompleteClipboardMoveAdmission\(HRESULT_FROM_WIN32\(ERROR_CANCELLED\),\s*barrierHr\s*==\s*S_OK,\s*true\);'
         $fairstream | Should Match 'RunFileOpsPerItemSchedulerFailurePolicySelfTestForSelfTest'
         $fairstream | Should Match 'RunFileOpsWorkerStartGateCancellationSelfTestForSelfTest'
     }
@@ -5830,7 +5963,12 @@ Specs\TestRuns\local_scratch
         $packCompletion = [regex]::Match($commands, '(?ms)^    \]\(const FileOperationCompletedEvent& event\)\s*\{\s*const auto& request = pack->request;.*?(?=^    \}\);)')
         $packCompletion.Success | Should Be $true
         $completion = $packCompletion.Value -replace '\s+', ' '
-        $completion | Should Match 'if \(! completed\.published\) \{.{0,700}return; \} .{0,460}if \(request\.deleteAfter\)'
+        # A failed publication must return before either cache invalidation or source cleanup.
+        $refusal = [regex]::Match($completion, 'if \(! completed\.published\) \{.{0,700}ShowArchiveOverlay\([^;]+\); return; \}')
+        $refusal.Success | Should Be $true
+        $refresh = $completion.IndexOf('cache.NotifyPathCreated(cacheContext, completed.archivePath);', [StringComparison]::Ordinal)
+        $cleanup = $completion.IndexOf('if (request.deleteAfter)', [StringComparison]::Ordinal)
+        ($refresh -ge ($refusal.Index + $refusal.Length) -and $cleanup -gt $refresh) | Should Be $true
         $completion | Should Match 'const bool treeCleanup = exactCleanup && exactCleanup->containsDirectory;'
         $fileCleanupProof = 'const bool fileCleanupAvailable = exactCleanup && publishedArchive && ' +
             'cleanupState\.fileSystem\.get\(\) == exactCleanup->fileSystem\.get\(\) && ' +
@@ -5912,8 +6050,10 @@ Specs\TestRuns\local_scratch
         $commands | Should Match 'ClassifyArchiveTarget[\s\S]{0,900}ArchiveTargetDecision::Skip'
         $commands | Should Match 'ExtractStoredZipFileEntry[\s\S]{0,1200}CreateLocalArchiveOutput\(targetPath, conflictPolicy, transaction, acceptedVersion\)'
         $commands | Should Match 'SevenZipExtractFileOutStream[\s\S]{0,1600}CreateLocalArchiveOutput\(targetPath, conflictPolicy, transaction, acceptedVersion\)'
-        $commands | Should Match 'CommitGuardedUserFile\(transaction,\s*acceptedVersion,\s*entry\.uncompressedSize,\s*nullptr,\s*outRetainedBackup\)'
-        $commands | Should Match 'CommitGuardedUserFile\(_transaction,\s*_acceptedVersion,\s*_bytesWritten,\s*nullptr,\s*outRetainedBackup\)'
+        $commands | Should Match 'CommitGuardedUserFile\(transaction,\s*acceptedVersion,\s*entry\.uncompressedSize,\s*retainedPublication,\s*outRetainedBackup\)'
+        $commands | Should Match 'CommitGuardedUserFile\(_transaction,\s*_acceptedVersion,\s*_bytesWritten,\s*retainedPublication,\s*outRetainedBackup\)'
+        $commands | Should Match ([regex]::Escape('outputProof->Record(targetPath, publishedFile)'))
+        $commands | Should Match ([regex]::Escape('_outputProof->Record(_activeEntry->targetPath, publishedFile)'))
         $commands | Should Match 'skippedConflictCount'
 
         $settingsSelftest | Should Match 'Unpack skip-existing policy should preserve existing destination file'
@@ -6035,8 +6175,12 @@ Specs\TestRuns\local_scratch
         $pager | Should Match '_seenTokens\.emplace'
         $themeTests | Should Match 'TestCloudPaginationGuardBoundsProgressAndCancellation'
 
-        $microsoft | Should Match 'ParseNextExpectedUploadOffset'
-        ([regex]::Matches($microsoft, 'ParseNextExpectedUploadOffset\(uploadResponse\.body')).Count | Should Be 2
+        # Both routes dispatch through the same offset and final-response checks.
+        $microsoft | Should Match ([regex]::Escape('SendUploadFragment(_uploadBuffer, _uploadedBytes, _expectedSize, nextOffset)'))
+        $microsoft | Should Match ([regex]::Escape('SendUploadFragment(std::span<const std::byte>(buffer.data(), read), offset, fileSize, nextOffset)'))
+        $microsoft | Should Match ([regex]::Escape('ParseNextExpectedUploadOffset(response.body, totalBytes, nextOffset)'))
+        $microsoft | Should Match ([regex]::Escape('nextOffset <= startOffset || nextOffset > endOffset + 1u || nextOffset >= totalBytes'))
+        $microsoft | Should Match ([regex]::Escape('SendPreauthenticatedUploadRequest(_uploadSettings, L"PUT", _uploadUrl, headers, bytes.data(), bytes.size(), ! isFinal, response)'))
         $microsoft | Should Match 'Graph item DELETE is recursive and this provider has no atomic'
         $microsoft | Should Match 'MoveCommitResult'
         $microsoft | Should Match 'move committed but overwrite-backup cleanup remains pending'

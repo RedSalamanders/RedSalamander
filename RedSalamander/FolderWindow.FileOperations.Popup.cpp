@@ -467,6 +467,8 @@ constexpr uint32_t kCompletedOverflowActionRevealDestination   = 5u;
 constexpr uint32_t kCompletedOverflowActionOpenSource          = 6u;
 constexpr uint32_t kCompletedOverflowActionSelectRetained      = 7u;
 constexpr uint32_t kCompletedOverflowActionCutRetainedAgain    = 8u;
+constexpr uint32_t kCompletedOverflowActionCheckSource         = 9u;
+constexpr uint32_t kUncertainRemovalCaption                    = 1u;
 constexpr uint32_t kFooterPauseResumeAllPauseAction            = 1u;
 constexpr uint32_t kFooterPauseResumeAllResumeAction           = 2u;
 constexpr uint32_t kFooterQueueModeQueueAction                 = 1u;
@@ -913,7 +915,7 @@ void NormalizeCompletedTaskSnapshotForDisplay(FileOperationsPopupInternal::TaskS
     // Succeeded-with-warnings tasks keep their REAL counters: forcing "N of N"/100% would hide
     // that children were skipped. Only a clean success rounds the display up. Typed skipped roots
     // keep their counters too (I35 D-5.2: a skip is no longer a counted warning).
-    if (! task.finished || FAILED(task.resultHr) || task.warningCount > 0 || task.errorCount > 0 || task.skippedItemCount > 0u)
+    if (! task.finished || FAILED(task.resultHr) || task.warningCount > 0 || task.errorCount > 0 || task.skippedItemCount > 0u || task.quietUserChoice)
     {
         return;
     }
@@ -989,6 +991,11 @@ struct CompletedOverflowCommands final
     size_t count = 0u;
 };
 
+[[nodiscard]] bool HasUncertainMoveSource(const FileOperationsPopupInternal::TaskSnapshot& task) noexcept
+{
+    return task.finished && task.operation == FILESYSTEM_MOVE && task.hasIndeterminateResult && task.unknownSourceCount > 0u && ! task.interruptedMoveNotice;
+}
+
 [[nodiscard]] CompletedOverflowCommands BuildCompletedOverflowCommands(const FileOperationsPopupInternal::TaskSnapshot& task) noexcept
 {
     CompletedOverflowCommands commands{};
@@ -1000,9 +1007,12 @@ struct CompletedOverflowCommands final
             ++commands.count;
         }
     };
+    const bool checkSource = HasUncertainMoveSource(task) && task.hasSourceActionPaths;
+    if (checkSource)
+        add(kCompletedOverflowActionCheckSource);
     if (ResolveCompletedTaskRevealLocation(task).has_value())
         add(kCompletedOverflowActionRevealDestination);
-    if (task.hasSourceActionPaths)
+    if (task.hasSourceActionPaths && ! checkSource)
         add(kCompletedOverflowActionOpenSource);
     if (task.exactRetainedSourceActionAvailable)
     {
@@ -1030,6 +1040,7 @@ struct CompletedOverflowCommands final
         case kCompletedOverflowActionOpenDestination: return IDS_FILEOP_BTN_OPEN_DESTINATION;
         case kCompletedOverflowActionRevealDestination: return IDS_FILEOP_BTN_REVEAL_ITEM;
         case kCompletedOverflowActionOpenSource: return IDS_FILEOP_BTN_OPEN_SOURCE;
+        case kCompletedOverflowActionCheckSource: return IDS_FILEOPS_CHECK_ORIGINAL_LOCATION;
         case kCompletedOverflowActionSelectRetained: return IDS_FILEOP_BTN_SELECT_RETAINED;
         case kCompletedOverflowActionCutRetainedAgain: return IDS_FILEOP_BTN_CUT_RETAINED_AGAIN;
         default: return 0u;
@@ -1070,26 +1081,27 @@ float MeasureWrappedTextHeight(IDWriteFactory* factory, IDWriteTextFormat* forma
     facts.repeatUnavailableReason = conflict.repeatUnavailableReason;
     facts.sourceIsDirectory       = conflict.sourceIsDirectory;
     const auto offeredActions     = std::span(conflict.actions.data(), std::min(conflict.actionCount, conflict.actions.size()));
+    facts.removalOnly             = conflict.removalOnly;
+    facts.remainingQuestions      = conflict.remainingQuestions;
     facts.readOnlyDeleteOffered   = std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::DeleteReadOnly)) != offeredActions.end();
     facts.skipAllOffered          = std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::SkipAll)) != offeredActions.end();
-    facts.repeatDeleteSourceOffered =
-        conflict.applyToAllEligible && std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::DiscardSource)) != offeredActions.end();
-    facts.attemptCount          = conflict.attemptCount;
-    facts.overlapProblem        = conflict.overlapProblem;
-    facts.overlapTaskId         = conflict.overlapTaskId;
-    facts.sourcePath            = conflict.sourcePath;
-    facts.destinationPath       = conflict.destinationPath;
-    facts.sourceName            = conflict.sourceName;
-    facts.sourceParentPath      = conflict.sourceParentPath;
-    facts.destinationName       = conflict.destinationName;
-    facts.destinationParentPath = conflict.destinationParentPath;
-    facts.consentDetail         = conflict.consentDetail;
-    facts.consentNote           = conflict.consentNote;
-    facts.factItemCountKnown    = conflict.factItemCountKnown;
-    facts.factItemCount         = conflict.factItemCount;
-    facts.factBytesKnown        = conflict.factBytesKnown;
-    facts.factBytes             = conflict.factBytes;
-    const auto itemFacts        = [](const FileOperationsPopupInternal::TaskSnapshot::ConflictPromptSnapshot::ItemMetadata& metadata) noexcept
+    facts.discardSourceOffered    = std::ranges::find(offeredActions, static_cast<uint8_t>(ConflictAction::DiscardSource)) != offeredActions.end();
+    facts.attemptCount            = conflict.attemptCount;
+    facts.overlapProblem          = conflict.overlapProblem;
+    facts.overlapTaskId           = conflict.overlapTaskId;
+    facts.sourcePath              = conflict.sourcePath;
+    facts.destinationPath         = conflict.destinationPath;
+    facts.sourceName              = conflict.sourceName;
+    facts.sourceParentPath        = conflict.sourceParentPath;
+    facts.destinationName         = conflict.destinationName;
+    facts.destinationParentPath   = conflict.destinationParentPath;
+    facts.consentDetail           = conflict.consentDetail;
+    facts.consentNote             = conflict.consentNote;
+    facts.factItemCountKnown      = conflict.factItemCountKnown;
+    facts.factItemCount           = conflict.factItemCount;
+    facts.factBytesKnown          = conflict.factBytesKnown;
+    facts.factBytes               = conflict.factBytes;
+    const auto itemFacts          = [](const FileOperationsPopupInternal::TaskSnapshot::ConflictPromptSnapshot::ItemMetadata& metadata) noexcept
     {
         return FileOperations::ConflictPromptItemFacts{
             .available     = metadata.available,
@@ -1121,6 +1133,20 @@ float MeasureWrappedTextHeight(IDWriteFactory* factory, IDWriteTextFormat* forma
     return FileOperations::BuildConflictPromptFactText(ConflictPromptTextFactsFor(task));
 }
 
+[[nodiscard]] std::wstring ConflictQueueCountText(size_t queuedWaiters)
+{
+    return FormatStringResource(nullptr, IDS_FMT_FILEOPS_QUEUE_BEHIND_QUESTION, queuedWaiters);
+}
+
+[[nodiscard]] std::wstring ConflictWaitText(const FileOperationsPopupInternal::TaskSnapshot& task)
+{
+    if (task.conflict.metadataLoading)
+        return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_READING_DETAILS);
+    if (task.queuedBehindDecision != 0u)
+        return ConflictQueueCountText(task.queuedBehindDecision);
+    return LoadStringResource(nullptr, IDS_FILEOPS_STATUS_WAITING_FOR_DECISION);
+}
+
 struct ConflictPromptContent final
 {
     std::wstring state;
@@ -1150,7 +1176,7 @@ struct ConflictPromptContent final
         return content;
     }
 
-    content.state = LoadStringResource(nullptr, task.conflict.metadataLoading ? IDS_FILEOPS_CONFLICT_READING_DETAILS : IDS_FILEOPS_STATUS_WAITING_FOR_DECISION);
+    content.state = ConflictWaitText(task);
     if (! task.conflict.metadataLoading)
     {
         content.question = BuildConflictQuestion(task);
@@ -1288,9 +1314,10 @@ void CopyPublishedConflictPolicy(const FolderWindow::FileOperationState::Task::C
 }
 [[nodiscard]] std::wstring ConflictActionText(ConflictAction action,
                                               ConflictBucket bucket         = ConflictBucket::Unknown,
-                                              FileSystemOperation operation = FILESYSTEM_COPY) noexcept
+                                              FileSystemOperation operation = FILESYSTEM_COPY,
+                                              bool removalOnly              = false) noexcept
 {
-    return FileOperations::FormatConflictActionLabel(action, bucket, operation);
+    return FileOperations::FormatConflictActionLabel(action, bucket, operation, removalOnly);
 }
 
 D2D1_RECT_F ComputeIndeterminateBarFill(const D2D1_RECT_F& bar, ULONGLONG tick, bool reducedMotion) noexcept
@@ -1562,11 +1589,10 @@ void PublishPlannedItemTotalAfterDiscovery(FileOperationsPopupInternal::TaskSnap
 
 [[nodiscard]] bool TaskHasSkippedOutcome(const FileOperationsPopupInternal::TaskSnapshot& task) noexcept
 {
-    return task.resultHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) || task.skippedItemCount > 0u;
+    return task.skippedItemCount > 0u || task.partialExplainedByUserSkips;
 }
 
-// A Partial with no skipped root and no counted problem is a Move that kept sources (for example a
-// disclosed Copy-only Move): its caption states that fact, never "with warnings" next to zero warnings.
+// An unexpected retained source needs a concrete caption even without a counted warning.
 [[nodiscard]] bool TaskPartialIsKeptSourcesOnly(const FileOperationsPopupInternal::TaskSnapshot& task) noexcept;
 
 [[nodiscard]] bool TaskHasPartialOutcome(const FileOperationsPopupInternal::TaskSnapshot& task) noexcept
@@ -1587,7 +1613,7 @@ void PublishPlannedItemTotalAfterDiscovery(FileOperationsPopupInternal::TaskSnap
 
     if (task.finished)
     {
-        if (task.resultHr == cancelledHr || task.resultHr == E_ABORT)
+        if (task.resultHr == cancelledHr || task.resultHr == E_ABORT || (task.stoppedByUser && task.warningCount == 0u && task.errorCount == 0u))
         {
             // A canceled item may keep an unknown publication or source axis: that cancel is not a
             // clean Canceled, and its chip, badge and caption agree with "Outcome unknown".
@@ -1597,6 +1623,8 @@ void PublishPlannedItemTotalAfterDiscovery(FileOperationsPopupInternal::TaskSnap
         {
             return TaskStatusKind::Indeterminate;
         }
+        if (task.quietUserChoice && task.warningCount == 0u && task.errorCount == 0u && (SUCCEEDED(task.resultHr) || task.resultHr == partialHr))
+            return TaskStatusKind::Done;
         if (task.resultHr == partialHr || (SUCCEEDED(task.resultHr) && (task.warningCount > 0 || task.errorCount > 0 || TaskHasPartialOutcome(task))))
         {
             return TaskStatusKind::Partial;
@@ -1712,9 +1740,7 @@ void EnsureFinishedTaskDiagnosticAffordance(FileOperationsPopupInternal::TaskSna
     const HRESULT cancelledHr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (task.resultHr == partialHr)
     {
-        // I35 D-5.2: a partial the user's skips explain keeps its Partial status and note without a
-        // synthesized warning.
-        if (task.partialExplainedByUserSkips)
+        if (task.quietUserChoice || task.stoppedByUser)
         {
             return;
         }
@@ -1814,7 +1840,8 @@ void EnsureFinishedTaskDiagnosticAffordance(FileOperationsPopupInternal::TaskSna
 [[nodiscard]] std::wstring StatusTextForTask(const FileOperationsPopupInternal::TaskSnapshot& task, TaskStatusKind status, ULONGLONG nowTick)
 {
     if (task.finished && ! task.resultSummary.empty() &&
-        (status == TaskStatusKind::Done || status == TaskStatusKind::Partial || status == TaskStatusKind::Indeterminate || status == TaskStatusKind::Failed))
+        (status == TaskStatusKind::Done || status == TaskStatusKind::Partial || status == TaskStatusKind::Indeterminate || status == TaskStatusKind::Failed ||
+         status == TaskStatusKind::Canceled))
     {
         return task.resultSummary;
     }
@@ -1834,8 +1861,7 @@ void EnsureFinishedTaskDiagnosticAffordance(FileOperationsPopupInternal::TaskSna
                 return FormatStringResource(nullptr, IDS_FILEOPS_WAITING_QUEUE_POSITION_FMT, task.queuePosition);
             return LoadStringResource(nullptr, IDS_FILEOPS_GRAPH_WAITING);
         case TaskStatusKind::Paused: return LoadStringResource(nullptr, IDS_FILEOPS_GRAPH_PAUSED);
-        case TaskStatusKind::Conflict:
-            return LoadStringResource(nullptr, task.conflict.metadataLoading ? IDS_FILEOPS_CONFLICT_READING_DETAILS : IDS_FILEOPS_STATUS_WAITING_FOR_DECISION);
+        case TaskStatusKind::Conflict: return ConflictWaitText(task);
         case TaskStatusKind::AwaitingCredentials: return LoadStringResource(nullptr, IDS_FILEOPS_STATUS_AWAITING_CREDENTIALS);
         case TaskStatusKind::Discovering:
         {
@@ -1870,6 +1896,29 @@ void EnsureFinishedTaskDiagnosticAffordance(FileOperationsPopupInternal::TaskSna
     return {};
 }
 
+[[nodiscard]] std::wstring BuildTerminalCollisionText(const FileOperationsPopupInternal::TaskSnapshot& task)
+{
+    if (! task.terminalCollision)
+        return {};
+    const auto texts = FileOperations::BuildConflictObservedTexts(task.operation, *task.terminalCollision);
+    if (texts.source.empty() || texts.destination.empty())
+        return {};
+    const auto line = [](UINT label, const std::wstring& facts)
+    {
+        const auto labelText = LoadStringResource(nullptr, label);
+        return FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_AXIS, labelText, facts);
+    };
+    std::wstring result = line(IDS_ITEM_PROPERTIES_ARTIFACT_FIELD_SOURCE, texts.source);
+    result += L"\n";
+    result += line(IDS_ITEM_PROPERTIES_ARTIFACT_FIELD_DESTINATION, texts.destination);
+    if (! texts.summary.empty())
+    {
+        result += L"\n";
+        result += texts.summary;
+    }
+    return result;
+}
+
 [[nodiscard]] std::wstring AccessibleStatusTextForTask(const FileOperationsPopupInternal::TaskSnapshot& task, TaskStatusKind status, ULONGLONG nowTick)
 {
     std::wstring text = StatusTextForTask(task, status, nowTick);
@@ -1878,6 +1927,16 @@ void EnsureFinishedTaskDiagnosticAffordance(FileOperationsPopupInternal::TaskSna
         // The visual card already uses the compact Running chip. Keep the live progress
         // control and the native failure surface named when the visual status line is blank.
         text = LoadStringResource(nullptr, IDS_FILEOPS_STATUS_RUNNING);
+    }
+    if (task.finished && task.terminalCollision)
+    {
+        const auto facts = BuildTerminalCollisionText(task);
+        if (! facts.empty())
+        {
+            if (! text.empty())
+                text += L"\n";
+            text += facts;
+        }
     }
     return text;
 }
@@ -1901,8 +1960,8 @@ void EnsureFinishedTaskDiagnosticAffordance(FileOperationsPopupInternal::TaskSna
         case TaskStatusKind::Preparing: return LoadStringResource(nullptr, IDS_FILEOPS_PREPARING);
         case TaskStatusKind::Paused:
         case TaskStatusKind::Stopping:
-        case TaskStatusKind::AwaitingCredentials:
-        case TaskStatusKind::Canceled: return StatusTextForTask(task, status, nowTick);
+        case TaskStatusKind::AwaitingCredentials: return StatusTextForTask(task, status, nowTick);
+        case TaskStatusKind::Canceled: return LoadStringResource(nullptr, IDS_FILEOPS_STATUS_CANCELED);
         case TaskStatusKind::Conflict: return {};
         case TaskStatusKind::None:
         default: break;
@@ -1941,7 +2000,7 @@ struct TerminalAxisBadge final
 // Move sources kept as a downgrade: a source a cancel or stop kept before publishing was never copied.
 [[nodiscard]] unsigned long DowngradedRetainedSourceCount(const FileOperationsPopupInternal::TaskSnapshot& task) noexcept
 {
-    return task.retainedSourceCount - std::min(task.canceledRetainedSourceCount, task.retainedSourceCount);
+    return task.quietUserChoice ? 0u : task.retainedSourceCount - std::min(task.canceledRetainedSourceCount, task.retainedSourceCount);
 }
 
 [[nodiscard]] bool TaskHasTerminalAxisBadges(const FileOperationsPopupInternal::TaskSnapshot& task) noexcept
@@ -2071,7 +2130,7 @@ struct TerminalAxisBadge final
         return false;
     const auto counts = VisibleTerminalFactCounts(task);
     return std::ranges::any_of(counts, [](unsigned long count) noexcept { return count > 0u; }) || TaskHasTerminalAxisBadges(task) ||
-           task.alreadyThereSourceRemovedCount > 0u;
+           task.alreadyThereSourceRemovedCount > 0u || task.confirmedOlderReplacementCount > 0u || task.terminalCollision != nullptr;
 }
 
 [[nodiscard]] std::wstring BuildTerminalFactsText(const FileOperationsPopupInternal::TaskSnapshot& task)
@@ -2108,6 +2167,11 @@ struct TerminalAxisBadge final
             const std::wstring clause = FormatStringResource(nullptr, ids[index], counts[index]);
             clauses                   = clauses.empty() ? clause : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, clauses, clause);
         }
+        if (axis == 0u && task.confirmedOlderReplacementCount > 0u)
+        {
+            const std::wstring clause = FormatStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_OLDER_REPLACED, task.confirmedOlderReplacementCount);
+            clauses                   = clauses.empty() ? clause : FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, clauses, clause);
+        }
         if (axis == 0u && task.alreadyThereSourceRemovedCount > 0u)
         {
             // I63 B4: a Delete source answer is no copy, so it has no slot among the counts above.
@@ -2128,6 +2192,16 @@ struct TerminalAxisBadge final
             result += L"\n";
         const std::wstring label = LoadStringResource(nullptr, labels[axis]);
         result += FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_AXIS, label, clauses);
+    }
+    if (task.terminalCollision)
+    {
+        const auto facts = BuildTerminalCollisionText(task);
+        if (! facts.empty())
+        {
+            if (! result.empty())
+                result += L"\n";
+            result += facts;
+        }
     }
     return result;
 }
@@ -2176,8 +2250,7 @@ struct TerminalAxisBadge final
         case TaskStatusKind::Verifying: showAnimation = true; return LoadStringResource(nullptr, IDS_FILEOPS_STATUS_VERIFYING);
         case TaskStatusKind::Stopping: return {};
         case TaskStatusKind::AwaitingCredentials: return StatusTextForTask(task, status, 0u);
-        case TaskStatusKind::Conflict:
-            return LoadStringResource(nullptr, task.conflict.metadataLoading ? IDS_FILEOPS_CONFLICT_READING_DETAILS : IDS_FILEOPS_STATUS_WAITING_FOR_DECISION);
+        case TaskStatusKind::Conflict: return ConflictWaitText(task);
         case TaskStatusKind::Running:
         case TaskStatusKind::Done:
         case TaskStatusKind::Partial:
@@ -4797,6 +4870,7 @@ void FileOperationsPopupInternal::FileOperationsPopupState::AutoCollapseComplete
         liveTaskIds.insert(task.taskId);
     }
     std::erase_if(_announcedTaskStatuses, [&](const auto& entry) noexcept { return ! liveTaskIds.contains(entry.first); });
+    std::erase_if(_announcedConflicts, [&](const auto& entry) noexcept { return ! liveTaskIds.contains(entry.first); });
 
     for (const TaskSnapshot& task : snapshot)
     {
@@ -5609,6 +5683,7 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
         snap.unknownSourceCount               = completed.unknownSourceCount;
         snap.missingSourceCount               = completed.missingSourceCount;
         snap.alreadyThereSourceRemovedCount   = completed.alreadyThereSourceRemovedCount;
+        snap.confirmedOlderReplacementCount   = completed.confirmedOlderReplacementCount;
         snap.verifiedItemCount                = completed.verifiedItemCount;
         snap.verificationProblemItemCount     = completed.verificationProblemItemCount;
         snap.verificationFailedItemCount      = completed.verificationFailedItemCount;
@@ -5618,6 +5693,9 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
         snap.lastInfoNoteMessage              = completed.lastInfoNoteMessage;
         snap.skippedItemCount                 = completed.skippedItemCount;
         snap.partialExplainedByUserSkips      = completed.partialExplainedByUserSkips;
+        snap.quietUserChoice                  = completed.quietUserChoice;
+        snap.stoppedByUser                    = completed.stoppedByUser;
+        snap.terminalCollision                = completed.terminalCollision;
         snap.startedMutation                  = completed.startedMutation;
         snap.completedSummaryProjected        = true;
     };
@@ -5629,6 +5707,14 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
         // Tasks were collected, so the engine is alive.
         fileOps->CollectQueuedTaskOrder(queuedOrder);
     }
+    // ReserveOperation admits a serial waiter only after every reserved operation finishes.
+    // Parallel, paused and canceled tasks do not depend on the answer to this question.
+    const auto serialWaiters = static_cast<size_t>(std::ranges::count_if(tasks,
+                                                                         [](const auto* candidate) noexcept
+    {
+        return candidate && candidate->IsWaitingInQueue() && candidate->IsWaitingForOthers() && ! candidate->IsPaused() && ! candidate->IsQueuePaused() &&
+               ! candidate->CancelRequestedDurable() && ! candidate->HasReservedOperation();
+    }));
     std::ranges::stable_sort(tasks,
                              [](const auto* left, const auto* right)
     {
@@ -5766,6 +5852,8 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
             snap.conflict.inspection                        = task->_conflictArbiter.prompt.pathDisplay.inspection;
             snap.conflict.metadataLoading                   = task->_conflictArbiter.prompt.metadataLoading;
             snap.conflict.deferredConsent                   = task->_conflictArbiter.prompt.deferredConsent;
+            snap.conflict.removalOnly                       = task->_conflictArbiter.prompt.decisionScope.removalOnly;
+            snap.conflict.remainingQuestions                = task->_conflictArbiter.prompt.remainingQuestions;
             snap.conflict.bucket                            = static_cast<uint8_t>(task->_conflictArbiter.prompt.bucket);
             snap.conflict.status                            = task->_conflictArbiter.prompt.status;
             snap.conflict.sourcePath                        = task->_conflictArbiter.prompt.sourcePath;
@@ -5794,8 +5882,9 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
             snap.conflict.applyToAllChecked  = task->_conflictArbiter.prompt.applyToAllChecked;
             snap.conflict.retryFailed        = task->_conflictArbiter.prompt.retryFailed;
             snap.conflict.attemptCount       = task->_conflictArbiter.prompt.attemptCount;
-            snap.conflict.factItemCountKnown = task->_conflictArbiter.prompt.factItemCountKnown;
-            snap.conflict.factItemCount      = task->_conflictArbiter.prompt.factItemCount;
+            const auto selectedCount         = task->GetPromptItemCountLocked();
+            snap.conflict.factItemCountKnown = selectedCount.has_value();
+            snap.conflict.factItemCount      = selectedCount.value_or(0u);
             snap.conflict.consentDetail      = task->_conflictArbiter.prompt.consentDetail;
             snap.conflict.consentNote        = task->_conflictArbiter.prompt.consentNote;
             snap.conflict.factBytesKnown     = task->_conflictArbiter.prompt.factBytesKnown;
@@ -5818,7 +5907,9 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
         snap.sharedParallelTransferLimit    = FileOperations::GetSharedParallelTransferLimit();
         snap.overlapQueued                  = task->IsOverlapQueued();
         snap.queuePaused                    = task->IsQueuePaused();
-        snap.queueOrderKey                  = task->GetQueueOrderKey();
+        if (snap.conflict.active && task->HasReservedOperation())
+            snap.queuedBehindDecision = serialWaiters;
+        snap.queueOrderKey = task->GetQueueOrderKey();
         if (const auto queued = std::ranges::find(queuedOrder, snap.taskId, &FolderWindow::FileOperationState::QueuedTaskOrder::taskId);
             queued != queuedOrder.end())
         {
@@ -5838,8 +5929,8 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
         snap.clipboardMoveAdmission     = task->_clipboardMoveAdmission;
         snap.clipboardMoveConsumed      = task->_clipboardMoveConsumed.load(std::memory_order_acquire);
 
-        // A task whose thread already completed renders its final status immediately instead of
-        // flashing "Running" until the completed-summary row replaces this live row.
+        // A partial status alone cannot tell a deliberate Skip from a failed item.
+        // Leave that row live until the recorded outcome can be projected.
         if (task->_taskFinished.load(std::memory_order_acquire))
         {
             snap.finished          = true;
@@ -5867,7 +5958,7 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
                                                               : completed.verificationUnavailableItemCount > 0u ? FileOperations::VerificationState::Unavailable
                                                               : completed.verifiedItemCount > 0u ? FileOperations::VerificationState::Verified
                                                                                                  : FileOperations::VerificationState::NotRequested);
-                snap.hasIndeterminateResult             = completed.indeterminateItemCount > 0u;
+                snap.hasIndeterminateResult             = completed.indeterminateItemCount > 0u || completed.indeterminateWorkItemCount > 0u;
                 snap.interruptedMoveNotice              = completed.interruptedMoveNotice;
                 snap.interruptedOperationId             = completed.interruptedOperationId;
                 snap.clipboardMoveAdmission             = completed.clipboardMoveAdmission;
@@ -5884,6 +5975,11 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
                 fileOps->CollectTaskDiagnosticSnapshot(
                     snap.taskId, snap.warningCount, snap.errorCount, snap.lastDiagnosticMessage, &snap.noteCount, &snap.lastInfoNoteMessage);
                 snap.hasRetainedDiagnostics = snap.warningCount > 0u || snap.errorCount > 0u || snap.noteCount > 0u;
+                if (snap.resultHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY))
+                {
+                    snap.finished = false;
+                    snap.resultHr = S_OK;
+                }
             }
         }
         if (! snap.finished && snap.clipboardMoveConsumed && snap.lastDiagnosticMessage.empty())
@@ -5995,7 +6091,7 @@ std::vector<TaskSnapshot> FileOperationsPopupInternal::FileOperationsPopupState:
                                                            : completed.verificationUnavailableItemCount > 0u ? FileOperations::VerificationState::Unavailable
                                                            : completed.verifiedItemCount > 0u                ? FileOperations::VerificationState::Verified
                                                                                                              : FileOperations::VerificationState::NotRequested);
-        snap.hasIndeterminateResult = completed.indeterminateItemCount > 0u;
+        snap.hasIndeterminateResult = completed.indeterminateItemCount > 0u || completed.indeterminateWorkItemCount > 0u;
         snap.interruptedMoveNotice  = completed.interruptedMoveNotice;
         snap.interruptedOperationId = completed.interruptedOperationId;
         snap.clipboardMoveAdmission = completed.clipboardMoveAdmission;
@@ -6468,7 +6564,8 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalFa
     auto& cached      = _terminalFacts[slot];
     const auto counts = TerminalFactCounts(task);
     auto& prepared    = cached.prepared;
-    if (prepared.layout && prepared.taskId == task.taskId && cached.counts == counts &&
+    if (prepared.layout && prepared.taskId == task.taskId && cached.counts == counts && cached.collision == task.terminalCollision &&
+        cached.confirmedOlderReplacementCount == task.confirmedOlderReplacementCount &&
         cached.alreadyThereSourceRemovedCount == task.alreadyThereSourceRemovedCount && cached.verificationState == task.verificationState &&
         cached.startedMutation == task.startedMutation && cached.languageRevision == languageRevision && prepared.format.get() == _bodyFormat.get() &&
         prepared.widthPx == widthPx)
@@ -6499,7 +6596,9 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalFa
         prepared.widthPx                      = widthPx;
         prepared.heightPx                     = heightPx;
         cached.counts                         = counts;
+        cached.collision                      = task.terminalCollision;
         cached.alreadyThereSourceRemovedCount = task.alreadyThereSourceRemovedCount;
+        cached.confirmedOlderReplacementCount = task.confirmedOlderReplacementCount;
         cached.verificationState              = task.verificationState;
         cached.startedMutation                = task.startedMutation;
         cached.languageRevision               = languageRevision;
@@ -6525,11 +6624,13 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::PrepareTerminalAc
     // A menu needs two commands; a single one is shown with its own caption.
     const CompletedOverflowCommands commands = BuildCompletedOverflowCommands(task);
     const uint32_t directCommand             = commands.count == 1u ? commands.ids[0] : 0u;
-    std::array<std::wstring, 3> labels{{LoadStringResource(nullptr, IDS_FILEOP_BTN_DISMISS),
-                                        task.hasProjectableIssues ? LoadStringResource(nullptr, IDS_FILEOPS_BTN_ISSUES) : std::wstring{},
-                                        commands.count >= 2u  ? std::wstring(L"\u2026")
-                                        : directCommand != 0u ? CompletedOverflowCommandLabel(directCommand)
-                                                              : std::wstring{}}};
+    const bool uncertain                     = HasUncertainMoveSource(task);
+    std::array<std::wstring, 3> labels{
+        {LoadStringResource(nullptr, uncertain ? IDS_FILEOPS_DISMISS_CHECKED : IDS_FILEOP_BTN_DISMISS),
+         task.hasProjectableIssues ? LoadStringResource(nullptr, uncertain ? IDS_FILEOPS_REMOVAL_DETAILS : IDS_FILEOPS_BTN_ISSUES) : std::wstring{},
+         commands.count >= 2u  ? std::wstring(L"\u2026")
+         : directCommand != 0u ? CompletedOverflowCommandLabel(directCommand)
+                               : std::wstring{}}};
     auto& cached = _terminalActions[slot];
     if (cached.format.get() == format && cached.widthDip == widthDip && cached.dpi == _dpi && cached.rightToLeft == rightToLeft &&
         cached.directCommand == directCommand && cached.labels == labels)
@@ -7934,7 +8035,10 @@ std::wstring FileOperationsPopupInternal::FileOperationsPopupState::HostedContro
             if (hit.kind == PopupHitTest::Kind::TaskSpeedLimit)
                 return FormatSpeedLimitSelectorText(fixture->desiredSpeedLimitBytesPerSecond);
             if (hit.kind == PopupHitTest::Kind::TaskConflictAction)
-                return ConflictActionText(static_cast<ConflictAction>(hit.data), static_cast<ConflictBucket>(fixture->conflict.bucket), fixture->operation);
+                return ConflictActionText(static_cast<ConflictAction>(hit.data),
+                                          static_cast<ConflictBucket>(fixture->conflict.bucket),
+                                          fixture->operation,
+                                          fixture->conflict.removalOnly);
         }
     }
 #endif
@@ -7987,17 +8091,21 @@ std::wstring FileOperationsPopupInternal::FileOperationsPopupState::HostedContro
         {
             ConflictBucket bucket         = ConflictBucket::Unknown;
             FileSystemOperation operation = FILESYSTEM_COPY;
+            bool removalOnly              = false;
             if (const auto* task = fileOps ? fileOps->FindTask(hit.taskId) : nullptr)
             {
                 std::scoped_lock lock(task->_conflictArbiter.mutex);
-                bucket    = task->_conflictArbiter.prompt.bucket;
-                operation = task->GetOperation();
+                bucket      = task->_conflictArbiter.prompt.bucket;
+                removalOnly = task->_conflictArbiter.prompt.decisionScope.removalOnly;
+                operation   = task->GetOperation();
             }
-            return ConflictActionText(static_cast<ConflictAction>(hit.data), bucket, operation);
+            return ConflictActionText(static_cast<ConflictAction>(hit.data), bucket, operation, removalOnly);
         }
-        case PopupHitTest::Kind::TaskIssues: return LoadStringResource(nullptr, IDS_FILEOPS_BTN_ISSUES);
+        case PopupHitTest::Kind::TaskIssues:
+            return LoadStringResource(nullptr, hit.data == kUncertainRemovalCaption ? IDS_FILEOPS_REMOVAL_DETAILS : IDS_FILEOPS_BTN_ISSUES);
         case PopupHitTest::Kind::TaskCompletedAction: return CompletedOverflowCommandLabel(hit.data);
-        case PopupHitTest::Kind::TaskDismiss: return LoadStringResource(nullptr, IDS_FILEOP_BTN_DISMISS);
+        case PopupHitTest::Kind::TaskDismiss:
+            return LoadStringResource(nullptr, hit.data == kUncertainRemovalCaption ? IDS_FILEOPS_DISMISS_CHECKED : IDS_FILEOP_BTN_DISMISS);
         case PopupHitTest::Kind::FooterOptions:
             return _controlsHost.HasFluentIconFont() ? std::wstring(1u, FluentIcons::kMore) : std::wstring(1u, FluentIcons::kFallbackMore);
         case PopupHitTest::Kind::None: break;
@@ -8254,8 +8362,10 @@ HRESULT FileOperationsPopupInternal::FileOperationsPopupState::MeasureConflictAc
     const size_t count        = primaryCount + (hasMore ? 1u : 0u);
     std::array<std::wstring, TaskSnapshot::kMaxConflictActions + 1u> labels;
     for (size_t index = 0u; index < primaryCount; ++index)
-        labels[index + (hasMore ? 1u : 0u)] =
-            ConflictActionText(ConflictActionFromRaw(task.conflict.primaryActions[index]), static_cast<ConflictBucket>(task.conflict.bucket), task.operation);
+        labels[index + (hasMore ? 1u : 0u)] = ConflictActionText(ConflictActionFromRaw(task.conflict.primaryActions[index]),
+                                                                 static_cast<ConflictBucket>(task.conflict.bucket),
+                                                                 task.operation,
+                                                                 task.conflict.removalOnly);
     if (hasMore)
         labels[0] = LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_RULES);
     auto* format = _controlsHost.GetTextFormat(DxUi::FontRole::Body,
@@ -9510,27 +9620,31 @@ void FileOperationsPopupInternal::FileOperationsPopupState::SyncHostedControls(H
 
     for (const TaskSnapshot& task : snapshot)
     {
-        const auto previous                = _announcedTaskStatuses.find(task.taskId);
-        const auto previousConflictLoading = _announcedConflictMetadataLoading.find(task.taskId);
-        const bool isAnnounceableStatus    = task.statusKind == TaskSnapshot::StatusKind::Done || task.statusKind == TaskSnapshot::StatusKind::Partial ||
-                                             task.statusKind == TaskSnapshot::StatusKind::Failed || task.statusKind == TaskSnapshot::StatusKind::Conflict ||
-                                             task.statusKind == TaskSnapshot::StatusKind::Stopping || task.statusKind == TaskSnapshot::StatusKind::Canceled ||
-                                             task.statusKind == TaskSnapshot::StatusKind::Indeterminate;
-        const bool statusChanged           = previous != _announcedTaskStatuses.end() && previous->second != task.statusKind;
-        const bool initialAttention        = previous == _announcedTaskStatuses.end() && task.statusKind == TaskSnapshot::StatusKind::Conflict;
+        const auto previous         = _announcedTaskStatuses.find(task.taskId);
+        const auto previousConflict = _announcedConflicts.find(task.taskId);
+        const bool conflict         = task.statusKind == TaskSnapshot::StatusKind::Conflict;
+        const bool sameGeneration   = previousConflict != _announcedConflicts.end() && previousConflict->second.generation == task.conflict.generation;
+        const bool actionable       = conflict && task.conflict.generation != 0u && task.conflict.buttonsPublishable && ! task.conflict.metadataLoading;
+        ConflictAnnouncementState conflictState = sameGeneration ? previousConflict->second : ConflictAnnouncementState{};
+        const bool queueCountChanged            = actionable && conflictState.queuedWaiters != task.queuedBehindDecision;
+        const bool isAnnounceableStatus = task.statusKind == TaskSnapshot::StatusKind::Partial || task.statusKind == TaskSnapshot::StatusKind::Failed ||
+                                          task.statusKind == TaskSnapshot::StatusKind::Conflict || task.statusKind == TaskSnapshot::StatusKind::Stopping ||
+                                          task.statusKind == TaskSnapshot::StatusKind::Canceled || task.statusKind == TaskSnapshot::StatusKind::Indeterminate;
+        const bool statusChanged        = previous != _announcedTaskStatuses.end() && previous->second != task.statusKind;
+        const bool initialAttention     = previous == _announcedTaskStatuses.end() && task.statusKind == TaskSnapshot::StatusKind::Conflict;
         // x-ux#1: a task that ended Failed, Partial or Outcome unknown before its card first appeared
         // is announced once when that card appears, also on a new popup's first synchronization (it
         // was created for that card). A restart notice of an interrupted Move is not a new result.
         const bool initialProblemResult = previous == _announcedTaskStatuses.end() && task.finished && ! task.interruptedMoveNotice &&
                                           (task.statusKind == TaskSnapshot::StatusKind::Failed || task.statusKind == TaskSnapshot::StatusKind::Partial ||
                                            task.statusKind == TaskSnapshot::StatusKind::Indeterminate);
-        const bool conflictDecisionStateChanged = task.statusKind == TaskSnapshot::StatusKind::Conflict &&
-                                                  previousConflictLoading != _announcedConflictMetadataLoading.end() &&
-                                                  previousConflictLoading->second != task.conflict.metadataLoading;
+        const bool conflictDecisionStateChanged = conflict && previousConflict != _announcedConflicts.end() &&
+                                                  (! sameGeneration || previousConflict->second.metadataLoading != task.conflict.metadataLoading);
         // I35 R8.12: a published decision is announced once: by the decision mirror when it took the focus
         // over a pane, otherwise here, once the mirror's reconcile decided (until then the transition is kept
         // for the next synchronization). The text is the one both surfaces share.
-        bool deferAnnouncement = false;
+        bool deferAnnouncement    = false;
+        bool queueCountInQuestion = false;
         if (isAnnounceableStatus && (statusChanged || initialAttention || initialProblemResult || conflictDecisionStateChanged) &&
             (_hostedAccessibilityInitialized || initialAttention || initialProblemResult))
         {
@@ -9544,6 +9658,19 @@ void FileOperationsPopupInternal::FileOperationsPopupState::SyncHostedControls(H
                     fileOps ? fileOps->ClaimPromptAnnouncementForCard(task.taskId, task.conflict.generation) : AnnouncementClaim::Announce;
                 announce          = claim == AnnouncementClaim::Announce;
                 deferAnnouncement = claim == AnnouncementClaim::Defer;
+                if (announce && queueCountChanged && task.queuedBehindDecision != 0u)
+                {
+                    const auto status = LoadStringResource(nullptr, IDS_FILEOPS_STATUS_WAITING_FOR_DECISION);
+                    const auto queue  = ConflictQueueCountText(task.queuedBehindDecision);
+                    if (! status.empty() && announcement.starts_with(status))
+                        announcement.replace(0u, status.size(), queue);
+                    else
+                    {
+                        announcement += L"\n";
+                        announcement += queue;
+                    }
+                    queueCountInQuestion = true;
+                }
             }
             if (announce && DxUi::RaiseWindowHostAccessibilityNotification(hwnd, announcement, std::format(L"FileOperations.Task.{}", task.taskId)))
             {
@@ -9554,14 +9681,29 @@ void FileOperationsPopupInternal::FileOperationsPopupState::SyncHostedControls(H
         {
             continue;
         }
-        _announcedTaskStatuses[task.taskId] = task.statusKind;
-        if (task.statusKind == TaskSnapshot::StatusKind::Conflict)
+        if (queueCountChanged)
         {
-            _announcedConflictMetadataLoading[task.taskId] = task.conflict.metadataLoading;
+            // The mirror and card share one claim for the question. A count update
+            // has its own identity so the question is not announced again.
+            if (! queueCountInQuestion && DxUi::RaiseWindowHostAccessibilityNotification(hwnd,
+                                                                                         ConflictQueueCountText(task.queuedBehindDecision),
+                                                                                         std::format(L"FileOperations.Task.{}.Queue", task.taskId)))
+                ++_hostedAccessibilityNotificationCount;
+#ifdef ENABLE_TESTS
+            ++conflictState.queueAnnouncementAttempts;
+#endif
+            conflictState.queuedWaiters = task.queuedBehindDecision;
+        }
+        _announcedTaskStatuses[task.taskId] = task.statusKind;
+        if (conflict)
+        {
+            conflictState.generation         = task.conflict.generation;
+            conflictState.metadataLoading    = task.conflict.metadataLoading;
+            _announcedConflicts[task.taskId] = conflictState;
         }
         else
         {
-            _announcedConflictMetadataLoading.erase(task.taskId);
+            _announcedConflicts.erase(task.taskId);
         }
     }
     _hostedAccessibilityInitialized = true;
@@ -9932,15 +10074,13 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                 h = std::max(DipsToPixels(kFileOperationsExpandedDeleteCardHeightDip + graphHeight, _dpi),
                              DipsToPixels(82.0f + graphHeight, _dpi) + bodyRows * baseLineH);
             }
-            if (! displayCollapsed && ! task.conflict.active && task.operation != FILESYSTEM_COPY && task.operation != FILESYSTEM_MOVE &&
-                TaskUsesSkippedCountingWorkSummary(task))
+            if (! displayCollapsed && task.operation == FILESYSTEM_DELETE && TaskUsesSkippedCountingWorkSummary(task) &&
+                ResolveWholeTaskProgressPresentation(task).showWorkFacts)
             {
                 const std::wstring summary = FormatDiscoveryProgressText(task);
                 const float summaryHeight =
                     PrepareWrappedText(_cardInformationLayouts[row.taskIndex].summaryLayout, _bodyFormat.get(), summary, conflictActionWidthPx, baseLineH);
-                // Transfer cards formerly reserved two discovery rows. A skipped scan has one
-                // semantic summary, which may wrap at narrow widths or larger text sizes.
-                h += summaryHeight - (task.operation == FILESYSTEM_COPY ? 2.0f : 0.0f) * baseLineH;
+                h += summaryHeight;
             }
             if (! displayCollapsed && ! task.finished && task.conflict.active)
             {
@@ -11073,7 +11213,7 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                     if (showProgressBar)
                     {
                         const float barH        = DipsToPixels(8.0f, _dpi);
-                        const float bottomPad   = DipsToPixels(10.0f, _dpi);
+                        const float bottomPad   = DipsToPixels(info.changeAttributesStop ? 40.0f : 10.0f, _dpi);
                         const float barBottom   = cardRect.bottom - bottomPad;
                         const float barTop      = barBottom - barH;
                         const D2D1_RECT_F barRc = D2D1::RectF(textX, barTop, contentRight, barBottom);
@@ -11114,7 +11254,7 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                             HostedProgressDescriptor{barRc, task.taskId, static_cast<double>(hostedFraction) * 100.0, ! hostedHasTotal});
                     }
 
-                    if (info.finished)
+                    if (info.finished || info.changeAttributesStop)
                     {
                         const float dismissButtonH         = DipsToPixels(24.0f, _dpi);
                         const float dismissButtonBottomPad = DipsToPixels(8.0f, _dpi);
@@ -11122,10 +11262,15 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
 
                         PopupButton dismissBtn{};
                         dismissBtn.bounds     = D2D1::RectF(textX, dismissButtonTop, contentRight, dismissButtonTop + dismissButtonH);
-                        dismissBtn.hit.kind   = PopupHitTest::Kind::TaskDismiss;
+                        dismissBtn.hit.kind   = info.finished ? PopupHitTest::Kind::TaskDismiss : PopupHitTest::Kind::TaskCancel;
                         dismissBtn.hit.taskId = task.taskId;
                         _buttons.push_back(dismissBtn);
-                        DrawButton(dismissBtn, _buttonSmallFormat.get(), LoadStringResource(nullptr, IDS_FILEOP_BTN_DISMISS));
+                        UINT buttonId = IDS_FILEOP_BTN_CANCEL;
+                        if (info.finished)
+                            buttonId = IDS_FILEOP_BTN_DISMISS;
+                        else if (info.changeAttributesStop->stop_requested())
+                            buttonId = IDS_FILEOPS_STATUS_STOPPING;
+                        DrawButton(dismissBtn, _buttonSmallFormat.get(), LoadStringResource(nullptr, buttonId));
                     }
 
                     const float gapAfter = (rowIndex + 1u < rowCount) ? cardGap : 0.0f;
@@ -11619,7 +11764,11 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                                                               dismissButtonTop + DipsToPixels(local.bottom, _dpi));
                         const bool directAction = index == 2u && actions.directCommand != 0u;
                         action.hit              = directAction ? PopupHitTest{PopupHitTest::Kind::TaskCompletedAction, task.taskId, actions.directCommand}
-                                                               : PopupHitTest{kinds[index], task.taskId, index == 2u ? 2u : 0u};
+                                                               : PopupHitTest{kinds[index],
+                                                                              task.taskId,
+                                                                              index == 2u                    ? 2u
+                                                                              : HasUncertainMoveSource(task) ? kUncertainRemovalCaption
+                                                                                                             : 0u};
                         _buttons.push_back(action);
                         // Retained DxUi buttons own the measured, wrapped Body caption.
                         // Paint only the fallback chrome here, without a duplicate small label.
@@ -11664,14 +11813,11 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                 }
                 if (skippedCountingSummary && compactProgressPresentation.showWorkFacts)
                 {
-                    const std::wstring summaryText = FormatDiscoveryProgressText(task);
-                    WrappedTextCache& summaryCache = _cardInformationLayouts[row.taskIndex].summaryPaint;
-                    // The card's height was measured with the scrollbar gutter reserved (conflictActionWidthPx). The text
-                    // wraps at that same width here: at the card's full width, with no scrollbar, it could take fewer
-                    // lines than the height holds and leave an empty line.
-                    const float summaryWrapW    = std::min(textMaxW, conflictActionWidthPx);
-                    const float summaryHeight   = PrepareWrappedText(summaryCache, _bodyFormat.get(), summaryText, summaryWrapW, lineH);
-                    const D2D1_RECT_F summaryRc = D2D1::RectF(textX, textY, textX + summaryWrapW, textY + summaryHeight);
+                    // Consume the same text and layout used to reserve the row, including the scrollbar gutter.
+                    const auto& summaryCache    = information.summaryLayout;
+                    const auto& summaryText     = summaryCache.text;
+                    const float summaryHeight   = summaryCache.height;
+                    const D2D1_RECT_F summaryRc = D2D1::RectF(textX, textY, textX + summaryCache.width, textY + summaryHeight);
                     // I63 S7: the measured layout is drawn as it is; without one (empty text, a failed layout) the uncached path draws.
                     if (summaryCache.layout && _subTextBrush)
                         _target->DrawTextLayout(
@@ -12214,14 +12360,16 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                     }
 
                     _publishedInspectionContexts.push_back({task.taskId, task.conflict.generation, task.conflict.inspection});
-                    D2D1_RECT_F contentBounds = rc;
-                    uint64_t comparisonTaskId = 0u;
-                    float yPrompt             = rc.top;
-                    float maxW                = std::max(0.0f, contentBounds.right - contentBounds.left);
-                    const float rowGap        = DipsToPixels(4.0f, _dpi);
-                    bool hasPriorContent      = false;
+                    const auto promptTextFacts = ConflictPromptTextFactsFor(task);
+                    D2D1_RECT_F contentBounds  = rc;
+                    uint64_t comparisonTaskId  = 0u;
+                    float yPrompt              = rc.top;
+                    float maxW                 = std::max(0.0f, contentBounds.right - contentBounds.left);
+                    const float rowGap         = DipsToPixels(4.0f, _dpi);
+                    bool hasPriorContent       = false;
 
-                    const auto addSemanticRegion = [&](const D2D1_RECT_F& bounds, std::wstring_view text, std::wstring_view suffix)
+                    const auto addSemanticRegion =
+                        [&](const D2D1_RECT_F& bounds, std::wstring_view text, std::wstring_view suffix, std::wstring_view helpText = {})
                     {
                         if (text.empty())
                         {
@@ -12232,6 +12380,7 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                             .text             = std::wstring(text),
                             .automationId     = std::format(L"FileOperations.Task.{0}.Conflict.{1}", task.taskId, suffix),
                             .comparisonTaskId = comparisonTaskId,
+                            .helpText         = std::wstring(helpText),
                         });
                     };
 
@@ -12310,7 +12459,10 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                                 D2D1::RectF(contentBounds.left, yPrompt, contentBounds.right, std::min(contentBounds.bottom, yPrompt + metadataHeight));
                             static_cast<void>(
                                 DrawWrappedText(_dwriteFactory.get(), _target.get(), _smallFormat.get(), _textBrush.get(), metadata, metadataRc, lineH));
-                            addSemanticRegion(metadataRc, metadata, std::format(L"{0}.Metadata", suffix));
+                            const bool destinationRole = inspectionKind == PopupHitTest::Kind::TaskConflictInspectDestination;
+                            const auto detail =
+                                FileOperations::BuildConflictPromptItemText(promptTextFacts, destinationRole, FileOperations::ConflictPromptItemDetail::Exact);
+                            addSemanticRegion(metadataRc, metadata, std::format(L"{0}.Metadata", suffix), detail);
                             yPrompt += metadataHeight;
                         }
                         yPrompt += rowGap;
@@ -12970,8 +13122,8 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                           hrEndDraw);
     }
     SyncHostedControls(hwnd, snapshot);
-    // Correct the focus transaction once after layout; later content changes
-    // and explicit scrolling must retain the user's position.
+    // Finish the user's focus or disclosure action after layout. An unrelated
+    // card update must never pull the list back to the focused control.
     if (_pendingFocusReveal)
     {
         const PopupHitTest pending = _pendingFocusReveal.value();
@@ -12982,7 +13134,18 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
         {
             const auto& hit = _hostedButtonHits[index];
             if (hit.kind == pending.kind && hit.taskId == pending.taskId && hit.data == pending.data && hit.promptGeneration == pending.promptGeneration)
+            {
                 EnsureHostedFocusVisible(hwnd, *focused);
+                // The compact header is centered in the moving card. Keep this
+                // reveal only through its motion. A scroll or new focus cancels it.
+                if (hit.kind == PopupHitTest::Kind::TaskToggleCollapse)
+                {
+                    const auto motion = _taskHeightAnimations.find(hit.taskId);
+                    if (motion != _taskHeightAnimations.end() && motion->second.height.initialized &&
+                        motion->second.height.displayed != motion->second.height.target)
+                        _pendingFocusReveal = hit;
+                }
+            }
         }
     }
 
@@ -13856,7 +14019,7 @@ bool FileOperationsPopupInternal::FileOperationsPopupState::SubmitCompletedOverf
     {
         handled = fileOps->OpenIssuesForTask(taskId);
     }
-    else if (action == kCompletedOverflowActionOpenSource)
+    else if (action == kCompletedOverflowActionOpenSource || action == kCompletedOverflowActionCheckSource)
     {
         handled = fileOps->OpenCompletedTaskSource(taskId);
     }
@@ -13985,7 +14148,7 @@ void FileOperationsPopupInternal::FileOperationsPopupState::ShowCompletedOverflo
         const UINT chosen = static_cast<UINT>(chosenOpt.value());
         if (chosen == kCompletedOverflowActionShowLog || chosen == kCompletedOverflowActionExportIssues || chosen == kCompletedOverflowActionFailedItems ||
             chosen == kCompletedOverflowActionOpenDestination || chosen == kCompletedOverflowActionRevealDestination ||
-            chosen == kCompletedOverflowActionOpenSource || chosen == kCompletedOverflowActionSelectRetained ||
+            chosen == kCompletedOverflowActionOpenSource || chosen == kCompletedOverflowActionCheckSource || chosen == kCompletedOverflowActionSelectRetained ||
             chosen == kCompletedOverflowActionCutRetainedAgain)
         {
             static_cast<void>(SubmitCompletedOverflowAction(hwnd, taskId, chosen, true));
@@ -14095,7 +14258,8 @@ void FileOperationsPopupInternal::FileOperationsPopupState::ShowConflictOverflow
         }
         previousGroup = group;
         DxUi::MenuFlyoutItem item{};
-        item.text      = ConflictActionText(action, static_cast<ConflictBucket>(conflict.bucket), fixture ? fixture->operation : task->GetOperation());
+        item.text =
+            ConflictActionText(action, static_cast<ConflictBucket>(conflict.bucket), fixture ? fixture->operation : task->GetOperation(), conflict.removalOnly);
         item.commandId = static_cast<int>(kCmdOverflowBase + static_cast<UINT>(i));
         items.push_back(std::move(item));
         overflowActions.push_back(static_cast<uint32_t>(RawConflictAction(action)));
@@ -14135,6 +14299,12 @@ void FileOperationsPopupInternal::FileOperationsPopupState::ShowConflictOverflow
         }
 
         const size_t index = static_cast<size_t>(chosen - kCmdOverflowBase);
+        if (static_cast<ConflictAction>(overflowActions[index]) == ConflictAction::DiscardSourceMatchingNames)
+        {
+            const FolderWindow::FileOperationPromptDispatchScope dispatch(*folderWindow);
+            if (! FileOperations::ConfirmDiscardSourceMatchingNames(hwnd) || ! hostLifetime.lock() || IsWindow(hwnd) == FALSE)
+                return;
+        }
         static_cast<void>(SubmitConflictOverflowAction(hwnd, taskId, overflowActions[index], generation));
     },
                                      sessionCallbacks));
@@ -15380,6 +15550,7 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnActivatedHit(HW
     if (hit.kind == PopupHitTest::Kind::TaskToggleCollapse)
     {
         ToggleTaskCollapsed(hit.taskId, fileOps ? fileOps->GetPopupCompactDensity() : false);
+        _pendingFocusReveal = hit;
         ArmUiMotionTimer(hwnd);
         Invalidate(hwnd);
         return 0;
@@ -15428,6 +15599,14 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnActivatedHit(HW
             {
                 task->RequestCancel();
                 fileOps->CancelConflictInspectionForTask(hit.taskId);
+            }
+            else
+            {
+                std::vector<FolderWindow::InformationalTaskUpdate> updates;
+                fileOps->CollectInformationalTasks(updates);
+                const auto found = std::ranges::find(updates, hit.taskId, &FolderWindow::InformationalTaskUpdate::taskId);
+                if (found != updates.end() && ! found->finished && found->changeAttributesStop)
+                    found->changeAttributesStop->request_stop();
             }
         }
         Invalidate(hwnd);
@@ -15807,17 +15986,32 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnLayoutSnapshotR
     }
     result.completedGroupBadgeTooltipsInformative = result.completedGroupBadgeTooltipsInformative && result.completedGroupBadgeTooltipRegionCount != 0u;
     result.hostedAccessibilityNotificationCount   = _hostedAccessibilityNotificationCount;
-    result.hostedNativeTabCount                   = _debugNativeTabCount;
-    result.hostedModifierState                    = _controlsHost.DebugGetModifierState();
-    result.failureSurfaceTabCount                 = _debugFailureSurfaceTabCount;
-    result.failureSurfaceReentrantEntryCount      = _debugFailureSurfaceReentrantEntryCount;
-    result.hostedFocusChangeCount                 = _debugFocusChangeCount;
-    result.hostedPreviousFocusTargetId            = _debugPreviousFocusTargetId;
-    result.hostedLastFocusTargetId                = _debugLastFocusTargetId;
-    result.scrollPosition                         = _scrollPos;
-    result.scrollBarVisible                       = _scrollBarVisible;
-    result.pendingFocusReveal                     = _pendingFocusReveal.has_value();
-    result.listViewportRect                       = _listViewportRect;
+    if (const auto announcement = _announcedConflicts.find(result.taskId); announcement != _announcedConflicts.end())
+    {
+        result.taskConflictQueueAnnouncementGeneration = announcement->second.generation;
+        result.taskConflictQueueAnnouncementWaiters    = announcement->second.queuedWaiters;
+        result.taskConflictQueueAnnouncementAttempts   = announcement->second.queueAnnouncementAttempts;
+        const auto stateId                             = std::format(L"FileOperations.Task.{}.Conflict.State", result.taskId);
+        for (const auto* region : _hostedTooltipRegions)
+        {
+            if (region && region->GetAccessibleAutomationId() == stateId)
+            {
+                result.taskConflictStateAccessibleName = region->GetAccessibleName();
+                break;
+            }
+        }
+    }
+    result.hostedNativeTabCount              = _debugNativeTabCount;
+    result.hostedModifierState               = _controlsHost.DebugGetModifierState();
+    result.failureSurfaceTabCount            = _debugFailureSurfaceTabCount;
+    result.failureSurfaceReentrantEntryCount = _debugFailureSurfaceReentrantEntryCount;
+    result.hostedFocusChangeCount            = _debugFocusChangeCount;
+    result.hostedPreviousFocusTargetId       = _debugPreviousFocusTargetId;
+    result.hostedLastFocusTargetId           = _debugLastFocusTargetId;
+    result.scrollPosition                    = _scrollPos;
+    result.scrollBarVisible                  = _scrollBarVisible;
+    result.pendingFocusReveal                = _pendingFocusReveal.has_value();
+    result.listViewportRect                  = _listViewportRect;
     if (const auto* focusedControl = _controlsHost.GetFocusControl())
     {
         result.hostedFocusedAutomationId = focusedControl->GetAccessibleAutomationId();
@@ -16452,9 +16646,11 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnLayoutSnapshotR
             return false;
         const DxUi::Button& hosted = *_hostedButtons[index];
         const bool more            = button.hit.kind == PopupHitTest::Kind::TaskCompletedMore;
-        const UINT labelId = static_cast<UINT>(button.hit.kind == PopupHitTest::Kind::TaskIssues            ? IDS_FILEOPS_BTN_ISSUES
+        const UINT labelId = static_cast<UINT>(button.hit.kind == PopupHitTest::Kind::TaskIssues
+                                                   ? (button.hit.data == kUncertainRemovalCaption ? IDS_FILEOPS_REMOVAL_DETAILS : IDS_FILEOPS_BTN_ISSUES)
                                                : more                                                       ? IDS_FILEOPS_CONFLICT_BTN_MORE
                                                : button.hit.kind == PopupHitTest::Kind::TaskCompletedAction ? CompletedOverflowCommandLabelId(button.hit.data)
+                                               : button.hit.data == kUncertainRemovalCaption                ? IDS_FILEOPS_DISMISS_CHECKED
                                                                                                             : IDS_FILEOP_BTN_DISMISS);
         const std::wstring label        = LoadStringResource(nullptr, labelId);
         const std::wstring expectedText = more ? L"\u2026" : label;
@@ -17960,6 +18156,34 @@ bool DebugValidateFileOperationsStoppingPresentation() noexcept
     if (ResolveTaskStatusKind(task) != Status::Indeterminate)
         return false;
 
+    // Equal provider statuses must lead to different cards when only one was a user choice.
+    Snapshot choice{};
+    choice.finished                    = true;
+    choice.operation                   = FILESYSTEM_MOVE;
+    choice.resultHr                    = HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+    choice.retainedSourceCount         = 1u;
+    choice.skippedItemCount            = 1u;
+    choice.partialExplainedByUserSkips = true;
+    choice.quietUserChoice             = true;
+    EnsureFinishedTaskDiagnosticAffordance(choice);
+    ProjectTaskCancellationForDisplay(choice);
+    if (choice.statusKind != Status::Done || StatusNeedsAttention(choice.statusKind) || TaskHasTerminalAxisBadges(choice) ||
+        BuildCompletedGroupResultSummary({choice}).total != 1u || choice.warningCount != 0u)
+        return false;
+    choice.skippedItemCount            = 0u;
+    choice.partialExplainedByUserSkips = false;
+    choice.quietUserChoice             = false;
+    choice.stoppedByUser               = true;
+    EnsureFinishedTaskDiagnosticAffordance(choice);
+    ProjectTaskCancellationForDisplay(choice);
+    if (TaskHasSkippedOutcome(choice) || choice.statusKind != Status::Canceled || choice.warningCount != 0u || StatusNeedsAttention(choice.statusKind))
+        return false;
+    choice.stoppedByUser = false;
+    EnsureFinishedTaskDiagnosticAffordance(choice);
+    ProjectTaskCancellationForDisplay(choice);
+    if (TaskHasSkippedOutcome(choice) || choice.statusKind != Status::Partial || choice.warningCount == 0u || ! StatusNeedsAttention(choice.statusKind))
+        return false;
+
     // An unknown result from cancellation keeps its warning chip on a standalone card.
     // A clean cancellation joins the Completed group.
     for (const HRESULT canceledHr : {HRESULT_FROM_WIN32(ERROR_CANCELLED), E_ABORT})
@@ -18150,6 +18374,13 @@ bool DebugValidateFileOperationsVerificationPresentation() noexcept
     {
         return false;
     }
+    streamingTask.queuedBehindDecision = 2u;
+    const auto waitingText             = FormatStringResource(nullptr, IDS_FMT_FILEOPS_QUEUE_BEHIND_QUESTION, 2u);
+    if (BuildConflictPromptContent(streamingTask).state != waitingText ||
+        AccessibleStatusTextForTask(streamingTask, TaskStatusKind::Conflict, 0u) != waitingText ||
+        ResolveWholeTaskProgressPresentation(streamingTask).showThroughputGraph)
+        return false;
+    streamingTask.queuedBehindDecision = 0u;
 
     RateHistory history{};
     history.displayedBytesPerSec             = 10.0;
@@ -18207,11 +18438,20 @@ bool DebugValidateFileOperationsVerificationPresentation() noexcept
     }
 
     TaskSnapshot terminalTask{};
-    terminalTask.finished            = true;
-    terminalTask.operation           = FILESYSTEM_MOVE;
-    terminalTask.verificationState   = static_cast<uint8_t>(FileOperations::VerificationState::Failed);
-    terminalTask.retainedSourceCount = 1u;
-    terminalTask.unknownSourceCount  = 1u;
+    terminalTask.finished               = true;
+    terminalTask.operation              = FILESYSTEM_MOVE;
+    terminalTask.verificationState      = static_cast<uint8_t>(FileOperations::VerificationState::Failed);
+    terminalTask.retainedSourceCount    = 1u;
+    terminalTask.unknownSourceCount     = 1u;
+    terminalTask.hasIndeterminateResult = true;
+    terminalTask.hasSourceActionPaths   = true;
+    const auto recovery                 = BuildCompletedOverflowCommands(terminalTask);
+    if (recovery.count != 1u || recovery.ids.front() != kCompletedOverflowActionCheckSource ||
+        CompletedOverflowCommandLabel(recovery.ids.front()) != LoadStringResource(nullptr, IDS_FILEOPS_CHECK_ORIGINAL_LOCATION) ||
+        IsCompletedGroupTask(terminalTask))
+        return false;
+    terminalTask.hasSourceActionPaths   = false;
+    terminalTask.hasIndeterminateResult = false;
     std::array<TerminalAxisBadge, 3u> terminalBadges{};
     const size_t terminalBadgeCount = BuildTerminalAxisBadges(terminalTask, terminalBadges);
     if (terminalBadgeCount != 3u || terminalBadges[0].text != LoadStringResource(nullptr, IDS_FILEOPS_RESULT_VERIFICATION_FAILED) ||

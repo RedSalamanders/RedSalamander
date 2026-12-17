@@ -73,12 +73,10 @@ Security note:
 
 ## Protocol notes and behavior
 
-- Copy/move between different endpoints uses download → upload via a local temporary file.
+- Between FTP, SFTP or SCP connections, supported transfers use the host bridge. A Copy-only Move asks before keeping the originals.
 - SCP directory operations require the server to support SFTP over SSH.
 - IMAP mailbox hierarchy is reconstructed using the IMAP `LIST` delimiter; UI separators are always `/`.
-- IMAP messages are exposed as `.eml` files inside mailboxes:
-  - Listing names are formatted as `<subject>｜<from>｜<uid>.eml`.
-  - `<uid>.eml` is accepted for direct navigation; deleting an `.eml` deletes the message.
+- IMAP exposes messages as `.eml` files. Open messages from a current listing so the mailbox version and message ID match. File Operations does not offer transfers or message deletion.
 - IMAP TLS behavior:
   - Port `993` uses implicit TLS.
   - Other ports use IMAP with STARTTLS when available.

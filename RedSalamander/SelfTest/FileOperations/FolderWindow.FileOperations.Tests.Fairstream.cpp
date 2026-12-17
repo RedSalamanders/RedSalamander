@@ -5503,6 +5503,26 @@ case SelfTestState::Step::Causeway_BridgeSchedulingAndResourceContracts:
             Fail(L"Causeway nested scheduler saturation probe failed.");
             return true;
         }
+        constexpr std::array<DWORD, 4> kRefusals{ERROR_NETWORK_ACCESS_DENIED, ERROR_ACCESS_DENIED, ERROR_LOGON_FAILURE, ERROR_INVALID_PASSWORD};
+        for (const DWORD refusal : kRefusals)
+        {
+            const bool signIn   = refusal == ERROR_LOGON_FAILURE || refusal == ERROR_INVALID_PASSWORD;
+            const auto reason   = FileOperations::FormatConflictProblemText(FileOperations::ConflictClass::Unknown, HRESULT_FROM_WIN32(refusal));
+            const auto expected = LoadStringResource(nullptr, signIn ? IDS_FILEOPS_CREDENTIALS_REFUSED : IDS_FILEOPS_CONFLICT_ACCESS_DENIED);
+            if (IsFileOpsCircuitBreakerTransientErrorForSelfTest(refusal) || expected.empty() || reason != expected)
+            {
+                Fail(std::format(L"Causeway must distinguish a refusal from an unavailable connection. Code {}.", refusal));
+                return true;
+            }
+        }
+        const auto limit       = LoadStringResource(nullptr, IDS_FILEOPS_SERVICE_THROTTLED);
+        const auto plainReason = [](HRESULT status) noexcept
+        { return FileOperations::FormatConflictProblemText(FileOperations::ConflictClass::Unknown, status); };
+        if (limit.empty() || plainReason(MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, 429)) != limit || plainReason(HRESULT_FROM_WIN32(ERROR_RETRY)) == limit)
+        {
+            Fail(L"Only a confirmed service limit can identify a throttled request.");
+            return true;
+        }
         constexpr std::array<DWORD, 6> kTransientErrors{{
             ERROR_TIMEOUT,
             ERROR_SEM_TIMEOUT,

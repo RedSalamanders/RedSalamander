@@ -3210,6 +3210,11 @@ int CurlXferInfo(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t
     {
         return 0;
     }
+    if (const HRESULT controlHr = FileSystemCheckOperationControl(CurlCurrentOperationOptions()); FAILED(controlHr))
+    {
+        ctx->abortHr = controlHr;
+        return 1;
+    }
 
     const uint64_t nowTick = GetTickCount64();
 
@@ -3803,12 +3808,16 @@ int CaptureFtpControlReply(CURL* /*curl*/, curl_infotype type, char* data, size_
     return HResultFromCurl(code);
 }
 
-[[nodiscard]] HRESULT CurlPerformQuote(const ConnectionInfo& conn, const std::vector<std::string>& commands) noexcept
+[[nodiscard]] HRESULT CurlPerformQuote(const ConnectionInfo& conn, const std::vector<std::string>& commands, bool* requestStarted) noexcept
 {
+    if (requestStarted != nullptr)
+        *requestStarted = false;
     if (commands.empty())
     {
         return S_OK;
     }
+    const FileSystemOptions* const options = CurlCurrentOperationOptions();
+    RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
 
     HRESULT hr = EnsureCurlInitialized();
     if (FAILED(hr))
@@ -3850,16 +3859,25 @@ int CaptureFtpControlReply(CURL* /*curl*/, curl_infotype type, char* data, size_
     curl_easy_setopt(curl.get(), CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(curl.get(), CURLOPT_QUOTE, list.get());
     curl_easy_setopt(curl.get(), CURLOPT_ERRORBUFFER, errorBuffer);
-    ApplyCommonCurlOptions(curl.get(), conn, CurlCurrentOperationOptions(), false);
+    ApplyCommonCurlOptions(curl.get(), conn, options, false);
 
     // Every caller mutates the namespace. A lost reply may follow a committed command;
     // replay could remove a replacement or rename it over the first result. Execute
     // once, with no unrelated directory transfer after the command acknowledgement.
+    RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
+    if (requestStarted != nullptr)
+        *requestStarted = true;
     const CURLcode code = curl_easy_perform(curl.get());
     RecordCurlConnectionFailure(curl.get(), code, L"quote");
     if (code == CURLE_OK)
     {
         return S_OK;
+    }
+    if (code == CURLE_ABORTED_BY_CALLBACK)
+    {
+        const HRESULT controlHr = FileSystemCheckOperationControl(options);
+        if (FAILED(controlHr))
+            return controlHr;
     }
 
     long responseCode = 0;
@@ -4086,6 +4104,9 @@ void PrepareProgressContextForRetry(TransferProgressContext* progressCtx) noexce
                                          const FileSystemOptions* options,
                                          TransferProgressContext* progressCtx) noexcept
 {
+    if (options == nullptr)
+        options = CurlCurrentOperationOptions();
+    RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
     HRESULT hr = EnsureCurlInitialized();
     if (FAILED(hr))
     {
@@ -4107,6 +4128,7 @@ void PrepareProgressContextForRetry(TransferProgressContext* progressCtx) noexce
     constexpr unsigned int kMaxAttempts = 2u; // at least one retry for transient network errors
     for (unsigned int attempt = 0; attempt < kMaxAttempts; ++attempt)
     {
+        RETURN_IF_FAILED(FileSystemCheckOperationControl(options));
         if (attempt > 0)
         {
             hr = ResetFilePointerToStart(file);
@@ -4158,6 +4180,12 @@ void PrepareProgressContextForRetry(TransferProgressContext* progressCtx) noexce
         if (code == CURLE_ABORTED_BY_CALLBACK && progressCtx && FAILED(progressCtx->abortHr))
         {
             return progressCtx->abortHr;
+        }
+        if (code == CURLE_ABORTED_BY_CALLBACK)
+        {
+            const HRESULT controlHr = FileSystemCheckOperationControl(options);
+            if (FAILED(controlHr))
+                return controlHr;
         }
 
         if (attempt + 1u >= kMaxAttempts || ! IsCurlTransientTransferError(code))
@@ -4251,8 +4279,26 @@ void FileSystemCurl::ObserveCurlCleanupDebt(const CurlPublicationResult& result)
         return;
     }
 
-    const std::wstring title   = LoadStringResource(g_hInstance, IDS_FILESYSTEMCURL_CLEANUP_DEBT_TITLE);
-    const std::wstring message = FormatStringResource(g_hInstance, IDS_FILESYSTEMCURL_CLEANUP_DEBT_MESSAGE, result.cleanupDebtCount);
+    const uint64_t backupCount     = result.approvedBackups.count;
+    const uint64_t unexpectedCount = result.cleanupDebtCount - std::min(result.cleanupDebtCount, backupCount);
+    const bool warning             = unexpectedCount != 0u || FAILED(result.primaryMutationHr) || FAILED(result.sourceDeletionHr);
+    const std::wstring title = LoadStringResource(g_hInstance, warning ? IDS_FILESYSTEMCURL_CLEANUP_DEBT_TITLE : IDS_FILESYSTEMCURL_APPROVED_BACKUPS_TITLE);
+    std::wstring message;
+    if (unexpectedCount != 0u)
+        message = FormatStringResource(g_hInstance, IDS_FILESYSTEMCURL_CLEANUP_DEBT_MESSAGE, unexpectedCount);
+    if (backupCount != 0u)
+    {
+        if (! message.empty())
+            message.append(L"\n\n");
+        message.append(FormatStringResource(g_hInstance, IDS_FILESYSTEMCURL_APPROVED_BACKUPS_MESSAGE, backupCount));
+        for (const auto& path : result.approvedBackups.paths)
+            message.append(L"\n").append(path);
+        if (backupCount > result.approvedBackups.paths.size())
+        {
+            message.append(L"\n").append(
+                FormatStringResource(g_hInstance, IDS_FILESYSTEMCURL_MORE_BACKUPS_MESSAGE, backupCount - result.approvedBackups.paths.size()));
+        }
+    }
     if (message.empty())
     {
         return;
@@ -4262,7 +4308,7 @@ void FileSystemCurl::ObserveCurlCleanupDebt(const CurlPublicationResult& result)
     request.sizeBytes    = sizeof(request);
     request.scope        = HOST_ALERT_SCOPE_APPLICATION;
     request.modality     = HOST_ALERT_MODELESS;
-    request.severity     = HOST_ALERT_WARNING;
+    request.severity     = warning ? HOST_ALERT_WARNING : HOST_ALERT_INFO;
     request.targetWindow = nullptr;
     request.title        = title.empty() ? nullptr : title.c_str();
     request.message      = message.c_str();

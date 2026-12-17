@@ -34,6 +34,10 @@
 
 namespace Aws
 {
+namespace S3
+{
+class S3Client;
+} // namespace S3
 namespace S3Crt
 {
 class S3CrtClient;
@@ -45,7 +49,9 @@ class FileSystemS3;
 namespace FileSystemS3Internal
 {
 struct ResolvedAwsContext;
-[[nodiscard]] std::shared_ptr<Aws::S3Crt::S3CrtClient> GetS3Client(FileSystemS3& fs, const ResolvedAwsContext& ctx) noexcept;
+enum class S3RequestRetries : uint8_t;
+[[nodiscard]] std::shared_ptr<Aws::S3::S3Client> GetS3PublicationClient(FileSystemS3& fs, const ResolvedAwsContext& ctx) noexcept;
+[[nodiscard]] std::shared_ptr<Aws::S3Crt::S3CrtClient> GetS3Client(FileSystemS3& fs, const ResolvedAwsContext& ctx, S3RequestRetries retries) noexcept;
 } // namespace FileSystemS3Internal
 
 enum class FileSystemS3Mode
@@ -587,6 +593,7 @@ private:
     // S3 cache (best-effort)
     std::unordered_map<std::wstring, std::string> _s3BucketRegionByName;
     std::unordered_map<std::string, std::shared_ptr<Aws::S3Crt::S3CrtClient>> _s3ClientsByCtxKey;
+    std::unordered_map<std::string, std::shared_ptr<Aws::S3::S3Client>> _s3PublicationClientsByCtxKey;
     std::unordered_map<std::wstring, ULONGLONG> _writableDirectoryValidationTicks;
 
     // S3 Tables cache (best-effort)
@@ -599,8 +606,11 @@ private:
                                       const FileSystemS3Internal::ResolvedAwsContext& ctx,
                                       std::vector<FilesInformationS3::Entry>& out) noexcept;
     friend std::optional<std::string> LookupS3TableBucketArn(FileSystemS3& fs, std::wstring_view bucketName) noexcept;
+    friend std::shared_ptr<Aws::S3::S3Client> FileSystemS3Internal::GetS3PublicationClient(FileSystemS3& fs,
+                                                                                           const FileSystemS3Internal::ResolvedAwsContext& ctx) noexcept;
     friend std::shared_ptr<Aws::S3Crt::S3CrtClient> FileSystemS3Internal::GetS3Client(FileSystemS3& fs,
-                                                                                      const FileSystemS3Internal::ResolvedAwsContext& ctx) noexcept;
+                                                                                      const FileSystemS3Internal::ResolvedAwsContext& ctx,
+                                                                                      FileSystemS3Internal::S3RequestRetries retries) noexcept;
 };
 
 [[nodiscard]] const char* GetFileSystemS3StaticConfigurationSchema(FileSystemS3Mode mode) noexcept;

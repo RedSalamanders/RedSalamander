@@ -154,11 +154,13 @@ embedded-pane dispatch.
 
 ### Clipboard File Commands
 
-Routine accepted-default Copy/Move commands start the common File Operations Preparing lifecycle
-without a generic OK/Cancel prompt. This applies to F5/F6 other-pane transfer, destination-picker
-transfer, clipboard paste, and internal drag/drop. An ingress that explicitly requests confirmation, a known Copy-only Move,
-permanent Delete, or an existing exact artifact/risk gate retains its owning decision surface. This
-contract does not add a separate **with options** command; that remains future work.
+Routine Copy and Move commands normally start without a generic confirmation. When Preview
+covers the opposite folder, F5/F6 show the captured destination in the existing options
+dialog before starting. Shift+F5/F6 always request that dialog. Cancel leaves the files and
+Preview in place. Destination-picker transfers, paste and internal drops retain their own
+admission rules. Under `confirmations.confirmOn`, Paste and drag and drop each use
+their own preference, even for Moves. Cancel keeps the Cut list intact or reports
+no drop effect. Keep explicit confirmations, Copy-only disclosure and mandatory safety prompts.
 
 `cmd/pane/clipboardCopy`, `cmd/pane/clipboardCut`, `cmd/pane/clipboardPaste`, and `cmd/pane/clipboardPasteShortcut` share the standard Windows file-drop clipboard contract for local built-in file-system paths.
 
@@ -309,7 +311,7 @@ Possible artifact shapes).
 - Stored ZIP filename decoding MUST honor the UTF-8 general-purpose bit and otherwise use CP437 for legacy ZIP names. Compressed ZIP filename decoding is delegated to the bundled 7-Zip path.
 - In interactive use, Unpack MUST use the app-owned DxUi Unpack prompt rather than the stock pick-folder dialog. The prompt MUST suggest a non-conflicting destination folder derived from the focused archive name, MUST expose the currently supported `ZIP (Plugin)` unpacker, MUST default the file mask to `*.*`, MUST show mask syntax help from the shared wildcard-mask contract, and MUST leave delete-after-unpacking off by default.
 - The Unpack file mask uses the same wildcard syntax as Select/Unselect and pane Filter. `*.*`, `*`, or an empty mask extracts all safe entries. Other masks match either the archive entry path or the entry filename; unmatched files and empty directory entries are skipped.
-- With Delete after unpacking enabled, the command can remove the selected archives only after successful extraction, permanent-delete consent and [exact archive-version checks](../FileSystem/FileSystem_FileOperations.md). The Pack and Unpack confirmations include any possible-leftover disclosure for exact regular-file selections.
+- With Delete after unpacking enabled, cleanup requires separate permanent-delete consent, [exact archive-version checks](../FileSystem/FileSystem_FileOperations.md), and a surviving output for every file payload in the selected archives. The selected archives stay when a mask excludes a payload, an archive yields no file, a conflict skips a file, or another extraction or writer replaces an output. The Pack and Unpack confirmations include any possible-leftover disclosure for exact regular-file selections.
 - Test/debug automation may supply the destination and overwrite policy directly.
 - Existing archive outputs or extracted files are preserved when overwrite is disabled. Pack automation that requests overwrite binds the selected archive revision at admission. Unpack's `Replace existing files` selection is a **job policy** approving replacement of existing files encountered as the worker extracts each entry; the worker independently observes each entry target immediately before decoding (binding either the observed file version or absent target) and commits both stored ZIP and 7-Zip outputs through [guarded local publication](../Core/Core_SharedHelpers.md#local-transaction-rollback), failing with `ERROR_REVISION_MISMATCH` and preserving changes or late creations made after worker observation, while `Skip` skips pre-existing and late-created targets per item and increments `skippedConflictCount`. Failures report the relevant HRESULT and do not fall through to the generic "not implemented" message.
 - Command selftests MUST keep correctness and responsiveness visible with Pack prompt coverage, Unpack prompt/mask/delete-after coverage, 7z creation coverage, stored-ZIP round-trip coverage, compressed-ZIP extraction coverage, CP437 non-ASCII filename coverage, decompressed-size rejection coverage, overwrite validation, invalid destination/path validation, unsupported-provider feedback, `archive.pack_us`, `archive.unpack_us`, `archive.feedback_us`, and an archived `archive_commands_metrics.json` artifact.
@@ -850,7 +852,7 @@ Settings-driven external viewer/editor/user-menu launch strings MUST support the
 - It MUST include an Include subdirectories option. The option MUST be visible but disabled when the selection contains no folders, and enabled when at least one selected/focused target is a folder.
 - It MUST include an option to remove alternate data streams from the targeted selection when the active file-system provider exposes removable named streams.
 - It MUST apply attribute changes, timestamp changes, and stream removal per item, refresh the pane when anything changed, and show a localized operation report with processed items, changed attribute count, changed date/time count, removed stream count, failure count, and first failure HRESULT when failures occur.
-- When Include subdirectories is enabled, the command MUST run as a File Operations informational task. The task MUST show enumeration/apply status, including the current path and item counts, and MUST finish with the same localized summary shown by the pane feedback overlay.
+- Both selected and recursive requests run on a cancellable worker. Show the current item, phase and counts. Stop before the next change on Cancel. An unchanged selection finishes quietly. Enumerate streams before temporarily clearing read-only on a pinned Local file. If the final metadata write fails, restore read-only on that same object and report any failure to restore it.
 - Recursive Change Attributes MUST include each selected folder itself and its descendants. It MUST enumerate descendants through the active provider's directory API and MUST NOT follow child directories marked as reparse points, so mount points and other link-like folders are changed only as selected items and are not traversed.
 - Change Attributes MUST apply the shared File Operations artifact-touch authority. Non-recursive work obtains one exact-set receipt after option acceptance and revalidates each guarded selected object immediately before mutation. Recursive work completes its one-pass discovery, pauses before the first mutation for the UI-thread warning, retains the accepted receipt on the worker, and reopens/rebinds each guarded descendant no-follow immediately before changing it. Cancel or any replacement/identity mismatch stops the remaining work before another mutation.
 - Unsupported providers, empty selections, canceled dialogs, and no-op dialogs MUST report or return without falling through to the generic "not implemented" message.

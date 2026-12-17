@@ -16,7 +16,7 @@ These are **real renderer captures with synthetic presentation data**. They demo
 
 The run used x64 Debug at 144 DPI (150%), English UI resources and the machine's French number/date formatting. All semantic scenarios have a dark capture. Light, Rainbow, and High Contrast cover representative progress, completion, conflict, and permanent-delete displays; they are not a full cross-product. The [inventory](../scenario-inventory.md) lists every image and explicit coverage gaps. [Capture provenance](capture-manifest-v1.json) records the dirty source identity, build receipt, executable, image dimensions and SHA-256 hashes.
 
-Current intent is grounded in [the popup contract](../../../../UI/UI_FileOperationsPopup.md), [the File Operations contract](../../../../FileSystem/FileSystem_FileOperations.md), and [the production renderer](../../../../../RedSalamander/FolderWindow.FileOperations.Popup.cpp). Proposed outcome and consent work must coordinate with [I18](../../UI_ConfirmationPreferencesAndOperationOutcomes_2026-09-08.md). This review does not supersede its engine requirements.
+Current intent is grounded in [the popup contract](../../../../UI/UI_FileOperationsPopup.md), [the File Operations contract](../../../../FileSystem/FileSystem_FileOperations.md), and [the production renderer](../../../../../RedSalamander/FolderWindow.FileOperations.Popup.cpp). Proposed outcome and consent work is consolidated in [I69](../../FileOperations_DecisionsAndResults_2026-12-14.md) (absorbing former `I18`). This review does not supersede its engine requirements.
 
 The reviewed user journey is:
 

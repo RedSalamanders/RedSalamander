@@ -1,5 +1,6 @@
 #include "ContentDigest.h"
 #include "FileSystemS3.Internal.h"
+#include "PlugInterfaces/FileSystemWriterReplacement.h"
 
 #include <aws/s3-crt/model/GetObjectRequest.h>
 #include <aws/s3-crt/model/HeadObjectRequest.h>
@@ -22,6 +23,10 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(ENABLE_TESTS)
+#include <iostream>
+#endif
 
 namespace FsS3 = FileSystemS3Internal;
 
@@ -73,10 +78,11 @@ static HRESULT TryGetS3ObjectSummaryFromClient(Aws::S3Crt::S3CrtClient& client,
         return hr;
     }
 
-    const auto& result = outcome.GetResult();
-    outFound           = true;
-    outSizeBytes       = static_cast<uint64_t>(result.GetContentLength());
-    outLastWriteTime   = FsS3::AwsDateTimeToFileTime64(result.GetLastModified());
+    const auto& result       = outcome.GetResult();
+    outFound                 = true;
+    outSizeBytes             = static_cast<uint64_t>(result.GetContentLength());
+    const auto& lastModified = result.GetLastModified();
+    outLastWriteTime         = lastModified.WasParseSuccessful() && lastModified.Millis() > 0 ? FsS3::AwsDateTimeToFileTime64(lastModified) : 0;
     if (outEtag != nullptr)
     {
         *outEtag = result.GetETag();
@@ -1752,6 +1758,11 @@ public:
 
         if (! _hasSession)
         {
+            hr = CheckReplacementRevision();
+            if (FAILED(hr))
+            {
+                return FinishFailure(hr);
+            }
 #if defined(ENABLE_TESTS)
             const MultipartWriterDebugTransport* debugTransport = g_multipartWriterDebugTransport.load(std::memory_order_acquire);
             hr = (debugTransport != nullptr && debugTransport->put != nullptr)
@@ -1805,6 +1816,11 @@ public:
 
             std::sort(_parts.begin(), _parts.end(), [](const auto& left, const auto& right) noexcept { return left.partNumber < right.partNumber; });
 
+            hr = CheckReplacementRevision();
+            if (FAILED(hr))
+            {
+                return FinishFailure(hr);
+            }
 #if defined(ENABLE_TESTS)
             const MultipartWriterDebugTransport* debugTransport = g_multipartWriterDebugTransport.load(std::memory_order_acquire);
             hr = (debugTransport != nullptr && debugTransport->complete != nullptr)
@@ -1879,17 +1895,16 @@ public:
         {
             return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
         }
-        if (! _replaceOccupant.has_value() || ! _replaceOccupant->found)
+        const bool hasObservation = FileSystemWriterReplacement::Extended(expected) != nullptr;
+        // Legacy callers supply only the observed timestamp. Extended callers also bind the version and ETag.
+        if (! _replaceOccupant || ! _replaceOccupant->found || expected->lastWriteTime == 0 || expected->lastWriteTime != _replaceOccupant->lastWriteTime ||
+            (hasObservation && ! FileSystemWriterReplacement::Matches(expected, _replaceOccupant->revision.versionId, _replaceOccupant->revision.etag)))
         {
-            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            constexpr HRESULT mismatch = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            return hasObservation ? RememberFailure(mismatch) : mismatch;
         }
-        // R0-RC4: a zero timestamp on either side leaves no identity to compare; refuse rather than
-        // replace whichever object the writer observed when it opened.
-        if (expected->lastWriteTime == 0 || _replaceOccupant->lastWriteTime == 0 || expected->lastWriteTime != _replaceOccupant->lastWriteTime)
-        {
-            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
-        }
-        _replaceConditional = true;
+        _replaceConditional     = true;
+        _replaceWithObservation = _replaceWithObservation || hasObservation;
         return S_OK;
     }
 
@@ -2209,6 +2224,27 @@ private:
         return _replaceConditional && _replaceOccupant.has_value() ? std::string_view(_replaceOccupant->revision.etag) : std::string_view{};
     }
 
+    [[nodiscard]] HRESULT CheckReplacementRevision() noexcept
+    {
+        if (! _replaceWithObservation)
+        {
+            return S_OK;
+        }
+
+        const S3ReplaceOccupant& expected = _replaceOccupant.value();
+        S3ReplaceOccupant current{};
+        const HRESULT hr =
+            FsS3::TryGetS3ObjectSummary(*_owner.get(), _bucketCtx, _bucket, _key, current.sizeBytes, current.lastWriteTime, current.found, &current.revision);
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+        return current.found && current.revision.versionId == expected.revision.versionId && current.revision.etag == expected.revision.etag &&
+                       current.sizeBytes == expected.sizeBytes && current.lastWriteTime == expected.lastWriteTime
+                   ? S_OK
+                   : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    }
+
     HRESULT FinishFailure(HRESULT hr) noexcept
     {
         const HRESULT drainHr   = DrainPendingParts();
@@ -2336,8 +2372,9 @@ private:
     int _nextPartNumber        = 1;
     bool _allowOverwrite       = false;
     std::optional<S3ReplaceOccupant> _replaceOccupant; // R3-1: occupant at creation (overwrite writers only)
-    bool _replaceConditional = false;                  // R3-1: the host granted a replacement of that occupant
-    FsS3::S3ObjectRevision _committedRevision;         // R3-2: ETag/version/CRC-64 S3 reported at publication
+    bool _replaceConditional     = false;              // R3-1: the host granted a replacement of that occupant
+    bool _replaceWithObservation = false;
+    FsS3::S3ObjectRevision _committedRevision; // R3-2: ETag/version/CRC-64 S3 reported at publication
     bool _committed      = false;
     bool _hasSession     = false;
     bool _metricsStarted = false;
@@ -2372,6 +2409,7 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
         }
 
         ++failed;
+        std::wcerr << L"[FAIL] FileSystemS3 multipart writer: " << message << L'\n';
         Debug::Error(L"FileSystemS3 multipart-writer selftest failed: {}", message);
     };
 
@@ -2697,6 +2735,11 @@ void FsS3::RunDebugMultipartWriterContractSelfTest(unsigned int& passed, unsigne
     check(SUCCEEDED(candidate.hr) && candidate.beginCalls == 1u && candidate.uploadCalls == 4u && candidate.completeCalls == 1u && candidate.abortCalls == 0u &&
               candidate.activeUploadHighWater >= 2u,
           L"bounded candidate should commit four ordered multipart payloads with at least two concurrent uploads");
+    std::wcout << std::format(L"[INFO] S3 multipart four-part baseline/candidate={}/{} us, concurrent uploads={}/{}\n",
+                              baseline.durationUs,
+                              candidate.durationUs,
+                              baseline.activeUploadHighWater,
+                              candidate.activeUploadHighWater);
     check(candidate.durationUs * 100u <= baseline.durationUs * kMaximumCandidatePercent,
           L"two-worker candidate should improve the fixed-latency four-part baseline by at least thirty percent");
     check(baseline.bufferPeak <= static_cast<uint64_t>(kMultipartWriterBufferSlots) &&
@@ -3404,7 +3447,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::GetFileBasicInformation([[maybe_unused]]
         return E_POINTER;
     }
 
-    if (info->sizeBytes != sizeof(FileSystemBasicInformation))
+    if (info->sizeBytes < sizeof(FileSystemBasicInformation))
     {
         return E_INVALIDARG;
     }
@@ -3481,10 +3524,12 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::GetFileBasicInformation([[maybe_unused]]
         return bucketHr;
     }
 
-    uint64_t sizeBytes    = 0;
-    __int64 lastWriteTime = 0;
-    bool found            = false;
-    const HRESULT objHr   = FsS3::TryGetS3ObjectSummary(*this, bucketCtx, bucket, key, sizeBytes, lastWriteTime, found);
+    uint64_t sizeBytes         = 0;
+    __int64 lastWriteTime      = 0;
+    bool found                 = false;
+    const bool withObservation = FileSystemWriterReplacement::Extended(info) != nullptr;
+    FsS3::S3ObjectRevision revision;
+    const HRESULT objHr = FsS3::TryGetS3ObjectSummary(*this, bucketCtx, bucket, key, sizeBytes, lastWriteTime, found, withObservation ? &revision : nullptr);
     if (FAILED(objHr))
     {
         return objHr;
@@ -3504,7 +3549,8 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::GetFileBasicInformation([[maybe_unused]]
     info->lastWriteTime  = lastWriteTime;
     info->creationTime   = lastWriteTime;
     info->lastAccessTime = lastWriteTime;
-    return S_OK;
+    FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, sizeBytes);
+    return withObservation ? FileSystemWriterReplacement::Capture(info, revision.versionId, revision.etag) : S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE FileSystemS3::SetFileBasicInformation([[maybe_unused]] const wchar_t* path,

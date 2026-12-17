@@ -63,9 +63,19 @@ const auto armDelayedReaderWatchdog = [&](SelfTest::CaseState& state, IFileSyste
                               static_cast<unsigned long>(qiHr),
                               static_cast<unsigned long>(setHr),
                               static_cast<unsigned long>(getHr)));
+    const char* caps = nullptr;
+    wil::com_ptr<IFileSystemRouteCapabilities> route;
+    FileSystemArenaOwner arena;
+    FileSystemRouteFacts facts{.sizeBytes = sizeof(FileSystemRouteFacts)};
+    const bool advertised = fileSystem->GetPathCapabilities(L"/", FILESYSTEM_COPY, &caps) == S_OK && caps &&
+                            extractJsonUInt(caps, "providerWatchdogTimeoutMs").value_or(0u) == 50u &&
+                            fileSystem->QueryInterface(__uuidof(IFileSystemRouteCapabilities), route.put_void()) == S_OK && route &&
+                            SUCCEEDED(arena.Initialize(8192u)) && route->GetRouteFacts(L"/", FILESYSTEM_COPY, arena.Get(), &facts) == S_OK &&
+                            facts.providerWatchdogTimeoutMs == 50u && ! facts.nativeMoveOperation && ! facts.deleteOperation && ! facts.renameOperation;
+    state.Require(advertised, L"MTP's typed and JSON routes should report the effective watchdog and keep destructive commands disabled.");
     if (armed)
         SelfTest::AppendSelfTestTrace(L"MTP delayed-reader watchdog armed to 50 ms after reader setup, before Read.");
-    return armed;
+    return armed && advertised;
 };
 const auto narrowAscii                   = SelfTest::NarrowAscii;
 const auto stableDeviceHash              = SelfTest::StableDeviceHash;
@@ -4562,6 +4572,81 @@ SelfTest::RunCase(options,
 
 SelfTest::RunCase(options,
                   suite,
+                  L"mtp_overwrite_disconnect_preserves_competing_destination",
+                  WithMtpJournalSandbox(L"mtp_overwrite_disconnect_preserves_competing_destination",
+                                        [&](SelfTest::CaseState& state) noexcept
+{
+    constexpr std::wstring_view baseFolder = L"/Fake Phone/Internal Storage/DCIM/Camera";
+    constexpr std::string_view replacement = "verified temp survives the lost delete reply";
+    constexpr HRESULT disconnected         = HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
+    for (const bool competingDestination : {false, true})
+    {
+        const std::wstring guid = MakeGuidText();
+        if (guid.empty())
+            return false;
+        const std::wstring host       = L"overwrite-disconnect-" + guid;
+        const std::wstring path       = std::wstring(baseFolder) + L"/" + host + L".txt";
+        const std::string fakeOptions = std::format(
+            R"json({{"disconnectAfterOverwriteDeletePath":"{}","createCompetingDestinationAfterDisconnect":{}}})json", narrowAscii(path), competingDestination);
+        const std::string configuration = std::format(R"json({{"readOnly":false,"host":"{}"}})json", narrowAscii(host));
+        const std::wstring journalPath  = GetEnvVarTrimmed(L"LOCALAPPDATA") + L"\\RedSalamander\\PluginState\\FileSystemMtp\\" +
+                                          std::format(L"{:016X}", stableDeviceHash(host)) + L"\\overwrite-journal.json";
+
+        CreatedFileSystemInstance created;
+        const HRESULT createHr = TryCreateFakeMtpFileSystemInstance(fakeOptions, configuration, L"/", created);
+        if (createHr == HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND))
+            return state.Skip(L"MTP fake backend export is available only in debug plugin builds.");
+        wil::com_ptr<IFileSystemIO> io;
+        if (FAILED(createHr) || ! created.fileSystem || ! CreateFileSystemIo(created.fileSystem, io) ||
+            ! WritePluginFileText(io.get(), path.c_str(), FILESYSTEM_FLAG_NONE, "original", state, L"MTP lost delete reply initial write"))
+            return false;
+
+        wil::com_ptr<IFileWriter> writer;
+        unsigned long written = 0u;
+        const auto size       = static_cast<unsigned long>(replacement.size());
+        if (FAILED(io->CreateFileWriter(path.c_str(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, writer.put())) || ! writer ||
+            FAILED(writer->Write(replacement.data(), size, &written)) || written != size)
+            return false;
+        state.Require(writer->Commit() == disconnected && GetFileAttributesW(journalPath.c_str()) != INVALID_FILE_ATTRIBUTES,
+                      L"Losing the original delete reply must keep the identified journal for reconnect.");
+        writer.reset();
+
+        wil::com_ptr<IDriveInfo> drive;
+        wil::com_ptr<IFileSystemInitialize> initialize;
+        if (FAILED(created.fileSystem->QueryInterface(__uuidof(IDriveInfo), drive.put_void())) || ! drive ||
+            FAILED(drive->ExecuteDriveMenuCommand(DRIVE_INFO_COMMAND_CLEANUP, L"/")) ||
+            FAILED(created.fileSystem->QueryInterface(__uuidof(IFileSystemInitialize), initialize.put_void())) || ! initialize ||
+            FAILED(initialize->Initialize(L"/", configuration.c_str())))
+            return false;
+
+        std::string finalBytes;
+        if (! ReadPluginFileText(io.get(), path.c_str(), finalBytes, state, L"MTP overwrite after reconnect"))
+            return false;
+        const auto entries = SnapshotDirectoryEntries(created.fileSystem, baseFolder.data(), state, L"MTP overwrite recovery siblings");
+        const auto temp =
+            std::ranges::find_if(entries, [](const auto& entry) noexcept { return entry.name.find(L".rs-mtp-overwrite-") != std::wstring::npos; });
+        state.Require(GetFileAttributesW(journalPath.c_str()) == INVALID_FILE_ATTRIBUTES, L"Reconnect should settle the active overwrite journal.");
+        if (competingDestination)
+        {
+            std::string tempBytes;
+            state.Require(finalBytes == "replaced occupant" && temp != entries.end() &&
+                              ReadPluginFileText(io.get(), (std::wstring(baseFolder) + L"/" + temp->name).c_str(), tempBytes, state, L"MTP retained temp") &&
+                              tempBytes == replacement && GetFileAttributesW((journalPath + L".stale").c_str()) != INVALID_FILE_ATTRIBUTES,
+                          L"Reconnect must preserve the competing destination, verified temp, and quarantined journal.");
+        }
+        else
+        {
+            state.Require(finalBytes == replacement && temp == entries.end(),
+                          L"Reconnect should publish the verified temp only when the final name is vacant.");
+        }
+        if (! state.failure.empty())
+            return false;
+    }
+    return true;
+}));
+
+SelfTest::RunCase(options,
+                  suite,
                   L"mtp_r0c_exact_recovery_identity",
                   WithMtpJournalSandbox(L"mtp_r0c_exact_recovery_identity",
                                         [&](SelfTest::CaseState& state) noexcept
@@ -6081,12 +6166,48 @@ SelfTest::RunCase(options,
         return false;
     }
 
-    const std::wstring baseFolder             = L"/Fake Phone/Internal Storage/DCIM/Camera";
-    constexpr std::array<bool, 2> kMoveValues = {{false, true}};
-    for (const bool move : kMoveValues)
+    const std::wstring baseFolder = L"/Fake Phone/Internal Storage/DCIM/Camera";
+    struct Scenario
     {
+        std::wstring_view label;
+        bool move;
+        std::string_view fixtureOption;
+        HRESULT expectedStatus;
+    };
+    constexpr std::array<Scenario, 5> kScenarios{{
+        {.label = L"copy", .move = false, .fixtureOption = {}, .expectedStatus = S_OK},
+        {.label = L"move", .move = true, .fixtureOption = {}, .expectedStatus = S_OK},
+        {.label          = L"source-replaced-before-copy",
+         .move           = true,
+         .fixtureOption  = "replaceDestinationAfterPropertiesRead",
+         .expectedStatus = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH)},
+        {.label          = L"source-replaced-after-copy",
+         .move           = true,
+         .fixtureOption  = "replaceSourceAfterOverwriteCopy",
+         .expectedStatus = HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)},
+        {.label          = L"source-without-puid",
+         .move           = true,
+         .fixtureOption  = "omitPersistentIdForPropertiesPath",
+         .expectedStatus = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)},
+    }};
+    for (const auto& scenario : kScenarios)
+    {
+        const std::wstring sourcePath      = baseFolder + L"/copy-move-swap-" + std::wstring(scenario.label) + L"-" + guid + L"-source.txt";
+        const std::wstring destName        = L"copy-move-swap-" + std::wstring(scenario.label) + L"-" + guid + L"-dest.txt";
+        const std::wstring destinationPath = baseFolder + L"/" + destName;
+        const bool replacedAfterCopy       = scenario.expectedStatus == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+        std::string fixtureOptions         = "{}";
+        if (replacedAfterCopy)
+        {
+            fixtureOptions = R"json({"replaceSourceAfterOverwriteCopy":true})json";
+        }
+        else if (! scenario.fixtureOption.empty())
+        {
+            // The fake root, scenario labels and GUID above consist entirely of ASCII characters.
+            fixtureOptions = std::format(R"json({{"{}":"{}"}})json", scenario.fixtureOption, Common::Strings::Utf8FromUtf16StrictOrEmpty(sourcePath));
+        }
         CreatedFileSystemInstance created;
-        const HRESULT createHr = TryCreateFakeMtpFileSystemInstance("{}", R"json({"readOnly":false})json", L"/", created);
+        const HRESULT createHr = TryCreateFakeMtpFileSystemInstance(fixtureOptions, R"json({"readOnly":false})json", L"/", created);
         if (createHr == HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND))
         {
             return state.Skip(L"MTP fake backend export is available only in debug plugin builds.");
@@ -6105,11 +6226,8 @@ SelfTest::RunCase(options,
             return false;
         }
 
-        const std::wstring opName          = move ? L"move" : L"copy";
-        const std::wstring sourcePath      = baseFolder + L"/copy-move-swap-" + opName + L"-" + guid + L"-source.txt";
-        const std::wstring destName        = L"copy-move-swap-" + opName + L"-" + guid + L"-dest.txt";
-        const std::wstring destinationPath = baseFolder + L"/" + destName;
-        auto cleanup                       = wil::scope_exit([&]() noexcept
+        const std::wstring_view opName = scenario.label;
+        auto cleanup                   = wil::scope_exit([&]() noexcept
         {
             static_cast<void>(created.fileSystem->DeleteItem(sourcePath.c_str(), FILESYSTEM_FLAG_NONE, nullptr, nullptr, nullptr));
             static_cast<void>(created.fileSystem->DeleteItem(destinationPath.c_str(), FILESYSTEM_FLAG_NONE, nullptr, nullptr, nullptr));
@@ -6153,19 +6271,20 @@ SelfTest::RunCase(options,
         }
 
         const HRESULT opHr =
-            move ? created.fileSystem->MoveItem(sourcePath.c_str(), destinationPath.c_str(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, nullptr, nullptr, nullptr)
-                 : created.fileSystem->CopyItem(sourcePath.c_str(), destinationPath.c_str(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, nullptr, nullptr, nullptr);
-        state.Require(SUCCEEDED(opHr),
-                      std::format(L"MTP copy/move overwrite swap: {} overwrite failed. hr=0x{:08X}", opName, static_cast<unsigned long>(opHr)));
-        if (FAILED(opHr))
-        {
-            return false;
-        }
+            scenario.move
+                ? created.fileSystem->MoveItem(sourcePath.c_str(), destinationPath.c_str(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, nullptr, nullptr, nullptr)
+                : created.fileSystem->CopyItem(sourcePath.c_str(), destinationPath.c_str(), FILESYSTEM_FLAG_ALLOW_OVERWRITE, nullptr, nullptr, nullptr);
+        state.Require(opHr == scenario.expectedStatus,
+                      std::format(L"MTP copy/move overwrite swap: {} expected hr=0x{:08X}, got 0x{:08X}.",
+                                  opName,
+                                  static_cast<unsigned long>(scenario.expectedStatus),
+                                  static_cast<unsigned long>(opHr)));
+        const bool expectedPublished = SUCCEEDED(scenario.expectedStatus) || replacedAfterCopy;
 
         std::string finalDestinationPuid;
         readPersistentId(destinationPath, finalDestinationPuid, L"final destination");
-        state.Require(! finalDestinationPuid.empty() && finalDestinationPuid != oldDestinationPuid,
-                      std::format(L"MTP copy/move overwrite swap: {} destination did not take the temp object's persistent id. old={} final={}",
+        state.Require(! finalDestinationPuid.empty() && (finalDestinationPuid != oldDestinationPuid) == expectedPublished,
+                      std::format(L"MTP copy/move overwrite swap: {} unexpected destination persistent id. old={} final={}",
                                   opName,
                                   widenAscii(oldDestinationPuid),
                                   widenAscii(finalDestinationPuid)));
@@ -6173,11 +6292,12 @@ SelfTest::RunCase(options,
         std::string readBack;
         state.Require(ReadPluginFileText(io.get(), destinationPath.c_str(), readBack, state, L"MTP copy/move overwrite swap dest readback"),
                       std::format(L"MTP copy/move overwrite swap: {} destination readback failed.", opName));
-        state.Require(readBack == kSourcePayload, std::format(L"MTP copy/move overwrite swap: {} destination contents did not match source.", opName));
+        state.Require(readBack == (expectedPublished ? kSourcePayload : kOldPayload),
+                      std::format(L"MTP copy/move overwrite swap: {} unexpected destination contents.", opName));
 
         unsigned long sourceAttributes = 0;
         const HRESULT sourceAttrsHr    = io->GetAttributes(sourcePath.c_str(), &sourceAttributes);
-        if (move)
+        if (scenario.move && SUCCEEDED(scenario.expectedStatus))
         {
             state.Require(
                 sourceAttrsHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
@@ -6185,8 +6305,14 @@ SelfTest::RunCase(options,
         }
         else
         {
-            state.Require(SUCCEEDED(sourceAttrsHr),
-                          std::format(L"MTP copy/move overwrite swap: copy source should remain, got hr=0x{:08X}.", static_cast<unsigned long>(sourceAttrsHr)));
+            const bool replaced                   = replacedAfterCopy || scenario.expectedStatus == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            const std::string_view expectedSource = replaced ? "replaced occupant" : kSourcePayload;
+            readBack.clear();
+            state.Require(
+                SUCCEEDED(sourceAttrsHr) &&
+                    ReadPluginFileText(io.get(), sourcePath.c_str(), readBack, state, L"MTP copy/move overwrite swap source readback") &&
+                    readBack == expectedSource,
+                std::format(L"MTP copy/move overwrite swap: {} unexpected source state, hr=0x{:08X}.", opName, static_cast<unsigned long>(sourceAttrsHr)));
         }
 
         const auto entries      = SnapshotDirectoryEntries(created.fileSystem, baseFolder.c_str(), state, L"MTP copy/move overwrite swap camera");

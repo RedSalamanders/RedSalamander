@@ -72,6 +72,8 @@ protected:
     IMtpBackendFileReader() = default;
 };
 
+[[nodiscard]] HRESULT CheckMtpBackendSession() noexcept;
+
 class IMtpBackend
 {
 public:
@@ -101,8 +103,14 @@ public:
     // from a path cache) equals `expectedPersistentId`; otherwise ERROR_REVISION_MISMATCH and nothing
     // is deleted. The overwrite commits and journal replay use this instead of a path delete.
     virtual HRESULT DeleteItemByIdentity(std::wstring_view path, std::wstring_view expectedPersistentId, bool recursive) noexcept = 0;
-    virtual HRESULT RenameItem(std::wstring_view sourcePath, std::wstring_view destinationPath, bool allowOverwrite) noexcept     = 0;
-    virtual HRESULT CopyItem(std::wstring_view sourcePath, std::wstring_view destinationPath, bool allowOverwrite) noexcept       = 0;
+    virtual HRESULT RenameItem(std::wstring_view sourcePath,
+                               std::wstring_view destinationPath,
+                               bool allowOverwrite,
+                               std::wstring_view expectedSourcePersistentId = {}) noexcept                                        = 0;
+    virtual HRESULT CopyItem(std::wstring_view sourcePath,
+                             std::wstring_view destinationPath,
+                             bool allowOverwrite,
+                             std::wstring_view expectedSourcePersistentId = {}) noexcept                                          = 0;
     virtual HRESULT MoveItem(std::wstring_view sourcePath, std::wstring_view destinationPath, bool allowOverwrite) noexcept       = 0;
     virtual HRESULT GetItemProperties(std::wstring_view path, std::string& jsonUtf8) noexcept                                     = 0;
     virtual void RequestCancel() noexcept

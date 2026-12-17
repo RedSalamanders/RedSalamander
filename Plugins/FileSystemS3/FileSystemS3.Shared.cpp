@@ -2,6 +2,9 @@
 #include "HandleIo.h"
 #include "YyjsonHelpers.h"
 
+#include <aws/core/client/DefaultRetryStrategy.h>
+#include <aws/s3/S3Client.h>
+
 #include <functional>
 #include <stdexcept>
 
@@ -797,16 +800,37 @@ namespace
     return cfg;
 }
 
-[[nodiscard]] std::shared_ptr<Aws::S3Crt::S3CrtClient> MakeS3Client(const ResolvedAwsContext& ctx) noexcept
+namespace
 {
-    Aws::Client::ClientConfiguration legacy = MakeClientConfig(ctx);
-    Aws::S3Crt::ClientConfiguration s3cfg(
-        legacy, Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never, ctx.useVirtualAddressing, Aws::S3Crt::US_EAST_1_REGIONAL_ENDPOINT_OPTION::NOT_SET);
+void ConfigureSingleRequest(Aws::Client::ClientConfiguration& cfg) noexcept
+{
+    // A region correction, a redirect or a retry on a stale connection must not
+    // repeat a mutation when we do not know whether the service committed it.
+    if (cfg.region == "aws-global")
+        cfg.region = "us-east-1";
+    cfg.retryStrategy             = Aws::MakeShared<Aws::Client::DefaultRetryStrategy>("RedSalamanderS3Once", 0L);
+    cfg.followRedirects           = Aws::Client::FollowRedirectsPolicy::NEVER;
+    cfg.enableClockSkewAdjustment = false;
+    cfg.httpLibOverride           = Aws::Http::TransferLibType::WIN_HTTP_CLIENT;
+    cfg.enableTcpKeepAlive        = false;
+}
+} // namespace
+
+[[nodiscard]] std::shared_ptr<Aws::S3Crt::S3CrtClient> MakeS3Client(const ResolvedAwsContext& ctx, S3RequestRetries retries) noexcept
+{
+    Aws::S3Crt::ClientConfiguration s3cfg(MakeClientConfig(ctx),
+                                          Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
+                                          ctx.useVirtualAddressing,
+                                          Aws::S3Crt::US_EAST_1_REGIONAL_ENDPOINT_OPTION::NOT_SET);
+    // DeleteObject and CompleteMultipartUpload use the XML request layer.
+    if (retries == S3RequestRetries::Disabled)
+        ConfigureSingleRequest(s3cfg);
 
     // R0f-S3: a bounded retry policy is part of the provider-owned watchdog (see
     // S3ProviderWatchdogTimeoutMs); the SDK default would retry a silent server many times.
-    using CrtRetryStrategyType                         = decltype(s3cfg.crtRetryStrategyConfig)::CrtRetryStrategyType;
-    s3cfg.crtRetryStrategyConfig.crtRetryStrategyType  = CrtRetryStrategyType::EXPONENTIAL_BACKOFF;
+    using CrtRetryStrategyType = decltype(s3cfg.crtRetryStrategyConfig)::CrtRetryStrategyType;
+    s3cfg.crtRetryStrategyConfig.crtRetryStrategyType =
+        retries == S3RequestRetries::Disabled ? CrtRetryStrategyType::NO_RETRY : CrtRetryStrategyType::EXPONENTIAL_BACKOFF;
     s3cfg.crtRetryStrategyConfig.config.maxRetries     = static_cast<size_t>(kS3RetryMaxRetries);
     s3cfg.crtRetryStrategyConfig.config.scaleFactorMs  = kS3RetryBackoffScaleMs;
     s3cfg.crtRetryStrategyConfig.config.maxBackoffSecs = kS3RetryMaxBackoffSecs;
@@ -908,30 +932,48 @@ unsigned long S3ProviderWatchdogTimeoutMs(uint32_t connectTimeoutMs, uint32_t re
     return static_cast<unsigned long>((std::min)(bound, static_cast<uint64_t>((std::numeric_limits<unsigned long>::max)())));
 }
 
-std::shared_ptr<Aws::S3Crt::S3CrtClient> GetS3Client(FileSystemS3& fs, const ResolvedAwsContext& ctx) noexcept
+namespace
 {
-    const std::string key = MakeS3ClientCacheKey(ctx);
-
+template <typename Cache, typename Factory> [[nodiscard]] auto GetCachedClient(std::mutex& mutex, Cache& cache, std::string key, Factory create) noexcept
+{
     {
-        std::lock_guard lock(fs._stateMutex);
-        if (const auto it = fs._s3ClientsByCtxKey.find(key); it != fs._s3ClientsByCtxKey.end() && it->second)
-        {
+        std::lock_guard lock(mutex);
+        if (const auto it = cache.find(key); it != cache.end())
             return it->second;
-        }
     }
 
-    // Client creation can be expensive; do it outside the lock.
-    const std::shared_ptr<Aws::S3Crt::S3CrtClient> created = MakeS3Client(ctx);
+    // Client creation can be expensive. Another worker may fill the slot meanwhile.
+    auto created = create();
+    std::lock_guard lock(mutex);
+    return cache.try_emplace(std::move(key), std::move(created)).first->second;
+}
+} // namespace
 
-    std::lock_guard lock(fs._stateMutex);
-    auto it = fs._s3ClientsByCtxKey.find(key);
-    if (it != fs._s3ClientsByCtxKey.end() && it->second)
+std::shared_ptr<Aws::S3Crt::S3CrtClient> GetS3Client(FileSystemS3& fs, const ResolvedAwsContext& ctx, S3RequestRetries retries) noexcept
+{
+    std::string key = MakeS3ClientCacheKey(ctx);
+    if (retries == S3RequestRetries::Disabled)
+        key.append("|no-retry");
+    return GetCachedClient(fs._stateMutex, fs._s3ClientsByCtxKey, std::move(key), [&] { return MakeS3Client(ctx, retries); });
+}
+
+std::shared_ptr<Aws::S3::S3Client> GetS3PublicationClient(FileSystemS3& fs, const ResolvedAwsContext& ctx) noexcept
+{
+    // CRT NO_RETRY denies even the initial CopyObject/PutObject transfer.
+    // Zero CRT backoff retries selects SDK defaults. Use one XML request instead.
+    return GetCachedClient(fs._stateMutex,
+                           fs._s3PublicationClientsByCtxKey,
+                           MakeS3ClientCacheKey(ctx),
+                           [&]
     {
-        return it->second;
-    }
-
-    fs._s3ClientsByCtxKey.emplace(key, created);
-    return created;
+        Aws::S3::S3ClientConfiguration cfg(MakeClientConfig(ctx), Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never, ctx.useVirtualAddressing);
+        ConfigureSingleRequest(cfg);
+        if (ctx.anonymous)
+            return std::make_shared<Aws::S3::S3Client>(Aws::Auth::AWSCredentials(), nullptr, cfg);
+        if (ctx.accessKeyId && ctx.secretAccessKey)
+            return std::make_shared<Aws::S3::S3Client>(Aws::Auth::AWSCredentials(*ctx.accessKeyId, *ctx.secretAccessKey), nullptr, cfg);
+        return std::make_shared<Aws::S3::S3Client>(cfg);
+    });
 }
 
 [[nodiscard]] Aws::S3Tables::S3TablesClient MakeS3TablesClient(const ResolvedAwsContext& ctx) noexcept

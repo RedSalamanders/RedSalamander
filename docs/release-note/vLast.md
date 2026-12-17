@@ -118,9 +118,10 @@ Every non-empty pane now has exactly one **current item** (the keyboard cursor).
 
 ### Starting an operation
 
-- `F5` (Copy), `F6` (Move), Paste, and drag-and-drop **start straight away**. Use **Copy with Options** (`Shift+F5`) and **Move/Rename with Options** (`Shift+F6`) to choose link handling, verification, queue versus parallel, and a bandwidth limit before starting.
-- Every task shows a cancellable **Preparing…** phase before it touches anything, so a dead share or slow device no longer freezes the window.
-- If part of a Move can only be copied, the count and the reason are shown before you start, and the result says **"Copied; source kept"**.
+- `F5` (Copy), `F6` (Move), Paste and drag-and-drop start immediately by default. When Preview covers the destination, F5 and F6 show its location before starting. Choose which commands ask first in **Preferences → Confirmation**. Required data-loss questions still apply.
+- Use **Copy with Options** (`Shift+F5`) and **Move/Rename with Options** (`Shift+F6`) to choose conflict rules, link handling, verification, queueing and a bandwidth limit for the task.
+- You can stop a large local F5 or F6 selection during **Preparing…**. Navigating elsewhere leaves the chosen destination unchanged.
+- If part of a Move can only be copied, review the affected items and choose whether to copy and keep the originals.
 
 ### Verification
 
