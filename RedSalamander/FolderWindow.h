@@ -572,9 +572,9 @@ public:
         uint64_t timesChanged      = 0u;
         uint64_t streamsRemoved    = 0u;
         std::filesystem::path firstReadOnlyRestoreFailure;
-        uint64_t failures          = 0u;
-        HRESULT firstFailure       = S_OK;
-        uint64_t progressTaskId    = 0u;
+        uint64_t failures       = 0u;
+        HRESULT firstFailure    = S_OK;
+        uint64_t progressTaskId = 0u;
         std::wstring summary;
     };
 

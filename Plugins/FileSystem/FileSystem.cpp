@@ -118,16 +118,16 @@ constexpr std::wstring_view kRecycleUnsupportedPathEnvVar     = L"REDSALAMANDER_
 // I35 R7.3: a smaller entry bound for the listing of a folder deleted by name (a number of entries).
 constexpr std::wstring_view kDeleteByNameEntryBudgetEnvVar = L"REDSALAMANDER_FILEOPS_BYNAME_ENTRY_BUDGET";
 // I35 R7.3: the listing of a folder deleted by name reports no file index (a redirector without id listings).
-constexpr std::wstring_view kDeleteByNameListWithoutIndexEnvVar = L"REDSALAMANDER_FILEOPS_BYNAME_LIST_WITHOUT_INDEX";
-constexpr std::wstring_view kRenameCommittedFailurePathEnvVar   = L"REDSALAMANDER_FILEOPS_RENAME_COMMITTED_FAILURE_PATH";
-constexpr std::wstring_view kRenameCommittedFailureFiredEnvVar  = L"REDSALAMANDER_FILEOPS_RENAME_COMMITTED_FAILURE_FIRED";
-constexpr std::wstring_view kRenameExFailurePathEnvVar          = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_PATH";
-constexpr std::wstring_view kRenameExFailureErrorEnvVar         = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_ERROR";
-constexpr std::wstring_view kRenameExFailureFiredEnvVar         = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_FIRED";
-constexpr std::wstring_view kDeleteCommittedFailurePathEnvVar   = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_FAILURE_PATH";
-constexpr std::wstring_view kDeleteCommittedFailureFiredEnvVar  = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_FAILURE_FIRED";
-constexpr std::wstring_view kDeleteCommittedRetainedPathEnvVar  = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_RETAINED_PATH";
-constexpr std::wstring_view kDeleteCommittedRetainedFiredEnvVar = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_RETAINED_FIRED";
+constexpr std::wstring_view kDeleteByNameListWithoutIndexEnvVar   = L"REDSALAMANDER_FILEOPS_BYNAME_LIST_WITHOUT_INDEX";
+constexpr std::wstring_view kRenameCommittedFailurePathEnvVar     = L"REDSALAMANDER_FILEOPS_RENAME_COMMITTED_FAILURE_PATH";
+constexpr std::wstring_view kRenameCommittedFailureFiredEnvVar    = L"REDSALAMANDER_FILEOPS_RENAME_COMMITTED_FAILURE_FIRED";
+constexpr std::wstring_view kRenameExFailurePathEnvVar            = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_PATH";
+constexpr std::wstring_view kRenameExFailureErrorEnvVar           = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_ERROR";
+constexpr std::wstring_view kRenameExFailureFiredEnvVar           = L"REDSALAMANDER_FILEOPS_RENAME_EX_FAILURE_FIRED";
+constexpr std::wstring_view kDeleteCommittedFailurePathEnvVar     = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_FAILURE_PATH";
+constexpr std::wstring_view kDeleteCommittedFailureFiredEnvVar    = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_FAILURE_FIRED";
+constexpr std::wstring_view kDeleteCommittedRetainedPathEnvVar    = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_RETAINED_PATH";
+constexpr std::wstring_view kDeleteCommittedRetainedFiredEnvVar   = L"REDSALAMANDER_FILEOPS_DELETE_COMMITTED_RETAINED_FIRED";
 constexpr std::wstring_view kReadOnlyMoveFallbackPathEnvVar       = L"REDSALAMANDER_FILEOPS_READONLY_MOVE_FALLBACK_PATH";
 constexpr std::wstring_view kReadOnlyMoveFallbackFiredEnvVar      = L"REDSALAMANDER_FILEOPS_READONLY_MOVE_FALLBACK_FIRED";
 constexpr std::wstring_view kReadOnlyMoveRestoreFailurePathEnvVar = L"REDSALAMANDER_FILEOPS_READONLY_MOVE_RESTORE_FAILURE_PATH";
