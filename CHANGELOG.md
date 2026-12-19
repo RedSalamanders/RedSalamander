@@ -4,6 +4,8 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Preserve cancellation during a managed transfer's source size check, stage Commit and stage metadata transfer. Report the original as kept when an SMB Move cannot confirm delivery and never attempted removal. Explain why bulk source removal requires separate confirmation.
+- Print the matching PowerShell restore command when a build fails so the selected platform and configuration can be restored directly, including ASan Debug.
 - Show the destination when Preview covers the other pane. Keep large local file selections cancellable during preparation and recheck the selected destination before starting. Distinguish skipped files from failures and refresh the affected panes.
   - Choose which routine file commands ask first in Preferences → Confirmation. Pick a conflict rule in Copy or Move options for one task. Cancel a pasted Move without losing the Cut list.
   - During a Move, remove one conflicting source file or confirm a matching-name rule for regular files. Matching files can have different contents. Protect read-only originals, copied destinations and unpacked files during cleanup. Retain Cut recovery and make Change Attributes cancellable.
