@@ -11454,20 +11454,30 @@ case SelfTestState::Step::C0_NativeCopyFailurePreservesKnownAxes:
         result.sourceItemResults[0]->completion == (committed ? FileOperations::ItemCompletion::Failed : FileOperations::ItemCompletion::Indeterminate) &&
         result.sourceItemResults[0]->ownedStageDisposition ==
             (committed ? FileOperations::OwnedStageDisposition::Published : FileOperations::OwnedStageDisposition::Unknown);
-    const bool passed = hookFired && bytesCorrect && truthful && result.hr == expectedStatus && result.conflictPromptCount == 1u;
+    std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry> diagnostics;
+    state.fileOps->CollectDiagnostics(diagnostics);
+    const bool taskScopedResult = committed || std::ranges::any_of(diagnostics,
+                                                                   [&](const auto& entry) noexcept
+    {
+        return entry.taskId == state.taskA.value() && entry.category == L"task.result" && entry.status == expectedStatus && entry.sourcePath.empty() &&
+               entry.destinationPath.empty();
+    });
+    const bool passed           = hookFired && bytesCorrect && truthful && taskScopedResult && result.hr == expectedStatus && result.conflictPromptCount == 1u;
     Debug::Perf::EmitValue(committed ? L"FileOps.SelfTest.C0Native.PublishedAttributesFailurePromptCount"
                                      : L"FileOps.SelfTest.C0Native.UnknownCleanupPromptCount",
                            result.conflictPromptCount,
                            passed ? S_OK : E_FAIL);
     if (! passed)
     {
-        Fail(std::format(L"C0 native Copy lost independent receipt truth (committed={}, hook={}, bytes={}, truth={}, prompts={}, hr=0x{:08X}).",
-                         committed,
-                         hookFired,
-                         bytesCorrect,
-                         truthful,
-                         result.conflictPromptCount,
-                         static_cast<unsigned long>(result.hr)));
+        Fail(std::format(
+            L"C0 native Copy lost independent receipt truth (committed={}, hook={}, bytes={}, truth={}, taskScopedResult={}, prompts={}, hr=0x{:08X}).",
+            committed,
+            hookFired,
+            bytesCorrect,
+            truthful,
+            taskScopedResult,
+            result.conflictPromptCount,
+            static_cast<unsigned long>(result.hr)));
         return true;
     }
     if (! committed)
