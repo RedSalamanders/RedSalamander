@@ -1,1 +1,0 @@
-- Keep an indeterminate file operation result at task scope so a completed file cannot appear to have an unknown outcome in Issues. The affected file keeps its own diagnostic with its exact paths.
