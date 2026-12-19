@@ -126,6 +126,19 @@ publication reply and unavailable verification. The cross-volume run
 `20261219T105928Z-40032-0d3cb51ad17f4d07a81000c764c9119b` found misleading metadata-loss warnings when
 cancellation stopped metadata transfer on an unpublished stage.
 
+The corrected test-enabled x64 Debug build at `35be2e0b00bb84ea8c64aea64e37e799466e834c` produced receipt
+`45282aed3053aae07ac78d694b21d677c952fe969a7e77650d784eefc02d3d9f` with zero warnings and errors. The focused archive has four runs with clean disk audits.
+
+- `FileOps_SmbManagedMoveLeavesNoStage` passed five times from NTFS to the separate ReFS volume over
+  loopback SMB in `20261219T111046Z-38560-eb52d7214b184632966126f76e78e8fe` and twice with NTFS loopback overwrite coverage in
+  `20261219T111142Z-11516-b4b2cd8c44a941ef905cf98c9f5061e7`. All 45 cancellation checkpoints fired. The card matched the number of files moved, including
+  a stop after two of four moved. There were no leftover stages in these cancellation checks. Each lost publication
+  reply and unavailable verification retained the exact 65,537 bytes at both locations. The card distinguished
+  unconfirmed publication from unavailable verification and reported the original kept in both cases.
+- `FileOps_SmbMixedMove` passed in `20261219T111233Z-39372-911389dfe6dc496aa21b1931874d82dc`. The direct rename and each case-only hop retained
+  one exact payload with an unknown receipt. Neither retry nor rollback ran.
+- `FileOps_RepeatDecisionContracts` passed in `20261219T111316Z-34736-4996193e0cb442e38c7db567034e9257`.
+
 <details>
 <summary>Focused x64 results and regression checks</summary>
 
