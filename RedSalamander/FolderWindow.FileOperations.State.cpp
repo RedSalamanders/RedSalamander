@@ -24300,6 +24300,9 @@ struct CrossFileSystemBridge
             {
                 destinationPublicationUnknown.store(true, std::memory_order_release);
             }
+            // An operation-control stop is not a write failure. A final writer can still owe publication reconciliation.
+            if (task.IsCancellationOutcome(hr))
+                return hr;
             // A new-name final writer reports an appeared occupant as a known non-commit.
             // Bounded re-admission owns the fresh authority check and question; logging an
             // error here would leave a false problem after the user chooses Skip.

@@ -148,7 +148,8 @@ constexpr std::wstring_view kReadOnlyMoveRestoreFailurePathEnvVar = L"REDSALAMAN
 [[nodiscard]] bool ShouldFailOwnedPublicationForSelfTest(const wchar_t* destinationPath,
                                                          std::wstring_view pathEnvironmentVariable,
                                                          std::wstring_view firedEnvironmentVariable,
-                                                         std::wstring_view counterName) noexcept
+                                                         std::wstring_view counterName,
+                                                         bool allowParentMatch = false) noexcept
 {
     const DWORD required = GetEnvironmentVariableW(pathEnvironmentVariable.data(), nullptr, 0u);
     if (required == 0u)
@@ -164,9 +165,10 @@ constexpr std::wstring_view kReadOnlyMoveRestoreFailurePathEnvVar = L"REDSALAMAN
     }
     configured.resize(written);
 
-    const std::wstring expected = FileSystemInternal::ToExtendedPath(configured);
-    const std::wstring actual   = FileSystemInternal::ToExtendedPath(destinationPath);
-    if (! OrdinalString::EqualsNoCase(expected, actual))
+    const std::wstring expected          = FileSystemInternal::ToExtendedPath(configured);
+    const std::wstring actual            = FileSystemInternal::ToExtendedPath(destinationPath);
+    const std::wstring_view actualParent = std::wstring_view(actual).substr(0u, actual.find_last_of(L'\\'));
+    if (! OrdinalString::EqualsNoCase(expected, actual) && (! allowParentMatch || ! OrdinalString::EqualsNoCase(expected, actualParent)))
     {
         return false;
     }
@@ -180,9 +182,11 @@ constexpr std::wstring_view kReadOnlyMoveRestoreFailurePathEnvVar = L"REDSALAMAN
 [[nodiscard]] bool ConsumeMatchingPathInjectionForSelfTest(const wchar_t* path,
                                                            std::wstring_view pathEnvironmentVariable,
                                                            std::wstring_view firedEnvironmentVariable,
-                                                           std::wstring_view counterName) noexcept
+                                                           std::wstring_view counterName,
+                                                           bool allowParentMatch = false) noexcept
 {
-    return path != nullptr && path[0] != L'\0' && ShouldFailOwnedPublicationForSelfTest(path, pathEnvironmentVariable, firedEnvironmentVariable, counterName);
+    return path != nullptr && path[0] != L'\0' &&
+           ShouldFailOwnedPublicationForSelfTest(path, pathEnvironmentVariable, firedEnvironmentVariable, counterName, allowParentMatch);
 }
 
 // The directory-only control models NAS parent directories whose IDs are unavailable while
@@ -3023,8 +3027,9 @@ using Common::LocalFileIdentity::ReadLocalFileRevision;
 #endif
     HRESULT identityHr = S_OK;
 #if defined(ENABLE_TESTS)
+    // A task-generated stage has a random leaf. A disposable parent may select its first stage.
     if (ConsumeMatchingPathInjectionForSelfTest(
-            stagePath, kStageIdentityUnsupportedPathEnvVar, kStageIdentityUnsupportedFiredEnvVar, L"FileOps.Local.StageIdentityUnsupportedInjected"))
+            stagePath, kStageIdentityUnsupportedPathEnvVar, kStageIdentityUnsupportedFiredEnvVar, L"FileOps.Local.StageIdentityUnsupportedInjected", true))
     {
         identityHr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }

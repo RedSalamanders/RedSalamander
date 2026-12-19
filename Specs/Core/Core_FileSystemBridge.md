@@ -338,7 +338,9 @@ link action, metadata loss, and artifact references.
 - A source is Removed only after exact conditional deletion reports a known committed outcome.
 - Unknown publication or source disposition maps to `ERROR_IO_INCOMPLETE`.
 - A source reader's size check can return cancellation before the bridge creates that file's stage.
-  Keep the source, report the cancellation, and preserve the confirmed outcomes of sibling files.
+  An owned-stage writer can also return cancellation during Commit. Keep the source, report the
+  cancellation without a transfer error, and preserve the confirmed outcomes of sibling files.
+  A final-path writer's canceled Commit still leaves publication unknown when no receipt proves it.
 - Security-significant metadata-loss consent is resolved against the exact owned stage before
   publication. Cancel reports `NotPublished + Retained + Canceled`; a later cancellation preserves
   the exact publication state already recorded by the bridge.
