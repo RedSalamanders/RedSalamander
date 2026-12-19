@@ -341,8 +341,9 @@ link action, metadata loss, and artifact references.
   original as retained. Allow inspection of its location and withhold retained-source replay
   authority while publication is unknown.
 - A source reader's size check can return cancellation before the bridge creates that file's stage.
-  An owned-stage writer can also return cancellation during Commit. Keep the source, report the
-  cancellation without a transfer error, and preserve the confirmed outcomes of sibling files.
+  The owned writer's Commit and metadata transfer can also return cancellation before publication.
+  Keep the source, report the cancellation, and preserve the confirmed outcomes of sibling files.
+  Handle a metadata-transfer cancellation on a private stage before recording metadata loss.
   A final-path writer's canceled Commit still leaves publication unknown when no receipt proves it.
 - Security-significant metadata-loss consent is resolved against the exact owned stage before
   publication. Cancel reports `NotPublished + Retained + Canceled`; a later cancellation preserves

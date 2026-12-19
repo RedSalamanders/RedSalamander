@@ -121,6 +121,11 @@ cross-volume and overwrite runs recorded the same mismatch in
 `20261219T104919Z-39324-4ede90aea3e44aee8c114efcec239724`. A live connection drop and a mapped-drive
 replay remain open in F05–F07.
 
+The loopback overwrite run at `e66e9dc69` confirmed the corrected result for both a lost
+publication reply and unavailable verification. The cross-volume run
+`20261219T105928Z-40032-0d3cb51ad17f4d07a81000c764c9119b` found misleading metadata-loss warnings when
+cancellation stopped metadata transfer on an unpublished stage.
+
 <details>
 <summary>Focused x64 results and regression checks</summary>
 

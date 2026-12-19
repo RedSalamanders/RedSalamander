@@ -1,1 +1,1 @@
-- Report cancellation accurately when a managed transfer stops during its source size check or writer Commit. Report the original as kept when an SMB Move cannot confirm delivery and never attempted removal. Explain why bulk source removal requires separate confirmation.
+- Preserve cancellation during a managed transfer's source size check, stage Commit and stage metadata transfer. Report the original as kept when an SMB Move cannot confirm delivery and never attempted removal. Explain why bulk source removal requires separate confirmation.

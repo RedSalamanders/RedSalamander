@@ -1859,12 +1859,24 @@ private:
                                               static_cast<unsigned long>(info.hr),
                                               movedCount)};
             const bool unknown = item->publication == FileOperations::PublicationState::Unknown;
-            if (fired != 0u && ! unknown && stages.empty() && (! summary->stoppedByUser || summary->failedWorkItemCount != 0u))
-                return {.reason = std::format(L"{}: cancellation was reported as a problem (failed work={}, errors={}, warnings={})",
-                                              runName,
-                                              summary->failedWorkItemCount,
-                                              summary->errorCount,
-                                              summary->warningCount)};
+            if (fired != 0u && ! unknown && stages.empty())
+            {
+                const bool diagnosedCancellation = std::ranges::any_of(summary->issueDiagnostics,
+                                                                       [](const auto& issue) noexcept
+                {
+                    using Severity = FolderWindow::FileOperationState::DiagnosticSeverity;
+                    return (issue.severity == Severity::Warning || issue.severity == Severity::Error) &&
+                           (issue.status == HRESULT_FROM_WIN32(ERROR_CANCELLED) || issue.status == E_ABORT ||
+                            issue.status == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED));
+                });
+                const bool noOtherProblems       = summary->errorCount == 0u && summary->warningCount == 0u;
+                if (diagnosedCancellation || summary->failedWorkItemCount != 0u || (noOtherProblems && ! summary->stoppedByUser))
+                    return {.reason = std::format(L"{}: cancellation was reported as a problem (failed work={}, errors={}, warnings={})",
+                                                  runName,
+                                                  summary->failedWorkItemCount,
+                                                  summary->errorCount,
+                                                  summary->warningCount)};
+            }
             if (! unknown && summary->completedWorkItemCount != movedCount)
                 return {.reason = std::format(L"{}: result counts {} moved files but disk shows {}", runName, summary->completedWorkItemCount, movedCount)};
             if (! stages.empty() && (! unknown || item->ownedStageDisposition != FileOperations::OwnedStageDisposition::Unknown ||

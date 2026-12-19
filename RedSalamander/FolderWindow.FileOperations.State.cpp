@@ -23796,6 +23796,9 @@ struct CrossFileSystemBridge
                                   metadataResult.attemptedFeatures,
                                   metadataResult.lostFeatures,
                                   metadataHr);
+                const HRESULT metadataStatus = FAILED(metadataHr) ? metadataHr : metadataResult.firstFailure;
+                if (task.IsCancellationOutcome(metadataStatus))
+                    return metadataStatus;
                 if (FAILED(metadataHr))
                 {
                     metadataResult.attemptedFeatures |= preContentFeatures;
@@ -24357,6 +24360,10 @@ struct CrossFileSystemBridge
                                   finalMetadata.attemptedFeatures,
                                   finalMetadata.lostFeatures,
                                   metadataHr);
+                // Preserve a stop during stage metadata transfer before classifying metadata loss.
+                const HRESULT metadataStatus = FAILED(metadataHr) ? metadataHr : finalMetadata.firstFailure;
+                if (task.IsCancellationOutcome(metadataStatus))
+                    return metadataStatus;
                 if (FAILED(metadataHr))
                 {
                     // Nothing could be transferred or compared: every present class is unverifiable.
