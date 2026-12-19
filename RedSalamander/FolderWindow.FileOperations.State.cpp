@@ -23460,6 +23460,11 @@ struct CrossFileSystemBridge
         }
         else
         {
+            if (task.IsCancellationOutcome(hrReaderSize))
+            {
+                return hrReaderSize;
+            }
+
             // I35 XP-10: a source that reports no sizes at all (an FTP server without SIZE and without
             // sizes in its listings) fails every file here. The task names that cause once; each file
             // keeps its own Error, because an unknown-size reader cannot tell a clean end from a
@@ -23791,6 +23796,9 @@ struct CrossFileSystemBridge
                                   metadataResult.attemptedFeatures,
                                   metadataResult.lostFeatures,
                                   metadataHr);
+                const HRESULT metadataStatus = FAILED(metadataHr) ? metadataHr : metadataResult.firstFailure;
+                if (task.IsCancellationOutcome(metadataStatus))
+                    return metadataStatus;
                 if (FAILED(metadataHr))
                 {
                     metadataResult.attemptedFeatures |= preContentFeatures;
@@ -24295,6 +24303,9 @@ struct CrossFileSystemBridge
             {
                 destinationPublicationUnknown.store(true, std::memory_order_release);
             }
+            // Handle cancellation independently of a final writer's publication uncertainty.
+            if (task.IsCancellationOutcome(hr))
+                return hr;
             // A new-name final writer reports an appeared occupant as a known non-commit.
             // Bounded re-admission owns the fresh authority check and question; logging an
             // error here would leave a false problem after the user chooses Skip.
@@ -24349,6 +24360,10 @@ struct CrossFileSystemBridge
                                   finalMetadata.attemptedFeatures,
                                   finalMetadata.lostFeatures,
                                   metadataHr);
+                // Preserve a stop during stage metadata transfer before classifying metadata loss.
+                const HRESULT metadataStatus = FAILED(metadataHr) ? metadataHr : finalMetadata.firstFailure;
+                if (task.IsCancellationOutcome(metadataStatus))
+                    return metadataStatus;
                 if (FAILED(metadataHr))
                 {
                     // Nothing could be transferred or compared: every present class is unverifiable.
@@ -28611,8 +28626,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             // Never describe this source as kept or offer a retained-source recovery action.
             result.sourceDisposition = FileOperations::SourceDisposition::Missing;
         }
-        if (result.sourceDisposition == FileOperations::SourceDisposition::Retained && retainedSourceIdentity != nullptr &&
-            ! retainedSourceIdentity->objectId.empty() && ! retainedSourceIdentity->pathProfileId.empty())
+        // The user can inspect the original while publication is unknown. A repeat Cut needs a resolved outcome.
+        if (result.publication != FileOperations::PublicationState::Unknown && result.sourceDisposition == FileOperations::SourceDisposition::Retained &&
+            retainedSourceIdentity != nullptr && ! retainedSourceIdentity->objectId.empty() && ! retainedSourceIdentity->pathProfileId.empty())
         {
             result.retainedSourceIdentity = *retainedSourceIdentity;
         }
@@ -30969,10 +30985,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                         result.bridgeSkippedDirectoryReparseCount = bridge.skippedDirectoryReparseCount + bridge.skippedFileReparseCount;
                         result.bridgeRootDirectoryReparseSkipped  = bridge.rootDirectoryReparseSkipped;
                         result.bridgeUnsupportedReparse           = bridge.unsupportedReparseEncountered;
-                        result.managedSourceRetained =
-                            bridge.managedSourceRetained.load(std::memory_order_acquire) || (managedMove && bridge.walkedDirectory && FAILED(bridgeHr));
-                        result.managedCleanupIndeterminate    = bridge.managedCleanupIndeterminate.load(std::memory_order_acquire);
-                        result.ownedStageCleanupIndeterminate = bridge.ownedStageCleanupIndeterminate.load(std::memory_order_acquire);
+                        result.managedCleanupIndeterminate        = bridge.managedCleanupIndeterminate.load(std::memory_order_acquire);
+                        result.ownedStageCleanupIndeterminate     = bridge.ownedStageCleanupIndeterminate.load(std::memory_order_acquire);
                         // Verification is a file axis. A selected directory remains NotApplicable;
                         // nested file verification still contributes progress and telemetry.
                         result.verification                             = bridge.verificationState.load(std::memory_order_acquire);
@@ -30982,6 +30996,11 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 ? FileOperations::PublicationState::Unknown
                                 : (bridge.anyDestinationPublished.load(std::memory_order_acquire) ? FileOperations::PublicationState::Published
                                                                                                   : FileOperations::PublicationState::NotPublished);
+                        result.mutationAttemptFlags                = bridge.mutationAttemptFlags.load(std::memory_order_acquire);
+                        const bool uncertainDeliveryWithSourceKept = result.bridgePublication == FileOperations::PublicationState::Unknown &&
+                                                                     (result.mutationAttemptFlags & CrossFileSystemBridge::kSourceDeleteAttemptedFlag) == 0u;
+                        result.managedSourceRetained = bridge.managedSourceRetained.load(std::memory_order_acquire) ||
+                                                       (managedMove && (uncertainDeliveryWithSourceKept || (bridge.walkedDirectory && FAILED(bridgeHr))));
                         // A source-only decision on a single leaf has its own outcome. A rejected
                         // revalidation or a proved refusal is a noncommit, not a missing receipt.
                         // A nested removal never describes the folder that contained it.
@@ -30993,8 +31012,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                         // private stage. Recheck the original before recording known retention.
                         bool refusedBeforeMutation = false;
                         if (selectedReplay && bridgeHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
-                            result.bridgePublication == FileOperations::PublicationState::NotPublished &&
-                            bridge.mutationAttemptFlags.load(std::memory_order_acquire) == 0u &&
+                            result.bridgePublication == FileOperations::PublicationState::NotPublished && result.mutationAttemptFlags == 0u &&
                             bridge.ownedStageDisposition.load(std::memory_order_acquire) == OwnedStageDisposition::NotCreated)
                         {
                             Task::MoveCollisionFacts original;
@@ -31016,7 +31034,6 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                             result.publishedRootPath = std::move(bridge.rootDestinationPath);
                         result.failurePhase          = bridge.failurePhase.load(std::memory_order_acquire);
                         result.failureStatus         = bridge.failureStatus.load(std::memory_order_acquire);
-                        result.mutationAttemptFlags  = bridge.mutationAttemptFlags.load(std::memory_order_acquire);
                         result.ownedStageDisposition = bridge.ownedStageDisposition.load(std::memory_order_acquire);
                         if (result.failurePhase == QualifiedItemFailurePhase::SourceMetadataCopyByName && ! bridge.walkedDirectory &&
                             result.mutationAttemptFlags == 0u && result.bridgePublication == FileOperations::PublicationState::NotPublished)

@@ -94,7 +94,7 @@
       "status": "VERIFIED_MATCH",
       "contractOwner": "host cross-filesystem bridge",
       "implementationAnchors": ["RedSalamander/FolderWindow.FileOperations.State.cpp", "RedSalamander/FolderWindow.FileOperations.State.Runtime.cpp"],
-      "testAnchors": ["RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Runner.cpp"],
+      "testAnchors": ["RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Runner.cpp", "RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.Throughput.cpp"],
       "siblingSpecs": ["Specs/FileSystem/FileSystem_FileOperations.md", "Specs/Plugins/Plugins_VirtualFileSystem.md"],
       "reviewedSections": ["all normative sections"],
       "reviewerNote": "Compared source/destination identity, capability selection, bridge staging, conflicts, cancellation, progress, rollback limits, and result publication with the coordinator and provider ABI. Ownership is consistent with the File Operations and VFS contracts. I69 source review on 2026-12-16. Bridge creation flags use only per-item grants. Identity observations stay with one writer decision. I69 tracks focused x64 evidence and remaining qualification.",
