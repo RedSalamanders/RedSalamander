@@ -1,1 +1,0 @@
-- Print the matching PowerShell restore command when a build fails so the selected platform and configuration can be restored directly, including ASan Debug.
