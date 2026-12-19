@@ -1974,12 +1974,13 @@ private:
                 ? (GetEnvVarTrimmed(kIdentityFire) == L"1" && GetEnvVarTrimmed(kRenameFire) == L"1" && info.hr == HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE) &&
                    item->publication == FileOperations::PublicationState::Unknown && item->completion == FileOperations::ItemCompletion::Indeterminate &&
                    item->ownedStageDisposition == FileOperations::OwnedStageDisposition::Unknown && summary->unknownPublicationItemCount == 1u &&
-                   summary->resultSummaryResourceId == IDS_FILEOPS_RESULT_UNKNOWN)
+                   summary->resultSummaryResourceId == IDS_FILEOPS_RESULT_UNKNOWN && summary->publishedItemCount == 0u &&
+                   summary->exactRetainedSourceItems.empty())
                 : (TakeFileOpsVerificationForceUnavailableAttemptsForSelfTest() == 1u && info.hr == S_FALSE &&
                    item->publication == FileOperations::PublicationState::Published && item->verification == FileOperations::VerificationState::Unavailable &&
                    summary->resultSummaryResourceId == IDS_FILEOPS_RESULT_VERIFICATION_UNAVAILABLE);
         if (! outcomeMatches || item->sourceDisposition != FileOperations::SourceDisposition::Retained || summary->retainedSourceCount != 1u ||
-            summary->removedSourceCount != 0u)
+            summary->removedSourceCount != 0u || summary->unknownSourceCount != 0u)
             return {.reason = std::format(L"{} result disagrees with storage (hr=0x{:08X}, publication={}, source={}, caption={})",
                                           name,
                                           static_cast<unsigned long>(info.hr),

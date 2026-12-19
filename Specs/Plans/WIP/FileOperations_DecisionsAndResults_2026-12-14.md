@@ -110,8 +110,16 @@ false partial-copy result at the second Finalizing checkpoint from NTFS to the s
 volume over Windows loopback SMB. The source reader returned cancellation, which the bridge
 reported as unavailable source size. Baseline run
 `20261219T102017Z-36572-7c070d1c65324c2a966ba2afbc924be4` recorded the failure with a clean disk
-audit. Preserve the reader's cancellation and compare the completed result with the bytes at
-both locations. A live connection drop and a mapped-drive replay remain open in F05–F07.
+audit. A subsequent run found that cancellation during the stage writer's Commit added a
+transfer error even though the task's HRESULT was `ERROR_CANCELLED`.
+
+At `c185e23e8`, the harness lost the reply after a real SMB rename of the destination stage.
+Both locations held the exact 65,537 fixture bytes. The card correctly reported uncertain
+delivery but also marked the original unknown, even though no source removal started. The
+cross-volume and overwrite runs recorded the same mismatch in
+`20261219T104832Z-38684-205aa66624214da28f6d7797b8b8b3fd` and
+`20261219T104919Z-39324-4ede90aea3e44aee8c114efcec239724`. A live connection drop and a mapped-drive
+replay remain open in F05–F07.
 
 <details>
 <summary>Focused x64 results and regression checks</summary>
