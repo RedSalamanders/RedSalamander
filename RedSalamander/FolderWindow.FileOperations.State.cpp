@@ -14955,11 +14955,14 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
             LogDiagnostic(
                 DiagnosticSeverity::Info, hr, L"task.skippedAtRequest", LocalizedDiagnosticText{IDS_FMT_FILEOPS_NOTE_SKIPPED_AT_REQUEST, *requestedSkips});
     }
-    else if (FAILED(hr))
+    else if (FAILED(hr) && _state)
     {
         const PublishedProgressSnapshot progressSnapshot = LoadPublishedProgressSnapshot(*this);
         std::wstring sourcePath;
         std::wstring destinationPath;
+        // The last progress path can belong to a child that already succeeded. Item diagnostics
+        // identify the affected paths while an indeterminate aggregate describes the task.
+        if (hr != HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE))
         {
             std::scoped_lock lock(_progressPathMutex);
             CopyEffectiveProgressPathsLocked(*this, sourcePath, destinationPath);
@@ -15008,7 +15011,7 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
                                                         progressSnapshot.completedBytes,
                                                         progressSnapshot.totalBytes);
         }
-        LogDiagnostic(severity, hr, L"task.result", message, sourcePath, destinationPath);
+        _state->RecordTaskDiagnostic(_taskId, _operation, severity, hr, L"task.result", message, sourcePath, destinationPath);
     }
 
     {

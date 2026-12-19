@@ -1600,7 +1600,9 @@ Card, footer and prompt wording follow these rules (I35, 2026-10-11);
   status separator). The counters count problems, not records: the trailing `task.result` Error is
   not counted when an Error of that task already explains the failure, so one failed item reads
   `Errors: 1`; the record stays in Issues, the log and the export, and it counts when it is the only
-  Error (I63 B5). The card never draws a `Result: 0x…` line, for any status: the result HRESULT stays in
+  Error (I63 B5). An indeterminate aggregate result applies to the whole task. Item diagnostics supply
+  the affected paths, since the latest progress paths may belong to a completed item. The card never
+  draws a `Result: 0x…` line, for any status: the result HRESULT stays in
   the Issues pane's Technical details, the log and the export header. A blocked prompt, such as the
   possible-artifact touch guard, still states the fail-closed reason in plain words and names the item;
   it may quote the technical code beside the item's name.
