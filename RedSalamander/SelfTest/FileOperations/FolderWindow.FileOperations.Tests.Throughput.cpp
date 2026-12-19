@@ -664,11 +664,15 @@ constexpr std::array<MoveFixtureFile, 4> kMoveFixtureFiles{{
         const std::filesystem::path destination = destinationPayload / file.relative;
         std::error_code error;
         const bool destinationPresent = std::filesystem::exists(destination, error);
-        const bool destinationNew     = destinationPresent && ThroughputFileMatches(destination, kMoveNewBytes, seedBase + file.newSeed);
-        const bool destinationOld     = destinationPresent && destinationExisted && ThroughputFileMatches(destination, kMoveOldBytes, seedBase + file.oldSeed);
+        if (error)
+            return std::format(L"could not observe the destination of '{}': error {}", file.relative, error.value());
+        const bool destinationNew = destinationPresent && ThroughputFileMatches(destination, kMoveNewBytes, seedBase + file.newSeed);
+        const bool destinationOld = destinationPresent && destinationExisted && ThroughputFileMatches(destination, kMoveOldBytes, seedBase + file.oldSeed);
         if (destinationPresent ? ! (destinationNew || destinationOld) : destinationExisted)
             return std::format(L"'{}' is neither its new nor its previous content at the destination (present={})", file.relative, destinationPresent);
         const bool sourcePresent = std::filesystem::exists(source, error);
+        if (error)
+            return std::format(L"could not observe the source of '{}': error {}", file.relative, error.value());
         if (sourcePresent && ! ThroughputFileMatches(source, kMoveNewBytes, seedBase + file.newSeed))
             return std::format(L"the source of '{}' changed", file.relative);
         if (! sourcePresent && ! destinationNew)
@@ -1844,11 +1848,20 @@ private:
             const auto summary                     = FindIdentityLessSummary(operations, taskId);
             const auto* item =
                 info.sourceItemResults.size() == 1u && info.sourceItemResults.front().has_value() ? &info.sourceItemResults.front().value() : nullptr;
+            unsigned int movedCount = 0u;
+            if (const auto defect = CheckMoveOutcome(sourcePayload, destinationFiles, overwrite, seedBase, movedCount); defect.has_value())
+                return {.reason = std::format(L"{}: {} (hr=0x{:08X}, cancelled={})", runName, *defect, static_cast<unsigned long>(info.hr), fired)};
             if (item == nullptr || ! summary.has_value() ||
-                (fired != 0u && (info.hr != HRESULT_FROM_WIN32(ERROR_CANCELLED) || item->completion != FileOperations::ItemCompletion::Canceled ||
-                                 item->sourceDisposition != FileOperations::SourceDisposition::Retained)))
-                return {.reason = std::format(L"{}: cancellation lost its typed root result or retained source", runName)};
+                (fired != 0u &&
+                 (info.hr != HRESULT_FROM_WIN32(ERROR_CANCELLED) || item->completion != FileOperations::ItemCompletion::Canceled ||
+                  item->sourceDisposition != FileOperations::SourceDisposition::Retained || ! summary->stoppedByUser || summary->failedWorkItemCount != 0u)))
+                return {.reason = std::format(L"{}: cancellation lost its typed root result or retained source (hr=0x{:08X}, files moved on disk={})",
+                                              runName,
+                                              static_cast<unsigned long>(info.hr),
+                                              movedCount)};
             const bool unknown = item->publication == FileOperations::PublicationState::Unknown;
+            if (! unknown && summary->completedWorkItemCount != movedCount)
+                return {.reason = std::format(L"{}: result counts {} moved files but disk shows {}", runName, summary->completedWorkItemCount, movedCount)};
             if (! stages.empty() && (! unknown || item->ownedStageDisposition != FileOperations::OwnedStageDisposition::Unknown ||
                                      summary->unknownPublicationItemCount != 1u || summary->unknownOwnedStageCount != 1u))
                 return {.reason = std::format(L"{}: unexplained retained stage without completed-card Unknown debt: {} (publication={} stage={})",
@@ -1877,9 +1890,6 @@ private:
                         return {.reason = std::format(L"{}: an unidentifiable stage acquired recovery authority", runName)};
                 }
             }
-            unsigned int movedCount = 0u;
-            if (const auto defect = CheckMoveOutcome(sourcePayload, destinationFiles, overwrite, seedBase, movedCount); defect.has_value())
-                return {.reason = std::format(L"{}: {} (hr=0x{:08X}, cancelled={})", runName, *defect, static_cast<unsigned long>(info.hr), fired)};
             Debug::Perf::Emit(L"FileOps.SelfTest.ManagedMoveCancellationTruth", runName, 0u, stages.size(), unknown ? 1u : 0u, S_OK);
             AppendLog(std::format(L"Managed Move cancel: target={} run={} cancelled={} hr=0x{:08X} moved={}/{} retainedStages={} unknownPublication={}",
                                   target.name,
@@ -1891,6 +1901,66 @@ private:
                                   stages.size(),
                                   unknown));
         }
+    }
+
+    {
+        // The copy reaches the real SMB destination, but the Move cannot verify its contents.
+        // Check the independently generated payload at both paths and the user-visible result.
+        constexpr uint64_t payloadBytes = 65'537u;
+        constexpr uint64_t payloadSeed  = 0x6920u;
+        const auto unverifiedSource     = localRoot / L"unverified.bin";
+        const auto destinationRoot      = target.root / L"unverified";
+        const auto destinationFile      = destinationRoot / unverifiedSource.filename();
+        if (! WriteThroughputCorpusFile(unverifiedSource, payloadBytes, payloadSeed) || ! RecreateEmptyDirectory(destinationRoot))
+            return {.reason = L"the unavailable-verification fixture could not be created"};
+
+        EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy = true;
+        SetFileOpsVerificationForceUnavailableForSelfTest(1u);
+        const auto resetVerification = wil::scope_exit([]() noexcept
+        {
+            SetFileOpsVerificationForceUnavailableForSelfTest(0u);
+            EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy = false;
+        });
+        const auto admitted          = StartFileOperationAndGetId(operations,
+                                                                  FILESYSTEM_MOVE,
+                                                                  FolderWindow::Pane::Left,
+                                                                  FolderWindow::Pane::Right,
+                                                                  state.fsLocal,
+                                                                  {unverifiedSource},
+                                                                  destinationRoot,
+                                                                  FILESYSTEM_FLAG_NONE,
+                                                                  false,
+                                                                  0u,
+                                                                  FolderWindow::FileOperationState::ExecutionMode::PerItem,
+                                                                  false,
+                                                                  state.fsLocal);
+        if (! admitted.has_value())
+            return {.reason = L"the unavailable-verification Move was not admitted"};
+        const uint64_t taskId = admitted.value();
+        scope.tasks.push_back(taskId);
+        const auto done = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+            return state.completedTasks.contains(taskId) && operations->FindTask(taskId) == nullptr;
+        }, {.timeout = timeout, .operationName = L"SMB Move with unavailable verification"});
+        if (! done.conditionMet)
+            return {.reason = done.timeoutDiagnostic};
+
+        const auto& info    = state.completedTasks.at(taskId);
+        const auto summary  = FindIdentityLessSummary(operations, taskId);
+        const auto* item    = info.sourceItemResults.size() == 1u && info.sourceItemResults.front() ? &info.sourceItemResults.front().value() : nullptr;
+        const auto attempts = TakeFileOpsVerificationForceUnavailableAttemptsForSelfTest();
+        if (! ThroughputFileMatches(unverifiedSource, payloadBytes, payloadSeed) || ! ThroughputFileMatches(destinationFile, payloadBytes, payloadSeed))
+            return {.reason = L"unavailable verification did not preserve the exact source and destination bytes"};
+        if (attempts != 1u || info.hr != S_FALSE || item == nullptr || item->strategy != FileOperations::OperationStrategy::Managed ||
+            item->publication != FileOperations::PublicationState::Published || item->sourceDisposition != FileOperations::SourceDisposition::Retained ||
+            item->verification != FileOperations::VerificationState::Unavailable || ! summary ||
+            summary->resultSummaryResourceId != IDS_FILEOPS_RESULT_VERIFICATION_UNAVAILABLE || summary->removedSourceCount != 0u)
+            return {.reason = std::format(L"unavailable verification needs the source-kept result (hr=0x{:08X}, attempts={}, caption={})",
+                                          static_cast<unsigned long>(info.hr),
+                                          attempts,
+                                          summary ? summary->resultSummaryResourceId : 0u)};
+        AppendLog(std::format(L"SMB Managed Move: verification unavailable, exact {}-byte source and destination retained, matching result card ({}).",
+                              payloadBytes,
+                              target.name));
     }
 
     if (target.nas)

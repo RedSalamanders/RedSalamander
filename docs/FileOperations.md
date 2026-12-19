@@ -207,8 +207,9 @@ deciding what to do. **Mark checked and dismiss** closes the card and leaves bot
 A FAT32 drive cannot store a file of 4 GiB or more. The file stays at its original
 location and other eligible files can continue. Freeing space does not change this limit.
 
-Use **Apply to all** to repeat an eligible choice for similar conflicts in this task. When only Skip
-can repeat, the checkbox reads **Apply to all when skipping**. If the destination is full, free some space
+Use **Apply to all** to repeat an eligible choice for similar conflicts in this task. The checkbox
+appears when the prompt offers a choice that can repeat. When only Skip can repeat, it reads
+**Apply to all when skipping**. If the destination is full, free some space
 and choose **Retry**. **Skip when full** skips this item and any later item that runs out
 of space at the same destination during this task. Smaller files may still fit.
 
@@ -239,11 +240,12 @@ turn **Read-only** back on in **Properties** if needed.
 #### Keep the destination and remove the source
 
 During a Move, **Delete this source file** keeps the existing destination and sends only the
-source file to the Recycle Bin. **Apply to all** never repeats this action.
+source file to the Recycle Bin. That decision authorizes removing one original. **Apply to all**
+covers eligible choices such as **Skip**.
 
 To apply this choice to matching files for the rest of the Move, open **Collision rules**.
 If **Delete source files with matching names…** is available, choose it and confirm.
-**The files can have different contents, sizes and dates.**
+This rule asks for separate consent because **the files can have different contents, sizes and dates**.
 The full name, including the extension, must match under the destination folder’s naming rules.
 A Windows short name cannot authorize bulk removal. Folders merge as usual. The rule
 excludes links, file/folder mismatches and earlier outputs from this task. If RedSalamander

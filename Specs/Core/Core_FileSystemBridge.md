@@ -337,6 +337,8 @@ link action, metadata loss, and artifact references.
 - Copy-only with publication is not a failed Copy; it is a partial/with-notes Move result.
 - A source is Removed only after exact conditional deletion reports a known committed outcome.
 - Unknown publication or source disposition maps to `ERROR_IO_INCOMPLETE`.
+- A source reader's size check can return cancellation before the bridge creates that file's stage.
+  Keep the source, report the cancellation, and preserve the confirmed outcomes of sibling files.
 - Security-significant metadata-loss consent is resolved against the exact owned stage before
   publication. Cancel reports `NotPublished + Retained + Canceled`; a later cancellation preserves
   the exact publication state already recorded by the bridge.

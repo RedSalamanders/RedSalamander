@@ -23460,6 +23460,11 @@ struct CrossFileSystemBridge
         }
         else
         {
+            if (task.IsCancellationOutcome(hrReaderSize))
+            {
+                return hrReaderSize;
+            }
+
             // I35 XP-10: a source that reports no sizes at all (an FTP server without SIZE and without
             // sizes in its listings) fails every file here. The task names that cause once; each file
             // keeps its own Error, because an unknown-size reader cannot tell a clean end from a

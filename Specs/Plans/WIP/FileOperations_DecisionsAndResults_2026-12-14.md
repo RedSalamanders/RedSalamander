@@ -105,6 +105,14 @@ Finish the outstanding Tier 1 checks before signing off remote providers. Keep i
 
 **16 December checkpoint** · A–C matched disk and card results. Deliberate Skips dismissed when enabled. Failures and uncertain removals stayed visible. All 67 command checks and the 10,000-file Copy and Move cases passed on x64. Both physical drives completed the admission replay. SMB preserved contents and reported lost folder dates. Native ARM64 remains pending.
 
+**19 December interrupted SMB Move** · Test-enabled x64 Debug at `77716d073` twice reproduced a
+false partial-copy result at the second Finalizing checkpoint from NTFS to the separate ReFS
+volume over Windows loopback SMB. The source reader returned cancellation, which the bridge
+reported as unavailable source size. Baseline run
+`20261219T102017Z-36572-7c070d1c65324c2a966ba2afbc924be4` recorded the failure with a clean disk
+audit. Preserve the reader's cancellation and compare the completed result with the bytes at
+both locations. A live connection drop and a mapped-drive replay remain open in F05–F07.
+
 <details>
 <summary>Focused x64 results and regression checks</summary>
 

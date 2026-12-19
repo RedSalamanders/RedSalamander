@@ -1,0 +1,1 @@
+- Preserve cancellation when a pending transfer's source size check stops. Verify interrupted SMB Moves against the actual files and explain why bulk source removal requires separate confirmation.
