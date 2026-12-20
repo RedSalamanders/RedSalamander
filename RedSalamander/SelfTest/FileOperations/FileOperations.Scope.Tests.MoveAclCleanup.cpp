@@ -1,5 +1,5 @@
 // Included by the ENABLE_TESTS File Operations coordinator.
-[[nodiscard]] bool RunFileOpsCrossVolumeMoveAclCleanup(SelfTestState& state, std::wstring& unavailable, bool inspectMetadata) noexcept
+[[nodiscard]] bool RunFileOpsCrossVolumeMoveAclCase(SelfTestState& state, std::wstring& unavailable, bool inspectMetadata) noexcept
 {
     using State              = FolderWindow::FileOperationState;
     using Task               = State::Task;

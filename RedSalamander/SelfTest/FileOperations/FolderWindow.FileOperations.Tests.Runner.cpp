@@ -19503,7 +19503,7 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             const auto reset = wil::scope_exit([]() noexcept { inProgress = false; });
             std::wstring unavailable;
             const bool inspectMetadata = state.step == SelfTestState::Step::FileOps_CrossVolumeMoveMetadataDenied;
-            const bool passed          = RunFileOpsCrossVolumeMoveAclCleanup(state, unavailable, inspectMetadata);
+            const bool passed          = RunFileOpsCrossVolumeMoveAclCase(state, unavailable, inspectMetadata);
             if (! passed && unavailable.empty())
             {
                 Fail(inspectMetadata ? L"Cross-volume F6 metadata denial disagreed with the observed disk and card results."

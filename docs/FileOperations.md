@@ -346,6 +346,8 @@ items again when RedSalamander can still identify all of them.
 
 A copy tries to keep timestamps, attributes, named streams, extended attributes and the **Mark of the Web**, which identifies files downloaded from the internet. Files usually inherit permissions from the destination folder. You’ll see a warning if this replaces permissions set specifically on the original.
 
+If RedSalamander cannot read the original’s metadata, it reports a failed item in Issues and keeps the original and any existing destination in place. The result still counts files that already moved.
+
 On some network shares, RedSalamander can copy every file but can’t safely identify a new folder again after filling it. That folder keeps its new dates. Check the task log for the number of affected folders. Existing folders keep their own settings.
 
 If RedSalamander knows a destination cannot store a download marker, another named stream or an extended attribute, it asks before publishing the copy. Choose **Copy anyway** to accept the listed losses, **Skip item** to leave that file alone, or **Cancel** to stop. **Apply to all** covers the same losses at that destination during this task. If you agree to lose a download marker and a later file would lose another stream too, you’ll be asked again.

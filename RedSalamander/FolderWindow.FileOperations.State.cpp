@@ -17823,7 +17823,13 @@ enum class QualifiedItemFailurePhase : uint8_t
     SourceCleanup,
     ProviderNative,
     SourceMetadataCopyByName,
+    SourceMetadataInspection,
 };
+
+[[nodiscard]] constexpr bool IsSourceMetadataRefusal(QualifiedItemFailurePhase phase) noexcept
+{
+    return phase == QualifiedItemFailurePhase::SourceMetadataCopyByName || phase == QualifiedItemFailurePhase::SourceMetadataInspection;
+}
 
 [[nodiscard]] bool IsDestinationWideIoFailure(HRESULT status) noexcept
 {
@@ -23320,12 +23326,15 @@ struct CrossFileSystemBridge
         {
             const HRESULT failure = FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
             if (! IsCancellationStatus(failure))
+            {
+                NoteFailure(QualifiedItemFailurePhase::SourceMetadataInspection, failure);
                 task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
                                    failure,
                                    L"bridge.metadata.inspect",
                                    FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_SOURCE_METADATA_UNAVAILABLE},
                                    sourcePath,
                                    destinationPath);
+            }
             return failure;
         };
         std::optional<uint32_t> inspectedByName;
@@ -30663,6 +30672,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                 case QualifiedItemFailurePhase::SourceCleanup: return L"SourceCleanup";
                 case QualifiedItemFailurePhase::ProviderNative: return L"ProviderNative";
                 case QualifiedItemFailurePhase::SourceMetadataCopyByName: return L"SourceMetadataCopyByName";
+                case QualifiedItemFailurePhase::SourceMetadataInspection: return L"SourceMetadataInspection";
                 case QualifiedItemFailurePhase::None:
                 default: return L"None";
             }
@@ -31060,8 +31070,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                         result.failurePhase          = bridge.failurePhase.load(std::memory_order_acquire);
                         result.failureStatus         = bridge.failureStatus.load(std::memory_order_acquire);
                         result.ownedStageDisposition = bridge.ownedStageDisposition.load(std::memory_order_acquire);
-                        if (result.failurePhase == QualifiedItemFailurePhase::SourceMetadataCopyByName && ! bridge.walkedDirectory &&
-                            result.mutationAttemptFlags == 0u && result.bridgePublication == FileOperations::PublicationState::NotPublished)
+                        if (IsSourceMetadataRefusal(result.failurePhase) && ! bridge.walkedDirectory && result.mutationAttemptFlags == 0u &&
+                            result.bridgePublication == FileOperations::PublicationState::NotPublished)
                         {
                             storeSourceMutationTruth(index,
                                                      bridgeHr,
@@ -32195,11 +32205,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 return itemHr;
                             }
 
-                            if (FAILED(itemHr) && mutationResult.failurePhase == QualifiedItemFailurePhase::SourceMetadataCopyByName &&
-                                itemHr == mutationResult.failureStatus)
+                            if (FAILED(itemHr) && IsSourceMetadataRefusal(mutationResult.failurePhase) && itemHr == mutationResult.failureStatus)
                             {
-                                // The bridge already recorded the exact refusal. A generic Retry
-                                // cannot make the source identifiable or transfer its metadata.
+                                // Preserve the bridge's terminal metadata refusal and its exact error.
                                 if (! continueOnError)
                                     return itemHr;
                                 itemPartiallyFailed = true;

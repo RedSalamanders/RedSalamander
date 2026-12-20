@@ -2593,7 +2593,9 @@ Use normal transfer handling on remote, non-NTFS or unknown volumes.
 
 A provider that offers metadata inspection must return a complete valid snapshot. On an error
 or incomplete result, `bridge.metadata.inspect` fails the item before reading content, creating a
-stage or removing a source. Cancellation remains cancellation. An optional basic timestamp
+stage or removing a source. Keep that failure and its original status in the result. A mixed Move
+counts previously moved items and the failed original separately. Cancellation remains cancellation.
+An optional basic timestamp
 read failure (`bridge.metadata.read`) and a retained artifact (`item.cleanup.retained`) stay Warnings. Notes follow the Information-note
 rules of `../UI/UI_FileOperationsPopup.md` "User-facing policy": always recorded, never counted.
 
