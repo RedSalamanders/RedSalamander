@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Record a metadata inspection refusal as a failed item in Copy and Move results, with the original kept and already completed items counted.
 - Explain when access was denied for removal of a copied original during Move.
 - Let the Change Attributes card cancel its running worker. When read-only restoration fails during stream removal, report the affected file alongside the work and failure counts.
 - Keep an indeterminate file operation result at task scope so a completed file cannot appear to have an unknown outcome in Issues. The affected file keeps its own diagnostic with its exact paths.
