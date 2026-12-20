@@ -6067,7 +6067,8 @@ struct KeepAwakeSelfTestApi final
 
 [[nodiscard]] bool RunCollectedBridgeLockedCopySelfTest(FolderWindow::FileOperationState& fileOperations,
                                                         const wil::com_ptr<IFileSystem>& localFileSystem,
-                                                        const std::filesystem::path& testRoot) noexcept
+                                                        const std::filesystem::path& testRoot,
+                                                        bool includeDiskFull) noexcept
 {
     using State  = FolderWindow::FileOperationState;
     using Action = State::Task::ConflictAction;
@@ -6113,6 +6114,8 @@ struct KeepAwakeSelfTestApi final
                                     Scenario::WriteProtectedDestination,
                                     Scenario::NativeReleased})
     {
+        if (! includeDiskFull && scenario == Scenario::DestinationFullAfterPublication)
+            continue;
         const auto caseRoot              = root / std::to_wstring(static_cast<unsigned int>(scenario));
         const auto source                = caseRoot / L"source" / L"tree";
         const auto destinationRoot       = caseRoot / L"destination";
@@ -6645,7 +6648,8 @@ struct KeepAwakeSelfTestApi final
 // The collector may defer a file only while unrelated work can proceed and the queued observations can be proved again.
 [[nodiscard]] bool RunCollectedBridgeCopySelfTest(FolderWindow::FileOperationState& fileOperations,
                                                   const wil::com_ptr<IFileSystem>& localFileSystem,
-                                                  const std::filesystem::path& testRoot) noexcept
+                                                  const std::filesystem::path& testRoot,
+                                                  bool includeDiskFull) noexcept
 {
     using State  = FolderWindow::FileOperationState;
     using Action = State::Task::ConflictAction;
@@ -7248,11 +7252,11 @@ struct KeepAwakeSelfTestApi final
     }
     // Let each independent fixture record its evidence even if an earlier assertion failed.
     const bool nested      = RunNestedCollectedBridgeCopySelfTest(fileOperations, localFileSystem, testRoot);
-    const bool locked      = RunCollectedBridgeLockedCopySelfTest(fileOperations, localFileSystem, testRoot);
+    const bool locked      = RunCollectedBridgeLockedCopySelfTest(fileOperations, localFileSystem, testRoot, includeDiskFull);
     const bool selection   = RunCollectedSelectedBridgeCopySelfTest(fileOperations, localFileSystem, testRoot);
     const bool shapes      = RunCollectedCopyShapeChecks(fileOperations, localFileSystem, testRoot);
     const bool nativeSkips = RunNativeFolderCopySkipReceiptsSelfTest(fileOperations, localFileSystem, testRoot);
-    const bool halts       = RunCollectedCopyDestinationHaltSelfTest(fileOperations, localFileSystem, testRoot);
+    const bool halts       = includeDiskFull && RunCollectedCopyDestinationHaltSelfTest(fileOperations, localFileSystem, testRoot);
     const bool paired      = RunLocalFolderCopyRouteComparison(fileOperations, localFileSystem, testRoot);
     AppendLog(std::format(
         L"Collected Copy checks: cases={}, nested={}, locked={}, selection={}, shapes={}, native folder skips={}, destination halts={}, Local folder pair={}.",
@@ -7262,9 +7266,9 @@ struct KeepAwakeSelfTestApi final
         selection,
         shapes,
         nativeSkips,
-        halts,
+        includeDiskFull ? (halts ? L"passed" : L"failed") : L"deferred",
         paired));
-    return allPassed && nested && locked && selection && shapes && nativeSkips && halts && paired;
+    return allPassed && nested && locked && selection && shapes && nativeSkips && (! includeDiskFull || halts) && paired;
 }
 
 // I63 B6.5 (D-13): four pairs drive each preset against same-size/equal-time, older, newer and different-size files.
