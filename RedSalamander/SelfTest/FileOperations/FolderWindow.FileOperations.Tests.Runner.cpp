@@ -1044,6 +1044,7 @@ struct SelfTestState
         FileOps_SmbCorroboratedRenameProvider,
         FileOps_SmbRecycleRefusal,
         FileOps_SmbMixedMove,
+        FileOps_SmbBridgeNestedCopy,
         Cleanup_RestorePluginConfig,
         Done,
         Failed,
@@ -1706,6 +1707,7 @@ std::wstring_view StepToString(SelfTestState::Step step) noexcept
         case SelfTestState::Step::FileOps_SmbCorroboratedRenameProvider: return L"FileOps_SmbCorroboratedRenameProvider";
         case SelfTestState::Step::FileOps_SmbRecycleRefusal: return L"FileOps_SmbRecycleRefusal";
         case SelfTestState::Step::FileOps_SmbMixedMove: return L"FileOps_SmbMixedMove";
+        case SelfTestState::Step::FileOps_SmbBridgeNestedCopy: return L"FileOps_SmbBridgeNestedCopy";
         case SelfTestState::Step::Cleanup_RestorePluginConfig: return L"Cleanup_RestorePluginConfig";
         case SelfTestState::Step::Done: return L"Done";
         case SelfTestState::Step::Failed: return L"Failed";
@@ -1904,6 +1906,7 @@ constexpr auto kFileOpsPhaseOrder = std::to_array<SelfTestState::Step>({
     SelfTestState::Step::FileOps_SmbCorroboratedRenameProvider,
     SelfTestState::Step::FileOps_SmbRecycleRefusal,
     SelfTestState::Step::FileOps_SmbMixedMove,
+    SelfTestState::Step::FileOps_SmbBridgeNestedCopy,
     SelfTestState::Step::R0fSmb_BlockedSynchronousCallCancelReturns, // R0f-SMB - a wedged synchronous provider call returns on cancel
     SelfTestState::Step::R0fSmb_LoopbackReadWriteCreateDelete,       // R0f-SMB - read/write/create/rename/delete on a loopback share
     SelfTestState::Step::R0fSmb_LoopbackRecycleNeverDestroys,        // R0f-SMB - Recycle on a share keeps every item and asks before permanent delete
@@ -2282,6 +2285,7 @@ constexpr std::array kFileOpsFamilyR0fSmbContainment{
     SelfTestState::Step::FileOps_SmbCorroboratedRenameProvider,
     SelfTestState::Step::FileOps_SmbRecycleRefusal,
     SelfTestState::Step::FileOps_SmbMixedMove,
+    SelfTestState::Step::FileOps_SmbBridgeNestedCopy,
     SelfTestState::Step::R0fSmb_BlockedSynchronousCallCancelReturns,
     SelfTestState::Step::R0fSmb_LoopbackReadWriteCreateDelete,
     SelfTestState::Step::R0fSmb_LoopbackRecycleNeverDestroys,
@@ -18886,6 +18890,7 @@ HRESULT FileOperationsSelfTest::RunLiveCurlRename(IFileSystem& fileSystem,
 }
 
 #include "FileOperations.Scope.Tests.MoveAclCleanup.cpp"
+#include "FileOperations.Scope.Tests.SmbBridgeNestedCopy.cpp"
 
 #pragma warning(push)
 #pragma warning(disable : 4061) // Tick dispatches all non-setup steps through the phase helpers above.
@@ -20413,6 +20418,25 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             RecordCurrentPhase(state,
                                unavailableReason.empty() ? SelfTest::SelfTestCaseResult::Status::passed : SelfTest::SelfTestCaseResult::Status::skipped,
                                unavailableReason);
+            NextStep(state, SelfTestState::Step::FileOps_SmbBridgeNestedCopy);
+            return false;
+        }
+        case SelfTestState::Step::FileOps_SmbBridgeNestedCopy:
+        {
+            static bool active = false;
+            if (active || ! TryGetFolderWindow(state.mainWindow))
+                return false;
+            active = true;
+            const auto finish = wil::scope_exit([]() noexcept { active = false; });
+            std::wstring unavailable;
+            if (! RunFileOpsSmbBridgeNestedCopy(state, unavailable))
+            {
+                Fail(L"The registered SMB Bridge Copy failed. See the File Operations trace.");
+                return true;
+            }
+            RecordCurrentPhase(state,
+                               unavailable.empty() ? SelfTest::SelfTestCaseResult::Status::passed : SelfTest::SelfTestCaseResult::Status::skipped,
+                               unavailable);
             NextStep(state, SelfTestState::Step::R0fSmb_BlockedSynchronousCallCancelReturns);
             return false;
         }

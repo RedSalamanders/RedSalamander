@@ -170,6 +170,7 @@ function Get-RSTestRunPlan {
              $CaseFilter -ceq 'FileOps_SmbCorroboratedRenameProvider' -or
              $CaseFilter -ceq 'FileOps_SmbRecycleRefusal' -or
              $CaseFilter -ceq 'FileOps_SmbMixedMove' -or
+             $CaseFilter -ceq 'FileOps_SmbBridgeNestedCopy' -or
              $CaseFilter -ceq 'Delete_NasFileIdInfoUnsupportedByName' -or
              $CaseFilter -ceq 'C0_CurlCommittedMutationResponseLost' -or
              $CaseFilter -ceq 'Delete_IdentityLessPinnedTreeChangedEntry' -or
