@@ -725,6 +725,7 @@ struct SelfTestState
         FileOps_AdmissionBaseline,
         FileOps_OwnedProductionShutdown,
         FileOps_CrossVolumeMoveAfterPartialPublicationStorage,
+        FileOps_CrossVolumeMoveAclCleanup,
         FileOps_RepeatedNonClipboardCopyStorage,
         FileOps_RepeatedNonClipboardMoveStorage,
         FileOps_TerminalFactsProjection,
@@ -1379,6 +1380,7 @@ std::wstring_view StepToString(SelfTestState::Step step) noexcept
         case SelfTestState::Step::FileOps_AdmissionBaseline: return L"FileOps_AdmissionBaseline";
         case SelfTestState::Step::FileOps_OwnedProductionShutdown: return L"FileOps_OwnedProductionShutdown";
         case SelfTestState::Step::FileOps_CrossVolumeMoveAfterPartialPublicationStorage: return L"FileOps_CrossVolumeMoveAfterPartialPublicationStorage";
+        case SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup: return L"FileOps_CrossVolumeMoveAclCleanup";
         case SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage: return L"FileOps_RepeatedNonClipboardCopyStorage";
         case SelfTestState::Step::FileOps_RepeatedNonClipboardMoveStorage: return L"FileOps_RepeatedNonClipboardMoveStorage";
         case SelfTestState::Step::FileOps_TerminalFactsProjection: return L"FileOps_TerminalFactsProjection";
@@ -1727,6 +1729,7 @@ constexpr auto kFileOpsPhaseOrder = std::to_array<SelfTestState::Step>({
     SelfTestState::Step::FileOps_AdmissionBaseline,
     SelfTestState::Step::FileOps_OwnedProductionShutdown,
     SelfTestState::Step::FileOps_CrossVolumeMoveAfterPartialPublicationStorage,
+    SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup,
     SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage,
     SelfTestState::Step::FileOps_RepeatedNonClipboardMoveStorage,
     SelfTestState::Step::FileOps_TerminalFactsProjection,               // Completed summary reaches the production popup with independent terminal counts
@@ -2441,8 +2444,9 @@ constexpr std::array<SelfTestState::Step, 1> kFileOpsFamilyOwnedProductionShutdo
 constexpr std::array<SelfTestState::Step, 1> kFileOpsFamilyAdmissionBaseline{{
     SelfTestState::Step::FileOps_AdmissionBaseline,
 }};
-constexpr std::array<SelfTestState::Step, 1> kFileOpsFamilyCrossVolumeMovePartialStorage{{
+constexpr std::array<SelfTestState::Step, 2> kFileOpsFamilyCrossVolumeMovePartialStorage{{
     SelfTestState::Step::FileOps_CrossVolumeMoveAfterPartialPublicationStorage,
+    SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup,
 }};
 constexpr std::array<SelfTestState::Step, 2> kFileOpsFamilyRepeatedNonClipboardStorage{{
     SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage,
@@ -18877,6 +18881,8 @@ HRESULT FileOperationsSelfTest::RunLiveCurlRename(IFileSystem& fileSystem,
     return RunLiveCurlRenameFixture(instance, profile, pluginId, protocolLabel);
 }
 
+#include "FileOperations.Scope.Tests.MoveAclCleanup.cpp"
+
 #pragma warning(push)
 #pragma warning(disable : 4061) // Tick dispatches all non-setup steps through the phase helpers above.
 bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
@@ -19471,7 +19477,7 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                 Debug::Perf::Emit(
                     L"FileOps.SelfTest.CrossVolumeMoveAfterPartialPublicationStorage", std::format(L"skip={}", unavailableReason), 0u, 0u, 0u, S_FALSE);
                 RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::skipped, unavailableReason);
-                NextStep(state, SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage);
+                NextStep(state, SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup);
                 return false;
             }
             if (! passed)
@@ -19480,6 +19486,27 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                 return true;
             }
             RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::passed);
+            NextStep(state, SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup);
+            return false;
+        }
+        case SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup:
+        {
+            static bool inProgress = false;
+            if (inProgress)
+                return false;
+            inProgress       = true;
+            const auto reset = wil::scope_exit([]() noexcept { inProgress = false; });
+            std::wstring unavailable;
+            const bool passed = RunFileOpsCrossVolumeMoveAclCleanup(state, unavailable);
+            if (! passed && unavailable.empty())
+            {
+                Fail(L"Cross-volume F6 ACL or removal Retry disagreed with the observed disk and card results.");
+                return true;
+            }
+            if (passed)
+                RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::passed);
+            else
+                RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::skipped, unavailable);
             NextStep(state, SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage);
             return false;
         }

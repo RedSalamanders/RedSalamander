@@ -19361,10 +19361,11 @@ struct CrossFileSystemBridge
                 return S_FALSE;
             }
         }
-        MarkManagedSourceRetained(sourcePath,
-                                  destinationPath,
-                                  FAILED(binding.status) ? binding.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
-                                  FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_RETAINED_SOURCE_AUTHORITY});
+        const HRESULT status = FAILED(binding.status) ? binding.status : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        const auto error     = Win32ErrorFromHRESULT(status);
+        const UINT reason    = error == ERROR_ACCESS_DENIED || error == ERROR_NETWORK_ACCESS_DENIED ? IDS_FILEOPS_RETAINED_SOURCE_ACCESS_DENIED
+                                                                                                    : IDS_FILEOPS_RETAINED_SOURCE_AUTHORITY;
+        MarkManagedSourceRetained(sourcePath, destinationPath, status, FileOperationState::LocalizedDiagnosticText{reason});
         return S_FALSE;
     }
 

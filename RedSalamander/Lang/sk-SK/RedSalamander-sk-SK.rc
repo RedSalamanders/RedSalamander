@@ -490,6 +490,7 @@ BEGIN
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "Skopírované; zdroj ponechaný, pretože cieľ nemôže uchovať presnú identitu zverejnenej položky."
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "Skopírované; zdroj ponechaný, pretože nemožno prečítať jeho názov, veľkosť a dátumy."
     IDS_FILEOPS_RETAINED_SOURCE_AUTHORITY "Skopírované; zdroj ponechaný, pretože jeho presná identita nie je dostupná."
+    IDS_FILEOPS_RETAINED_SOURCE_ACCESS_DENIED "Pôvodná položka zostala na mieste, pretože jej odstránenie nebolo povolené."
     IDS_FILEOPS_RETAINED_FOLDER_CHILDREN "Zdrojový priečinok bol ponechaný, pretože obsahuje nevybranú alebo novo pridanú položku."
     IDS_FILEOPS_RETAINED_SOURCE_CLEANUP "Skopírované; zdroj ponechaný, pretože jeho podmienené odstránenie nebolo dokončené."
     IDS_FILEOPS_RETAINED_SOURCE_PLACEHOLDER "Skopírované; zdroj ponechaný podľa voľby pre cloudový zástupný súbor."

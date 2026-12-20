@@ -1061,6 +1061,9 @@ reinterpret it as a read-only replacement conflict after publication. The cleanu
 the retained binding's identity/revision revalidation and mutation boundary. The host does not
 reopen the source pathname for a redundant pre-delete comparison and never reconstructs cleanup
 authority from a pathname, digest, destination reread, or whole-tree manifest.
+When permissions deny the initial source-removal binding, report that denial as the
+reason the original stayed. A delivered copy with no bound removal authority has no
+removal retry.
 
 For an explicit Managed Move across distinct local volumes, the built-in Local provider can
 bind a read-only regular original with `FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP`. Confirm the

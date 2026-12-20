@@ -362,6 +362,8 @@ lease, alongside `FileOps_RepeatDecisionContracts`, `FileOps_ChangeAttributesOut
 witnesses. The exact `Phase7_DeleteItemsNestedRootsWake` case uses only owned files and a joined Local Delete
 worker, so it also runs without a desktop lease. The exact `FileOps_DeferredExitRefusesNewWork` case verifies the deferred-close ingress
 gates using owned windows. The exact `FileOps_ClearCompletedScope` case uses a private popup.
+The exact `FileOps_CrossVolumeMoveAclCleanup` case uses the F6 command on owned windows and an NTFS source.
+Select a marked second volume with `-AllowAlternateVolumeTestRoot`.
 The exact `C0_CurlCommittedMutationResponseLost` case uses a loopback FTP fixture and no desktop lease.
 The exact `FileOps_ProviderCapabilityMatrix` case uses owned providers and task controls.
 The exact `FileOps_CollectedCollisions` case uses owned Local files and direct Bridge Copy decisions without a desktop lease.
