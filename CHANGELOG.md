@@ -4,6 +4,8 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Let Bridge Copy finish independent files before asking about eligible nested collisions within a direct SMB share with stable file and directory IDs.
+  A Replace answer for a target that changed while the question was open fails that item and preserves the new target.
 - Record a metadata inspection refusal as a failed item in Copy and Move results, with the original kept and already completed items counted.
 - Explain when access was denied for removal of a copied original during Move.
 - Let the Change Attributes card cancel its running worker. When read-only restoration fails during stream removal, report the affected file alongside the work and failure counts.
