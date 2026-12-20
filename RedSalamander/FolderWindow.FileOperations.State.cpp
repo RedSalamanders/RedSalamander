@@ -214,6 +214,7 @@ std::vector<FileOpsStoragePathConcurrencyOverride> g_fileOpsStoragePathConcurren
 SelfTestPausePoint g_fileOpsPostFinishedCompletionPausePoint;
 SelfTestPausePoint g_fileOpsFallbackWorkerReturnPausePoint;
 SelfTestPausePoint g_fileOpsBridgeMoveSourceCleanupPausePoint;
+SelfTestPausePoint g_fileOpsBridgeMetadataInspectionPausePoint;
 SelfTestPausePoint g_fileOpsLostRemovalReplyPausePoint;
 SelfTestPausePoint g_fileOpsTransferInterlockPausePoint;
 std::atomic<ULONGLONG> g_fileOpsBridgeMoveSourceCleanupPauseBailoutMs{5'000ull};
@@ -8821,6 +8822,21 @@ bool RunFileOpsBridgeDirectoryBufferValidationSelfTestForSelfTestInternal() noex
 using namespace FolderWindowFileOperationsStateInternal;
 
 #ifdef ENABLE_TESTS
+bool ArmFileOpsBridgeMetadataInspectionPauseForSelfTest(std::wstring_view sourcePath) noexcept
+{
+    return g_fileOpsBridgeMetadataInspectionPausePoint.ArmForSource(Common::Paths::ToExtendedWin32Path(sourcePath));
+}
+
+bool HasFileOpsBridgeMetadataInspectionPauseEnteredForSelfTest(uint64_t taskId) noexcept
+{
+    return g_fileOpsBridgeMetadataInspectionPausePoint.HasEnteredForTask(taskId);
+}
+
+void ReleaseFileOpsBridgeMetadataInspectionPauseForSelfTest() noexcept
+{
+    g_fileOpsBridgeMetadataInspectionPausePoint.Release();
+}
+
 bool SetFileOpsBridgeCommittedErrorPublicationForSelfTest(std::wstring_view sourceProviderPath, const std::filesystem::path& destinationPath) noexcept
 {
     std::error_code error;
@@ -23353,6 +23369,11 @@ struct CrossFileSystemBridge
 
         if (sourceMetadata)
         {
+#ifdef ENABLE_TESTS
+            auto& pause = g_fileOpsBridgeMetadataInspectionPausePoint;
+            if (pause.enabled.load(std::memory_order_acquire))
+                pause.PauseForSource(Common::Paths::ToExtendedWin32Path(sourcePath), task._taskId, 120'000ull, [&]() noexcept { return CancelRequested(); });
+#endif
             const uint64_t inspectStartUs = PerfNowUs();
             const HRESULT snapshotHr      = sourceMetadata->GetMetadataSnapshot(&options, &sourceMetadataSnapshot);
             const std::wstring inspectDetail =

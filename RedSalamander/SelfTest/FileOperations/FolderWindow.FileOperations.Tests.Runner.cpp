@@ -726,6 +726,7 @@ struct SelfTestState
         FileOps_OwnedProductionShutdown,
         FileOps_CrossVolumeMoveAfterPartialPublicationStorage,
         FileOps_CrossVolumeMoveAclCleanup,
+        FileOps_CrossVolumeMoveMetadataDenied,
         FileOps_RepeatedNonClipboardCopyStorage,
         FileOps_RepeatedNonClipboardMoveStorage,
         FileOps_TerminalFactsProjection,
@@ -1381,6 +1382,7 @@ std::wstring_view StepToString(SelfTestState::Step step) noexcept
         case SelfTestState::Step::FileOps_OwnedProductionShutdown: return L"FileOps_OwnedProductionShutdown";
         case SelfTestState::Step::FileOps_CrossVolumeMoveAfterPartialPublicationStorage: return L"FileOps_CrossVolumeMoveAfterPartialPublicationStorage";
         case SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup: return L"FileOps_CrossVolumeMoveAclCleanup";
+        case SelfTestState::Step::FileOps_CrossVolumeMoveMetadataDenied: return L"FileOps_CrossVolumeMoveMetadataDenied";
         case SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage: return L"FileOps_RepeatedNonClipboardCopyStorage";
         case SelfTestState::Step::FileOps_RepeatedNonClipboardMoveStorage: return L"FileOps_RepeatedNonClipboardMoveStorage";
         case SelfTestState::Step::FileOps_TerminalFactsProjection: return L"FileOps_TerminalFactsProjection";
@@ -1730,6 +1732,7 @@ constexpr auto kFileOpsPhaseOrder = std::to_array<SelfTestState::Step>({
     SelfTestState::Step::FileOps_OwnedProductionShutdown,
     SelfTestState::Step::FileOps_CrossVolumeMoveAfterPartialPublicationStorage,
     SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup,
+    SelfTestState::Step::FileOps_CrossVolumeMoveMetadataDenied,
     SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage,
     SelfTestState::Step::FileOps_RepeatedNonClipboardMoveStorage,
     SelfTestState::Step::FileOps_TerminalFactsProjection,               // Completed summary reaches the production popup with independent terminal counts
@@ -2444,9 +2447,10 @@ constexpr std::array<SelfTestState::Step, 1> kFileOpsFamilyOwnedProductionShutdo
 constexpr std::array<SelfTestState::Step, 1> kFileOpsFamilyAdmissionBaseline{{
     SelfTestState::Step::FileOps_AdmissionBaseline,
 }};
-constexpr std::array<SelfTestState::Step, 2> kFileOpsFamilyCrossVolumeMovePartialStorage{{
+constexpr std::array<SelfTestState::Step, 3> kFileOpsFamilyCrossVolumeMovePartialStorage{{
     SelfTestState::Step::FileOps_CrossVolumeMoveAfterPartialPublicationStorage,
     SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup,
+    SelfTestState::Step::FileOps_CrossVolumeMoveMetadataDenied,
 }};
 constexpr std::array<SelfTestState::Step, 2> kFileOpsFamilyRepeatedNonClipboardStorage{{
     SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage,
@@ -19490,6 +19494,7 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             return false;
         }
         case SelfTestState::Step::FileOps_CrossVolumeMoveAclCleanup:
+        case SelfTestState::Step::FileOps_CrossVolumeMoveMetadataDenied:
         {
             static bool inProgress = false;
             if (inProgress)
@@ -19497,17 +19502,21 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             inProgress       = true;
             const auto reset = wil::scope_exit([]() noexcept { inProgress = false; });
             std::wstring unavailable;
-            const bool passed = RunFileOpsCrossVolumeMoveAclCleanup(state, unavailable);
+            const bool inspectMetadata = state.step == SelfTestState::Step::FileOps_CrossVolumeMoveMetadataDenied;
+            const bool passed          = RunFileOpsCrossVolumeMoveAclCleanup(state, unavailable, inspectMetadata);
             if (! passed && unavailable.empty())
             {
-                Fail(L"Cross-volume F6 ACL or removal Retry disagreed with the observed disk and card results.");
+                Fail(inspectMetadata ? L"Cross-volume F6 metadata denial disagreed with the observed disk and card results."
+                                     : L"Cross-volume F6 ACL or removal Retry disagreed with the observed disk and card results.");
                 return true;
             }
             if (passed)
                 RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::passed);
             else
                 RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::skipped, unavailable);
-            NextStep(state, SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage);
+            NextStep(state,
+                     inspectMetadata ? SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage
+                                     : SelfTestState::Step::FileOps_CrossVolumeMoveMetadataDenied);
             return false;
         }
         case SelfTestState::Step::FileOps_RepeatedNonClipboardCopyStorage:
