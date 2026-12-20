@@ -20426,7 +20426,7 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             static bool active = false;
             if (active || ! TryGetFolderWindow(state.mainWindow))
                 return false;
-            active = true;
+            active            = true;
             const auto finish = wil::scope_exit([]() noexcept { active = false; });
             std::wstring unavailable;
             if (! RunFileOpsSmbBridgeNestedCopy(state, unavailable))
@@ -20434,9 +20434,8 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                 Fail(L"The registered SMB Bridge Copy failed. See the File Operations trace.");
                 return true;
             }
-            RecordCurrentPhase(state,
-                               unavailable.empty() ? SelfTest::SelfTestCaseResult::Status::passed : SelfTest::SelfTestCaseResult::Status::skipped,
-                               unavailable);
+            RecordCurrentPhase(
+                state, unavailable.empty() ? SelfTest::SelfTestCaseResult::Status::passed : SelfTest::SelfTestCaseResult::Status::skipped, unavailable);
             NextStep(state, SelfTestState::Step::R0fSmb_BlockedSynchronousCallCancelReturns);
             return false;
         }

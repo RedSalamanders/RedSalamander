@@ -149,6 +149,7 @@
         uint64_t generation  = 0u;
         size_t questions     = 0u;
         size_t beforePrompt  = 0u;
+        uint32_t collected   = 0u;
         uint64_t directories = 0u;
         uint64_t stages      = 0u;
         bool submitted       = false;
@@ -168,6 +169,7 @@
                             ++beforePrompt;
                     directories              = task->_bridgeSourceDirectoryEnumerationCount.load(std::memory_order_acquire);
                     stages                   = task->_perf.bridgeStageCreateCount.load(std::memory_order_acquire);
+                    collected                = prompt->remainingQuestions;
                     const bool exactQuestion = prompt->bucket == Task::ConflictBucket::RegularFileExists &&
                                                PromptHasAction(*prompt, Task::ConflictAction::Overwrite) && prompt->destinationPath == remoteFile.native() &&
                                                holds(current, original);
@@ -181,16 +183,18 @@
                     }
                     submitted =
                         exactQuestion && (! replaceWhileWaiting || swapped) && task->SubmitConflictDecision(generation, Task::ConflictAction::Overwrite, false);
-                    AppendLog(std::format(L"SMB Bridge nested Copy {}: SMB {}.{}, before prompt={}/{}, enumerated={}, stages={}, swapped={}, Replace={}.",
-                                          mode,
-                                          protocol.ProtocolMajorVersion,
-                                          protocol.ProtocolMinorVersion,
-                                          beforePrompt,
-                                          clearCount,
-                                          directories,
-                                          stages,
-                                          swapped,
-                                          submitted));
+                    AppendLog(std::format(
+                        L"SMB Bridge nested Copy {}: SMB {}.{}, before prompt={}/{}, enumerated={}, stages={}, collected={}, swapped={}, Replace={}.",
+                        mode,
+                        protocol.ProtocolMajorVersion,
+                        protocol.ProtocolMinorVersion,
+                        beforePrompt,
+                        clearCount,
+                        directories,
+                        stages,
+                        collected,
+                        swapped,
+                        submitted));
                     if (submitted)
                         return false;
                 }
@@ -236,19 +240,28 @@
                                    summary->indeterminateWorkItemCount == 0u && ! card.hasIndeterminateResult;
         const bool exactResult   = result.hr == (replaceWhileWaiting ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : S_OK) && result.conflictPromptCount == 1u &&
                                    result.bridgeStageCreateCount == copiedCount;
-        AppendLog(std::format(
-            L"SMB Bridge nested Copy {} result: status=0x{:08X}, questions={}, stages={}, files={}, private artifacts={}, disk={}, card='{}', exact card={}.",
-            mode,
-            static_cast<unsigned long>(result.hr),
-            questions,
-            result.bridgeStageCreateCount,
-            files,
-            artifacts,
-            exactDisk,
-            card.resultSummary,
-            exactCard));
-        return submitted && questions == 1u && beforePrompt == clearCount && directories != 0u && stages == clearCount && exactResult && exactDisk &&
-               artifacts == 0u && exactCard;
+        std::vector<State::TaskDiagnosticEntry> diagnostics;
+        operations->CollectDiagnostics(diagnostics);
+        const bool changed = std::ranges::any_of(diagnostics,
+                                                 [&](const auto& entry) noexcept
+        {
+            return entry.taskId == id && entry.category == L"bridge.conflict.collectedItemChanged" &&
+                   entry.status == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && entry.destinationPath == remoteFile.native();
+        });
+        AppendLog(std::format(L"SMB Bridge nested Copy {} result: status=0x{:08X}, questions={}, stages={}, files={}, private artifacts={}, changed={}, "
+                              L"disk={}, card='{}', exact card={}.",
+                              mode,
+                              static_cast<unsigned long>(result.hr),
+                              questions,
+                              result.bridgeStageCreateCount,
+                              files,
+                              artifacts,
+                              changed,
+                              exactDisk,
+                              card.resultSummary,
+                              exactCard));
+        return submitted && questions == 1u && collected == 1u && beforePrompt == clearCount && directories != 0u && stages == clearCount && exactResult &&
+               exactDisk && artifacts == 0u && exactCard && changed == replaceWhileWaiting;
     };
 
     const bool swapped = runSample(true);

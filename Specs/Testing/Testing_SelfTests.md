@@ -1320,7 +1320,7 @@ the same synchronous reporter and counter path as the pointer overload.
   `FileOps_PopupIdleCadence`, `FileOps_IdentityInterlockWaiting`,
   `FileOps_CrossRootLocalCopy`, `FileOps_SmallFileCopyCost`,
   `FileOps_SelectionShapeLocal`, `FileOps_SelectionShapeSmb`, `FileOps_SmbExactRenameProvider`,
-  `FileOps_SmbCorroboratedRenameProvider`, `FileOps_SmbRecycleRefusal`, `FileOps_SmbMixedMove`, `Delete_NasFileIdInfoUnsupportedByName`, `C0_CurlCommittedMutationResponseLost`, `FileOps_ProviderCapabilityMatrix`,
+  `FileOps_SmbCorroboratedRenameProvider`, `FileOps_SmbRecycleRefusal`, `FileOps_SmbMixedMove`, `FileOps_SmbBridgeNestedCopy`, `Delete_NasFileIdInfoUnsupportedByName`, `C0_CurlCommittedMutationResponseLost`, `FileOps_ProviderCapabilityMatrix`,
   `FileOps_RepeatedNonClipboardCopyStorage`, `FileOps_RepeatedNonClipboardMoveStorage`,
   `FileOps_CopyOnlyMoveRetainsSourceWithoutDestinationProof`, `R0fGraph_FakeGraphReadWriteCreateRenameRecycle`,
   `Phase16_RemoteOneDrivePersonalInlineRename`, `Phase16_RemoteSftpInlineRename`,
@@ -1375,6 +1375,13 @@ the same synchronous reporter and counter path as the pointer overload.
   views. The verified NAS case checks one source-only Recycle, zero published stages, unchanged
   destination bytes and the typed source-removal receipt, then purges the recycled test item.
   The log identifies unavailable C: or loopback prerequisites.
+  The exact FileOps_SmbBridgeNestedCopy case uses a fresh child of the registered NTFS loopback
+  subtree with independent backing-path reads. It compares exact file and directory IDs and
+  checks the directory pin, verifies that 64 independent files publish before the first Replace
+  question, and swaps the target for a different file of the same size and last-write time.
+  The card must report the failed replacement alongside the 64 completed copies, with the
+  sources and substitute intact, the old occupant parked, and no stage remnants. An unchanged-target control
+  must complete all 65 copies without stage remnants.
   `Delete_NasFileIdInfoUnsupportedByName` uses an exclusive child of `path.smb.primary` and
   directly answers the Permanent Delete task's corroborated consent under an activation blocker. It
   measures the admission-to-question and answer-to-terminal intervals and checks both the exact
