@@ -490,6 +490,7 @@ BEGIN
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "コピーしました。移動先で公開済みの項目を正確に識別できないため、移動元を保持しました。"
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "コピーしました。名前、サイズ、日時を読み取れないため、移動元を保持しました。"
     IDS_FILEOPS_RETAINED_SOURCE_AUTHORITY "コピーしました。正確に識別できないため、移動元を保持しました。"
+    IDS_FILEOPS_RETAINED_SOURCE_ACCESS_DENIED "削除に必要なアクセスが拒否されたため、移動元の項目を保持しました。"
     IDS_FILEOPS_RETAINED_FOLDER_CHILDREN "未選択または新しく追加された項目があるため、移動元フォルダーを保持しました。"
     IDS_FILEOPS_RETAINED_SOURCE_CLEANUP "コピーしました。条件付き削除が完了しなかったため、移動元を保持しました。"
     IDS_FILEOPS_RETAINED_SOURCE_PLACEHOLDER "コピーしました。クラウドのプレースホルダーについての選択に従い、移動元を保持しました。"

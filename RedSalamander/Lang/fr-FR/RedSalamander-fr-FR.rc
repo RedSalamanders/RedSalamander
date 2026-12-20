@@ -490,6 +490,7 @@ BEGIN
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "Copié ; source conservée car la destination ne peut pas garantir l’identité de l’objet publié."
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "Copié ; source conservée car son nom, sa taille et ses dates n’ont pas pu être lus."
     IDS_FILEOPS_RETAINED_SOURCE_AUTHORITY "Copié ; source conservée car son identité exacte n’est pas disponible."
+    IDS_FILEOPS_RETAINED_SOURCE_ACCESS_DENIED "L’élément d’origine a été conservé car l’accès nécessaire à sa suppression a été refusé."
     IDS_FILEOPS_RETAINED_FOLDER_CHILDREN "Le dossier source a été conservé car il contient un élément non sélectionné ou ajouté depuis."
     IDS_FILEOPS_RETAINED_SOURCE_CLEANUP "Copié ; source conservée car sa suppression conditionnelle n’a pas abouti."
     IDS_FILEOPS_RETAINED_SOURCE_PLACEHOLDER "Copié ; source conservée conformément à votre choix pour l’espace réservé cloud."

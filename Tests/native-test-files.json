@@ -46,6 +46,7 @@
   "RedSalamander/SelfTest/CompareDirectories/CompareDirectoriesEngine.Tests.Runner.h",
   "RedSalamander/SelfTest/FileOperations/FileOperations.Scope.Tests.ChangeAttributes.cpp",
   "RedSalamander/SelfTest/FileOperations/FileOperations.Scope.Tests.DeleteProgress.cpp",
+  "RedSalamander/SelfTest/FileOperations/FileOperations.Scope.Tests.MoveAclCleanup.cpp",
   "RedSalamander/SelfTest/FileOperations/FileOperations.Scope.Tests.ReviewRemediation.cpp",
   "RedSalamander/SelfTest/FileOperations/FileOperations.Tests.FileOperationsSurfaceResources.h",
   "RedSalamander/SelfTest/FileOperations/FolderWindow.FileOperations.Tests.AclDeniedChild.cpp",

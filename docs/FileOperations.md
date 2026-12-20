@@ -233,6 +233,9 @@ If you stop a Move after a file arrives but before verification finishes, the or
 If the copy has arrived but the original could not be removed, **Retry removal** tries
 only that last step. **Keep original** leaves both files in place. If RedSalamander
 cannot confirm the outcome, check both locations before doing anything else.
+If Issues reports that access to remove the original was denied, check permissions
+on the source. **Retry removal** appears when RedSalamander can safely retry removal
+on that exact original.
 A Move to another drive may leave the original without its read-only protection if
 Windows cannot restore it. If you see that warning, check the original file and
 turn **Read-only** back on in **Properties** if needed.
