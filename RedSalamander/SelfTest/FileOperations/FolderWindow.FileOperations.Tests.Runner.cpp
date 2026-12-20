@@ -12071,6 +12071,7 @@ void CALLBACK AlertOverlayLifetimePromptStep(HWND, UINT, UINT_PTR timerId, DWORD
 #include "FolderWindow.FileOperations.Tests.SameObject.cpp"
 #include "FolderWindow.FileOperations.Tests.SmallFileCost.cpp"
 #include "FolderWindow.FileOperations.Tests.Throughput.cpp"
+#include "FolderWindow.FileOperations.Tests.ChangeAttributes.cpp"
 #include "FolderWindow.FileOperations.Tests.VisualGallery.cpp"
 
 [[nodiscard]] std::wstring_view ValidateCompletedTerminalFactsProjection(SelfTestState& state) noexcept
@@ -18883,6 +18884,17 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
     if (state.done.load(std::memory_order_acquire))
     {
         return true;
+    }
+
+    if (state.step == SelfTestState::Step::FileOps_RepeatDecisionContracts && GetEnvVarTrimmed(L"REDSALAMANDER_I69_CHANGE_ATTRIBUTES_CASE") == L"1")
+    {
+        if (! RunI69ChangeAttributes(state))
+        {
+            Fail(L"I69 Change Attributes cancellation, no-op, or read-only restoration report disagreed with disk.");
+            return true;
+        }
+        NextStep(state, SelfTestState::Step::FileOps_CollectedCollisions);
+        return false;
     }
 
     // Keep the very large phase-local test fixtures off this dispatcher frame. In Debug builds,
