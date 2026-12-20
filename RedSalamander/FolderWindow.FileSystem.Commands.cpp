@@ -94,7 +94,7 @@ namespace FolderWindowFileOperationsStateInternal
 {
 SelfTestPausePoint g_changeAttributesAfterFirstItemPausePoint;
 std::atomic<bool> g_changeAttributesFailReadOnlyRestore{false};
-}
+} // namespace FolderWindowFileOperationsStateInternal
 #endif
 
 namespace
@@ -1770,22 +1770,25 @@ void ApplyTimestampOptionsForChangeAttributes(FileSystemBasicInformation& info, 
 
 [[nodiscard]] std::wstring BuildChangeAttributesReportSummary(const FolderWindow::ChangeAttributesReport& report)
 {
-    if (! report.firstReadOnlyRestoreFailure.empty())
-        return FormatStringResource(nullptr, IDS_FMT_CHANGE_ATTRIBUTES_RESTORE_READONLY_FAILED, report.firstReadOnlyRestoreFailure.native());
     if (report.failures == 0u)
     {
         return FormatStringResource(
             nullptr, IDS_FMT_CHANGE_ATTRIBUTES_REPORT, report.itemsProcessed, report.attributesChanged, report.timesChanged, report.streamsRemoved);
     }
 
-    return FormatStringResource(nullptr,
-                                IDS_FMT_CHANGE_ATTRIBUTES_REPORT_FAILURE,
-                                report.itemsProcessed,
-                                report.attributesChanged,
-                                report.timesChanged,
-                                report.streamsRemoved,
-                                report.failures,
-                                static_cast<unsigned long>(static_cast<uint32_t>(report.firstFailure)));
+    std::wstring summary = FormatStringResource(nullptr,
+                                                IDS_FMT_CHANGE_ATTRIBUTES_REPORT_FAILURE,
+                                                report.itemsProcessed,
+                                                report.attributesChanged,
+                                                report.timesChanged,
+                                                report.streamsRemoved,
+                                                report.failures,
+                                                static_cast<unsigned long>(static_cast<uint32_t>(report.firstFailure)));
+    if (report.firstReadOnlyRestoreFailure.empty())
+        return summary;
+
+    return FormatStringResource(nullptr, IDS_FMT_CHANGE_ATTRIBUTES_RESTORE_READONLY_FAILED, report.firstReadOnlyRestoreFailure.native()) + L"\r\n\r\n" +
+           summary;
 }
 
 struct ChangeAttributesTaskPayload final
@@ -1965,7 +1968,7 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
                 restoreHr = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
             else
 #endif
-            if (! SetFileInformationByHandle(readOnlyFile.get(), FileBasicInfo, &update, sizeof(update)))
+                if (! SetFileInformationByHandle(readOnlyFile.get(), FileBasicInfo, &update, sizeof(update)))
                 restoreHr = HRESULT_FROM_WIN32(GetLastError());
         }
         if (FAILED(restoreHr))

@@ -44,6 +44,7 @@
   "RedSalamander/SelfTest/CompareDirectories/CompareDirectoriesEngine.Tests.Cases.SearchAndIndex.cpp",
   "RedSalamander/SelfTest/CompareDirectories/CompareDirectoriesEngine.Tests.Runner.cpp",
   "RedSalamander/SelfTest/CompareDirectories/CompareDirectoriesEngine.Tests.Runner.h",
+  "RedSalamander/SelfTest/FileOperations/FileOperations.Scope.Tests.ChangeAttributes.cpp",
   "RedSalamander/SelfTest/FileOperations/FileOperations.Scope.Tests.DeleteProgress.cpp",
   "RedSalamander/SelfTest/FileOperations/FileOperations.Scope.Tests.ReviewRemediation.cpp",
   "RedSalamander/SelfTest/FileOperations/FileOperations.Tests.FileOperationsSurfaceResources.h",

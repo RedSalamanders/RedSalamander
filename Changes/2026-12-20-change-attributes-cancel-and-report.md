@@ -1,0 +1,1 @@
+- Let the Change Attributes card cancel its running worker. When read-only restoration fails during stream removal, report the affected file alongside the work and failure counts.
