@@ -3852,6 +3852,9 @@ void SetFileOpsSameFileProbeSharingUnenforcedForSelfTest(bool enabled) noexcept;
 // Holds the bridge just before it restores the basic information of the created destination folder at
 // `destinationPath` (empty: never), once that folder's children have finished.
 void SetFileOpsBridgeDirectoryRestorePauseForSelfTest(std::wstring_view destinationPath) noexcept;
+[[nodiscard]] bool ArmFileOpsBridgeMetadataInspectionPauseForSelfTest(std::wstring_view sourcePath) noexcept;
+[[nodiscard]] bool HasFileOpsBridgeMetadataInspectionPauseEnteredForSelfTest(uint64_t taskId) noexcept;
+void ReleaseFileOpsBridgeMetadataInspectionPauseForSelfTest() noexcept;
 bool HasFileOpsBridgeDirectoryRestorePauseEnteredForSelfTest() noexcept;
 void ReleaseFileOpsBridgeDirectoryRestorePauseForSelfTest() noexcept;
 void SetFileOpsSelectedLeafDiscoveryPublishedPauseForSelfTest(bool enabled) noexcept;

@@ -154,6 +154,7 @@ function Get-RSTestRunPlan {
              $CaseFilter -ceq 'FileOps_RepeatDecisionContracts' -or
              $CaseFilter -ceq 'FileOps_ChangeAttributesOutcomes' -or
              $CaseFilter -ceq 'FileOps_CrossVolumeMoveAclCleanup' -or
+             $CaseFilter -ceq 'FileOps_CrossVolumeMoveMetadataDenied' -or
              $CaseFilter -ceq 'FileOps_CollectedCollisions' -or
              $CaseFilter -ceq 'FileOps_AlertOverlayUxAccessibility' -or
              $CaseFilter -ceq 'FileOps_ReviewRemediationContracts' -or

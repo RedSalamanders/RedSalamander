@@ -105,7 +105,7 @@
     Delete_NasFileIdInfoUnsupportedByName supports -NonInteractive. It uses an owned registered
     SMB child and answers the corroborated Permanent Delete question through the task.
     FileOps_ClearCompletedScope also supports -NonInteractive through a private popup and test-owned data.
-    FileOps_CrossVolumeMoveAclCleanup uses the nonactivating F6 command with an NTFS source.
+    FileOps_CrossVolumeMoveAclCleanup and FileOps_CrossVolumeMoveMetadataDenied use the nonactivating F6 command with an NTFS source.
     Select a marked second volume with -AllowAlternateVolumeTestRoot.
     C0_CurlCommittedMutationResponseLost supports -NonInteractive and uses only loopback FTP fixtures.
     FileOps_ProviderCapabilityMatrix supports -NonInteractive through private providers and task controls.

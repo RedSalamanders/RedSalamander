@@ -1,5 +1,5 @@
 // Included by the ENABLE_TESTS File Operations coordinator.
-[[nodiscard]] bool RunFileOpsCrossVolumeMoveAclCleanup(SelfTestState& state, std::wstring& unavailable) noexcept
+[[nodiscard]] bool RunFileOpsCrossVolumeMoveAclCase(SelfTestState& state, std::wstring& unavailable, bool inspectMetadata) noexcept
 {
     using State              = FolderWindow::FileOperationState;
     using Task               = State::Task;
@@ -24,7 +24,7 @@
     if (! alternate)
         return false;
 
-    const auto root         = state.tempRoot / std::format(L"i69-f6-attributes-{}", GetTickCount64());
+    const auto root         = state.tempRoot / std::format(L"i69-f6-{}-{}", inspectMetadata ? L"metadata" : L"attributes", GetTickCount64());
     const auto sourceRoot   = root / L"source";
     const auto destination  = alternate.value() / root.filename();
     bool passed             = false;
@@ -76,7 +76,23 @@
         HostSetTestPromptResultOverride(promptOverride);
     });
     ThroughputCaseScope scope(state, operations);
-    EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy = true;
+    auto& settings              = EnsureFileOperationsSettingsForSelfTest();
+    const auto oldTransferLimit = settings.maxParallelTransfers;
+    if (inspectMetadata)
+    {
+        settings.maxParallelTransfers = 1u;
+        folder->ApplyFileOperationSettings();
+        operations->SetAutoDismissSuccess(false);
+    }
+    const auto restoreTransferLimit = wil::scope_exit([&]() noexcept
+    {
+        if (inspectMetadata)
+        {
+            settings.maxParallelTransfers = oldTransferLimit;
+            folder->ApplyFileOperationSettings();
+        }
+    });
+    settings.verifyAfterCopy        = true;
     if (! g_settings.confirmations)
         g_settings.confirmations.emplace();
     g_settings.confirmations->confirmOn.move = false;
@@ -89,14 +105,27 @@
     const auto ordinaryOutput               = destination / ordinary.filename();
     const auto readOnlyOutput               = destination / readOnly.filename();
     const auto retryOutput                  = destination / retrySource.filename();
+    const auto metadataSource               = sourceRoot / L"02-metadata-denied.bin";
+    const auto metadataOutput               = destination / metadataSource.filename();
+    const auto metadataStream               = std::filesystem::path(metadataSource.native() + L":F24-proof");
     constexpr std::string_view ordinaryText = "ordinary F6 source";
     constexpr std::string_view readOnlyText = "read-only F6 source with attribute-write access denied";
     constexpr std::string_view retryText    = "F6 source for the known refusal at the removal stage";
-    if (! RecreateEmptyDirectory(sourceRoot) || ! RecreateEmptyDirectory(destination) || ! SelfTest::WriteTextFile(ordinary, ordinaryText) ||
-        ! SelfTest::WriteTextFile(readOnly, readOnlyText) || ! SelfTest::WriteTextFile(retrySource, retryText) ||
-        ! SetFileAttributesW(readOnly.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE) ||
-        ! SetFileAttributesW(retrySource.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE))
-        return reject(L"the three small fixtures could not be seeded");
+    constexpr std::string_view metadataText = "F24 original data";
+    constexpr std::string_view streamText   = "F24 alternate stream data";
+    if (! RecreateEmptyDirectory(sourceRoot) || ! RecreateEmptyDirectory(destination) || ! SelfTest::WriteTextFile(ordinary, ordinaryText))
+        return reject(L"the disposable F6 roots or ordinary fixture could not be seeded");
+    if (inspectMetadata)
+    {
+        if (! SelfTest::WriteTextFile(metadataSource, metadataText) || ! SelfTest::WriteTextFile(metadataStream, streamText))
+            return reject(L"the F24 original or its named stream could not be seeded");
+    }
+    else if (! SelfTest::WriteTextFile(readOnly, readOnlyText) || ! SelfTest::WriteTextFile(retrySource, retryText) ||
+             ! SetFileAttributesW(readOnly.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE) ||
+             ! SetFileAttributesW(retrySource.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE))
+    {
+        return reject(L"the two read-only F6 fixtures could not be seeded");
+    }
 
     const auto sameId = [](const FILE_ID_INFO& left, const FILE_ID_INFO& right) noexcept
     { return left.VolumeSerialNumber == right.VolumeSerialNumber && std::ranges::equal(left.FileId.Identifier, right.FileId.Identifier); };
@@ -175,7 +204,7 @@
             AppendLog(L"I69 F6 ACL restore failed; the disposable run was retained.");
         }
     });
-    const auto denyAttributes    = [&](const std::filesystem::path& path, SavedDacl& permission) noexcept
+    const auto denyAccess        = [&](const std::filesystem::path& path, DWORD deniedRight, SavedDacl& permission) noexcept
     {
         permission.path = path;
         wil::unique_hfile file(CreateFileW(
@@ -195,7 +224,7 @@
         if (! CreateWellKnownSid(WinWorldSid, nullptr, sid.data(), &sidSize))
             return false;
         EXPLICIT_ACCESSW entry{};
-        entry.grfAccessPermissions = FILE_WRITE_ATTRIBUTES;
+        entry.grfAccessPermissions = deniedRight;
         entry.grfAccessMode        = DENY_ACCESS;
         entry.grfInheritance       = NO_INHERITANCE;
         entry.Trustee.TrusteeForm  = TRUSTEE_IS_SID;
@@ -211,15 +240,27 @@
         file.reset();
         const wil::unique_hfile deleteAccess(
             CreateFileW(path.c_str(), DELETE | FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-        const wil::unique_hfile attributeAccess(
-            CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-        const DWORD attributeError = attributeAccess ? ERROR_SUCCESS : GetLastError();
-        AppendLog(std::format(
-            L"I69 F6 ACL {}: DELETE={}, FILE_WRITE_ATTRIBUTES error={}.", path.filename().native(), static_cast<bool>(deleteAccess), attributeError));
-        return deleteAccess && ! attributeAccess && attributeError == ERROR_ACCESS_DENIED;
+        const wil::unique_hfile restrictedAccess(
+            CreateFileW(path.c_str(), deniedRight, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        const DWORD accessError = restrictedAccess ? ERROR_SUCCESS : GetLastError();
+        AppendLog(std::format(L"I69 F6 ACL {}: DELETE={}, requested access=0x{:X}, error={}.",
+                              path.filename().native(),
+                              static_cast<bool>(deleteAccess),
+                              deniedRight,
+                              accessError));
+        return deleteAccess && ! restrictedAccess && accessError == ERROR_ACCESS_DENIED;
     };
-    if (! denyAttributes(ordinary, permissions[0]) || ! denyAttributes(readOnly, permissions[1]))
+    if (! inspectMetadata && (! denyAccess(ordinary, FILE_WRITE_ATTRIBUTES, permissions[0]) || ! denyAccess(readOnly, FILE_WRITE_ATTRIBUTES, permissions[1])))
         return reject(L"the NTFS ACL did not grant Delete and deny attribute writes on both originals");
+
+    const auto containsOnly = [](const auto& directory, auto expected) noexcept
+    {
+        std::error_code error;
+        std::vector<std::filesystem::path> observed;
+        for (std::filesystem::directory_iterator item(directory, error), end; ! error && item != end; item.increment(error))
+            observed.push_back(item->path());
+        return ! error && std::ranges::is_permutation(observed, expected);
+    };
 
     folder->SetFolderPath(Pane::Left, sourceRoot);
     folder->SetFolderPath(Pane::Right, destination);
@@ -239,7 +280,7 @@
             return std::ranges::any_of(paths, [&](const auto& path) { return path.filename().native() == name; });
         }, true);
         const auto targets = folder->DebugGetPaneCommandTargetPathsForSelfTest(Pane::Left);
-        if (! std::ranges::is_permutation(targets, paths))
+        if (inspectMetadata ? ! std::ranges::equal(targets, paths) : ! std::ranges::is_permutation(targets, paths))
             return std::nullopt;
         SendMessageW(state.mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_MOVE_TO_OTHER, 0), 0);
         std::vector<Task*> active;
@@ -265,6 +306,98 @@
             AppendLog(done.timeoutDiagnostic);
         return done.conditionMet;
     };
+
+    if (inspectMetadata)
+    {
+        const auto initialOriginal = proveFile(metadataSource);
+        if (! hasBytes(initialOriginal, metadataText) || ! hasBytes(proveFile(metadataStream), streamText))
+            return reject(L"the F24 original or named stream was unreadable before the Move");
+        if (! ArmFileOpsBridgeMetadataInspectionPauseForSelfTest(metadataSource.native()))
+            return reject(L"the exact source metadata inspection could not be paused");
+        const auto releaseInspection = wil::scope_exit([]() noexcept { ReleaseFileOpsBridgeMetadataInspectionPauseForSelfTest(); });
+        const auto metadataTask      = startF6(std::array{ordinary, metadataSource});
+        if (! metadataTask)
+            return reject(L"the ordered two-file F24 Move was not admitted");
+
+        const auto atInspection = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+            return HasFileOpsBridgeMetadataInspectionPauseEnteredForSelfTest(metadataTask.value()) || state.completedTasks.contains(metadataTask.value());
+        }, {.timeout = SelfTest::Scale(std::chrono::seconds(30)), .operationName = L"F24 second source bound after first Move"});
+        auto* const task        = operations->FindTask(metadataTask.value());
+        const bool atGate       = atInspection.conditionMet && HasFileOpsBridgeMetadataInspectionPauseEnteredForSelfTest(metadataTask.value());
+        const bool firstMoved   = atGate && task && absent(ordinary) && hasBytes(proveFile(ordinaryOutput), ordinaryText) &&
+                                  task->_perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 1u &&
+                                  task->_perf.bridgePublicationCount.load(std::memory_order_acquire) == 1u;
+        if (! firstMoved || ! containsOnly(destination, std::array{ordinaryOutput}) || ! denyAccess(metadataSource, FILE_READ_EA, permissions[0]) ||
+            ! hasBytes(proveFile(metadataSource), metadataText) || ! hasBytes(proveFile(metadataStream), streamText))
+        {
+            if (task)
+                task->RequestCancel();
+            return reject(L"the first publication or the real ACL denial with readable data and stream was not established");
+        }
+        AppendLog(L"I69 F24: first source removed and first verified copy present before applying the metadata denial. Original data and stream are readable.");
+        ReleaseFileOpsBridgeMetadataInspectionPauseForSelfTest();
+        if (! waitForCompletion(metadataTask.value()))
+            return reject(L"the F24 Move did not reach a terminal result");
+
+        const auto& result = state.completedTasks.at(metadataTask.value());
+        const auto summary = FindNotesCompletedSummary(operations, metadataTask.value());
+        FileOperationsPopupInternal::TaskSnapshot card{};
+        const auto original = proveFile(metadataSource);
+        const bool sourceExact =
+            hasBytes(original, metadataText) && sameId(original->id, initialOriginal->id) && hasBytes(proveFile(metadataStream), streamText);
+        const bool diskExact        = sourceExact && absent(ordinary) && hasBytes(proveFile(ordinaryOutput), ordinaryText) && absent(metadataOutput) &&
+                                      containsOnly(sourceRoot, std::array{metadataSource}) && containsOnly(destination, std::array{ordinaryOutput}) &&
+                                      containsOnly(alternate.value(), std::array{destination});
+        const bool inspectionDenied = summary && std::ranges::any_of(summary->issueDiagnostics,
+                                                                     [&](const auto& issue)
+        {
+            return issue.category == L"bridge.metadata.inspect" && issue.status == denied &&
+                   issue.userText.messageId == IDS_FILEOPS_DIAG_SOURCE_METADATA_UNAVAILABLE &&
+                   std::filesystem::path(issue.sourcePath).filename() == metadataSource.filename() &&
+                   std::filesystem::path(issue.destinationPath).filename() == metadataOutput.filename();
+        });
+        const bool typedExact       = result.sourceItemResults.size() == 2u && result.sourceItemResults[0] && result.sourceItemResults[1] &&
+                                      result.sourceItemResults[0]->sourceDisposition == FileOperations::SourceDisposition::Removed &&
+                                      result.sourceItemResults[0]->publication == FileOperations::PublicationState::Published &&
+                                      result.sourceItemResults[1]->status == denied &&
+                                      result.sourceItemResults[1]->completion == FileOperations::ItemCompletion::Failed &&
+                                      result.sourceItemResults[1]->sourceDisposition == FileOperations::SourceDisposition::Retained &&
+                                      (result.sourceItemResults[1]->publication == FileOperations::PublicationState::NotAttempted ||
+                                       result.sourceItemResults[1]->publication == FileOperations::PublicationState::NotPublished) &&
+                                      (result.sourceItemResults[1]->ownedStageDisposition == FileOperations::OwnedStageDisposition::NotApplicable ||
+                                       result.sourceItemResults[1]->ownedStageDisposition == FileOperations::OwnedStageDisposition::NotCreated);
+        const auto expected         = FormatEmbeddedStringResource(nullptr,
+                                                                   IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN,
+                                                                   FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_MOVED, 1u),
+                                                                   FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_FAILED, 1u));
+        const bool cardMatches = summary && TryGetPopupTaskSnapshot(operations, metadataTask.value(), card) && card.finished &&
+                                 card.completedSummaryProjected && card.resultSummary == expected && summary->resultSummary == expected &&
+                                 summary->failedItemCount == 1u && card.verifiedItemCount == 1u && card.publishedItemCount == 1u &&
+                                 card.removedSourceCount == 1u && card.retainedSourceCount == 1u && card.skippedItemCount == 0u && card.hasProjectableIssues &&
+                                 ! card.hasIndeterminateResult;
+        AppendLog(std::format(L"I69 F24: originalAndStreamExact={} diskExact={} inspectionDenied={} typedExact={} stages={} prompts={} status=0x{:08X}.",
+                              sourceExact,
+                              diskExact,
+                              inspectionDenied,
+                              typedExact,
+                              result.bridgeStageCreateCount,
+                              result.conflictPromptCount,
+                              static_cast<unsigned long>(result.hr)));
+        AppendLog(std::format(L"I69 F24 card: '{}' published={} removed={} retained={} verified={} exact={}.",
+                              card.resultSummary,
+                              card.publishedItemCount,
+                              card.removedSourceCount,
+                              card.retainedSourceCount,
+                              card.verifiedItemCount,
+                              cardMatches));
+        if (! diskExact || ! inspectionDenied || ! typedExact || ! cardMatches || ! FAILED(result.hr) || result.bridgeStageCreateCount != 1u ||
+            result.conflictPromptCount != 0u || GetForegroundWindow() != foreground || ! restoreDacls())
+            return reject(L"F24 did not prove the real metadata failure, mixed result and unpublished second target");
+        AppendLog(L"I69 F24: no second destination or stage created, original DACL restored.");
+        passed = true;
+        return true;
+    }
+
     const auto aclTask = startF6(std::array{ordinary, readOnly});
     if (! aclTask || ! waitForCompletion(aclTask.value()))
         return reject(L"the two-file ACL F6 command did not complete");
@@ -365,14 +498,6 @@
         ! stableOutput || ! absent(retrySource) || ! retryCardMatches || GetForegroundWindow() != foreground)
         return reject(L"the removal Retry repeated Copy or disagreed with the measured result");
 
-    const auto containsOnly = [](const auto& directory, auto expected) noexcept
-    {
-        std::error_code error;
-        std::vector<std::filesystem::path> observed;
-        for (std::filesystem::directory_iterator item(directory, error), end; ! error && item != end; item.increment(error))
-            observed.push_back(item->path());
-        return ! error && std::ranges::is_permutation(observed, expected);
-    };
     if (! containsOnly(sourceRoot, std::array{readOnly}) || ! containsOnly(destination, std::array{ordinaryOutput, readOnlyOutput, retryOutput}) ||
         ! containsOnly(alternate.value(), std::array{destination}) || ! restoreDacls())
         return reject(L"the fixture had an unexpected file or the original DACL could not be restored");

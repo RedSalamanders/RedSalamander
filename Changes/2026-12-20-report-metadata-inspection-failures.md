@@ -1,0 +1,1 @@
+- Record a metadata inspection refusal as a failed item in Copy and Move results, with the original kept and already completed items counted.
