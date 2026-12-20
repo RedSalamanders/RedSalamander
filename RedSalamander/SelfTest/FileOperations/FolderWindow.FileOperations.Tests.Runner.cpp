@@ -12061,7 +12061,6 @@ void CALLBACK AlertOverlayLifetimePromptStep(HWND, UINT, UINT_PTR timerId, DWORD
 #include "FolderWindow.FileOperations.Tests.DecisionMirror.cpp"
 #include "FolderWindow.FileOperations.Tests.DiscoveryClosure.cpp"
 [[nodiscard]] std::optional<std::wstring> ResolveSmbSelfTestRootForSelfTest(std::wstring& unavailableReason) noexcept;
-#include "FileOperations.Scope.Tests.ChangeAttributes.cpp"
 #include "FolderWindow.FileOperations.Tests.IdentityLess.cpp"
 #include "FolderWindow.FileOperations.Tests.IntegratedPresentationPerf.cpp"
 #include "FolderWindow.FileOperations.Tests.IssuesProjection.cpp"
@@ -12077,6 +12076,9 @@ void CALLBACK AlertOverlayLifetimePromptStep(HWND, UINT, UINT_PTR timerId, DWORD
 #include "FolderWindow.FileOperations.Tests.SmallFileCost.cpp"
 #include "FolderWindow.FileOperations.Tests.Throughput.cpp"
 #include "FolderWindow.FileOperations.Tests.VisualGallery.cpp"
+
+// Change Attributes reuses the fixture helpers above.
+#include "FileOperations.Scope.Tests.ChangeAttributes.cpp"
 
 [[nodiscard]] std::wstring_view ValidateCompletedTerminalFactsProjection(SelfTestState& state) noexcept
 {

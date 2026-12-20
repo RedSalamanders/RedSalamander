@@ -1951,7 +1951,7 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
 #ifdef ENABLE_TESTS
     bool failReadOnlyRestore = false;
 #endif
-    const auto restore   = wil::scope_exit([&]() noexcept
+    const auto restore = wil::scope_exit([&]() noexcept
     {
         if (! restoreReadOnly)
             return;
