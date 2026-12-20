@@ -552,6 +552,7 @@
     <None Include="SelfTest\FileOperations\FolderWindow.FileOperations.Tests.Throughput.cpp" />
     <None Include="SelfTest\FileOperations\FileOperations.Scope.Tests.ChangeAttributes.cpp" />
     <None Include="SelfTest\FileOperations\FileOperations.Scope.Tests.MoveAclCleanup.cpp" />
+    <None Include="SelfTest\FileOperations\FileOperations.Scope.Tests.SmbBridgeNestedCopy.cpp" />
     <None Include="SelfTest\FileOperations\FolderWindow.FileOperations.Tests.ItemResultReducer.cpp" />
     <None Include="SelfTest\FileOperations\FolderWindow.FileOperations.Tests.IssuesProjection.cpp" />
     <None Include="SelfTest\FileOperations\FolderWindow.FileOperations.Tests.PathDetailFocus.cpp" />

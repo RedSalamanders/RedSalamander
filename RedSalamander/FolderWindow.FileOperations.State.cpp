@@ -18405,6 +18405,7 @@ struct CrossFileSystemBridge
         unsigned long sourceAttributes = 0u;
         uint32_t remainingQuestions    = 0u;
         bool fullDirectoryChain        = false;
+        bool smbDirectoryChain         = false;
         bool admittedMoveDestination   = false;
         std::vector<DeferredCopyDirectoryIdentity> directoryChain;
         std::vector<DeferredCopyDirectories::value_type*> directorySummaries;
@@ -21877,12 +21878,13 @@ struct CrossFileSystemBridge
                (destinationAttributes & directoryShape) == FILE_ATTRIBUTE_DIRECTORY;
     }
 
-    [[nodiscard]] static bool ReadDeferredCopyDirectory(const std::filesystem::path& directory,
+    [[nodiscard]] static bool ReadDeferredCopyDirectory(std::wstring_view directory,
                                                         bool verifySpelling,
                                                         std::vector<DeferredCopyDirectoryIdentity>& identities,
-                                                        std::vector<wil::unique_hfile>* pins) noexcept
+                                                        std::vector<wil::unique_hfile>* pins,
+                                                        bool smb = false) noexcept
     {
-        const auto path    = Common::Paths::ToExtendedWin32Path(directory.native());
+        const auto path    = Common::Paths::ToExtendedWin32Path(directory);
         const DWORD share  = FILE_SHARE_READ | FILE_SHARE_WRITE | (pins == nullptr ? FILE_SHARE_DELETE : 0u);
         const DWORD access = FILE_READ_ATTRIBUTES | (pins == nullptr ? 0u : FILE_LIST_DIRECTORY);
         wil::unique_hfile handle(
@@ -21894,6 +21896,16 @@ struct CrossFileSystemBridge
             ! GetFileInformationByHandleEx(handle.get(), FileIdInfo, &id, sizeof(id)) ||
             std::ranges::all_of(id.FileId.Identifier, [](unsigned char part) noexcept { return part == 0u; }))
             return false;
+        if (smb)
+        {
+            FILE_REMOTE_PROTOCOL_INFO protocol{};
+            constexpr ULONG smbProtocol = 0x00020000u; // WNNC_NET_SMB.
+            if (! GetFileInformationByHandleEx(handle.get(), FileRemoteProtocolInfo, &protocol, sizeof(protocol)) || protocol.StructureVersion < 2u ||
+                protocol.StructureSize < sizeof(protocol) || protocol.Protocol != smbProtocol || protocol.ProtocolMajorVersion < 2u ||
+                (protocol.Flags & REMOTE_PROTOCOL_INFO_FLAG_OFFLINE) != 0u ||
+                (protocol.ProtocolSpecific.Smb2.Share.Capabilities & RPI_FLAG_SMB2_SHARECAP_DFS) != 0u)
+                return false;
+        }
         if (verifySpelling)
         {
             wil::unique_cotaskmem_string normalized;
@@ -21926,7 +21938,7 @@ struct CrossFileSystemBridge
         if (! parent.is_absolute())
             return false;
         if (! fullChain)
-            return ReadDeferredCopyDirectory(parent, true, identities, pins);
+            return ReadDeferredCopyDirectory(parent.native(), true, identities, pins);
 
         if (! CanPinDeferredCopyDirectoryChain(parent))
             return false;
@@ -21937,7 +21949,41 @@ struct CrossFileSystemBridge
             if (leaf.empty() || leaf == L"." || leaf == L"..")
                 return false;
             current /= leaf;
-            if (! ReadDeferredCopyDirectory(current, current == parent, identities, pins))
+            if (! ReadDeferredCopyDirectory(current.native(), current == parent, identities, pins))
+                return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] static bool ReadDeferredCopySmbDirectoryChain(const std::filesystem::path& parent,
+                                                                std::vector<DeferredCopyDirectoryIdentity>& identities,
+                                                                std::vector<wil::unique_hfile>* pins) noexcept
+    {
+        const auto extended  = Common::Paths::ToExtendedWin32Path(parent.native());
+        const auto shareRoot = TryGetUncShareRootBoundary(extended);
+        if (! shareRoot || extended.size() <= shareRoot->size() || ! extended.starts_with(*shareRoot))
+            return false;
+        const auto relative = std::wstring_view(extended).substr(shareRoot->size() + 1u);
+        if (relative.empty() || std::ranges::count(relative, L'\\') >= kMaxDeferredCopyDirectoryDepth)
+            return false;
+
+        // Pin the share root and each plain ancestor in path order. An SMB path that
+        // resolves through a referral or cannot prove a stable directory stays inline.
+        const size_t rootIndex = identities.size();
+        if (! ReadDeferredCopyDirectory(*shareRoot, true, identities, pins, true))
+            return false;
+        size_t end = shareRoot->size();
+        for (const auto part : relative | std::views::split(L'\\'))
+        {
+            const std::wstring_view leaf(part.begin(), part.end());
+            if (! Common::Paths::IsSingleChildPathComponent(leaf) || leaf.find_first_of(L":*?\"<>|") != std::wstring_view::npos)
+                return false;
+            end += leaf.size() + 1u;
+            if (! ReadDeferredCopyDirectory(std::wstring_view(extended).substr(0u, end), true, identities, pins, true) ||
+                identities.back().volume != identities[rootIndex].volume)
+                return false;
+            const auto ancestors = std::span(identities).subspan(rootIndex, identities.size() - rootIndex - 1u);
+            if (std::ranges::find(ancestors, identities.back()) != ancestors.end())
                 return false;
         }
         return true;
@@ -21951,6 +21997,8 @@ struct CrossFileSystemBridge
         const auto readParent = [&](const std::wstring& path) noexcept
         {
             const auto directory = std::filesystem::path(path).parent_path();
+            if (collision.smbDirectoryChain)
+                return ReadDeferredCopySmbDirectoryChain(directory, observed, pins);
             if (collision.fullDirectoryChain || pins == nullptr)
                 return ReadDeferredCopyDirectoryChain(directory, collision.fullDirectoryChain, observed, pins);
             std::vector<DeferredCopyDirectoryIdentity> fullChain;
@@ -22120,8 +22168,21 @@ struct CrossFileSystemBridge
 
         std::vector<DeferredCopyDirectoryIdentity> directoryChain;
         std::vector<wil::unique_hfile> directoryPins;
-        const bool fullChain = sourceLocked || std::filesystem::path(sourcePath).parent_path() != std::filesystem::path(rootSourcePath);
-        if (! CaptureDeferredCopyParents(sourcePath, destinationPath, fullChain, directoryChain, directoryPins))
+        const auto sourceParent = std::filesystem::path(sourcePath).parent_path();
+        const bool fullChain    = sourceLocked || sourceParent != std::filesystem::path(rootSourcePath);
+        bool smbChain           = false;
+        if (fullChain && ! sourceLocked && ! nativeOwner && task.GetOperation() == FILESYSTEM_COPY && Common::Paths::IsUncWindowsPath(sourcePath) &&
+            Common::Paths::IsUncWindowsPath(destinationPath) && FileOperations::QualifiedEndpointsReferToSameRoot(sourceEndpoint, destinationEndpoint))
+        {
+            const auto sourceShare = TryGetUncShareRootBoundary(Common::Paths::ToExtendedWin32Path(sourcePath));
+            const auto targetShare = TryGetUncShareRootBoundary(Common::Paths::ToExtendedWin32Path(destinationPath));
+            smbChain               = sourceShare && sourceShare == targetShare;
+        }
+        const bool captured = smbChain
+                                  ? ReadDeferredCopySmbDirectoryChain(sourceParent, directoryChain, &directoryPins) &&
+                                        ReadDeferredCopySmbDirectoryChain(std::filesystem::path(destinationPath).parent_path(), directoryChain, &directoryPins)
+                                  : CaptureDeferredCopyParents(sourcePath, destinationPath, fullChain, directoryChain, directoryPins);
+        if (! captured)
             return false;
 
         Task::MoveCollisionFacts source;
@@ -22221,6 +22282,7 @@ struct CrossFileSystemBridge
                                                   .destination        = std::move(destination),
                                                   .sourceAttributes   = sourceAttributes,
                                                   .fullDirectoryChain = fullChain,
+                                                  .smbDirectoryChain  = smbChain,
                                                   .directoryChain     = std::move(directoryChain),
                                                   .directorySummaries = std::move(directorySummaries),
                                                   .lockedSource       = lockedSource});

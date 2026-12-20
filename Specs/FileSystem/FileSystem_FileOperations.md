@@ -1723,9 +1723,13 @@ The provider owns discovery. Replay outstanding files after workers finish. Star
 their receipts at the first unused ID. Count each size and outcome once, including
 earlier Skips that require no file transfer.
 Reuse ordinary per-file policy, including Verify when requested and Keep both.
-Require distinct files with matching actual names, stable revisions and unchanged plain parents. For
-nested existing folders, also check the full plain path on each fixed drive, up to 32
-components per side. New folders, links and unproved paths use the ordinary question.
+Require distinct files with matching actual names, stable revisions and unchanged plain parents.
+For nested existing folders on fixed drives check the full plain path, up to 32 components per side.
+Bridge Copy can collect within one direct SMB 2 or later UNC share when the share root and
+every ancestor on both sides have exact normalized names and stable directory IDs within
+the same depth limit. Require an online non-DFS share. Recheck both chains after consent and hold directory handles that
+exclude delete sharing during stage creation and publication. New folders, links and unproved
+paths use the ordinary question.
 Retain only paths and facts, up to 512 conflicts and 4 MiB including identity data.
 At capacity, log the reason once before any overflowing worker asks. Explain the early question
 on the card and pane mirror once, even with Notes off. Route presets and matching answers

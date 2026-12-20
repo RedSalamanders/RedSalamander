@@ -183,7 +183,11 @@ A direct rename still asks as it goes.
 
 When you copy one folder into an existing folder on the same local drive, files directly
 inside it can wait for an answer while other files copy. With **Verify** on, files in
-existing subfolders can wait too. **Conflicts left to check** includes the current file.
+existing subfolders can wait too. A Bridge Copy within one SMB share can also collect
+conflicts in existing subfolders when the server provides stable file and directory IDs
+and RedSalamander can hold both directory paths in place. If someone swaps the target
+while a collected question is open, the answer cannot replace the new file.
+**Conflicts left to check** includes the current file.
 If the list fills up or a file needs an immediate decision, you may see a question earlier.
 
 **Skip item** with **Apply to all** covers matching conflicts already on the list and any
