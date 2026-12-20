@@ -718,6 +718,7 @@ struct SelfTestState
         FileOps_ReviewRemediationContracts,
         FileOps_IdentityInterlockWaiting,
         FileOps_RepeatDecisionContracts,
+        FileOps_ChangeAttributesOutcomes,
         FileOps_CollectedCollisions,
         FileOps_SkipCountingPresentation,
         FileOps_PermanentDeleteCompletionProgress,
@@ -1371,6 +1372,7 @@ std::wstring_view StepToString(SelfTestState::Step step) noexcept
         case SelfTestState::Step::FileOps_ReviewRemediationContracts: return L"FileOps_ReviewRemediationContracts";
         case SelfTestState::Step::FileOps_IdentityInterlockWaiting: return L"FileOps_IdentityInterlockWaiting";
         case SelfTestState::Step::FileOps_RepeatDecisionContracts: return L"FileOps_RepeatDecisionContracts";
+        case SelfTestState::Step::FileOps_ChangeAttributesOutcomes: return L"FileOps_ChangeAttributesOutcomes";
         case SelfTestState::Step::FileOps_CollectedCollisions: return L"FileOps_CollectedCollisions";
         case SelfTestState::Step::FileOps_SkipCountingPresentation: return L"FileOps_SkipCountingPresentation";
         case SelfTestState::Step::FileOps_PermanentDeleteCompletionProgress: return L"FileOps_PermanentDeleteCompletionProgress";
@@ -1718,6 +1720,7 @@ constexpr auto kFileOpsPhaseOrder = std::to_array<SelfTestState::Step>({
     SelfTestState::Step::FileOps_ReviewRemediationContracts,
     SelfTestState::Step::FileOps_IdentityInterlockWaiting,
     SelfTestState::Step::FileOps_RepeatDecisionContracts,
+    SelfTestState::Step::FileOps_ChangeAttributesOutcomes,
     SelfTestState::Step::FileOps_CollectedCollisions,
     SelfTestState::Step::FileOps_SkipCountingPresentation,
     SelfTestState::Step::FileOps_PermanentDeleteCompletionProgress,
@@ -2418,13 +2421,14 @@ struct FileOpsFamilyDefinition
 constexpr std::array<SelfTestState::Step, 1> kFileOpsFamilyQueuedAdmissionContracts{{
     SelfTestState::Step::FileOps_QueuedAdmissionContracts,
 }};
-constexpr std::array<SelfTestState::Step, 8> kFileOpsFamilySafetyRemediationContracts{{
+constexpr std::array<SelfTestState::Step, 9> kFileOpsFamilySafetyRemediationContracts{{
     SelfTestState::Step::FileOps_SafetyRemediationContracts,
     SelfTestState::Step::FileOps_ConflictMessageText,
     SelfTestState::Step::FileOps_LocalAncestryMarkerProofCost,
     SelfTestState::Step::FileOps_ReviewRemediationContracts,
     SelfTestState::Step::FileOps_IdentityInterlockWaiting,
     SelfTestState::Step::FileOps_RepeatDecisionContracts,
+    SelfTestState::Step::FileOps_ChangeAttributesOutcomes,
     SelfTestState::Step::FileOps_SkipCountingPresentation,
     SelfTestState::Step::FileOps_PermanentDeleteCompletionProgress,
 }};
@@ -12073,6 +12077,9 @@ void CALLBACK AlertOverlayLifetimePromptStep(HWND, UINT, UINT_PTR timerId, DWORD
 #include "FolderWindow.FileOperations.Tests.Throughput.cpp"
 #include "FolderWindow.FileOperations.Tests.VisualGallery.cpp"
 
+// Change Attributes reuses the fixture helpers above.
+#include "FileOperations.Scope.Tests.ChangeAttributes.cpp"
+
 [[nodiscard]] std::wstring_view ValidateCompletedTerminalFactsProjection(SelfTestState& state) noexcept
 {
     using Summary  = FolderWindow::FileOperationState::CompletedTaskSummary;
@@ -18885,6 +18892,23 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
         return true;
     }
 
+    if (state.step == SelfTestState::Step::FileOps_ChangeAttributesOutcomes)
+    {
+        static bool inProgress = false;
+        if (inProgress)
+            return false;
+        inProgress       = true;
+        const auto reset = wil::scope_exit([]() noexcept { inProgress = false; });
+        if (! RunFileOpsChangeAttributesOutcomes(state))
+        {
+            Fail(L"Change Attributes cancellation, no-op, or read-only restoration report disagreed with disk.");
+            return true;
+        }
+        RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::passed);
+        NextStep(state, SelfTestState::Step::FileOps_CollectedCollisions);
+        return false;
+    }
+
     // Keep the very large phase-local test fixtures off this dispatcher frame. In Debug builds,
     // placing every included phase in this one switch made Tick reserve roughly 780 KiB and left
     // too little of the default 1 MiB UI-thread stack for nested popup rendering.
@@ -19346,7 +19370,7 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
                 ! check(L"Keep Both nested repeat", [&] { return RunFileOpsKeepBothNestedRepeatChecks(state); }))
                 return true;
             RecordCurrentPhase(state, SelfTest::SelfTestCaseResult::Status::passed);
-            NextStep(state, SelfTestState::Step::FileOps_CollectedCollisions);
+            NextStep(state, SelfTestState::Step::FileOps_ChangeAttributesOutcomes);
             return false;
         }
         case SelfTestState::Step::FileOps_CollectedCollisions:

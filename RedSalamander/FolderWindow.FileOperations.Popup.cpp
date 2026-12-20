@@ -1683,7 +1683,6 @@ void PublishPlannedItemTotalAfterDiscovery(FileOperationsPopupInternal::TaskSnap
     switch (kind)
     {
         case Kind::TaskPause:
-        case Kind::TaskCancel:
         case Kind::TaskStartNow:
         case Kind::TaskQueueMoveUp:
         case Kind::TaskQueueMoveDown:
@@ -1705,6 +1704,7 @@ void PublishPlannedItemTotalAfterDiscovery(FileOperationsPopupInternal::TaskSnap
         case Kind::TaskShowLog:
         case Kind::TaskExportIssues:
         case Kind::TaskCompletedMore:
+        case Kind::TaskCancel: // The handler also resolves live informational tasks.
         case Kind::TaskDismiss:
         case Kind::FooterOptions:
         case Kind::TaskToggleThroughput:
@@ -15597,6 +15597,8 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnActivatedHit(HW
             FolderWindow::FileOperationState::Task* task = fileOps->FindTask(hit.taskId);
             if (task)
             {
+                if (! IsTaskDecisionAvailable(hit.taskId))
+                    return 0;
                 task->RequestCancel();
                 fileOps->CancelConflictInspectionForTask(hit.taskId);
             }

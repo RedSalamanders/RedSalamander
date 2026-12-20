@@ -89,6 +89,14 @@
 using namespace FolderWindowFileSystemInternal;
 using OrdinalString::EqualsNoCase;
 
+#ifdef ENABLE_TESTS
+namespace FolderWindowFileOperationsStateInternal
+{
+SelfTestPausePoint g_changeAttributesAfterFirstItemPausePoint;
+std::atomic<bool> g_changeAttributesFailReadOnlyRestore{false};
+} // namespace FolderWindowFileOperationsStateInternal
+#endif
+
 namespace
 {
 using ShellNewTemplateDefinition = FolderWindow::ShellNewTemplateDefinition;
@@ -1762,22 +1770,25 @@ void ApplyTimestampOptionsForChangeAttributes(FileSystemBasicInformation& info, 
 
 [[nodiscard]] std::wstring BuildChangeAttributesReportSummary(const FolderWindow::ChangeAttributesReport& report)
 {
-    if (! report.firstReadOnlyRestoreFailure.empty())
-        return FormatStringResource(nullptr, IDS_FMT_CHANGE_ATTRIBUTES_RESTORE_READONLY_FAILED, report.firstReadOnlyRestoreFailure.native());
     if (report.failures == 0u)
     {
         return FormatStringResource(
             nullptr, IDS_FMT_CHANGE_ATTRIBUTES_REPORT, report.itemsProcessed, report.attributesChanged, report.timesChanged, report.streamsRemoved);
     }
 
-    return FormatStringResource(nullptr,
-                                IDS_FMT_CHANGE_ATTRIBUTES_REPORT_FAILURE,
-                                report.itemsProcessed,
-                                report.attributesChanged,
-                                report.timesChanged,
-                                report.streamsRemoved,
-                                report.failures,
-                                static_cast<unsigned long>(static_cast<uint32_t>(report.firstFailure)));
+    std::wstring summary = FormatStringResource(nullptr,
+                                                IDS_FMT_CHANGE_ATTRIBUTES_REPORT_FAILURE,
+                                                report.itemsProcessed,
+                                                report.attributesChanged,
+                                                report.timesChanged,
+                                                report.streamsRemoved,
+                                                report.failures,
+                                                static_cast<unsigned long>(static_cast<uint32_t>(report.firstFailure)));
+    if (report.firstReadOnlyRestoreFailure.empty())
+        return summary;
+
+    return FormatStringResource(nullptr, IDS_FMT_CHANGE_ATTRIBUTES_RESTORE_READONLY_FAILED, report.firstReadOnlyRestoreFailure.native()) + L"\r\n\r\n" +
+           summary;
 }
 
 struct ChangeAttributesTaskPayload final
@@ -1937,7 +1948,10 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
     // the same local object pinned so failure recovery never modifies a replacement.
     wil::unique_hfile readOnlyFile;
     bool restoreReadOnly = false;
-    const auto restore   = wil::scope_exit([&]() noexcept
+#ifdef ENABLE_TESTS
+    bool failReadOnlyRestore = false;
+#endif
+    const auto restore = wil::scope_exit([&]() noexcept
     {
         if (! restoreReadOnly)
             return;
@@ -1949,7 +1963,12 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
         {
             FILE_BASIC_INFO update{};
             update.FileAttributes = (current.FileAttributes & ~FILE_ATTRIBUTE_NORMAL) | FILE_ATTRIBUTE_READONLY;
-            if (! SetFileInformationByHandle(readOnlyFile.get(), FileBasicInfo, &update, sizeof(update)))
+#ifdef ENABLE_TESTS
+            if (failReadOnlyRestore)
+                restoreHr = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+            else
+#endif
+                if (! SetFileInformationByHandle(readOnlyFile.get(), FileBasicInfo, &update, sizeof(update)))
                 restoreHr = HRESULT_FROM_WIN32(GetLastError());
         }
         if (FAILED(restoreHr))
@@ -2013,6 +2032,11 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
             }
             info.attributes = update.FileAttributes;
             restoreReadOnly = true;
+#ifdef ENABLE_TESTS
+            // Consume the test fault only after a real read-only bit has been cleared.
+            failReadOnlyRestore = (desired.attributes & FILE_ATTRIBUTE_READONLY) != 0u &&
+                                  FolderWindowFileOperationsStateInternal::g_changeAttributesFailReadOnlyRestore.exchange(false, std::memory_order_acq_rel);
+#endif
         }
         for (const std::wstring& streamName : streamNames)
         {
@@ -2029,7 +2053,11 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
         }
     }
 
+#ifdef ENABLE_TESTS
+    const HRESULT finalHr = failReadOnlyRestore ? HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) : SetChangeAttributesBasicInfo(fileIo, path, info, desired);
+#else
     const HRESULT finalHr = SetChangeAttributesBasicInfo(fileIo, path, info, desired);
+#endif
     if (FAILED(finalHr))
     {
         RecordChangeAttributesFailure(report, finalHr);
@@ -15017,6 +15045,11 @@ void FolderWindow::CommandChangeAttributes(Pane pane)
                     workerFileIo.get(), workerStreamOps.get(), pluginId == L"builtin/file-system", path, options, report, refreshNeeded);
                 ++progress.completedItems;
                 progress.MaybePostTaskUpdate();
+#ifdef ENABLE_TESTS
+                if (progress.completedItems == 1u)
+                    FolderWindowFileOperationsStateInternal::g_changeAttributesAfterFirstItemPausePoint.PauseForSource(
+                        path.native(), taskId, 15'000u, [&]() noexcept { return stopToken.stop_requested(); });
+#endif
             }
         }
 
