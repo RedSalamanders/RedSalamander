@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Let the Change Attributes card cancel its running worker. When read-only restoration fails during stream removal, report the affected file alongside the work and failure counts.
 - Keep an indeterminate file operation result at task scope so a completed file cannot appear to have an unknown outcome in Issues. The affected file keeps its own diagnostic with its exact paths.
 - Preserve cancellation during a managed transfer's source size check, stage Commit and stage metadata transfer. Report the original as kept when an SMB Move cannot confirm delivery and never attempted removal. Explain why bulk source removal requires separate confirmation.
 - Print the matching PowerShell restore command when a build fails so the selected platform and configuration can be restored directly, including ASan Debug.
