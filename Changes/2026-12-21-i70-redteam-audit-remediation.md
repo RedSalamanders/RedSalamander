@@ -1,0 +1,1 @@
+- Record the I70 five-day red-team audit remediation plan covering File Operations core, popup, and plugin defects, simplifications, and regression tests.
