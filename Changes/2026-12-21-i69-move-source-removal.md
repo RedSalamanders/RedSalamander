@@ -1,0 +1,1 @@
+- Continue a Move after a conflicting source is kept or Windows confirms it could not remove it. Collision rules can repeat source removal for the same size and date comparison and ask again when either relation changes.

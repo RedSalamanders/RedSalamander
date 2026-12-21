@@ -825,6 +825,7 @@ enum class ConflictAction : uint8_t
     DiscardSourceSameSize,
     DiscardSourceMatchingNames,
     RetryAllLocked,
+    DiscardSourceSameComparison,
 };
 
 enum class ConflictItemKind : uint8_t
@@ -875,6 +876,8 @@ struct ConflictItemComparison final
 {
     ConflictDateRelation date = ConflictDateRelation::Unknown;
     ConflictSizeRelation size = ConflictSizeRelation::Unknown;
+
+    bool operator==(const ConflictItemComparison&) const noexcept = default;
 };
 
 // The facts of two regular files. A last-write time of zero ticks or less is unknown. The tolerance
@@ -1836,7 +1839,7 @@ struct FolderWindow::FileOperationState
             uint64_t generation = 0u;
             std::optional<size_t> sourceItemIndex;
             // Five primary actions, Retry, and up to four date and size rules.
-            static constexpr size_t kMaxActions = 10u;
+            static constexpr size_t kMaxActions = 12u;
 
             struct ItemMetadata
             {
@@ -1946,9 +1949,11 @@ struct FolderWindow::FileOperationState
                 DiscardLarger,
                 DiscardSameSize,
                 DiscardMatchingNames,
+                DiscardSameComparison,
                 Count,
             };
             std::array<uint64_t, static_cast<size_t>(Policy::Count)> policyGenerations{};
+            FileOperations::ConflictItemComparison discardSourceComparison{};
 
             [[nodiscard]] uint64_t PolicyGeneration(Policy policy) const noexcept
             {

@@ -122,7 +122,7 @@ enum class PopupStatusVisualTone : uint8_t
 struct TaskSnapshot
 {
     static constexpr size_t kMaxInFlightFiles   = 16u;
-    static constexpr size_t kMaxConflictActions = 10u;
+    static constexpr size_t kMaxConflictActions = 12u;
 
     enum class StatusKind : uint8_t
     {

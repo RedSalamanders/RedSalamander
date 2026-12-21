@@ -251,6 +251,12 @@ source file to the Recycle Bin. That decision authorizes removing one original. 
 covers eligible choices such as **Skip**.
 
 To apply this choice to matching files for the rest of the Move, open **Collision rules**.
+Choose an offered size or date rule to test that relation for each later pair.
+**Delete all sources with this size and date comparison** uses both displayed comparisons.
+For example, choosing it on a smaller, older source applies it to later smaller, older sources.
+If either comparison changes, RedSalamander asks again. A new explicit rule can replace the
+remembered comparison. For equal size and date, choose **Delete all sources that match destination size and date**.
+
 If **Delete source files with matching names…** is available, choose it and confirm.
 This rule asks for separate consent because **the files can have different contents, sizes and dates**.
 The full name, including the extension, must match under the destination folder’s naming rules.
@@ -268,12 +274,12 @@ reports a failure and leaves the destination alone. Check Details for the affect
 
 For a move from the native C: volume to a direct SMB destination, **Delete this source file** requires the destination to be registered for separate storage. The registration covers a verified directory and its descendants. [Configure verified SMB destinations](SettingsFile.md#verified-smb-destinations).
 
-When RedSalamander knows Recycle is unavailable at the source, it offers **Permanently delete** and
-**Cancel**. Approval covers eligible sources at that location for the rest of the task. An individual
-consent question, for example when a file is too large to recycle or its path is too long, also offers
-**Keep source**. When Recycle fails and the task cannot safely offer permanent deletion, it reports
-the problem. A file that changed after you answered, or might be the same file under another name,
-is kept and the task says why.
+When RedSalamander knows Recycle is unavailable at the source, it offers **Permanently delete**,
+**Keep source**, and **Cancel**. Permanent-delete approval covers eligible sources at that location
+for the rest of the task. **Keep source** skips removal for this item and continues the Move. If
+Windows refuses the removal and confirms it changed nothing, the task reports the failure and
+continues with independent files. If either file changes after you answer, the source is kept and
+the task says why.
 
 #### Compare matching files
 
@@ -286,7 +292,7 @@ appears in that menu when offered.
 
 - **Replace** rules replace destination files that are older, newer, smaller or larger than their sources.
 - **Skip all with the same size and date** skips pairs with both facts in common. Skipping during a Move keeps the source.
-- **Delete source** rules keep the destination file. In an eligible Move, you can delete sources by their age or size relative to their destinations, by matching size, or by matching both size and date.
+- **Delete source** rules keep the destination file. In an eligible Move, you can delete sources by their relative age or size, by equal size or equal size and date, or by both displayed comparisons.
 
 Each rule checks its comparison on every pair. When rules disagree, RedSalamander asks again. The **Issues** pane counts the times each rule applied. The finished task card reports the actual operation results.
 

@@ -1458,6 +1458,7 @@ BEGIN
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SMALLER "Supprimer tous les fichiers sources plus petits"
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER "Supprimer tous les fichiers sources plus grands"
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE "Supprimer toutes les sources de même taille que la destination"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_COMPARISON "Supprimer les sources avec le même résultat de comparaison de taille et de date"
     IDS_FILEOPS_CONFLICT_BTN_RULES "Règles de conflit..."
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE "Supprimer les sources de même taille et date"
     IDS_FILEOPS_KEEP_AWAKE_REASON "Copie, déplacement ou suppression de fichiers"

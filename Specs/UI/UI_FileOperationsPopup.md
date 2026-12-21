@@ -2417,14 +2417,15 @@ of removed sources and that the destinations were kept. Count none of these as m
 
 When Recycle is known unavailable, the card and mirror warn that the destination files
 may have different contents. Ask about eligible sources from this location for the rest of the task
-(`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`). The two actions are `Permanently delete` and
-`Cancel`. An item-specific Recycle size or path-length refusal, or unsupported Recycle without a
+(`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`). Offer `Permanently delete`, `Keep source` for
+this item, and `Cancel`. An item-specific Recycle size or path-length refusal, or unsupported Recycle without a
 verified location-wide refusal, can use `Permanently delete`, `Keep source` and `Cancel` when the
 source is proved retained and the pair revalidates. Other Recycle failures use the ordinary problem
 path. Cancel is rightmost, takes initial focus and stays the default and Escape action. Both questions
 use direct actions. A source deleted permanently counts as `Source removed · destination kept` and has
 an Information note. `Keep source` records a skipped item with an Information note. Failure to
-revalidate or a proved refusal after affirmative permanent consent is a retained-source failure.
+revalidate or a proved refusal is a retained-source failure. Report the failure on that item and
+continue independent work.
 An uncertain removal is reported as an unknown outcome.
 
 ### Contextual collision rules (I68 D-2)
@@ -2437,7 +2438,8 @@ Put multiple rules under **Collision rules…** in this order.
 1. Replace destinations that are older, newer, smaller or larger than their sources.
 2. Skip all with the same size and date.
 3. Delete sources that are older, newer, smaller or larger than their destinations,
-   that match size or both size and date, or that match the full name on an eligible Move.
+   that match size or both size and date, that have this size and date comparison, or that
+   match the full name on an eligible Move.
 
 The engine offers a new bulk rule only for a selection or folder that can contain more
 than one file, when the displayed pair matches and the ordinary action is available. The rule has task scope independent of the checkbox. Cancel
@@ -2445,6 +2447,9 @@ remains rightmost, the default and the Escape action. The decision mirror uses t
 actions, group order, generation and confirmation rules as the popup. Both surfaces
 state that the checkbox never repeats Delete this source file.
 
+The same-comparison choice repeats only when both displayed relations match. A match for a
+smaller, older source requires another smaller, older source. A change to either relation
+opens a fresh question, including when a checkbox answer is remembered.
 Agreeing rules apply once. A disagreement opens a fresh question even when a direct
 checkbox choice is remembered. The Issues pane counts accepted applications by their
 originating rule. The finished card counts completed or skipped work and confirmed source
@@ -2727,7 +2732,7 @@ count and/or bytes; unknown facts are omitted rather than estimated. The publish
 | EFS encryption cannot be preserved, including when sparse allocation is also lost | Copy without encryption (Copy), Move without encryption (Move), or Copy and keep source on Move | Cancel |
 | Known metadata loss on bound Bridge Copy or native Local Copy | Copy anyway / Skip item. Name each lost class once. Apply to all covers only the same loss classes, profiles and destination root in this task. | Cancel |
 | Metadata loss on a staged Move | Move anyway / Copy and keep source / Skip item | Cancel |
-| Recycle unavailable at a qualified source | Permanently delete / Cancel. The question names the location and explains the scope for the rest of the task. | Cancel |
+| Recycle unavailable at a qualified source | Permanently delete / Keep source (one item on Move) / Cancel. The question names the location and explains the scope of permanent-delete consent. | Cancel |
 | Item-specific or unknown Recycle failure | Permanently delete / Skip (Keep source on Move) / Delete all remaining permanently (eligible multi-item Delete) / Cancel | Cancel |
 | Item-specific or unknown Recycle failure on a location without file identities (I35 R7.3) | Delete by name / Skip / Delete all remaining by name (multi-item task) / Cancel. The question is "Recycle Bin delete failed. This location can only delete by name." with the by-name consent note. | Cancel |
 

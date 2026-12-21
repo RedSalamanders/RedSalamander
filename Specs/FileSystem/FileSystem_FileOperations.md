@@ -130,14 +130,18 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     The host uses `IFileSystemGuardedRecycle` for Local Recycle. Check the actual Shell item
     at `PreDeleteItem`. If the source changed, stop without permanent escalation. The Shell
     can still race a change between the callback and removal. When Recycle is known
-    unavailable, it requests endpoint-scoped Permanently delete or Cancel. A known non-commit with
-    a generic refusal or item-specific capacity or length refusal uses the item-specific question
-    with Keep source. Both questions use the same accepted pair. The host revalidates both files
+    unavailable, it offers endpoint-scoped Permanently delete, one-item Keep source, or Cancel.
+    A known non-commit with item-specific capacity or length refusal uses the item-specific
+    question with Keep source. Both questions use the same accepted pair. The host revalidates both files
     after the escalation. An exact source is removed on its revalidated bound delete handle.
     A corroborated regular source uses the existing provider conditional Delete, which checks its
     accepted facts on the deleting handle. The live-output interlock still controls source mutation.
     A failed or unverified comparison keeps the source. A missing or indeterminate receipt ends the
-    attempt without replay. **Delete this source file** is a one-file decision even with
+    attempt without replay. A proved refusal or failed revalidation during source-only removal
+    keeps that item as a failure and allows independent siblings and selected roots to continue.
+    Preserve the original failure status and keep any source directories that retain children.
+    **Keep source** counts as one deliberate skip and grants no permanent deletion.
+    **Delete this source file** is a one-file decision even with
     **Apply to all** checked. It never grants authority for the next pair.
     Native merge records child renames and source-only removals independently. Existing destination
     files stay unchanged after source-only removal. All-discard through guarded empty-root cleanup
@@ -149,6 +153,13 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     files relative to their sources. Skip covers matching size and date. On eligible Moves,
     Delete source targets older, newer, smaller or larger source files relative to their
     destinations. It also offers a same-size rule and a narrower same-size-and-date rule.
+    **Delete all sources with this size and date comparison** remembers both relative comparisons
+    for this Move, for example smaller and older. It requires known size and date comparisons and
+    excludes the one-hour timestamp case. When both comparisons are equal, offer the existing
+    same-size-and-date choice. Compare the displayed relations on each later pair. A different
+    relation or loss of eligibility requires a fresh decision before any saved answer can apply.
+    A new comparison choice replaces the old comparison. Selecting a different explicit collision
+    rule retires the remembered comparison. A one-item answer preserves it.
     All task-wide source-removal rules require stable file identities and revisions on both sides
     of each pair. A pair with only corroborated identity may still qualify for the one-file action.
     **Delete source files with matching names…** requires a separate confirmation with Cancel
@@ -2261,9 +2272,10 @@ the task and wakes its waiters. Clearing the Recycle flag and retrying provider 
 is prohibited.
 
 An explicit Local Shell missing-bin status and a valid known non-commit qualify a separate
-`RecycleUnavailable` consent. It offers **Permanently delete** and **Cancel** once per task and
-qualified source endpoint. Move's Delete source also uses it when the typed source route already
-declares Recycle unavailable. The arbiter retains an accepted grant under the source plugin,
+`RecycleUnavailable` consent. It offers **Permanently delete** for the task and qualified source
+endpoint, and **Cancel**. Move's Delete source also uses it when the typed source route already
+declares Recycle unavailable, and offers **Keep source** for the current file.
+The arbiter retains an accepted permanent-delete grant under the source plugin,
 instance, path profile and root. One worker asks while sibling workers wait. Each later item that
 uses the grant must independently qualify for this consent and pass its own bound or corroborated
 delete checks. Initial Permanent Delete confirmation and per-item Recycle failure consent have
