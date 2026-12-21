@@ -103,6 +103,61 @@ Reuse the plan, arbiter, reducer and queue. Remove duplicate status checks and u
 
 Finish the outstanding Tier 1 checks before signing off remote providers. Keep independent provider regressions running.
 
+### I68 handoff for another computer
+
+Start with the [I68 delivery record](../Done/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md#8-delivery-and-validation).
+PRs #492, #494, #496, #497, #498 and #499 delivered D-6, D-4, D-1, D-2, D-5 and D-3, respectively.
+They paired terminal Recycle HRESULTs with their receipts, scoped SMB Recycle escalation, qualified
+file distinctness, resolved overlapping collision rules, retained selected membership for corroborated
+Delete, and carried source-removal authority through Native Move. I68 closed R-D1, RB5 and RB6 for the
+qualified routes. Its native-profile archive covers focused x64 Debug, Release and ASan Debug and an ARM64
+Release cross-build. Use I69 for active File Operations follow-up.
+
+Use the current source-removal contract when replaying D-3. **Delete this source file** authorizes one removal.
+An ordinary **Apply to all** answer cannot extend that authority to another file. The explicit
+**Delete source files with matching names…** rule has its own confirmation because the two files may contain
+different data. It requires the full name and each pair must still prove distinctness and the current revisions
+before removal. Treat I68's same-size-and-date repeat wording as the historical decision. Follow the
+[current product invariants](../../FileSystem/FileSystem_FileOperations.md#product-invariants).
+
+Refresh a clean checkout before starting and record the selected commit. Use the other computer's own
+authorized, marked test sandbox and disposable files. Check each declared volume or share for the capabilities
+the case needs. Acquire the interactive desktop lease with the operator's agreement before exercising Explorer,
+foreground input or clipboard. Use the [test sandbox and lease contract](../../Testing/Testing_SelfTests.md) and
+the [build and run evidence contract](../../Testing/Testing_RunEvidence.md).
+
+```powershell
+git fetch origin main
+git switch main
+git merge --ff-only origin/main
+git rev-parse HEAD
+.\test.ps1 -Explain
+.\test.ps1 -Suite FileOps -CaseFilter FileOps_RepeatDecisionContracts -NonInteractive -Platform x64 -Configuration Release
+.\test.ps1 -Suite FileOps -CaseFilter FileOps_ReviewRemediationContracts -NonInteractive -Platform x64 -Configuration Release
+```
+
+Run those focused cases for a Windows x64 baseline. On a native ARM64 machine, select `-Platform ARM64` and
+retain the native receipts. Use `.\test.ps1 -Mode PrePush -Explain` and `.\test.ps1 -Full -Explain` to
+inspect the required coverage. Record each executed case, source and build receipt, fixture capability,
+prompts and terminal disk/card outcome. Carry skipped cases as open. For hosted coverage, inspect the
+[native Release qualification run for the desktop baseline](https://github.com/RedSalamanders/RedSalamander/actions/runs/50744423811)
+for actual jobs and results on that revision.
+
+**Resume with the best available fixture.**
+
+| Fixture | Next work and acceptance |
+| --- | --- |
+| Owned weak-identity SMB share | Run the separate folder-date replay. Check Native and Bridge Copy and managed Move on equivalent nested trees. Record source and target directory times, leaf bytes, retained originals, displayed metadata losses and an inventory of remaining stages. Record identity capabilities. For corroborated Delete or Recycle regressions, use `Delete_NasFileIdInfoUnsupportedByName` and `FileOps_SmbRecycleRefusal` on the applicable registered share. |
+| Owned redirected Recycle, oversized Shell item, or independent SMB exports | Close the applicable I68 environment residual. Check the actual Shell status and Recycle contents before attributing the result to endpoint availability. Check source-scoped versus per-item consent and preservation on refusal. On cross-export Move, prove distinctness even when paths differ, with a same-object alias control. Keep the four satellite-language reviews open until a reader checks the prompts. |
+| Disposable Local and registered SMB roots | Finish strict metadata preservation and consent for known stream, Mark of the Web and extended-attribute loss. Match source and selection shape across Native inline, Native collected and Bridge SMB timing. Record open counts and throughput with reversed order. Follow the [performance procedure](../../Testing/Testing_PerformanceValidation.md). |
+| Native ARM64 | Verify native execution on the recorded source and finish the required PrePush and Full coverage. |
+| FAT32, exFAT or live provider fixtures | Check FAT32's per-file limit and exFAT separately. Use a physical MTP device and disposable accounts for live SFTP and OneDrive Personal. Report each unavailable fixture explicitly. |
+
+Keep the real disk-full Copy paused. Skip Google Drive and SharePoint in the follow-up. The
+[desktop evidence](#desktop-evidence) records the completed SMB, Local and Curl replays. Use
+[PR #554](https://github.com/RedSalamanders/RedSalamander/pull/554) for the merged Curl Rename fix and its
+focused x64 evidence.
+
 **16 December checkpoint** · A–C matched disk and card results. Deliberate Skips dismissed when enabled. Failures and uncertain removals stayed visible. All 67 command checks and the 10,000-file Copy and Move cases passed on x64. Both physical drives completed the admission replay. SMB preserved contents and reported lost folder dates. Native ARM64 remains pending.
 
 **19 December interrupted SMB Move** · Test-enabled x64 Debug at `77716d073` twice reproduced a
@@ -139,6 +194,8 @@ The corrected test-enabled x64 Debug build at `35be2e0b00bb84ea8c64aea64e37e7994
   one exact payload with an unknown receipt. Neither retry nor rollback ran.
 - `FileOps_RepeatDecisionContracts` passed in `20261219T111316Z-34736-4996193e0cb442e38c7db567034e9257`.
 
+### Desktop evidence
+
 **20–21 December desktop checkpoint** · The live Windows loopback disconnect replays covered UNC and mapped-drive paths. Eight direct, case-only and managed Move runs passed. Each native run kept one exact payload at the observed name. Managed Move reported uncertain delivery while preserving both exact payloads. Four existing-folder Move runs kept the completed first child and the pre-existing destination file. The second child's receipt matched the disk state before or after server commit. Neither retry nor fallback ran. The production corrections merged in [#540](https://github.com/RedSalamanders/RedSalamander/pull/540) and [#542](https://github.com/RedSalamanders/RedSalamander/pull/542).
 
 The live managed cases used `20261219T114501Z-12552-63043dce261145ff89a4538507ef046e` (UNC) and `20261219T114814Z-30460-3e986a60ed2649ce9a1d922ab92de52a` (mapped). Existing-folder replays were `20261219T122921Z-44560-6fd4c017647143c4bacae3d871873611` and `20261219T123000Z-39960-943c11b286f646c99816924bd169b4cf` (UNC), and `20261219T123038Z-36984-d10a90e65da34be293e2596aa806167d` and `20261219T123114Z-7152-c0e93d44425140c383722bb53d91679c` (mapped).
@@ -154,6 +211,7 @@ The focused Debug and Release fixtures used `dfa0e3858d5da4555ea39440b0039de8023
 | Cards and stale decisions | The mixed Move, recursive Delete and verification mismatch matched disk in all four Notes and Auto-dismiss combinations. The failure card stayed visible. The waiting Cut preserved the newer clipboard. Keep both raced an occupied `report (2).txt` and Reveal opened `report (3).txt`. See the exact earlier archives listed below. |
 | Attributes and placeholders | Cancel changed the first file only. A no-op showed neither a card nor an alert. When stream removal lost the read-only attribute and restoring it failed, the report named the failure. Confirm and Cancel on a real online-only NTFS placeholder performed zero fetches. The positive hydration control fetched content. The placeholder test used the dedicated fixture at `41da55bca`. A replay requires that fixture. `20261220T223225Z-45108-666c4d303bfd40138b3f17393718d62f`, `20261220T190824Z-48428-7eb7b491e18841fcae1d93277aae822a` |
 | Explorer | F8 on ordinary and read-only files made two bin entries without an additional confirmation. The refused file retained its identity and bytes, and the fixture purged only its entries. On fresh fixtures, Explorer Copy, Move, Rename, Create folder, merge, Replace Skip and permanent Delete No matched the disk inventory. The Copy crossed NTFS to ReFS. `20261220T140355Z-9612-c9c962880f8f42108d5a3ede79c76990`, `20261220T224434Z-48560-cbfe4ea02cbd44639c2401a4d12a2192` |
+| Explorer permanent Delete | On Windows 11 build 26200, all 16 cases passed on fresh disposable NTFS fixtures. Explorer went first, then RedSalamander went first, with Confirm and Cancel on ordinary and read-only files in both orders. Confirm removed exactly the selected file. Cancel kept its ID, bytes, attributes and timestamp. There were no matching Recycle Bin records or payloads. RedSalamander's expanded card reported one removal or no change as appropriate. Explorer asked once. RedSalamander asked for separate read-only consent after the initial approval and provider refusal. An additional command-path replay canceled at that second question and kept the exact file, with one item left in place on the card. Shortcut to first observed prompt was 114.5–219.6 ms for Explorer and 267.8–327.8 ms for the isolated x64 Debug app. This is a desktop timing sample for permanent Delete. |
 | Controlled providers | The fake OneDrive Personal matrix and S3 host Copy, Rename and Delete passed. The S3 plugin passed 237 directory-transfer, 9 exact-generation Delete and 72 containment checks, including uncertain DELETE replies and recovery. The standalone Curl tests passed. `20261220T223346Z-44608-904826a7c4154b12ac9fed46bd66cfe7`, `20261220T224202Z-34956-86388e52a3cf4de482d5119820904906`, `20261220T225221Z-36700-db18312a8296446f80b6bd8780224ffd`, `20261220T225343Z-47988-06d88468b93d4ae2bf3314bcc70af9fb` |
 | FTP collision | The earlier Release test expected Replace. The corrected test requires Skip to leave the existing FTP payload and changed Local source intact, with one skipped result and no stage. Both directory Move outcomes passed in the same family. Baseline `20261220T224008Z-34316-c5d6a5f3e6eb43288bfdf3feb560c751`, corrected `20261220T230122Z-44852-fe2ef535f328424abadc1f82163749ec`. |
 | Curl Rename alias | The broader Curl run found a false refusal for an explicitly approved replacement over a case-insensitive alias. The first listing skipped the other spelling's timestamp, so the exact-spelling recheck saw different facts. After the fix, the approved Rename committed and preserved the displaced bytes in its rollback sibling. The receipt reported the retained sibling. All 24 Rename checks passed. The full Curl receipt family then passed all 14 cases, and the FTP collision and directory Move family passed again. Baseline `20261221T002121Z-47276-f9b7b6ebf1e54b0e8d843f3b49aacfdc`, repaired `20261221T003733Z-11492-d1cbb59f3c1b410580c9d9932d3f420f`, `20261221T003856Z-44980-871ff281e05f4f2fa46bb70ffdeb3930` and `20261221T003815Z-19636-df953511b81d44a88477bf0c32d91db6`. |
@@ -164,7 +222,18 @@ The focused Debug and Release fixtures used `dfa0e3858d5da4555ea39440b0039de8023
 
 The earlier card matrix archives are `20261219T234516Z-31592-61942ce332f849e1a5f512b8c05e4262` (mixed Move), `20261220T000245Z-27844-1115fe242e034123ac2eb640be33d498` (recursive Delete), `20261220T051725Z-43536-5eaf8d620a9a41b3b5f2027f37ce997a` (verification), `20261220T105106Z-45884-fddb51a3392a46949dad42f01e60a1c3` (clipboard) and `20261220T110028Z-47436-9c18c33e862c4e7faae295271ed66a90` (Keep both).
 
-**Outstanding qualification** · Native Windows ARM64 and the complete PrePush and Full matrix remain required. FAT32, exFAT, physical MTP, live SFTP and OneDrive Personal still need their fixtures. Explorer parity still needs a reverse-order, equivalent-fixture timing run and an Explorer permanent Delete confirmation witness. The weak-identity SMB share still needs its separate folder-date replay. The real disk-full Copy is paused. Google Drive and SharePoint are excluded from this desktop replay.
+The permanent Delete comparison ran on `6e3102e1418ba442d4d3fda5af6a137302494e57`.
+The x64 Debug receipt is `4303bfa11a133d426879bd0135d61ae1ac7e8c639946c00f68a024b484990ec4`
+with source snapshot `4d96755359ea0e10115342a4f84aaaf07fdc511e23e6c120afbd39bba10abc69`.
+A test-only AppData adapter kept session and crash artifacts in the marked run. It left the file-operation
+code and controls as shipped. The original desktop archives are
+`20261221T072759Z-40904-fd0f31213d874babba9617a7b0c73bee` for the shortcut matrix and
+`20261221T073037Z-33068-c3799bedc2ed4c768110ddeead0539ff` for the second-prompt Cancel.
+Their `artifacts/results.json` and `artifacts/desktop.jsonl` contain the per-case observations.
+Both runs removed their owned fixtures. Preserve this checkpoint and collect new receipts when replaying
+on a different machine.
+
+**Outstanding qualification** · Record native Windows ARM64 and complete PrePush and Full coverage. FAT32, exFAT, physical MTP, live SFTP and OneDrive Personal still need their fixtures. The focused Explorer permanent Delete comparison is complete. Finish wider paired Explorer timings and the weak-identity SMB folder-date replay. The real disk-full Copy stays paused. Skip Google Drive and SharePoint.
 
 <details>
 <summary>Focused x64 results and regression checks</summary>
@@ -222,7 +291,7 @@ On NTFS, denying attribute writes left all three read-only originals in place wi
 </details>
 
 - **Batch operations** · Deeper native conflicts and folder Moves still ask inline. Check those routes before expanding collection. Repeat the [paired comparison](../../Testing/Testing_PerformanceValidation.md) on SMB. Use `REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES=1` on disk and `REDSALAMANDER_FILEOPS_COLLECTED_10K=1` for G.
-- **Metadata and prompts** · The online-only NTFS Delete and Explorer Recycle comparisons passed. Finish strict preservation, same-fixture Explorer timings and the remaining storage comparisons.
+- **Metadata and prompts** · The online-only NTFS Delete, Explorer Recycle and paired permanent Delete comparisons passed. Finish strict preservation, wider paired Explorer timings and the remaining storage comparisons.
 - **Provider evidence** · The stable-ID SMB and mapped-drive replays passed. Recheck the weak-identity SMB share separately. Use disposable accounts and a device for the remaining live Tier 2 routes.
 
 **Finding IDs** · The [earlier reviews](#earlier-reviews) define F01–F27 (I69 findings), A1–A10 (access audit) and R IDs (I63 checks carried by I64).
