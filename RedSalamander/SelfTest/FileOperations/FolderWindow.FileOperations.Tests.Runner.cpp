@@ -720,6 +720,7 @@ struct SelfTestState
         FileOps_RepeatDecisionContracts,
         FileOps_ChangeAttributesOutcomes,
         FileOps_CollectedCollisions,
+        FileOps_CollectedCollisionDecisions,
         FileOps_SkipCountingPresentation,
         FileOps_PermanentDeleteCompletionProgress,
         FileOps_AdmissionBaseline,
@@ -1377,6 +1378,7 @@ std::wstring_view StepToString(SelfTestState::Step step) noexcept
         case SelfTestState::Step::FileOps_RepeatDecisionContracts: return L"FileOps_RepeatDecisionContracts";
         case SelfTestState::Step::FileOps_ChangeAttributesOutcomes: return L"FileOps_ChangeAttributesOutcomes";
         case SelfTestState::Step::FileOps_CollectedCollisions: return L"FileOps_CollectedCollisions";
+        case SelfTestState::Step::FileOps_CollectedCollisionDecisions: return L"FileOps_CollectedCollisionDecisions";
         case SelfTestState::Step::FileOps_SkipCountingPresentation: return L"FileOps_SkipCountingPresentation";
         case SelfTestState::Step::FileOps_PermanentDeleteCompletionProgress: return L"FileOps_PermanentDeleteCompletionProgress";
         case SelfTestState::Step::FileOps_AdmissionBaseline: return L"FileOps_AdmissionBaseline";
@@ -2739,6 +2741,13 @@ struct RunSelection
 [[nodiscard]] RunSelection ResolveRunSelection(std::wstring_view filter)
 {
     RunSelection selection{};
+    if (EqualsIgnoreCase(filter, L"FileOps_CollectedCollisionDecisions"))
+    {
+        selection.activePhases   = {SelfTestState::Step::FileOps_CollectedCollisionDecisions};
+        selection.reportedPhases = {
+            SelfTestState::Step::Setup, SelfTestState::Step::FileOps_CollectedCollisionDecisions, SelfTestState::Step::Cleanup_RestorePluginConfig};
+        return selection;
+    }
     if (EqualsIgnoreCase(filter, L"FileOps_CommonPresentationPerf"))
     {
         selection.reportedPhases = {SelfTestState::Step::FileOps_CommonPresentationPerf};
@@ -18768,6 +18777,17 @@ private:
     }
 }
 
+[[nodiscard]] TickResult TickCurlContainment(SelfTestState& state) noexcept
+{
+    switch (state.step)
+    {
+#define FILEOPS_SELFTEST_INCLUDE_CURL_CONTAINMENT
+#include "FolderWindow.FileOperations.Tests.Phases05_06.cpp"
+#undef FILEOPS_SELFTEST_INCLUDE_CURL_CONTAINMENT
+        default: return std::nullopt;
+    }
+}
+
 [[nodiscard]] TickResult TickPhase6(SelfTestState& state) noexcept
 {
     switch (state.step)
@@ -18961,6 +18981,10 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
         return result.value();
     }
     if (const TickResult result = dispatchPhase(TickPhase5); result.has_value())
+    {
+        return result.value();
+    }
+    if (const TickResult result = dispatchPhase(TickCurlContainment); result.has_value())
     {
         return result.value();
     }
@@ -19389,13 +19413,15 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             return false;
         }
         case SelfTestState::Step::FileOps_CollectedCollisions:
+        case SelfTestState::Step::FileOps_CollectedCollisionDecisions:
         {
             static bool inProgress = false;
             if (inProgress)
                 return false;
-            inProgress       = true;
-            const auto reset = wil::scope_exit([]() noexcept { inProgress = false; });
-            if (! state.fileOps || ! RunCollectedBridgeCopySelfTest(*state.fileOps, state.fsLocal, state.tempRoot))
+            inProgress                 = true;
+            const auto reset           = wil::scope_exit([]() noexcept { inProgress = false; });
+            const bool includeDiskFull = state.step == SelfTestState::Step::FileOps_CollectedCollisions;
+            if (! state.fileOps || ! RunCollectedBridgeCopySelfTest(*state.fileOps, state.fsLocal, state.tempRoot, includeDiskFull))
             {
                 Fail(L"Collected Bridge Copy failed; see the individual collision witnesses in the trace.");
                 return true;

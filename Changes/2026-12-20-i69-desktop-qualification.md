@@ -1,0 +1,1 @@
+- Check that FTP keeps both files when a collision is skipped and gives no Replace action when it cannot bind the destination. Add a focused replay for collected Copy decisions while disk-full qualification is paused.

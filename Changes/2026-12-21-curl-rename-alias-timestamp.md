@@ -1,0 +1,1 @@
+- Fix approved remote Rename over a case-insensitive destination alias by recording the listed timestamp for the final destination recheck. The displaced file remains available in the reported rollback sibling.

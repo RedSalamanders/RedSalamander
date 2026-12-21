@@ -1090,7 +1090,8 @@ struct RenameTargetScan final
     std::vector<FilesInformationCurl::Entry> folded;
 };
 
-[[nodiscard]] HRESULT ScanRenameTargets(const ConnectionInfo& conn, std::wstring_view sourcePath, std::wstring_view dest, RenameTargetScan& scan) noexcept
+[[nodiscard]] HRESULT ScanRenameTargets(
+    const ConnectionInfo& conn, std::wstring_view sourcePath, std::wstring_view dest, bool allowOverwrite, RenameTargetScan& scan) noexcept
 {
     scan = {};
 
@@ -1113,8 +1114,11 @@ struct RenameTargetScan final
         return hr;
     }
 
+    // An approved replacement can target the differently cased sibling. Capture its
+    // timestamp in this listing so the final exact-spelling lookup can recheck it.
+    const std::wstring_view timestampLeaf = allowOverwrite ? std::wstring_view{} : destLeaf;
     FilesInformationCurl::Entry entry{};
-    while ((hr = cursor.Next(entry, destLeaf)) == S_OK)
+    while ((hr = cursor.Next(entry, timestampLeaf)) == S_OK)
     {
         if (entry.name == destLeaf)
         {
@@ -1142,7 +1146,7 @@ struct RenameTargetScan final
     backupPathOut.clear();
     const std::wstring dest = NormalizePluginPath(dst);
     RenameTargetScan scan;
-    RETURN_IF_FAILED(ScanRenameTargets(conn, src, dest, scan));
+    RETURN_IF_FAILED(ScanRenameTargets(conn, src, dest, allowOverwrite, scan));
 
     if (scan.exact.has_value())
     {

@@ -8703,6 +8703,8 @@ case SelfTestState::Step::R0fSmb_LoopbackRecycleNeverDestroys:
     return false;
 }
 
+#endif
+#if defined(FILEOPS_SELFTEST_INCLUDE_CURL_CONTAINMENT)
 case SelfTestState::Step::R0fCurl_FakeFtpReadWriteCreateDelete:
 case SelfTestState::Step::BR5_CurlHostDirectoryMove:
 case SelfTestState::Step::BR5_CurlHostDirectoryMoveRefused:
@@ -9234,9 +9236,8 @@ case SelfTestState::Step::C0_CurlHostPartialTreeFailure:
             return true;
         }
 
-        // R3-1: replace through the provider's atomic-final writer (this route binds no destination
-        // objects): the source payload changes, the Copy collides, the Exists prompt offers
-        // Overwrite, and the replaced object is copied back byte-exact.
+        // FTP cannot bind the destination or supply a revision the writer can enforce.
+        // A collision on the selected file must preserve the occupant when the user skips it.
         if (! WriteFilledTestFile(localSource / L"payload-00.bin", kFileBytes, 0x7Au))
         {
             stopFakeFtp();
@@ -9248,9 +9249,9 @@ case SelfTestState::Step::C0_CurlHostPartialTreeFailure:
                                                  FolderWindow::Pane::Left,
                                                  FolderWindow::Pane::Right,
                                                  state.fsLocal,
-                                                 {localSource},
-                                                 std::filesystem::path(ftpRoot),
-                                                 static_cast<FileSystemFlags>(FILESYSTEM_FLAG_RECURSIVE),
+                                                 {localSource / L"payload-00.bin"},
+                                                 std::filesystem::path(ftpPath(L"source")),
+                                                 FILESYSTEM_FLAG_NONE,
                                                  false,
                                                  0,
                                                  FolderWindow::FileOperationState::ExecutionMode::PerItem,
@@ -9259,7 +9260,7 @@ case SelfTestState::Step::C0_CurlHostPartialTreeFailure:
         if (! state.taskA.has_value())
         {
             stopFakeFtp();
-            Fail(L"R0f-Curl: failed to start the replacing Copy to the fake FTP endpoint.");
+            Fail(L"R0f-Curl: failed to start the colliding Copy to the fake FTP endpoint.");
             return true;
         }
         phaseStartTick  = nowTick;
@@ -9274,13 +9275,18 @@ case SelfTestState::Step::C0_CurlHostPartialTreeFailure:
         {
             if (const auto prompt = TryGetConflictPromptCopy(task); prompt.has_value())
             {
-                if (prompt->bucket != Task::ConflictBucket::RegularFileExists || ! PromptHasAction(prompt.value(), Task::ConflictAction::Overwrite))
+                const bool valid = prompt->bucket == Task::ConflictBucket::RegularFileExists && prompt->destinationPath == ftpPath(L"source/payload-00.bin") &&
+                                   PromptHasAction(*prompt, Task::ConflictAction::Skip) && ! PromptHasAction(*prompt, Task::ConflictAction::Overwrite);
+                if (! valid)
                 {
+                    task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::Cancel, false);
                     stopFakeFtp();
-                    Fail(L"R0f-Curl: the Exists prompt on the identity-less FTP route must offer Overwrite.");
+                    Fail(std::format(L"R0f-Curl: expected Skip without Replace for the FTP occupant (bucket={}, destination='{}').",
+                                     static_cast<unsigned int>(prompt->bucket),
+                                     prompt->destinationPath));
                     return true;
                 }
-                task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::Overwrite, true);
+                task->DebugSubmitCurrentConflictDecision(Task::ConflictAction::Skip, false);
                 return false;
             }
         }
@@ -9289,14 +9295,22 @@ case SelfTestState::Step::C0_CurlHostPartialTreeFailure:
         {
             return false;
         }
-        Debug::Perf::EmitValue(L"FileOps.SelfTest.R0fCurl.ReplaceOnFTPMs", nowTick - phaseStartTick, completed->second.hr);
-        if (FAILED(completed->second.hr) || completed->second.conflictPromptCount == 0u)
+        const auto& result = completed->second;
+        const auto* item   = result.sourceItemResults.size() == 1u && result.sourceItemResults.front() ? &result.sourceItemResults.front().value() : nullptr;
+        const bool kept    = item && item->completion == FileOperations::ItemCompletion::Skipped && item->status == S_FALSE &&
+                             item->sourceDisposition == FileOperations::SourceDisposition::Retained &&
+                             item->publication != FileOperations::PublicationState::Published && item->publication != FileOperations::PublicationState::Unknown;
+        Debug::Perf::EmitValue(L"FileOps.SelfTest.R0fCurl.SkipReplacementMs", nowTick - phaseStartTick, result.hr);
+        if (FAILED(result.hr) || result.conflictPromptCount != 1u || ! kept || result.completedFiles != 0u || result.bridgeStageCreateCount != 0u)
         {
             const std::wstring diagnostics = taskDiagnostics();
             stopFakeFtp();
-            Fail(std::format(L"R0f-Curl: replacing through the atomic-final writer failed (hr=0x{:08X}, prompts={}).{}",
-                             static_cast<unsigned long>(completed->second.hr),
-                             completed->second.conflictPromptCount,
+            Fail(std::format(L"R0f-Curl: Skip must report one kept file and no publication or stage (hr=0x{:08X}, prompts={}, kept={}, files={}, stages={}).{}",
+                             static_cast<unsigned long>(result.hr),
+                             result.conflictPromptCount,
+                             kept,
+                             result.completedFiles,
+                             result.bridgeStageCreateCount,
                              diagnostics));
             return true;
         }
@@ -9339,12 +9353,17 @@ case SelfTestState::Step::C0_CurlHostPartialTreeFailure:
             return false;
         }
         const std::filesystem::path copied2 = localBase / L"copied-back-2" / L"source";
-        if (FAILED(completed->second.hr) || ! FilesEqualBytes(localSource / L"payload-00.bin", copied2 / L"payload-00.bin") ||
+        wil::com_ptr<IFileSystemIO> localIo;
+        std::string sourceBytes;
+        const bool sourceIntact = state.fsLocal.try_query_to(localIo.put()) && ReadFileTextFsIo(localIo, localSource / L"payload-00.bin", sourceBytes) &&
+                                  sourceBytes == std::string(kFileBytes, '\x7a');
+        if (FAILED(completed->second.hr) || ! sourceIntact || CountFilesRecursive(copied2) != kFileCount ||
+            ! FilesEqualBytes(localBack / L"source" / L"payload-00.bin", copied2 / L"payload-00.bin") ||
             ! FilesEqualBytes(localSource / L"payload-02.bin", copied2 / L"payload-02.bin"))
         {
             const std::wstring diagnostics = taskDiagnostics();
             stopFakeFtp();
-            Fail(std::format(L"R0f-Curl: the replaced object did not come back with the new bytes (hr=0x{:08X}).{}",
+            Fail(std::format(L"R0f-Curl: Skip did not preserve the original FTP bytes and directory contents (hr=0x{:08X}).{}",
                              static_cast<unsigned long>(completed->second.hr),
                              diagnostics));
             return true;
@@ -9485,6 +9504,8 @@ case SelfTestState::Step::C0_CurlHostPartialTreeFailure:
     }
 }
 
+#endif
+#if defined(FILEOPS_SELFTEST_INCLUDE_PHASE5)
 case SelfTestState::Step::R0fS3_FakeS3ReadWriteCreateDelete:
 {
     // R0f-S3 matrix through the host against the plugin's deterministic loopback S3 fixture
