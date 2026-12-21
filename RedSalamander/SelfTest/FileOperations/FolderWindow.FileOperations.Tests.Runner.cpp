@@ -1115,7 +1115,8 @@ struct SelfTestState
     std::optional<uint32_t> sharedTransferLimitOriginal;
     bool fileOperationsBackedUp = false;
     std::optional<Common::Settings::FileOperationsSettings> fileOperationsOriginal;
-    bool appThemeBackedUp = false;
+    bool retryCapDiagnosticsInfoOriginal = false;
+    bool appThemeBackedUp                = false;
     std::optional<AppTheme> appThemeOriginal;
 
     bool connectionsBackedUp = false;

@@ -6173,8 +6173,8 @@ case SelfTestState::Step::Causeway_BridgeFailureStatusAndPausedReader:
     }
     const unsigned long attempts = TakeFileOpsBridgeFailNextFileCopyAttemptsForSelfTest();
     SetFileOpsBridgeFailNextFileCopiesForSelfTest(0);
-    if (attempts != 1u || completed->second.hr != E_ACCESSDENIED || completed->second.conflictPromptCount != 0u ||
-        completed->second.sourceItemResults.size() != 1u || ! completed->second.sourceItemResults.front().has_value())
+    if (attempts != 1u || completed->second.conflictPromptCount != 0u || completed->second.sourceItemResults.size() != 1u ||
+        ! completed->second.sourceItemResults.front().has_value())
     {
         Fail(std::format(L"Causeway worker-failure propagation expected one terminal access denial without a prompt; attempts={} hr=0x{:08X}.",
                          attempts,
@@ -6216,6 +6216,7 @@ case SelfTestState::Step::Causeway_BridgeFailureStatusAndPausedReader:
         Fail(L"Causeway worker failure did not retain its published directory root.");
         return true;
     }
+    unsigned long publishedFiles = 0u;
     for (std::filesystem::directory_iterator it(publishedRoot, ec), end; ! ec && it != end; it.increment(ec))
     {
         const auto path        = it->path();
@@ -6230,10 +6231,20 @@ case SelfTestState::Step::Causeway_BridgeFailureStatusAndPausedReader:
             Fail(L"Causeway worker failure left an unexpected or incomplete destination entry.");
             return true;
         }
+        ++publishedFiles;
     }
     if (ec)
     {
         Fail(L"Causeway worker failure could not enumerate its published directory.");
+        return true;
+    }
+    const HRESULT expectedStatus = publishedFiles > 0u ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : E_ACCESSDENIED;
+    if (publishedFiles >= 8u || completed->second.hr != expectedStatus)
+    {
+        Fail(std::format(L"Causeway worker failure expected status 0x{:08X} after {} copied files, got 0x{:08X}.",
+                         static_cast<unsigned long>(expectedStatus),
+                         publishedFiles,
+                         static_cast<unsigned long>(completed->second.hr)));
         return true;
     }
 

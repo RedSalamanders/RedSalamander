@@ -8410,6 +8410,10 @@ case SelfTestState::Step::Phase9_ConflictPrompt_RetryCap:
             return true;
         }
 
+        auto& preferences                     = EnsureFileOperationsSettingsForSelfTest();
+        state.retryCapDiagnosticsInfoOriginal = preferences.diagnosticsInfoEnabled;
+        preferences.diagnosticsInfoEnabled    = true;
+
         // Inject at the exact bound DeleteIfUnchanged boundary. A pathname lock now prevents
         // delete-authority acquisition before execution and therefore cannot exercise the shared
         // conflict prompt without weakening the permanent-delete identity contract. C2: three
@@ -8460,19 +8464,19 @@ case SelfTestState::Step::Phase9_ConflictPrompt_RetryCap:
 
         std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry> diagnostics;
         state.fileOps->CollectDiagnostics(diagnostics);
-        bool foundLivePromptDiagnostic = false;
-        for (const auto& entry : diagnostics)
+        const auto liveDiagnostic = std::ranges::find_if(diagnostics,
+                                                         [&](const auto& entry) noexcept
         {
-            if (entry.taskId == state.taskA.value() && entry.severity == FolderWindow::FileOperationState::DiagnosticSeverity::Warning &&
-                entry.category == L"item.conflict.prompt")
-            {
-                foundLivePromptDiagnostic = true;
-                break;
-            }
+            return entry.taskId == state.taskA.value() && entry.category == L"item.conflict.prompt" && entry.conflictPrompt &&
+                   entry.conflictPrompt->generation == prompt->generation;
+        });
+        if (liveDiagnostic == diagnostics.end())
+        {
+            return false;
         }
-        if (! foundLivePromptDiagnostic)
+        if (liveDiagnostic->severity != FolderWindow::FileOperationState::DiagnosticSeverity::Info)
         {
-            Fail(L"Expected live conflict diagnostic entry for retry-cap prompt.");
+            Fail(L"Expected the retry-cap question to be recorded as information.");
             return true;
         }
 
@@ -8578,6 +8582,7 @@ case SelfTestState::Step::Phase9_ConflictPrompt_RetryCap:
             return true;
         }
 
+        EnsureFileOperationsSettingsForSelfTest().diagnosticsInfoEnabled = state.retryCapDiagnosticsInfoOriginal;
         NextStep(state, SelfTestState::Step::Phase9_ConflictPrompt_SkipContinuesDirectoryCopy);
         return false;
     }
