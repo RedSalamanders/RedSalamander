@@ -19418,8 +19418,8 @@ bool FileOperationsSelfTest::Tick(HWND /*mainWindow*/) noexcept
             static bool inProgress = false;
             if (inProgress)
                 return false;
-            inProgress       = true;
-            const auto reset = wil::scope_exit([]() noexcept { inProgress = false; });
+            inProgress                 = true;
+            const auto reset           = wil::scope_exit([]() noexcept { inProgress = false; });
             const bool includeDiskFull = state.step == SelfTestState::Step::FileOps_CollectedCollisions;
             if (! state.fileOps || ! RunCollectedBridgeCopySelfTest(*state.fileOps, state.fsLocal, state.tempRoot, includeDiskFull))
             {
