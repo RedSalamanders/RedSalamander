@@ -5606,7 +5606,7 @@ private:
                       compactRuntimeSource.find("summary.destinationInstanceContext=destinationInstanceContext.value()") != std::string::npos &&
                       compactRuntimeSource.find("summary.sourceInstanceContext=source.instanceId") == std::string::npos &&
                       compactRuntimeSource.find("summary.destinationInstanceContext=record.destination.instanceId") == std::string::npos &&
-                      runtimeSource.find("DismissCompletedTask(const uint64_t sessionTaskId)") != std::string::npos &&
+                      runtimeSource.find("DismissCompletedTask(const uint64_t sessionTaskId, bool automatic)") != std::string::npos &&
                       compactRuntimeSource.find("summary.taskId==sessionTaskId") != std::string::npos &&
                       compactRuntimeSource.find("summary.taskId==record.taskId") == std::string::npos,
                   L"Interrupted-Move projection must keep the session card key distinct from the explicitly named durable operation ID, decode comparison "
