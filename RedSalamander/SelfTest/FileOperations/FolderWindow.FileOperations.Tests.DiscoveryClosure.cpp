@@ -1931,7 +1931,8 @@ private:
     constexpr uint64_t kFileBytes      = 4u * 1024u;
     constexpr unsigned long kAllFiles  = kLeadFiles + kSubFiles + kTailFiles;
     const std::filesystem::path root   = state.tempRoot / L"discovery-closure-retry";
-    if (! RecreateEmptyDirectory(root) || ! RecreateEmptyDirectory(root / L"out"))
+    // Merge into existing folders so a listing failure can offer a safe replay.
+    if (! RecreateEmptyDirectory(root) || ! RecreateEmptyDirectory(root / L"out" / L"retry" / L"m-sub"))
         return reject(L"case root unavailable");
     const auto removeRoot = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
     const auto source     = root / L"retry";
@@ -1995,8 +1996,8 @@ private:
     if (! info.has_value())
         return reject(L"the copy did not complete (or asked an unexpected question)");
     // The injection clears its directory when it fires.
-    if (GetEnvironmentVariableW(kFailDirectory, nullptr, 0u) != 0u)
-        return reject(L"the injected listing failure never fired");
+    if (GetEnvironmentVariableW(kFailDirectory, nullptr, 0u) != 0u || retryAnswers != 1u)
+        return reject(std::format(L"expected one Retry after the injected listing failure, got {}", retryAnswers));
     // The walk counts the selected folder itself and its one subfolder.
     if (! info->discoveryClosed || info->discoveredFiles != kAllFiles || info->discoveredDirectories != 2u ||
         info->discoveredTotalBytes != kAllFiles * kFileBytes || info->discoveryGrowthAfterCloseCount != 0u)
@@ -2036,7 +2037,7 @@ private:
         if (! WriteFilledTestFile(sourceB / std::format(L"f-{:03}.bin", index), static_cast<size_t>(kFileBytes), static_cast<unsigned char>(index & 0xFFu)))
             return reject(L"part B fixture unavailable");
     }
-    if (! RecreateEmptyDirectory(root / L"out-b"))
+    if (! RecreateEmptyDirectory(root / L"out-b" / L"retry-skip" / L"a-sub"))
         return reject(L"part B destination unavailable");
     const std::wstring failDirectories = (sourceB / L"a-sub").native() + L"|" + sourceB.native();
     if (SetEnvironmentVariableW(kFailAfter, L"1|51") == FALSE || SetEnvironmentVariableW(kFailDirectory, failDirectories.c_str()) == FALSE)

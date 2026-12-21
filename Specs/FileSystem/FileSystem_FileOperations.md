@@ -149,7 +149,8 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     sibling effects. A committed child rename retains definite publication even when a separate
     source-only removal is indeterminate.
 13b. **Contextual collision rules** (I68 D-2). A regular-file collision can offer task-wide
-    rules for its observed pair. Replace targets older, newer, smaller or larger destination
+    rules for its observed pair. Win32 metadata reads use extended paths so long Local paths
+    can supply the same comparison facts. Replace targets older, newer, smaller or larger destination
     files relative to their sources. Skip covers matching size and date. On eligible Moves,
     Delete source targets older, newer, smaller or larger source files relative to their
     destinations. It also offers a same-size rule and a narrower same-size-and-date rule.

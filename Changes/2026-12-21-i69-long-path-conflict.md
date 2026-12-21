@@ -1,0 +1,1 @@
+- Keep repeat conflict choices available for eligible Windows files on long paths.

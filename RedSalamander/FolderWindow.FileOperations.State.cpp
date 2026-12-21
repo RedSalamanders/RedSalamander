@@ -5112,7 +5112,8 @@ using ConflictAction = Task::ConflictAction;
                 data.nFileSizeLow     = entry.nFileSizeLow;
             }
         }
-        if ((! actualLeaf || actualLeaf->empty()) && GetFileAttributesExW(pathText.c_str(), GetFileExInfoStandard, &data) == FALSE)
+        const auto win32Path = Common::Paths::ToExtendedWin32Path(path);
+        if ((! actualLeaf || actualLeaf->empty()) && GetFileAttributesExW(win32Path.c_str(), GetFileExInfoStandard, &data) == FALSE)
             return result;
 
         result.available       = true;
@@ -5125,7 +5126,7 @@ using ConflictAction = Task::ConflictAction;
             if (! boundKindKnown || result.isLink)
             {
                 const DWORD openFlags = FILE_FLAG_OPEN_REPARSE_POINT | (result.isDirectory ? FILE_FLAG_BACKUP_SEMANTICS : 0u);
-                wil::unique_hfile handle(CreateFileW(pathText.c_str(),
+                wil::unique_hfile handle(CreateFileW(win32Path.c_str(),
                                                      FILE_READ_ATTRIBUTES,
                                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                                      nullptr,
