@@ -290,8 +290,9 @@ Security note:
   sibling, verifies its exact size, and renames it onto the requested path in one server-side
   step, so the plugin advertises `IFileSystemAtomicWriter` and the host bridge publishes new
   names through it. A no-overwrite Commit probes the destination first and fails with
-  `ERROR_FILE_EXISTS` when it is present (the host then raises its ordinary overwrite conflict);
-  with overwrite granted the existing object is moved to a rollback sibling before the rename.
+  `ERROR_FILE_EXISTS` when it is present. The host can show the usual collision choices, with Replace
+  withheld on these transports. An explicitly overwrite-authorized direct writer moves the existing
+  object to a rollback sibling before the rename.
   FTP `RNTO` and libcurl's SFTP rename expose no atomic no-replace primitive: a creator that
   appears between the probe and the rename is overwritten. That residual window is the same one
   every FTP client has and is documented rather than used as a reason to refuse the destination.
@@ -502,10 +503,11 @@ source itself proceeds to the remote rename operation (`RS-07`). When one distin
 regular-file sibling exists, targeted `SIZE`/stat probes on the requested destination and the folded
 sibling determine whether the server aliases them: a proved alias refuses ordinary non-overwrite
 renames with `ERROR_FILE_EXISTS` (or `ERROR_ALREADY_EXISTS` for `RenameToFreeSibling`) and moves
-the aliased sibling to a rollback sibling when `FILESYSTEM_FLAG_ALLOW_OVERWRITE` is authorized; a
-distinct non-aliased target on a proved case-sensitive server proceeds; an unprovable case-folded
-sibling (or directory/ambiguous match) refuses fail-closed with `ERROR_NOT_SUPPORTED` before
-remote mutation.
+the aliased sibling to a rollback sibling when `FILESYSTEM_FLAG_ALLOW_OVERWRITE` is authorized.
+The initial scan records the aliased sibling's timestamp for the exact-spelling recheck before
+the backup rename. A distinct non-aliased target on a proved case-sensitive server proceeds.
+An unprovable case-folded sibling or an ambiguous or directory match returns
+`ERROR_NOT_SUPPORTED` before remote mutation.
 
 An observed destination occupant, changed facts or a failed lookup prevents that row from dispatching.
 Pre-submission validation, authorization, cancellation and collision refusals return explicit
