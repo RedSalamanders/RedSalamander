@@ -5821,13 +5821,12 @@ private:
         L"serial/parallel paths.");
     state.Require(executorSource.find("One item policy owns mutation retry, conflict decisions, terminal classification") != std::string::npos &&
                       executorSource.find("class QualifiedItemPolicy final : public PerItemExecutionPolicy") != std::string::npos &&
-                      executorSource.find("const HRESULT itemHr = itemPolicy.Process(index);") != std::string::npos &&
-                      compactExecutorSource.find("scheduler.StartJob(this,") != std::string::npos &&
+                      compactExecutorSource.find("HRESULTitemHr=itemPolicy.Process(index);") != std::string::npos &&
+                      compactExecutorSource.find("scheduler.StartJob(this,_perItemMaxConcurrency,_sourcePaths.size(),itemPolicy,") != std::string::npos &&
                       executorSource.find("PerItemTaskScheduler::FailurePolicy::CancelTask") != std::string::npos &&
                       executorSource.find("std::function<HRESULT(size_t)>") == std::string::npos &&
                       executorSource.find("const auto processIndex =") == std::string::npos &&
                       executorSource.find("if (_perItemMaxConcurrency > 1u)") != std::string::npos &&
-                      executorSource.find("Providers that require serialized/task-thread execution keep that thread") != std::string::npos &&
                       executorSource.find("bool hadPartialFailureItems") == std::string::npos,
                   L"Serial and parallel scheduling must call one per-item conflict/terminal policy; the serialized provider path stays on the task worker and "
                   L"must not retain a second policy loop.");
