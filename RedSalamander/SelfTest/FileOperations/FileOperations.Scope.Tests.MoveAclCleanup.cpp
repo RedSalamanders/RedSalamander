@@ -366,10 +366,9 @@
                                        result.sourceItemResults[1]->publication == FileOperations::PublicationState::NotPublished) &&
                                       (result.sourceItemResults[1]->ownedStageDisposition == FileOperations::OwnedStageDisposition::NotApplicable ||
                                        result.sourceItemResults[1]->ownedStageDisposition == FileOperations::OwnedStageDisposition::NotCreated);
-        const auto expected         = FormatEmbeddedStringResource(nullptr,
-                                                                   IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN,
-                                                                   FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_MOVED, 1u),
-                                                                   FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_FAILED, 1u));
+        const auto movedText        = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_MOVED, 1u);
+        const auto failedText       = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_FAILED, 1u);
+        const auto expected         = FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, movedText, failedText);
         const bool cardMatches = summary && TryGetPopupTaskSnapshot(operations, metadataTask.value(), card) && card.finished &&
                                  card.completedSummaryProjected && card.resultSummary == expected && summary->resultSummary == expected &&
                                  summary->failedItemCount == 1u && card.verifiedItemCount == 1u && card.publishedItemCount == 1u &&

@@ -133,6 +133,9 @@ Describe 'Test inventory helper' {
         Assert-RSEqual -Actual ($integrity.EnumValues -contains 'FileOps_IntegratedPresentationPerf') -Expected $true -Message 'The integrated presentation benchmark must remain discoverable for exact selection.'
         Assert-RSEqual -Actual ($integrity.OrderedPhases -contains 'FileOps_IntegratedPresentationPerf') -Expected $false -Message 'The integrated presentation benchmark must not run in the broad behavioral sequence.'
         Assert-RSEqual -Actual ($integrity.ActiveEnumValues -contains 'FileOps_IntegratedPresentationPerf') -Expected $false -Message 'The integrated presentation benchmark must not inflate behavioral coverage inventory.'
+        Assert-RSEqual -Actual ($integrity.EnumValues -contains 'FileOps_CollectedCollisionDecisions') -Expected $true -Message 'The collected-decision replay must remain discoverable for exact selection.'
+        Assert-RSEqual -Actual ($integrity.OrderedPhases -contains 'FileOps_CollectedCollisionDecisions') -Expected $false -Message 'The focused collection replay must stay out of the broad native phase sequence.'
+        Assert-RSEqual -Actual ($integrity.ActiveEnumValues -contains 'FileOps_CollectedCollisionDecisions') -Expected $false -Message 'The focused collection replay must stay out of the broad phase inventory.'
     }
 
     It 'documents commands for live inventory instead of checked-in current totals' {
