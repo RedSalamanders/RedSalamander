@@ -1,0 +1,1 @@
+- Archived I51, the Ghostty 1.4.0 integration record, by owner direction. Preserved the failed local Commands evidence and incomplete October PrePush/Full qualification. I50 retains outstanding current-code review findings.

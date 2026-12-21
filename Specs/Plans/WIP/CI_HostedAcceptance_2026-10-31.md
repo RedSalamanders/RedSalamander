@@ -10,8 +10,7 @@ Scope: RedSalamander, DxUi, RedXe, RedMonitor, RedPrism and RedTilde.
 
 The owner explicitly selected "Close implementation and track hosted acceptance separately" on 2026-10-31.
 [I55](../Done/CI_OrganizationStandardization_2026-10-29.md) therefore records implementation closeout, not all-six qualification.
-This is the single successor for the remaining hosted CI acceptance. Product/runtime findings stay with I50/I51
-and their existing owners; no duplicate native remediation queue or consumer-pin adoption is created here.
+This is the single successor for the remaining hosted CI acceptance. [I50](CodeReview_MainMerges_2026-10-28.md) retains the outstanding product/runtime findings from the archived [I51](../Done/Terminal_Ghostty140_Integration_2026-10-28.md).
 
 The same owner removed all hosted publication workflows from DxUi. Both SDK ZIPs remain internal qualification
 artifacts, including the native extracted-consumer checks. DxUi has no Prepare, public-release, winget or gallery
