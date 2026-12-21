@@ -68,7 +68,7 @@ work remains pending by request.
   has sixteen slots while the pool can produce stream ID 16, which aliases slot 0.
   The completed DeleteRecursive repair is a different path and does not close H5.
 - [ ] Reconcile the additional upstream revision-2 findings and questions with current
-  code and their existing I51/I52/I56 owners; the earlier source-bound pass does not close them.
+  code and their I50/I52/I56 owners. Compare any proposed closure against the evidence for the affected code.
 - [ ] Move to Done and update index/exact-file admission only after all required gates close.
 
 ## Current acceptance checkpoint (2026-11-01)
@@ -230,7 +230,7 @@ old 1,421-pass snapshot is not evidence that they are repaired.
 | H6 | Foreground diagnostics are now retained by main's Commands fixture; successful hosted ARM64 admission remains unverified. Keep I52/I56 and foreground acceptance open. |
 | M35, L54, L55 | Batch Rename focus/rebuild/finalizer behavior remains open under I50/Q18; source still disables the mode group while busy and consumes the existing preview plan after cancellation. |
 | M36, L50-L52 | Viewer teardown crashes, shutdown/sweep reuse and deferred filesystem state need current diagnosis and retained failure evidence. Do not infer an unload cause from passing checks before child exit. |
-| M37-M39 | Ghostty patch admission order, cleanup error preservation and substantive candidate-review coverage remain with I51. |
+| M37-M39 | I50 retains these Ghostty findings after the owner-directed [I51 archive](../Done/Terminal_Ghostty140_Integration_2026-10-28.md). |
 | M40-M43 | Preserve I52/I56 acceptance. I55 replaced the old release route and scheduled native cancellation design; retained manual timeout/repeat feasibility and hosted success remain separate open gates. |
 | M44 | Reconciled in code with main's canonical `ConnectSearchServiceFixturePipe`, actual-open attempt observations and the dedicated missing/recreated-listener control. Merged-source execution is separate from the earlier fixture-local result. |
 | L53, L56-L66, S13-S19 | Retain the original current-code review/routing and optional-refactoring status; no blanket completion is inferred. Foreground, physical-device and independent-storage assertions retain their own acceptance requirements. |
@@ -851,7 +851,7 @@ Revision 2 additions to the slices below:
 - **New slice 8a (plugin lifetime: L50-L52, S14, M36 product side):** move Shutdown after a successful
   `CanUnloadNow` probe, or make ViewerSpace's Shutdown re-armable. Add the UI-thread assertion and the
   file-system manager disabled reconcile.
-- **Route to I51 (Ghostty owner):** M37 (reap before admission, with a 4096-garbage regression case),
+- **I50 Ghostty follow-up after the I51 archive:** M37 (reap before admission, with a 4096-garbage regression case),
   M38, M39 (Q21), L62 and S15.
 - **Slice 9 (search):** L58-L61 and S18.
 - **Slice 10 (tooling):** L63, L64 and S16-S17. Coordinate L64(a) and L64(c) with I53.
@@ -1015,7 +1015,7 @@ Revision 2 questions:
 
 - Every High and Medium finding (revisions 1 and 2) is fixed with a failing-first regression case, or
   explicitly accepted by the owner with the answer recorded here. CI, harness and tooling findings
-  routed to I51, I52, I53 or I55 count as closed here only when that owner records the fix.
+  routed to I52, I53 or I55 count as closed here only when that owner records the fix.
 - Slice 1 exit holds at one `main` identity, with the receipts archived under `Specs/TestRuns`.
 - Durable rules found here are merged into their owning specs (`Plugins_PluginAPI.md` marshal rule,
   `FileSystem_FileOperations.md` breadcrumb ownership and stage naming, `UI_FileOperationsPopup.md`

@@ -4,6 +4,12 @@
 > `Specs/Terminal/Terminal_EmbeddedPlugin.md`; testing and tooling contracts retain
 > their existing owners.
 
+## Archive disposition — 2026-12-21
+
+Archived by owner direction after [PR #148](https://github.com/RedSalamanders/RedSalamander/pull/148) merged on 2026-10-29. The final PR head passed [hosted x64 and ARM64 CI](https://github.com/RedSalamanders/RedSalamander/actions/runs/40911200943). The local `Commands` failures and the incomplete October PrePush/Full qualification below retain their original outcomes. The original checklist and checkpoints record the status at the time of each run.
+
+The later [I59 libghostty-vt 1.0.2 migration](Terminal_LibGhosttyVt100_Migration_2026-11-07.md) records its own qualification. The [I50 main-merge review](../WIP/CodeReview_MainMerges_2026-10-28.md) retains the outstanding current-code findings previously routed to I51.
+
 ## Scope and source identity
 
 Integrate libghostty-vt from the official Ghostty `v1.4.0` tag, commit
