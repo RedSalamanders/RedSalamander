@@ -5951,7 +5951,8 @@ private:
                 std::string_view::npos &&
             parallelReleaseBodies.front().find("if(managedSourceRetentionGeneration.load(std::memory_order_acquire)!=directory->retentionGenerationBefore)"
                                                "directory->complete.store(false,std::memory_order_release);") != std::string_view::npos &&
-            parallelReleaseBodies.front().find("elseif(directory->parent)directory->parent->complete.store(false,std::memory_order_release);") !=
+            parallelReleaseBodies.front().find("constboolcomplete=directory->complete.load(std::memory_order_acquire);") != std::string_view::npos &&
+            parallelReleaseBodies.front().find("if(!complete&&directory->parent)directory->parent->complete.store(false,std::memory_order_release);") !=
                 std::string_view::npos,
         L"Parallel Managed Move must observe retention before and after exact directory cleanup and keep containing source directories.");
 
@@ -6058,12 +6059,19 @@ private:
     std::string localProviderSource;
     const std::filesystem::path localProviderSourcePath = repoRoot / L"Plugins" / L"FileSystem" / L"FileSystem.cpp";
     state.Require(ReadSourceFileUtf8(localProviderSourcePath, localProviderSource), std::format(L"Failed to read {}.", localProviderSourcePath.wstring()));
+    std::string localIdentityHeader;
+    const std::filesystem::path localIdentityHeaderPath = repoRoot / L"Common" / L"LocalFileIdentity.h";
+    state.Require(ReadSourceFileUtf8(localIdentityHeaderPath, localIdentityHeader), std::format(L"Failed to read {}.", localIdentityHeaderPath.wstring()));
+    const auto exactIdentityBodies = SourceFunctionBodies(localIdentityHeader, "HRESULT QueryExactLocalObjectIdentity(");
     state.Require(localProviderSource.find("__uuidof(IFileSystemObjectBinding)") != std::string::npos &&
                       localProviderSource.find("FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS") != std::string::npos &&
-                      localProviderSource.find("GetFileInformationByHandleEx(file, FileIdInfo") != std::string::npos &&
+                      localProviderSource.find("identityHr = QueryExactLocalObjectIdentity(file.get(), identity);") != std::string::npos &&
+                      exactIdentityBodies.size() == 1u &&
+                      exactIdentityBodies.front().find("GetFileInformationByHandleEx(file, FileIdInfo") != std::string_view::npos &&
                       localProviderSource.find("IsReparseTagNameSurrogate(attributes.ReparseTag)") != std::string::npos &&
                       localProviderSource.find("class LocalBoundObject final") != std::string::npos &&
                       localProviderSource.find("FileSystem::ReadBoundLink") != std::string::npos &&
+                      localProviderSource.find("FileSystem::CreateExclusiveWriter") != std::string::npos &&
                       localProviderSource.find("FileSystem::CreateExclusiveLink") != std::string::npos &&
                       localProviderSource.find("FileSystem::CreateExclusiveDirectory") != std::string::npos,
                   L"The local provider must expose retained-handle, no-follow FILE_ID_INFO binding, exclusive file/link/directory stages, and classify only "
