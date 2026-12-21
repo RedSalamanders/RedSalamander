@@ -4,6 +4,8 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Fix approved remote Rename over a case-insensitive destination alias by recording the listed timestamp for the final destination recheck. The displaced file remains available in the reported rollback sibling.
+- Check that FTP keeps both files when a collision is skipped and gives no Replace action when it cannot bind the destination. Add a focused replay for collected Copy decisions while disk-full qualification is paused.
 - Let Bridge Copy finish independent files before asking about eligible nested collisions within a direct SMB share with stable file and directory IDs.
   A Replace answer for a target that changed while the question was open fails that item and preserves the new target.
 - Record a metadata inspection refusal as a failed item in Copy and Move results, with the original kept and already completed items counted.
