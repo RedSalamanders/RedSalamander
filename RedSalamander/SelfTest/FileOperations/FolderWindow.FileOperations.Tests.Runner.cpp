@@ -16262,7 +16262,7 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
     if (guid.empty())
         return reject(L"could not generate a fresh fixture name");
     const std::wstring root = MakeConnectionPathForSelfTest(
-        profile.name, JoinPluginPathForSelfTest(profile.initialPath, std::format(L"fileops-selftest-curl-rename-{}-{}", protocolLabel, guid)));
+        profile.name, JoinPluginPathForSelfTest(profile.initialPath, std::format(L"fileops-selftest-curl-rename-{}-run-{}", protocolLabel, guid)));
     if (root.empty())
         return E_INVALIDARG;
     const HRESULT created = directories->CreateDirectory(root.c_str());

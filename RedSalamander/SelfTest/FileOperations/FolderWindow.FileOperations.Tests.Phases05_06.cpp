@@ -4428,15 +4428,53 @@ case SelfTestState::Step::FileOps_ProviderCapabilityMatrix:
         managedBusyTask._sourcePaths   = {managedBusySource};
         managedBusyTask.InitializeAdmissionInputs(managedBusyTask.LoadPlans(), {.fileSystem = state.fsLocal, .folder = nativeExplicitDestinationRoot});
         managedBusyTask._sourcePathAttributesHint = {GetFileAttributesW(managedBusySource.c_str())};
-        AppendLog(L"Provider matrix: executing Managed source-kept fixture.");
-        const HRESULT managedBusyHr = managedBusyTask.ExecuteOperation();
-        AppendLog(std::format(L"Provider matrix: Managed source-kept fixture returned 0x{:08X}.", static_cast<unsigned long>(managedBusyHr)));
-        std::string managedBusyDestinationText;
-        if (! require(managedBusyHr == S_FALSE && std::filesystem::exists(managedBusySource, rejectedRouteEc) &&
-                          std::filesystem::exists(managedBusyDestination, rejectedRouteEc) &&
-                          ReadFileTextFsIo(managedLocalIo, managedBusyDestination.native(), managedBusyDestinationText) &&
-                          managedBusyDestinationText == "managed-source-kept",
-                      L"Managed Move must downgrade to Copied/source-kept when a bound source cannot exclude concurrent writers."))
+        managedBusyTask.InitializeSourceItemResultBuilders();
+        AppendLog(L"Provider matrix: executing Managed locked-source fixture.");
+        std::atomic<bool> skippedLockedSource{false};
+        HRESULT managedBusyHr = E_PENDING;
+        {
+            const std::jthread answerLockedSource([&](std::stop_token stop) noexcept
+            {
+                const auto deadline = std::chrono::steady_clock::now() + SelfTest::Scale(std::chrono::seconds(10));
+                while (! stop.stop_requested() && std::chrono::steady_clock::now() < deadline)
+                {
+                    if (const auto prompt = TryGetConflictPromptCopy(&managedBusyTask); prompt && ! prompt->metadataLoading && prompt->buttonsPublishable)
+                    {
+                        using Action = FolderWindow::FileOperationState::Task::ConflictAction;
+                        if (prompt->bucket == FileOperations::ConflictClass::SharingViolation &&
+                            prompt->status == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) &&
+                            std::filesystem::path(prompt->sourcePath).filename() == managedBusySource.filename() && PromptHasAction(*prompt, Action::Skip) &&
+                            managedBusyTask.SubmitConflictDecision(prompt->generation, Action::Skip, false))
+                        {
+                            skippedLockedSource.store(true, std::memory_order_release);
+                            return;
+                        }
+                        managedBusyTask.RequestCancel();
+                        return;
+                    }
+                    Sleep(2);
+                }
+                if (! stop.stop_requested())
+                    managedBusyTask.RequestCancel();
+            });
+            managedBusyHr = managedBusyTask.ExecuteOperation();
+        }
+        externalWriter.reset();
+        const HRESULT managedBusyResult = managedBusyTask.FinalizeTypedItemResults(managedBusyHr);
+        std::string managedBusySourceText;
+        const bool keptBytes =
+            ReadFileTextFsIo(managedLocalIo, managedBusySource.native(), managedBusySourceText) && managedBusySourceText == "managed-source-kept";
+        const bool untouchedDestination = ! std::filesystem::exists(managedBusyDestination, rejectedRouteEc) && ! rejectedRouteEc &&
+                                          managedBusyTask._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 0u;
+        const bool skipped              = skippedLockedSource.load(std::memory_order_acquire);
+        AppendLog(std::format(L"Provider matrix: Managed locked source returned 0x{:08X} and finalized as 0x{:08X}, skip={}, source={}, destination={}.",
+                              static_cast<unsigned long>(managedBusyHr),
+                              static_cast<unsigned long>(managedBusyResult),
+                              skipped,
+                              keptBytes,
+                              untouchedDestination));
+        if (! require(managedBusyResult == S_FALSE && skipped && keptBytes && untouchedDestination,
+                      L"Skipping a locked Managed Move source must preserve its bytes and leave the destination untouched."))
         {
             return true;
         }

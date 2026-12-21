@@ -2990,6 +2990,7 @@ constexpr std::wstring_view kBandwidthThrottleWorkerModeEnvVar    = L"REDSALAMAN
 constexpr std::wstring_view kRecycleFailurePathEnvVar             = L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_PATH";
 constexpr std::wstring_view kRecycleFailureDirectoryEnvVar        = L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_DIRECTORY";
 constexpr std::wstring_view kRecycleUnavailablePathEnvVar         = L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_PATH";
+constexpr std::wstring_view kRecyclePersistentNoBinEnvVar         = L"REDSALAMANDER_FILEOPS_RECYCLE_PERSISTENT_UNAVAILABLE_PATH";
 constexpr std::wstring_view kRecycleOversizedPathEnvVar           = L"REDSALAMANDER_FILEOPS_RECYCLE_OVERSIZED_PATH";
 constexpr std::wstring_view kRecycleLongPathEnvVar                = L"REDSALAMANDER_FILEOPS_RECYCLE_LONG_PATH";
 constexpr std::wstring_view kRecycleRenameWitnessPathEnvVar       = L"REDSALAMANDER_FILEOPS_RECYCLE_RENAME_WITNESS_PATH";
@@ -10692,10 +10693,12 @@ HRESULT DeleteToRecycleBin(OperationContext& context, const PathInfo& path, File
     }
 
 #ifdef ENABLE_TESTS
-    const HRESULT refusal = MatchRecycleSeamPathForSelfTest(kRecycleUnavailablePathEnvVar, path, true) ? COPYENGINE_E_RECYCLE_BIN_NOT_FOUND
-                            : MatchRecycleSeamPathForSelfTest(kRecycleOversizedPathEnvVar, path, true) ? COPYENGINE_E_RECYCLE_SIZE_TOO_BIG
-                            : MatchRecycleSeamPathForSelfTest(kRecycleLongPathEnvVar, path, false)     ? COPYENGINE_E_RECYCLE_PATH_TOO_LONG
-                                                                                                       : S_OK;
+    const bool noRecycleBin = MatchRecycleSeamPathForSelfTest(kRecycleUnavailablePathEnvVar, path, true) ||
+                              MatchRecycleSeamPathForSelfTest(kRecyclePersistentNoBinEnvVar, path, false);
+    const HRESULT refusal   = noRecycleBin                                                               ? COPYENGINE_E_RECYCLE_BIN_NOT_FOUND
+                              : MatchRecycleSeamPathForSelfTest(kRecycleOversizedPathEnvVar, path, true) ? COPYENGINE_E_RECYCLE_SIZE_TOO_BIG
+                              : MatchRecycleSeamPathForSelfTest(kRecycleLongPathEnvVar, path, false)     ? COPYENGINE_E_RECYCLE_PATH_TOO_LONG
+                                                                                                         : S_OK;
     if (FAILED(refusal))
     {
         if (mutationResult != nullptr)
@@ -11003,6 +11006,7 @@ HRESULT DeleteToRecycleBinBatched(OperationContext& context, std::span<RecycleBi
                             [](const RecycleBinBatchEntry& entry) noexcept
     {
         return MatchRecycleFailureDirectoryForSelfTest(entry.path) || MatchRecycleSeamPathForSelfTest(kRecycleUnavailablePathEnvVar, entry.path, false) ||
+               MatchRecycleSeamPathForSelfTest(kRecyclePersistentNoBinEnvVar, entry.path, false) ||
                MatchRecycleSeamPathForSelfTest(kRecycleFailurePathEnvVar, entry.path, false) ||
                MatchRecycleSeamPathForSelfTest(kRecycleOversizedPathEnvVar, entry.path, false) ||
                MatchRecycleSeamPathForSelfTest(kRecycleLongPathEnvVar, entry.path, false) ||

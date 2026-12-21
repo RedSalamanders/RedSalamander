@@ -2418,10 +2418,10 @@ of removed sources and that the destinations were kept. Count none of these as m
 When Recycle is known unavailable, the card and mirror warn that the destination files
 may have different contents. Ask about eligible sources from this location for the rest of the task
 (`IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN`). Offer `Permanently delete`, `Keep source` for
-this item, and `Cancel`. An item-specific Recycle size or path-length refusal, or unsupported Recycle without a
-verified location-wide refusal, can use `Permanently delete`, `Keep source` and `Cancel` when the
-source is proved retained and the pair revalidates. Other Recycle failures use the ordinary problem
-path. Cancel is rightmost, takes initial focus and stays the default and Escape action. Both questions
+this item, and `Cancel`. On a route that supports Recycle, a potentially transient refusal is retried once
+after the pair revalidates and the receipt proves the source is still present. A repeated item-specific
+refusal, or an immediate size or path-length refusal, can offer `Permanently delete`, `Keep source`
+and `Cancel` for the current source. Cancel is rightmost, takes initial focus and stays the default and Escape action. Both questions
 use direct actions. A source deleted permanently counts as `Source removed · destination kept` and has
 an Information note. `Keep source` records a skipped item with an Information note. Failure to
 revalidate or a proved refusal is a retained-source failure. Report the failure on that item and

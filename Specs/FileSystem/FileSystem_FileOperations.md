@@ -2275,6 +2275,16 @@ An explicit Local Shell missing-bin status and a valid known non-commit qualify 
 `RecycleUnavailable` consent. It offers **Permanently delete** for the task and qualified source
 endpoint, and **Cancel**. Move's Delete source also uses it when the typed source route already
 declares Recycle unavailable, and offers **Keep source** for the current file.
+
+When a Move's Delete source route advertises Recycle, it makes one fresh guarded attempt after
+access denied, a sharing or lock violation, an unsupported Recycle refusal, or a Shell missing-bin
+status. Retry requires the call status and item receipt to agree that the original was retained,
+and both approved files must still pass the identity and revision checks. Cancellation, an
+unknown outcome or a committed removal ends the attempt without a retry. Size and path-length
+refusals can go directly to the separate question. After a retry, an explicit Local missing-bin
+status can qualify for location-scoped consent. Other eligible refusals can ask for permanent
+deletion of the current file only. Both questions require a qualified permanent-delete route.
+
 The arbiter retains an accepted permanent-delete grant under the source plugin,
 instance, path profile and root. One worker asks while sibling workers wait. Each later item that
 uses the grant must independently qualify for this consent and pass its own bound or corroborated

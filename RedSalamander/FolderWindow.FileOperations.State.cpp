@@ -20811,7 +20811,7 @@ struct CrossFileSystemBridge
         task._alreadyThereSourceRemovedCount.fetch_add(1u, std::memory_order_acq_rel);
     }
 
-    // Consume this exact accepted pair once. Only a known Recycle non-commit may escalate.
+    // Retry or escalate only after a known Recycle non-commit on this exact accepted pair.
     [[nodiscard]] CollisionSourceRemovalResult RemoveSourceAlreadyAtDestination(const Task::AcceptedMoveSourceRemoval& removal) noexcept
     {
         if (CancelRequested())
@@ -20866,19 +20866,49 @@ struct CrossFileSystemBridge
             std::ranges::copy(removal.source.corroboration, corroboration.identity);
         }
 
-        const auto [deleteHr, receiptStatus, receipt] = InvokeNestedSourceDelete([&](FileSystemOptions& deleteOptions) noexcept
+        const auto recycleSource = [&]() noexcept
         {
-            return guardedRecycle->RecycleIfSourceUnchanged(sourcePath.c_str(),
-                                                            removal.source.identity ? &expected : nullptr,
-                                                            removal.source.identity ? nullptr : &corroboration,
-                                                            removal.source.lastWriteTime,
-                                                            &deleteOptions,
-                                                            &task,
-                                                            cookie);
-        });
-        destinationPin                                = {};
+            auto result    = InvokeNestedSourceDelete([&](FileSystemOptions& deleteOptions) noexcept
+            {
+                return guardedRecycle->RecycleIfSourceUnchanged(sourcePath.c_str(),
+                                                                removal.source.identity ? &expected : nullptr,
+                                                                removal.source.identity ? nullptr : &corroboration,
+                                                                removal.source.lastWriteTime,
+                                                                &deleteOptions,
+                                                                &task,
+                                                                cookie);
+            });
+            destinationPin = {};
+            return result;
+        };
+        const auto provedRetained = [](const NestedSourceDeleteReceipt& result) noexcept
+        {
+            const auto& receipt = result.receipt;
+            return FAILED(result.receiptStatus) && result.operationStatus == result.receiptStatus && receipt && receipt->outcomeKnown == TRUE &&
+                   receipt->mutationCommitted == FALSE && receipt->originalStillPresent == TRUE;
+        };
+        const auto mayBeTransient = [](HRESULT status) noexcept
+        {
+            return status == E_ACCESSDENIED || status == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) || status == HRESULT_FROM_WIN32(ERROR_LOCK_VIOLATION) ||
+                   status == noRecycle || status == COPYENGINE_E_RECYCLE_BIN_NOT_FOUND;
+        };
+
+        auto attempt = recycleSource();
+        if (provedRetained(attempt) && mayBeTransient(attempt.receiptStatus))
+        {
+            if (CancelRequested())
+                return {HRESULT_FROM_WIN32(ERROR_CANCELLED)};
+            if (! RevalidateMoveSourceRemoval(removal, &destinationPin))
+                return KeepChangedMoveCollision(removal);
+            if (CancelRequested())
+                return {HRESULT_FROM_WIN32(ERROR_CANCELLED)};
+            attempt = recycleSource();
+            Debug::Perf::Emit(L"FileOps.Move.SourceRecycleRetry", L"", 0u, 1u, 0u, attempt.operationStatus);
+        }
+
+        const auto& [deleteHr, receiptStatus, receipt] = attempt;
         const bool removed  = receipt && receipt->outcomeKnown == TRUE && receipt->mutationCommitted == TRUE && receipt->originalStillPresent == FALSE;
-        const bool retained = receipt && receipt->outcomeKnown == TRUE && receipt->mutationCommitted == FALSE && receipt->originalStillPresent == TRUE;
+        const bool retained = provedRetained(attempt);
         if (! removed && ! retained)
         {
             constexpr HRESULT unknown = HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
@@ -20892,13 +20922,15 @@ struct CrossFileSystemBridge
                                destinationPath);
             return {unknown};
         }
+        if (retained && CancelRequested())
+            return {HRESULT_FROM_WIN32(ERROR_CANCELLED)};
         if (retained && receiptStatus == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
             return KeepChangedMoveCollision(removal);
-        if (retained && (flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) == 0)
+        if (retained && route.snapshot.deleteOperation && (flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) == 0)
         {
             if (IsVerifiedRecycleBinMissing(route.snapshot.providerId, receiptStatus))
                 return RemoveSourceAfterRecycleRefusal(removal, receiptStatus, &route.snapshot);
-            if (receiptStatus == noRecycle || receiptStatus == COPYENGINE_E_RECYCLE_SIZE_TOO_BIG || receiptStatus == COPYENGINE_E_RECYCLE_PATH_TOO_LONG)
+            if (mayBeTransient(receiptStatus) || receiptStatus == COPYENGINE_E_RECYCLE_SIZE_TOO_BIG || receiptStatus == COPYENGINE_E_RECYCLE_PATH_TOO_LONG)
                 return RemoveSourceAfterRecycleRefusal(removal, receiptStatus, nullptr);
         }
         if (removed)
@@ -20926,17 +20958,16 @@ struct CrossFileSystemBridge
                                destinationPath);
             return {S_OK};
         }
-        const HRESULT retainedHr = FAILED(receiptStatus) ? receiptStatus : (FAILED(deleteHr) ? deleteHr : E_UNEXPECTED);
         managedSourceRetained.store(true, std::memory_order_release);
         managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
-        NoteFailure(QualifiedItemFailurePhase::SourceCleanup, retainedHr);
+        NoteFailure(QualifiedItemFailurePhase::SourceCleanup, receiptStatus);
         task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
-                           retainedHr,
+                           receiptStatus,
                            L"bridge.move.discardSource.recycleRefused",
                            FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN},
                            sourcePath,
                            destinationPath);
-        return {retainedHr, true};
+        return {receiptStatus, true};
     }
 
     // Both names are revalidated after the second question. A bound source is deleted through its

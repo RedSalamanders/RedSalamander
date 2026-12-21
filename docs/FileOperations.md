@@ -277,9 +277,11 @@ For a move from the native C: volume to a direct SMB destination, **Delete this 
 When RedSalamander knows Recycle is unavailable at the source, it offers **Permanently delete**,
 **Keep source**, and **Cancel**. Permanent-delete approval covers eligible sources at that location
 for the rest of the task. **Keep source** skips removal for this item and continues the Move. If
-Windows refuses the removal and confirms it changed nothing, the task reports the failure and
-continues with independent files. If either file changes after you answer, the source is kept and
-the task says why.
+Windows reports an access, sharing, lock, or Recycle availability problem and confirms it kept the
+source, RedSalamander rechecks both files and retries Recycle once. If Recycle still refuses and
+permanent deletion is available, a separate question offers **Permanently delete**, **Keep source**,
+or **Cancel**. An item-specific refusal limits approval to that file. If either file changes after
+you answer, the source is kept and the task says why.
 
 #### Compare matching files
 
