@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Record the I68 follow-up handoff in I69 with replay commands, the Explorer permanent Delete evidence, and the remaining fixture and qualification work.
 - Fix approved remote Rename over a case-insensitive destination alias by recording the listed timestamp for the final destination recheck. The displaced file remains available in the reported rollback sibling.
 - Check that FTP keeps both files when a collision is skipped and gives no Replace action when it cannot bind the destination. Add a focused replay for collected Copy decisions while disk-full qualification is paused.
 - Let Bridge Copy finish independent files before asking about eligible nested collisions within a direct SMB share with stable file and directory IDs.
