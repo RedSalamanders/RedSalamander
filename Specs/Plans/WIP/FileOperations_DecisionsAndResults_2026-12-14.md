@@ -117,8 +117,9 @@ Use the current source-removal contract when replaying D-3. **Delete this source
 An ordinary **Apply to all** answer cannot extend that authority to another file. The explicit
 **Delete source files with matching names…** rule has its own confirmation because the two files may contain
 different data. It requires the full name and each pair must still prove distinctness and the current revisions
-before removal. Treat I68's same-size-and-date repeat wording as the historical decision. Follow the
-[current product invariants](../../FileSystem/FileSystem_FileOperations.md#product-invariants).
+before removal. **Delete all sources with this size and date comparison** repeats only while both relative
+comparisons match the confirmed pair. A change to either relation opens a new question. Follow the [current
+product invariants](../../FileSystem/FileSystem_FileOperations.md#product-invariants).
 
 Refresh a clean checkout before starting and record the selected commit. Use the other computer's own
 authorized, marked test sandbox and disposable files. Check each declared volume or share for the capabilities
@@ -235,7 +236,11 @@ on a different machine.
 
 **21 December Release replay** · The x64 Release collision and Recycle checks passed. Live SFTP Rename, weak-identity NAS, Windows loopback SMB, and the provider contract rerun passed. Native Copy restored seven of seven NAS folder dates. Bridge Copy and Managed Move each reported eight unrestored dates and verified file bytes. Managed Move also verified source removal. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_154600_i69_release_provider_qualification/README.md)
 
-**Outstanding qualification** · Complete Full and PrePush coverage and record native Windows ARM64 execution. FAT32, exFAT, physical MTP, and live OneDrive Personal still need their fixtures. The focused Explorer permanent Delete comparison is complete. Finish wider paired Explorer timings and follow up on folder-date preservation for Bridge and Managed routes on the weak-identity SMB share. The real disk-full Copy stays paused. Skip Google Drive and SharePoint.
+**21 December interactive qualification** · Full passed the Move collision, Recycle, and provider capability cases and ended with a failed overall verdict. The rebuilt x64 Release run used one Skip answer for 425 long-path Copy conflicts. It also passed the alternate-volume case, the typed partial Copy and retry-note cases, and the focused Move collision and provider rechecks. Retrying a failed listing while copying into an existing destination counted 619 files for a 315-file tree. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_154600_i69_release_provider_qualification/README.md#full-qualification)
+
+**Local PrePush** · Compiler-free validation, all 42 unattended x64 scopes, and all three ARM64 cross-builds passed. Desktop entries are tracked in the interactive evidence. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_154600_i69_release_provider_qualification/README.md#local-prepush)
+
+**Outstanding qualification** · Complete desktop Full coverage and record native Windows ARM64 execution. FAT32, exFAT, physical MTP, and live OneDrive Personal still need their fixtures. The focused Explorer permanent Delete comparison is complete. Finish wider paired Explorer timings and follow up on folder-date preservation for Bridge and Managed routes on the weak-identity SMB share. The real disk-full Copy stays paused. Skip Google Drive and SharePoint.
 
 <details>
 <summary>Focused x64 results and regression checks</summary>
