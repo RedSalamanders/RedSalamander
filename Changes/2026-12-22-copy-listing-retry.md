@@ -1,0 +1,1 @@
+- Keep Copy discovery open during a listing retry. Resume after the entries already counted, preserve work already queued and folders already skipped, and stop if the listing prefix changed.
