@@ -2049,9 +2049,12 @@ private:
             return true;
         if (prompt->generation == answeredGeneration)
             return true; // the answer is on its way
-        const auto expectedSource = sharingAnswers == 0u ? sourceB / L"a-sub" : sourceB;
-        if (sharingAnswers < 2u && prompt->sourcePath == expectedSource.native() && prompt->bucket == Task::ConflictBucket::SharingViolation &&
-            PromptHasAction(prompt.value(), Task::ConflictAction::Retry) && PromptHasAction(prompt.value(), Task::ConflictAction::Skip))
+        // The card can display the active child path. The one-shot listing hook removes the
+        // subfolder entry first and the parent entry second, before either question is published.
+        const auto expectedRemaining = sharingAnswers == 0u ? sourceB.native().size() + 1u : 0u;
+        if (sharingAnswers < 2u && GetEnvironmentVariableW(kFailDirectory, nullptr, 0u) == expectedRemaining &&
+            prompt->bucket == Task::ConflictBucket::SharingViolation && PromptHasAction(prompt.value(), Task::ConflictAction::Retry) &&
+            PromptHasAction(prompt.value(), Task::ConflictAction::Skip))
         {
             answeredGeneration = prompt->generation;
             task.DebugSubmitCurrentConflictDecision(sharingAnswers++ == 0u ? Task::ConflictAction::Skip : Task::ConflictAction::Retry, false);
@@ -2103,7 +2106,7 @@ private:
         const auto prompt = TryGetConflictPromptCopy(&task);
         if (! prompt.has_value() || prompt->generation == answeredGeneration)
             return true;
-        if (changedPrefix && ! changeReported && prompt->sourcePath == sourceC.native() && prompt->status == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
+        if (changedPrefix && ! changeReported && prompt->status == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
             PromptHasAction(prompt.value(), Task::ConflictAction::Cancel))
         {
             changeReported     = true;
@@ -2111,7 +2114,7 @@ private:
             task.DebugSubmitCurrentConflictDecision(Task::ConflictAction::Cancel, false);
             return true;
         }
-        if (changedPrefix || prompt->sourcePath != sourceC.native() || prompt->bucket != Task::ConflictBucket::SharingViolation ||
+        if (changedPrefix || GetEnvironmentVariableW(kFailDirectory, nullptr, 0u) != 0u || prompt->bucket != Task::ConflictBucket::SharingViolation ||
             ! PromptHasAction(prompt.value(), Task::ConflictAction::Retry) ||
             ! WriteFilledTestFile(sourceC / L"0-inserted.bin", static_cast<size_t>(kFileBytes), 0x33u))
         {
