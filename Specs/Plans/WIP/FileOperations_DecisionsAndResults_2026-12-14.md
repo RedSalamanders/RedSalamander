@@ -240,6 +240,8 @@ on a different machine.
 
 **Local PrePush** · Compiler-free validation, all 42 unattended x64 scopes, and all three ARM64 cross-builds passed. Desktop entries are tracked in the interactive evidence. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_154600_i69_release_provider_qualification/README.md#local-prepush)
 
+**22 December Copy listing retry** · The failed listing had closed at 304 files before a fresh provider call added all 315 again. Local Copy now resumes the listing in its active walk after checking the previously consumed entries. On x64 Release at `2c6663a807e2209f0684cb94d7080f7f537484da`, the retry counted 315 files and two directories with zero growth after closure and verified every destination payload. An earlier Skip stayed in effect, and a changed prefix stopped the retry with `ERROR_REVISION_MISMATCH`. All 27 discovery case results passed, including the 10,000-file closure test. Run `20261222T070211Z-54916-55c0b694ab0c453d8d9fc97ec5f6ee44` used receipt `0cb5bf438090b273f0f5f608d658efcf8ee37a51359460cd385c8ca22e8a1441`. The same receipt passed both focused Move regression suites with clean audits in `20261222T071202Z-50724-4e4d0a85e7d542558a7edcffba4d268e` and `20261222T071255Z-49268-622c1c5634e745cf8d1cb3753b0b0cfb`.
+
 **Outstanding qualification** · Complete desktop Full coverage and record native Windows ARM64 execution. FAT32, exFAT, physical MTP, and live OneDrive Personal still need their fixtures. The focused Explorer permanent Delete comparison is complete. Finish wider paired Explorer timings and follow up on folder-date preservation for Bridge and Managed routes on the weak-identity SMB share. The real disk-full Copy stays paused. Skip Google Drive and SharePoint.
 
 <details>
