@@ -1757,6 +1757,7 @@ BEGIN
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SMALLER "Delete all smaller sources"
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER "Delete all larger sources"
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE "Delete all sources that match destination size"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_COMPARISON "Delete all sources with this size and date comparison"
     IDS_FILEOPS_CONFLICT_BTN_RULES "Collision rules..."
     IDS_FILEOPS_KEEP_AWAKE_REASON "Copying, moving or deleting files"
     IDS_FILEOPS_RETAINED_SOURCE_CHANGED_BY_NAME "Copied; source kept because it changed after it was copied. This location cannot identify files, so the source was checked by name, size and dates."

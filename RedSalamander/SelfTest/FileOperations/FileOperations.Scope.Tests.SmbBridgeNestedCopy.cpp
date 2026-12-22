@@ -212,10 +212,12 @@
         const bool hasCard     = TryGetPopupTaskSnapshot(operations, id, card);
         const auto copiedCount = static_cast<unsigned long long>(clearCount + (replaceWhileWaiting ? 0u : 1u));
         const auto copiedText  = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_COPIED, copiedCount);
-        const auto expected =
-            replaceWhileWaiting ? FormatEmbeddedStringResource(
-                                      nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, copiedText, FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_FAILED, 1ull))
-                                : copiedText;
+        auto expected          = copiedText;
+        if (replaceWhileWaiting)
+        {
+            const auto failedText = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_FAILED, 1ull);
+            expected              = FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, copiedText, failedText);
+        }
         bool exactDisk = holds(source / conflict, incoming) && holds(current, replaceWhileWaiting ? substitute : incoming);
         FILE_ID_INFO finalId{};
         if (replaceWhileWaiting)

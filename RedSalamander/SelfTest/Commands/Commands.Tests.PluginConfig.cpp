@@ -5606,7 +5606,7 @@ private:
                       compactRuntimeSource.find("summary.destinationInstanceContext=destinationInstanceContext.value()") != std::string::npos &&
                       compactRuntimeSource.find("summary.sourceInstanceContext=source.instanceId") == std::string::npos &&
                       compactRuntimeSource.find("summary.destinationInstanceContext=record.destination.instanceId") == std::string::npos &&
-                      runtimeSource.find("DismissCompletedTask(const uint64_t sessionTaskId)") != std::string::npos &&
+                      runtimeSource.find("DismissCompletedTask(const uint64_t sessionTaskId, bool automatic)") != std::string::npos &&
                       compactRuntimeSource.find("summary.taskId==sessionTaskId") != std::string::npos &&
                       compactRuntimeSource.find("summary.taskId==record.taskId") == std::string::npos,
                   L"Interrupted-Move projection must keep the session card key distinct from the explicitly named durable operation ID, decode comparison "
@@ -5821,13 +5821,12 @@ private:
         L"serial/parallel paths.");
     state.Require(executorSource.find("One item policy owns mutation retry, conflict decisions, terminal classification") != std::string::npos &&
                       executorSource.find("class QualifiedItemPolicy final : public PerItemExecutionPolicy") != std::string::npos &&
-                      executorSource.find("const HRESULT itemHr = itemPolicy.Process(index);") != std::string::npos &&
-                      compactExecutorSource.find("scheduler.StartJob(this,") != std::string::npos &&
+                      compactExecutorSource.find("HRESULTitemHr=itemPolicy.Process(index);") != std::string::npos &&
+                      compactExecutorSource.find("scheduler.StartJob(this,_perItemMaxConcurrency,_sourcePaths.size(),itemPolicy,") != std::string::npos &&
                       executorSource.find("PerItemTaskScheduler::FailurePolicy::CancelTask") != std::string::npos &&
                       executorSource.find("std::function<HRESULT(size_t)>") == std::string::npos &&
                       executorSource.find("const auto processIndex =") == std::string::npos &&
                       executorSource.find("if (_perItemMaxConcurrency > 1u)") != std::string::npos &&
-                      executorSource.find("Providers that require serialized/task-thread execution keep that thread") != std::string::npos &&
                       executorSource.find("bool hadPartialFailureItems") == std::string::npos,
                   L"Serial and parallel scheduling must call one per-item conflict/terminal policy; the serialized provider path stays on the task worker and "
                   L"must not retain a second policy loop.");
@@ -5952,7 +5951,8 @@ private:
                 std::string_view::npos &&
             parallelReleaseBodies.front().find("if(managedSourceRetentionGeneration.load(std::memory_order_acquire)!=directory->retentionGenerationBefore)"
                                                "directory->complete.store(false,std::memory_order_release);") != std::string_view::npos &&
-            parallelReleaseBodies.front().find("elseif(directory->parent)directory->parent->complete.store(false,std::memory_order_release);") !=
+            parallelReleaseBodies.front().find("constboolcomplete=directory->complete.load(std::memory_order_acquire);") != std::string_view::npos &&
+            parallelReleaseBodies.front().find("if(!complete&&directory->parent)directory->parent->complete.store(false,std::memory_order_release);") !=
                 std::string_view::npos,
         L"Parallel Managed Move must observe retention before and after exact directory cleanup and keep containing source directories.");
 
@@ -6059,12 +6059,19 @@ private:
     std::string localProviderSource;
     const std::filesystem::path localProviderSourcePath = repoRoot / L"Plugins" / L"FileSystem" / L"FileSystem.cpp";
     state.Require(ReadSourceFileUtf8(localProviderSourcePath, localProviderSource), std::format(L"Failed to read {}.", localProviderSourcePath.wstring()));
+    std::string localIdentityHeader;
+    const std::filesystem::path localIdentityHeaderPath = repoRoot / L"Common" / L"LocalFileIdentity.h";
+    state.Require(ReadSourceFileUtf8(localIdentityHeaderPath, localIdentityHeader), std::format(L"Failed to read {}.", localIdentityHeaderPath.wstring()));
+    const auto exactIdentityBodies = SourceFunctionBodies(localIdentityHeader, "HRESULT QueryExactLocalObjectIdentity(");
     state.Require(localProviderSource.find("__uuidof(IFileSystemObjectBinding)") != std::string::npos &&
                       localProviderSource.find("FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS") != std::string::npos &&
-                      localProviderSource.find("GetFileInformationByHandleEx(file, FileIdInfo") != std::string::npos &&
+                      localProviderSource.find("identityHr = QueryExactLocalObjectIdentity(file.get(), identity);") != std::string::npos &&
+                      exactIdentityBodies.size() == 1u &&
+                      exactIdentityBodies.front().find("GetFileInformationByHandleEx(file, FileIdInfo") != std::string_view::npos &&
                       localProviderSource.find("IsReparseTagNameSurrogate(attributes.ReparseTag)") != std::string::npos &&
                       localProviderSource.find("class LocalBoundObject final") != std::string::npos &&
                       localProviderSource.find("FileSystem::ReadBoundLink") != std::string::npos &&
+                      localProviderSource.find("FileSystem::CreateExclusiveWriter") != std::string::npos &&
                       localProviderSource.find("FileSystem::CreateExclusiveLink") != std::string::npos &&
                       localProviderSource.find("FileSystem::CreateExclusiveDirectory") != std::string::npos,
                   L"The local provider must expose retained-handle, no-follow FILE_ID_INFO binding, exclusive file/link/directory stages, and classify only "

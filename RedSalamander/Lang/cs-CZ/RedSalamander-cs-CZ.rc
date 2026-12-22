@@ -530,6 +530,7 @@ BEGIN
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SMALLER "Odstranit všechny menší zdrojové soubory"
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER "Odstranit všechny větší zdrojové soubory"
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE "Odstranit všechny zdrojové soubory stejné velikosti jako cíl"
+    IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_COMPARISON "Odstranit zdrojové soubory se stejným výsledkem porovnání velikosti a data"
     IDS_FILEOPS_CONFLICT_BTN_RULES "Pravidla kolizí..."
     IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE "Odstranit zdroj u všech se stejnou velikostí a datem"
     IDS_FILEOPS_KEEP_AWAKE_REASON "Kopírování, přesouvání nebo mazání souborů"

@@ -117,8 +117,9 @@ Use the current source-removal contract when replaying D-3. **Delete this source
 An ordinary **Apply to all** answer cannot extend that authority to another file. The explicit
 **Delete source files with matching names…** rule has its own confirmation because the two files may contain
 different data. It requires the full name and each pair must still prove distinctness and the current revisions
-before removal. Treat I68's same-size-and-date repeat wording as the historical decision. Follow the
-[current product invariants](../../FileSystem/FileSystem_FileOperations.md#product-invariants).
+before removal. **Delete all sources with this size and date comparison** repeats only while both relative
+comparisons match the confirmed pair. A change to either relation opens a new question. Follow the [current
+product invariants](../../FileSystem/FileSystem_FileOperations.md#product-invariants).
 
 Refresh a clean checkout before starting and record the selected commit. Use the other computer's own
 authorized, marked test sandbox and disposable files. Check each declared volume or share for the capabilities
@@ -132,8 +133,8 @@ git switch main
 git merge --ff-only origin/main
 git rev-parse HEAD
 .\test.ps1 -Explain
-.\test.ps1 -Suite FileOps -CaseFilter FileOps_RepeatDecisionContracts -NonInteractive -Platform x64 -Configuration Release
-.\test.ps1 -Suite FileOps -CaseFilter FileOps_ReviewRemediationContracts -NonInteractive -Platform x64 -Configuration Release
+.\test.ps1 -Suite FileOps -CaseFilter FileOps_RepeatDecisionContracts -Platform x64 -Configuration Release
+.\test.ps1 -Suite FileOps -CaseFilter FileOps_ReviewRemediationContracts -Platform x64 -Configuration Release
 ```
 
 Run those focused cases for a Windows x64 baseline. On a native ARM64 machine, select `-Platform ARM64` and
@@ -233,7 +234,13 @@ Their `artifacts/results.json` and `artifacts/desktop.jsonl` contain the per-cas
 Both runs removed their owned fixtures. Preserve this checkpoint and collect new receipts when replaying
 on a different machine.
 
-**Outstanding qualification** · Record native Windows ARM64 and complete PrePush and Full coverage. FAT32, exFAT, physical MTP, live SFTP and OneDrive Personal still need their fixtures. The focused Explorer permanent Delete comparison is complete. Finish wider paired Explorer timings and the weak-identity SMB folder-date replay. The real disk-full Copy stays paused. Skip Google Drive and SharePoint.
+**21 December Release replay** · The x64 Release collision and Recycle checks passed. Live SFTP Rename, weak-identity NAS, Windows loopback SMB, and the provider contract rerun passed. Native Copy restored seven of seven NAS folder dates. Bridge Copy and Managed Move each reported eight unrestored dates and verified file bytes. Managed Move also verified source removal. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_154600_i69_release_provider_qualification/README.md)
+
+**21 December interactive qualification** · Full passed the Move collision, Recycle, and provider capability cases and ended with a failed overall verdict. The rebuilt x64 Release run used one Skip answer for 425 long-path Copy conflicts. It also passed the alternate-volume case, the typed partial Copy and retry-note cases, and the focused Move collision and provider rechecks. Retrying a failed listing while copying into an existing destination counted 619 files for a 315-file tree. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_154600_i69_release_provider_qualification/README.md#full-qualification)
+
+**Local PrePush** · Compiler-free validation, all 42 unattended x64 scopes, and all three ARM64 cross-builds passed. Desktop entries are tracked in the interactive evidence. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_154600_i69_release_provider_qualification/README.md#local-prepush)
+
+**Outstanding qualification** · Complete desktop Full coverage and record native Windows ARM64 execution. FAT32, exFAT, physical MTP, and live OneDrive Personal still need their fixtures. The focused Explorer permanent Delete comparison is complete. Finish wider paired Explorer timings and follow up on folder-date preservation for Bridge and Managed routes on the weak-identity SMB share. The real disk-full Copy stays paused. Skip Google Drive and SharePoint.
 
 <details>
 <summary>Focused x64 results and regression checks</summary>
@@ -308,6 +315,9 @@ On NTFS, denying attribute writes left all three read-only originals in place wi
 - [x] **Case D** · Check the [destination mapping](../../../RedSalamander/FolderWindow.FileOperations.cpp) across the selection. Serialize writes to the same name under destination naming rules. A repeat rule cannot overwrite an earlier output or use it to discard another source.
 - [x] **Delete source** · Update [invariants 13a–13c](../../FileSystem/FileSystem_FileOperations.md#product-invariants), [popup and mirror](../../UI/UI_FileOperationsPopup.md#delete-source-i68-d-3), help and tests together. Remove same-size repetition from the checkbox. Keep explicit bulk rules task-local. Recheck both files, distinctness and eligibility before removal. Verify the identity on the destination handle held during removal. Changed or conflicting facts require a fresh decision. Recycle first. Permanent deletion still requires separate consent.
 - [x] Test three regular file pairs with matching names but different contents. Two pairs match in size with different dates. The third differs in size inside a merged folder. With **Apply to all** checked, deleting the first source must still ask about the second. On a fresh run the explicit name rule gives **3 sources removed · destinations kept**. Verify destination bytes. Separately test both file/folder directions, links, case-sensitive names and a swapped destination.
+- [x] Reproduced a Native Move merge stopping on a Recycle access denial. The repaired Native and Managed cases preserved the refused originals and their destinations, reported the item failure, and moved unrelated files. Both unavailable-Recycle cases accepted one-item **Keep source** and continued without granting permanent deletion. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_132223_i69_move_source_removal/README.md)
+- [x] Verified matching-name and relative-size/date choices for eligible pairs. **Delete all sources with this size and date comparison** removed three matching originals and asked on three different pairs. The checks included a date-only change, a size-only change after an ordinary checkbox grant, and a return to the original comparison. The x64 Debug cases passed and the ARM64 Release application cross-built. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_132223_i69_move_source_removal/README.md)
+- [x] Verified the one-attempt Recycle retry in x64 Release. A one-time access denial and a one-time missing-bin report both recovered on the second attempt after rechecking the files. A repeated refusal offered a separate one-file decision. **Keep source** and **Permanently delete** each preserved the destination and let the next file move. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_154600_i69_release_provider_qualification/README.md)
 - [ ] **F05, F06, F07** · Check the [Local Copy loops](../../../Plugins/FileSystem/FileSystem.FileOps.cpp) before each retry. Switch from native Move to a merge walk only after proving the first attempt changed nothing. Preserve every child's result. Inject a disconnect after an SMB rename on UNC and mapped paths, including both case-only hops. A lost rename reply is a hypothesis to test.
 - [ ] **A2, A3, A5, A6, A7, F25** · Request minimum rights per step. Test ordinary and read-only files with Delete allowed and attribute writes denied. Keep both needs no destructive access to the occupant. Release only disposable app-owned watches, previews and thumbnails, then restore watches. Never close another program's handles or discard unsaved edits.
 - [x] **A1, A4** · Before removing a read-only regular original on an explicit cross-volume Move, confirm delivery, required verification and identity. Prefer [extended disposition](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/4c26c8cb-5a8f-4339-a372-b315c4974131) with `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE`, `DELETE` and `FILE_WRITE_ATTRIBUTES`. Clear the attribute only if extended disposition is unsupported. Access denial never triggers fallback. If removal fails, restore it on the same surviving original and report restoration failure. Never transfer permission to another item, Delete or Replace. Keep invariant 15 for sources without stable IDs.

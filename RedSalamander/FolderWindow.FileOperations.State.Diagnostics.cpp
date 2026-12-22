@@ -675,12 +675,14 @@ std::wstring FileOperations::FormatConflictActionLabel(ConflictAction action, Co
         case ConflictAction::DiscardSourceLarger: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_LARGER);
         case ConflictAction::DiscardSourceSameSizeAndDate: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE_AND_DATE);
         case ConflictAction::DiscardSourceSameSize: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_SIZE);
+        case ConflictAction::DiscardSourceSameComparison: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_SAME_COMPARISON);
         case ConflictAction::DiscardSourceMatchingNames: return LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_BTN_DISCARD_SOURCE_MATCHING_NAMES);
         case ConflictAction::Skip:
             // I63 D-5: on a Move, the Recycle-refusal question is about the source; skipping it keeps the source.
             return LoadStringResource(nullptr,
-                                      bucket == ConflictClass::RecycleFailed && operation == FILESYSTEM_MOVE ? IDS_FILEOPS_CONSENT_BTN_KEEP_SOURCE
-                                                                                                             : IDS_FILEOPS_CONFLICT_BTN_SKIP);
+                                      operation == FILESYSTEM_MOVE && (bucket == ConflictClass::RecycleFailed || bucket == ConflictClass::RecycleUnavailable)
+                                          ? IDS_FILEOPS_CONSENT_BTN_KEEP_SOURCE
+                                          : IDS_FILEOPS_CONFLICT_BTN_SKIP);
         case ConflictAction::SkipAll: return LoadStringResource(nullptr, IDS_FILEOPS_BTN_SKIP_ALL);
         case ConflictAction::Cancel:
             return LoadStringResource(nullptr, bucket == ConflictClass::SameHostOverlap ? IDS_FILEOPS_CONSENT_BTN_DONT_START : IDS_FILEOP_BTN_CANCEL);

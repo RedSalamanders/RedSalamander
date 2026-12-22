@@ -86,8 +86,8 @@ function Get-RSFileOpsPhaseIntegrity {
         [string]$FilePath
     )
 
-    # Documentation captures and the paired presentation benchmark require exact selection.
-    $excluded = @('Idle', 'Setup', 'FileOps_VisualGallery', 'FileOps_VisualGalleryInteraction', 'FileOps_CommonPresentationPerf', 'FileOps_IntegratedPresentationPerf', 'Cleanup_RestorePluginConfig', 'Done', 'Failed')
+    # Exact-selection cases include the collected-decision replay without disk-full witnesses.
+    $excluded = @('Idle', 'Setup', 'FileOps_VisualGallery', 'FileOps_VisualGalleryInteraction', 'FileOps_CommonPresentationPerf', 'FileOps_IntegratedPresentationPerf', 'FileOps_CollectedCollisionDecisions', 'Cleanup_RestorePluginConfig', 'Done', 'Failed')
     $enumValues = @(Get-RSFileOpsStepEnumNames -FilePath $FilePath)
     $orderedPhases = @(Get-RSFileOpsPhaseOrderNames -FilePath $FilePath)
     $activeEnumValues = @($enumValues | Where-Object { $_ -notin $excluded })

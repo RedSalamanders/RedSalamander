@@ -1772,7 +1772,9 @@ the same synchronous reporter and counter path as the pointer overload.
   prove failure before the first exclusive-writer call. PID, thread ID, clock, and counter fallback
   names are forbidden. Copy and Copy-only must share mandatory transferred-byte and committed-size
   validation; optional content verification remains plan-controlled and cannot authorize cleanup.
-- `FileOps_ProviderCapabilityMatrix` must exercise Managed cleanup known-noncommit outcomes for
+- `FileOps_ProviderCapabilityMatrix` holds an existing writer open on a Managed Move source and
+  answers the sharing-violation question with Skip. It checks the finalized Skip result, retained
+  source bytes, and absence of a destination or stage. The matrix also exercises Managed cleanup known-noncommit outcomes for
   sharing violation, access denied, path too long, and disk full with both Retry and Skip. Retry
   must issue only a second `DeleteIfUnchanged`; Skip must preserve the already-published bytes and
   source. Unknown outcome must remain one-shot and indeterminate. Source contracts must source-classify

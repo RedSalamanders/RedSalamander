@@ -26,7 +26,7 @@ struct Decision final
         return Action::Skip;
     if (action == Action::DiscardSourceSameSizeAndDate || action == Action::DiscardSourceSameSize || action == Action::DiscardSourceOlder ||
         action == Action::DiscardSourceNewer || action == Action::DiscardSourceSmaller || action == Action::DiscardSourceLarger ||
-        action == Action::DiscardSourceMatchingNames)
+        action == Action::DiscardSourceMatchingNames || action == Action::DiscardSourceSameComparison)
     {
         return Action::DiscardSource;
     }

@@ -850,7 +850,7 @@ Describe 'Pinned public build dependency binding' {
                 Remove-Item -LiteralPath (Join-Path $installed 'lib')
                 $r=Invoke-RSTestBlock { Initialize-RSBuildVcpkgEnvironment -RepoRoot $root -Platform x64 -Configuration Release }
                 $r.Succeeded | Should Be $false
-                $r.Error.Exception.Message | Should Match 'vcpkg-install.ps1 -Platform x64'
+                $r.Error.Exception.Message | Should Match ([regex]::Escape((Join-Path $installed 'lib')))
                 $observed.BootstrapCalls | Should Be 1
             } finally {
                 $env:CL=$parentCL; $env:LINK=$parentLINK; $env:VcpkgRoot=$parentRoot; $env:ForceImportBeforeCppTargets=$parentImports

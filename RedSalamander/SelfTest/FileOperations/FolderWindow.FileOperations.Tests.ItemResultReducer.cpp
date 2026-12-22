@@ -866,7 +866,10 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
         MissingDestination,
         LateOccupant,
         RenameAndUnknown,
-        RecycleDestroyed
+        RecycleDestroyed,
+        RecycleRefusedMergeChild,
+        RecycleTransientAccessDenied,
+        RecycleTransientMissingBin,
     };
     const auto root = state.tempRoot / L"native-source-only";
     wil::com_ptr<IFileSystemIO> io;
@@ -896,21 +899,26 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
                               Shape::MissingDestination,
                               Shape::LateOccupant,
                               Shape::RenameAndUnknown,
-                              Shape::RecycleDestroyed})
+                              Shape::RecycleDestroyed,
+                              Shape::RecycleRefusedMergeChild,
+                              Shape::RecycleTransientAccessDenied,
+                              Shape::RecycleTransientMissingBin})
     {
-        const auto caseRoot         = root / std::to_wstring(index++);
-        const auto destParent       = caseRoot / L"outgoing";
-        const bool unknown          = shape == Shape::RenameAndUnknown;
-        const bool recycleDestroyed = shape == Shape::RecycleDestroyed;
-        const bool changedSource    = shape == Shape::ChangedRoot || shape == Shape::ChangedMergeChild;
-        const bool replaceTarget    = shape == Shape::ReplacedDestination;
-        const bool removeTarget     = shape == Shape::MissingDestination;
-        const bool pinRefused       = shape == Shape::DestinationOpenForWrite;
-        const bool invalidated      = changedSource || replaceTarget || removeTarget || pinRefused;
-        const bool matchingNames    = shape == Shape::MatchingNames;
-        const bool discardAndSkip   = shape == Shape::DiscardAndSkip;
-        const bool merge =
-            unknown || matchingNames || shape == Shape::AllDiscard || discardAndSkip || shape == Shape::DiscardAndRename || shape == Shape::ChangedMergeChild;
+        const auto caseRoot                      = root / std::to_wstring(index++);
+        const auto destParent                    = caseRoot / L"outgoing";
+        const bool unknown                       = shape == Shape::RenameAndUnknown;
+        const bool recycleDestroyed              = shape == Shape::RecycleDestroyed;
+        const bool recycleRefused                = shape == Shape::RecycleRefusedMergeChild;
+        const bool changedSource                 = shape == Shape::ChangedRoot || shape == Shape::ChangedMergeChild;
+        const bool failedMergeChild              = shape == Shape::ChangedMergeChild || recycleRefused;
+        const bool relocateSibling               = shape == Shape::DiscardAndRename || failedMergeChild;
+        const bool replaceTarget                 = shape == Shape::ReplacedDestination;
+        const bool removeTarget                  = shape == Shape::MissingDestination;
+        const bool pinRefused                    = shape == Shape::DestinationOpenForWrite;
+        const bool invalidated                   = changedSource || replaceTarget || removeTarget || pinRefused;
+        const bool matchingNames                 = shape == Shape::MatchingNames;
+        const bool discardAndSkip                = shape == Shape::DiscardAndSkip;
+        const bool merge                         = unknown || matchingNames || shape == Shape::AllDiscard || discardAndSkip || relocateSibling;
         const auto leafName                      = merge ? L"album" : L"alpha.txt";
         const auto selected                      = caseRoot / L"incoming" / leafName;
         const auto target                        = destParent / leafName;
@@ -926,8 +934,7 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
             ! WriteFileTextFsIo(io, first, sourceBytes) ||
             (shape != Shape::LateOccupant && ! unknown && ! WriteFileTextFsIo(io, firstTarget, destinationBytes)))
             return false;
-        if (merge && (! WriteFileTextFsIo(io, second, sourceBytes) ||
-                      (shape != Shape::DiscardAndRename && shape != Shape::ChangedMergeChild && ! WriteFileTextFsIo(io, secondTarget, destinationBytes))))
+        if (merge && (! WriteFileTextFsIo(io, second, sourceBytes) || (! relocateSibling && ! WriteFileTextFsIo(io, secondTarget, destinationBytes))))
             return false;
 
         const auto matchLastWrite = [](const std::filesystem::path& source, const std::filesystem::path& dest) noexcept
@@ -981,6 +988,15 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
             shape == Shape::LateOccupant ? std::optional<std::wstring_view>(target.native()) : std::nullopt);
         const RedSalamander::TestSupport::ScopedEnvironmentVariable destroyedSource(
             kSourceOnlyMoveRecycleDestroyPath, recycleDestroyed ? std::optional<std::wstring_view>(first.native()) : std::nullopt);
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable refusedRecycle(
+            L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_DIRECTORY", recycleRefused ? std::optional<std::wstring_view>(selected.native()) : std::nullopt);
+        constexpr std::wstring_view accessDeniedPath = L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_PATH";
+        constexpr std::wstring_view missingBinPath   = L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_PATH";
+        const auto firstPath                         = std::optional<std::wstring_view>(first.native());
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable transientAccessDenied(
+            accessDeniedPath, shape == Shape::RecycleTransientAccessDenied ? firstPath : std::nullopt);
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable transientMissingBin(missingBinPath,
+                                                                                        shape == Shape::RecycleTransientMissingBin ? firstPath : std::nullopt);
         const auto restoreUnknownReceipt = wil::scope_exit([&]() noexcept
         {
             if (unknown)
@@ -1002,7 +1018,7 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
                                                                          state.fsLocal,
                                                                          {selected},
                                                                          destParent,
-                                                                         FILESYSTEM_FLAG_NONE,
+                                                                         recycleRefused ? FILESYSTEM_FLAG_CONTINUE_ON_ERROR : FILESYSTEM_FLAG_NONE,
                                                                          false,
                                                                          0u,
                                                                          Mode::PerItem,
@@ -1110,28 +1126,28 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
 
         const auto& ended    = state.completedTasks.at(id);
         const auto* item     = ended.sourceItemResults.size() == 1u && ended.sourceItemResults.front() ? &ended.sourceItemResults.front().value() : nullptr;
-        const bool retained  = unknown || discardAndSkip || invalidated;
-        const bool published = unknown || shape == Shape::DiscardAndRename || shape == Shape::ChangedMergeChild;
-        const unsigned long discardCount = unknown || invalidated || recycleDestroyed ? 0u
-                                           : shape == Shape::AllDiscard               ? allDiscardLeaves
-                                           : matchingNames                            ? 3u
-                                                                                      : 1u;
+        const bool retained  = unknown || discardAndSkip || invalidated || recycleRefused;
+        const bool published = unknown || relocateSibling;
+        const unsigned long discardCount = unknown || invalidated || recycleDestroyed || recycleRefused ? 0u
+                                           : shape == Shape::AllDiscard                                 ? allDiscardLeaves
+                                           : matchingNames                                              ? 3u
+                                                                                                        : 1u;
         const size_t expectedPrompts     = discardAndSkip ? 2u : 1u;
         std::error_code error;
         const bool sourceMatches      = std::filesystem::exists(selected, error) == retained && ! error && (! unknown || hasBytes(second, sourceBytes)) &&
                                         (! discardAndSkip || (! std::filesystem::exists(discardedAlpha ? first : second, error) && ! error &&
                                                               hasBytes(discardedAlpha ? second : first, sourceBytes))) &&
-                                        (! invalidated || (changed && hasBytes(first, changedSource ? changedBytes : sourceBytes)));
+                                        (! invalidated || (changed && hasBytes(first, changedSource ? changedBytes : sourceBytes))) &&
+                                        (! recycleRefused || (hasBytes(first, sourceBytes) && ! std::filesystem::exists(second, error) && ! error));
         const bool firstTargetMatches = removeTarget ? ! std::filesystem::exists(firstTarget, error) && ! error
                                                      : hasBytes(firstTarget,
                                                                 unknown                        ? sourceBytes
                                                                 : shape == Shape::LateOccupant ? std::string{}
                                                                                                : destinationBytes);
-        const bool targetMatches =
-            firstTargetMatches && (! (replaceTarget || removeTarget) || hasBytes(previousTarget, destinationBytes)) &&
-            (! merge || hasBytes(secondTarget, shape == Shape::DiscardAndRename || shape == Shape::ChangedMergeChild ? sourceBytes : destinationBytes)) &&
-            (! matchingNames || hasBytes(nestedTarget, nestedDestinationBytes)) &&
-            std::ranges::all_of(repeatedTargets, [&](const auto& dest) noexcept { return hasBytes(dest, destinationBytes); });
+        const bool targetMatches      = firstTargetMatches && (! (replaceTarget || removeTarget) || hasBytes(previousTarget, destinationBytes)) &&
+                                        (! merge || hasBytes(secondTarget, relocateSibling ? sourceBytes : destinationBytes)) &&
+                                        (! matchingNames || hasBytes(nestedTarget, nestedDestinationBytes)) &&
+                                        std::ranges::all_of(repeatedTargets, [&](const auto& dest) noexcept { return hasBytes(dest, destinationBytes); });
         std::vector<FolderWindow::FileOperationState::CompletedTaskSummary> cards;
         state.fileOps->CollectCompletedTasks(cards);
         const auto card                  = std::ranges::find(cards, id, &FolderWindow::FileOperationState::CompletedTaskSummary::taskId);
@@ -1139,34 +1155,35 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
         const HRESULT expectedItemStatus = unknown            ? HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)
                                            : invalidated      ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH)
                                            : recycleDestroyed ? COPYENGINE_E_RECYCLE_FORCE_NUKE
+                                           : recycleRefused   ? E_ACCESSDENIED
                                            : retained         ? S_FALSE
                                                               : S_OK;
-        const bool changedMergeChild     = shape == Shape::ChangedMergeChild;
         // The root retains the exact failure. The task also accounts for the independent rename.
-        const HRESULT expectedTaskStatus = changedMergeChild ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : expectedItemStatus;
-        const auto expectedCompletion    = unknown                           ? FileOperations::ItemCompletion::Indeterminate
-                                           : invalidated || recycleDestroyed ? FileOperations::ItemCompletion::Failed
-                                           : retained                        ? FileOperations::ItemCompletion::Skipped
-                                                                             : FileOperations::ItemCompletion::Completed;
-        bool changedMergeMatches         = true;
-        if (changedMergeChild)
+        const HRESULT expectedTaskStatus = failedMergeChild ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : expectedItemStatus;
+        const auto expectedCompletion    = unknown                                             ? FileOperations::ItemCompletion::Indeterminate
+                                           : invalidated || recycleDestroyed || recycleRefused ? FileOperations::ItemCompletion::Failed
+                                           : retained                                          ? FileOperations::ItemCompletion::Skipped
+                                                                                               : FileOperations::ItemCompletion::Completed;
+        bool failedMergeMatches          = true;
+        if (failedMergeChild)
         {
             std::vector<FolderWindow::FileOperationState::TaskDiagnosticEntry> diagnostics;
             state.fileOps->CollectDiagnostics(diagnostics);
-            const bool staleChildReported = std::ranges::any_of(diagnostics,
-                                                                [&](const auto& entry) noexcept
+            const auto failureCategory     = recycleRefused ? L"bridge.move.discardSource.recycleRefused" : L"bridge.move.discardSource.distinctnessChanged";
+            const bool failedChildReported = std::ranges::any_of(diagnostics,
+                                                                 [&](const auto& entry) noexcept
             {
-                return entry.taskId == id && entry.category == L"bridge.move.discardSource.distinctnessChanged" &&
-                       entry.status == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && std::filesystem::path(entry.sourcePath).filename() == first.filename() &&
+                return entry.taskId == id && entry.category == failureCategory && entry.status == expectedItemStatus &&
+                       std::filesystem::path(entry.sourcePath).filename() == first.filename() &&
                        std::filesystem::path(entry.destinationPath).filename() == firstTarget.filename();
             });
-            changedMergeMatches = staleChildReported && item && item->walkedOutcomes && item->walkedOutcomes->completed == 1u &&
-                                  item->walkedOutcomes->failed == 1u && item->walkedOutcomes->skipped == 0u && item->walkedOutcomes->indeterminate == 0u &&
-                                  card != cards.end() && card->completedWorkItemCount == 1u && card->failedWorkItemCount == 1u &&
-                                  card->skippedWorkItemCount == 0u && card->indeterminateWorkItemCount == 0u;
+            failedMergeMatches = failedChildReported && item && item->walkedOutcomes && item->walkedOutcomes->completed == 1u &&
+                                 item->walkedOutcomes->failed == 1u && item->walkedOutcomes->skipped == 0u && item->walkedOutcomes->indeterminate == 0u &&
+                                 card != cards.end() && card->completedWorkItemCount == 1u && card->failedWorkItemCount == 1u &&
+                                 card->skippedWorkItemCount == 0u && card->indeterminateWorkItemCount == 0u;
         }
         const bool typed =
-            ended.hr == expectedTaskStatus && item && item->status == expectedItemStatus && item->completion == expectedCompletion && changedMergeMatches &&
+            ended.hr == expectedTaskStatus && item && item->status == expectedItemStatus && item->completion == expectedCompletion && failedMergeMatches &&
             item->strategy == FileOperations::OperationStrategy::Native &&
             item->publication == (published ? FileOperations::PublicationState::Published : FileOperations::PublicationState::NotPublished) &&
             (unknown ? TakeFileOpsManagedCleanupUnknownOutcomeAttemptsForSelfTest() == 1u
@@ -1176,6 +1193,8 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
             (! recycleDestroyed || (GetEnvVarTrimmed(kSourceOnlyMoveRecycleDestroyPath).empty() && card->failedItemCount == 1u &&
                                     card->removedSourceCount == 1u && card->publishedItemCount == 0u && card->unknownSourceCount == 0u &&
                                     card->skippedItemCount == 0u && HasSourceOnlyMoveDestroyedDiagnostic(*state.fileOps, id, first, firstTarget))) &&
+            (shape != Shape::RecycleTransientAccessDenied || GetEnvVarTrimmed(accessDeniedPath).empty()) &&
+            (shape != Shape::RecycleTransientMissingBin || GetEnvVarTrimmed(missingBinPath).empty()) &&
             (! discardAndSkip || (card->skippedWorkItemCount == 1u && card->failedWorkItemCount == 0u));
         const bool passed = expectedQuestions && prompts == expectedPrompts && sourceMatches && targetMatches && typed && purge.empty();
         if (shape == Shape::AllDiscard)
@@ -1952,18 +1971,18 @@ namespace FileOperationItemResultReducerSelfTestInternal
                            (! requireTarget || entry.destinationPath == destination.native());
                 });
             };
-            const bool readFault = reportedFault(L"bridge.metadata.inspect", true) && reportedFault(L"item.continueOnError", false);
+            const bool readFault = reportedFault(L"bridge.metadata.inspect", true) && ! reportedFault(L"item.continueOnError", false);
             const auto& item     = task._sourceItemResultBuilders.front().terminal;
             const auto summary   = fileOperations.DebugRecordCompletedTaskForSelfTest(task);
             const bool firedNow  = GetEnvironmentVariableW(L"REDSALAMANDER_FILEOPS_METADATA_INSPECT_FAIL_FIRED", fired, 2u) == 1u && fired[0] == L'1';
             const bool noPrompt  = ! unexpectedPrompt.load(std::memory_order_acquire) && task._perf.conflictPromptCount == 0u;
             const bool diskSafe = ReadFileTextFsIo(io, source, bytes) && bytes == sourceBytes && std::filesystem::is_empty(destinationFolder, error) && ! error;
-            const bool typed    = item && item->completion == FileOperations::ItemCompletion::Failed &&
+            const bool typed    = item && item->status == HRESULT_FROM_WIN32(ERROR_READ_FAULT) && item->completion == FileOperations::ItemCompletion::Failed &&
                                   item->publication == FileOperations::PublicationState::NotPublished &&
                                   item->sourceDisposition == FileOperations::SourceDisposition::Retained && summary.failedItemCount == 1u &&
                                   summary.skippedItemCount == 0u && summary.publishedItemCount == 0u && summary.removedSourceCount == 0u;
             const bool safe     = firedNow && readFault && noPrompt && diskSafe && typed && executeHr == HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) &&
-                                  finalHr == executeHr && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 0u;
+                                  finalHr == HRESULT_FROM_WIN32(ERROR_READ_FAULT) && task._perf.bridgeStageCreateCount.load(std::memory_order_acquire) == 0u;
             AppendLog(std::format(L"Metadata inspection failed without publication or removal. By name={} execute=0x{:08X} final=0x{:08X} "
                                   L"injected={} readFault={} noPrompt={} diskSafe={} typed={} passed={}",
                                   sourceUnsupported,
@@ -4067,7 +4086,9 @@ struct KeepAwakeSelfTestApi final
         questionFacts.bucket    = static_cast<uint8_t>(FileOperations::ConflictClass::RecycleUnavailable);
         questionFacts.status    = COPYENGINE_E_RECYCLE_BIN_NOT_FOUND;
         const bool knownWords =
-            FileOperations::BuildConflictPromptQuestion(questionFacts) == LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN);
+            FileOperations::BuildConflictPromptQuestion(questionFacts) == LoadStringResource(nullptr, IDS_FILEOPS_CONFLICT_MOVE_SOURCE_NO_RECYCLE_BIN) &&
+            FileOperations::FormatConflictActionLabel(Action::Skip, FileOperations::ConflictClass::RecycleUnavailable, FILESYSTEM_MOVE) ==
+                LoadStringResource(nullptr, IDS_FILEOPS_CONSENT_BTN_KEEP_SOURCE);
         questionFacts.bucket = static_cast<uint8_t>(FileOperations::ConflictClass::RecycleFailed);
         questionFacts.status = COPYENGINE_E_RECYCLE_SIZE_TOO_BIG;
         const bool words     = knownWords &&
@@ -4085,11 +4106,15 @@ struct KeepAwakeSelfTestApi final
 
     enum class Shape : uint8_t
     {
-        DeletePermanently,    // two files, answered Permanently delete
-        KeepOversizedSources, // two files, each answered Keep source
-        SourceChanged,        // the source is rewritten while the question is open
-        DestinationIsSource,  // the destination becomes a second name of the source while the question is open
-        CancelQuestion,       // the question is answered Cancel: the task is canceled and every source stays
+        DeletePermanently,     // two files, answered Permanently delete
+        KeepOversizedSources,  // two files, each answered Keep source
+        KeepUnavailableSource, // no Recycle Bin; Keep source lets the ordinary sibling move
+        RefusedRecycle,        // Recycle returns an exact refusal; the ordinary sibling still moves
+        KeepRefusedSource,     // the retry also refuses; Keep source lets the sibling move
+        DeleteRefusedSource,   // the retry also refuses; only the approved source is deleted permanently
+        SourceChanged,         // the source is rewritten while the question is open
+        DestinationIsSource,   // the destination becomes a second name of the source while the question is open
+        CancelQuestion,        // the question is answered Cancel: the task is canceled and every source stays
     };
     struct Scenario final
     {
@@ -4106,6 +4131,12 @@ struct KeepAwakeSelfTestApi final
         Scenario{L"delete-permanently-with-matching-name-rule", Shape::DeletePermanently, false, Action::DiscardSourceMatchingNames},
         Scenario{L"delete-permanently-with-same-size-checkbox", Shape::DeletePermanently, false, Action::None, true},
         Scenario{L"delete-permanently-with-same-size-rule", Shape::DeletePermanently, false, Action::DiscardSourceSameSize, true},
+        Scenario{L"delete-permanently-with-same-comparison", Shape::DeletePermanently, false, Action::DiscardSourceSameComparison},
+        Scenario{L"keep-unavailable-source", Shape::KeepUnavailableSource},
+        Scenario{L"keep-capability-unavailable-source", Shape::KeepUnavailableSource, true},
+        Scenario{L"recycle-access-denied", Shape::RefusedRecycle},
+        Scenario{L"keep-after-recycle-retry", Shape::KeepRefusedSource},
+        Scenario{L"delete-after-recycle-retry", Shape::DeleteRefusedSource},
         Scenario{L"keep-oversized-source", Shape::KeepOversizedSources},
         Scenario{L"source-changed", Shape::SourceChanged},
         Scenario{L"destination-is-source", Shape::DestinationIsSource},
@@ -4132,6 +4163,21 @@ struct KeepAwakeSelfTestApi final
     const std::string destinationBytes(64u, 'd');
     const std::string changedBytes(101u, 'x');
     const std::string differentSizeBytes(48u, 'd');
+    constexpr uint64_t kDayTicks = 864'000'000'000ull;
+    struct ComparisonPair final
+    {
+        uint64_t destinationTime;
+        size_t destinationSize;
+        bool removeSource;
+    };
+    constexpr std::array<ComparisonPair, 6u> comparisonPairs{{
+        {kTicks + kDayTicks, 96u, true},
+        {kTicks + 2u * kDayTicks, 128u, true},
+        {kTicks - kDayTicks, 96u, false},
+        {kTicks + kDayTicks, 48u, false},
+        {kTicks + 3u * kDayTicks, 112u, true},
+        {kTicks - kDayTicks, 48u, false},
+    }};
     const auto holds = [&io](const std::filesystem::path& path, const std::string& expected) noexcept
     {
         std::string actual;
@@ -4142,25 +4188,40 @@ struct KeepAwakeSelfTestApi final
     unsigned int caseIndex = 0u;
     for (const Scenario& scenario : kScenarios)
     {
-        const bool oversized         = scenario.shape == Shape::KeepOversizedSources;
-        const bool twoFiles          = scenario.shape == Shape::DeletePermanently || oversized || scenario.shape == Shape::CancelQuestion;
-        const auto caseRoot          = root / std::format(L"case-{}", caseIndex++);
-        const auto sourceFolder      = caseRoot / L"source";
-        const auto destinationFolder = caseRoot / L"destination";
+        const bool oversized          = scenario.shape == Shape::KeepOversizedSources;
+        const bool compareBoth        = scenario.contextualRule == Action::DiscardSourceSameComparison;
+        const bool keepUnavailable    = scenario.shape == Shape::KeepUnavailableSource;
+        const bool recycleRefused     = scenario.shape == Shape::RefusedRecycle;
+        const bool keepRefused        = scenario.shape == Shape::KeepRefusedSource;
+        const bool deleteRefused      = scenario.shape == Shape::DeleteRefusedSource;
+        const bool askAfterRefusal    = keepRefused || deleteRefused;
+        const bool independentSibling = keepUnavailable || recycleRefused || askAfterRefusal;
+        const bool twoFiles           = scenario.shape == Shape::DeletePermanently || oversized || scenario.shape == Shape::CancelQuestion;
+        const auto caseRoot           = root / std::format(L"case-{}", caseIndex++);
+        const auto sourceFolder       = caseRoot / L"source";
+        const auto destinationFolder  = caseRoot / L"destination";
         if (! RecreateEmptyDirectory(sourceFolder) || ! RecreateEmptyDirectory(destinationFolder))
             return false;
         // The size rule repeats even if the second pair reverses which file is newer.
         std::vector<std::filesystem::path> sources;
-        const size_t fileCount = scenario.differentDates ? 3u : twoFiles ? 2u : 1u;
+        const size_t fileCount = compareBoth                                 ? comparisonPairs.size()
+                                 : scenario.differentDates || recycleRefused ? 3u
+                                 : twoFiles || independentSibling            ? 2u
+                                                                             : 1u;
         for (size_t index = 0u; index < fileCount; ++index)
         {
-            const auto source              = sourceFolder / std::format(L"reel-{:02}.bin", index);
-            const auto destination         = destinationFolder / source.filename();
-            constexpr uint64_t kDayTicks   = 864'000'000'000ull;
-            const uint64_t destinationTime = ! scenario.differentDates ? kTicks : index == 0u ? kTicks - kDayTicks : kTicks + kDayTicks;
-            const auto& occupantBytes      = index == 2u ? differentSizeBytes : destinationBytes;
-            if (! WriteFileTextFsIo(io, source, sourceBytes) || ! WriteFileTextFsIo(io, destination, occupantBytes) || ! setLastWriteTime(source, kTicks) ||
-                ! setLastWriteTime(destination, destinationTime))
+            const auto source               = sourceFolder / std::format(L"reel-{:02}.bin", index);
+            const auto destination          = destinationFolder / source.filename();
+            const uint64_t destinationTime  = compareBoth                 ? comparisonPairs[index].destinationTime
+                                              : ! scenario.differentDates ? kTicks
+                                              : index == 0u               ? kTicks - kDayTicks
+                                                                          : kTicks + kDayTicks;
+            const std::string occupantBytes = compareBoth   ? std::string(comparisonPairs[index].destinationSize, 'd')
+                                              : index == 2u ? differentSizeBytes
+                                                            : destinationBytes;
+            const bool colliding            = ! independentSibling || index == 0u || (recycleRefused && index == 1u);
+            if (! WriteFileTextFsIo(io, source, sourceBytes) || ! setLastWriteTime(source, kTicks) ||
+                (colliding && (! WriteFileTextFsIo(io, destination, occupantBytes) || ! setLastWriteTime(destination, destinationTime))))
                 return false;
             sources.push_back(source);
         }
@@ -4172,13 +4233,20 @@ struct KeepAwakeSelfTestApi final
                 return value;
             return std::nullopt;
         };
-        const std::wstring sourcePaths = twoFiles ? std::format(L"{}|{}", sources.front().native(), sources[1].native()) : sources.front().native();
-        const RedSalamander::TestSupport::ScopedEnvironmentVariable recycleUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_UNAVAILABLE_PATH",
-                                                                                       replacement(! scenario.knownUnavailable && ! oversized, sourcePaths));
+        std::wstring sourcePaths = sources.front().native();
+        if (twoFiles)
+            sourcePaths.append(L"|").append(sources[1].native());
+        if (compareBoth)
+            sourcePaths.append(L"|").append(sources[4].native());
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable recycleUnavailable(
+            L"REDSALAMANDER_FILEOPS_RECYCLE_PERSISTENT_UNAVAILABLE_PATH",
+            replacement(! scenario.knownUnavailable && ! oversized && ! recycleRefused && ! askAfterRefusal, sourcePaths));
         const RedSalamander::TestSupport::ScopedEnvironmentVariable knownUnavailable(L"REDSALAMANDER_FILEOPS_RECYCLE_CAPABILITY_UNAVAILABLE_PATH",
                                                                                      replacement(scenario.knownUnavailable, sources.front().native()));
         const RedSalamander::TestSupport::ScopedEnvironmentVariable oversizedItems(L"REDSALAMANDER_FILEOPS_RECYCLE_OVERSIZED_PATH",
                                                                                    replacement(oversized, sourcePaths));
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable refusedRecycle(L"REDSALAMANDER_FILEOPS_RECYCLE_FAIL_DIRECTORY",
+                                                                                   replacement(recycleRefused || askAfterRefusal, sourceFolder.native()));
         FileOperations::QualifiedEndpoint endpoint{
             .pluginId               = L"builtin/file-system",
             .instanceId             = L"host/default",
@@ -4193,9 +4261,10 @@ struct KeepAwakeSelfTestApi final
         transfer.strategy = FileOperations::OperationStrategy::Managed;
         // The executor derives concurrency at dispatch. Verify is the real one-worker
         // route. With parallelism enabled either sibling can reach a collision first.
-        transfer.options.verifyAfterCopy = (scenario.shape == Shape::CancelQuestion && ! scenario.parallelCancel) || scenario.differentDates;
-        transfer.sourceEndpoint          = endpoint;
-        transfer.destinationEndpoint     = endpoint;
+        transfer.options.verifyAfterCopy =
+            (scenario.shape == Shape::CancelQuestion && ! scenario.parallelCancel) || scenario.differentDates || compareBoth || independentSibling;
+        transfer.sourceEndpoint      = endpoint;
+        transfer.destinationEndpoint = endpoint;
         for (const auto& source : sources)
             transfer.selectedItems.emplace_back().providerPath = source.native();
         transfer.destination.providerFolderPath = destinationFolder.native();
@@ -4203,6 +4272,7 @@ struct KeepAwakeSelfTestApi final
             FileOperations::FileOperationPlanGroup{FileOperations::FileOperationPlan{std::move(transfer)}});
         State::Task task(fileOperations);
         task._operation             = FILESYSTEM_MOVE;
+        task._flags                 = recycleRefused ? FILESYSTEM_FLAG_CONTINUE_ON_ERROR : FILESYSTEM_FLAG_NONE;
         task._executionMode         = State::ExecutionMode::PerItem;
         task._fileSystem            = localFileSystem;
         task._sourcePluginId        = endpoint.pluginId;
@@ -4254,21 +4324,22 @@ struct KeepAwakeSelfTestApi final
                         if (question)
                         {
                             const auto expectedBucket =
-                                oversized ? FileOperations::ConflictClass::RecycleFailed : FileOperations::ConflictClass::RecycleUnavailable;
+                                oversized || askAfterRefusal ? FileOperations::ConflictClass::RecycleFailed : FileOperations::ConflictClass::RecycleUnavailable;
                             const HRESULT expectedStatus = oversized                   ? COPYENGINE_E_RECYCLE_SIZE_TOO_BIG
+                                                           : askAfterRefusal           ? E_ACCESSDENIED
                                                            : scenario.knownUnavailable ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)
                                                                                        : COPYENGINE_E_RECYCLE_BIN_NOT_FOUND;
-                            if (prompt->bucket != expectedBucket || prompt->status != expectedStatus || prompt->actionCount != (oversized ? 3u : 2u) ||
+                            if (prompt->bucket != expectedBucket || prompt->status != expectedStatus || prompt->actionCount != 3u ||
                                 ! listed(prompt->actions, prompt->actionCount, Action::PermanentDelete) ||
-                                listed(prompt->actions, prompt->actionCount, Action::Skip) != oversized || prompt->applyToAllEligible ||
+                                ! listed(prompt->actions, prompt->actionCount, Action::Skip) || listed(prompt->actions, prompt->actionCount, Action::SkipAll) ||
+                                prompt->applyToAllEligible ||
                                 prompt->primaryActions[prompt->primaryActionCount == 0u ? 0u : prompt->primaryActionCount - 1u] != Action::Cancel ||
                                 prompt->defaultAction != Action::Cancel || prompt->escapeAction != Action::Cancel)
                                 questionShape.store(false, std::memory_order_release);
                             if (! oversized && prompt->bucket == FileOperations::ConflictClass::RecycleUnavailable)
                             {
-                                const bool acceptedSkip    = task.SubmitConflictDecision(prompt->generation, Action::Skip, true);
                                 const bool acceptedSkipAll = task.SubmitConflictDecision(prompt->generation, Action::SkipAll, true);
-                                if (acceptedSkip || acceptedSkipAll)
+                                if (acceptedSkipAll)
                                 {
                                     questionShape.store(false, std::memory_order_release);
                                     task.RequestCancel();
@@ -4296,10 +4367,38 @@ struct KeepAwakeSelfTestApi final
                             }
                             if (scenario.shape == Shape::CancelQuestion)
                                 collisionsBeforeCancel = collisionAnswers.load(std::memory_order_acquire);
-                            answer     = oversized ? Action::Skip : scenario.shape == Shape::CancelQuestion ? Action::Cancel : Action::PermanentDelete;
+                            answer     = oversized || keepUnavailable || keepRefused ? Action::Skip
+                                         : scenario.shape == Shape::CancelQuestion   ? Action::Cancel
+                                                                                     : Action::PermanentDelete;
                             applyToAll = false;
                         }
-                        else if (scenario.differentDates && prompt->sourcePath == sources.back().native())
+                        else if (compareBoth)
+                        {
+                            const auto leaf  = std::filesystem::path(prompt->sourcePath).filename();
+                            const auto found = std::ranges::find(sources, leaf, [](const auto& source) { return source.filename(); });
+                            if (found == sources.end())
+                            {
+                                answersOffered.store(false, std::memory_order_release);
+                                task.RequestCancel();
+                                return;
+                            }
+                            const auto index   = static_cast<size_t>(found - sources.begin());
+                            const auto& pair   = comparisonPairs[index];
+                            const bool smaller = sourceBytes.size() < pair.destinationSize;
+                            const bool older   = kTicks < pair.destinationTime;
+                            const auto inRules = [&](Action action) noexcept { return listed(prompt->overflowActions, prompt->overflowActionCount, action); };
+                            const bool sawCorrectRules = inRules(Action::DiscardSourceSameComparison) && inRules(Action::DiscardSourceMatchingNames) &&
+                                                         inRules(Action::DiscardSourceSmaller) == smaller && inRules(Action::DiscardSourceLarger) != smaller &&
+                                                         inRules(Action::DiscardSourceOlder) == older && inRules(Action::DiscardSourceNewer) != older &&
+                                                         prompt->defaultAction == Action::Cancel && prompt->escapeAction == Action::Cancel;
+                            if (! sawCorrectRules || (index != 0u && pair.removeSource))
+                                answersOffered.store(false, std::memory_order_release);
+                            answer = index == 0u ? Action::DiscardSourceSameComparison : Action::Skip;
+                            // Even the next collision that changes just size must ask after this plain Skip grant.
+                            applyToAll = index == 2u;
+                        }
+                        else if ((scenario.differentDates && prompt->sourcePath == sources.back().native()) ||
+                                 (recycleRefused && std::filesystem::path(prompt->sourcePath).filename() == sources[1].filename()))
                         {
                             answer     = Action::Skip;
                             applyToAll = false;
@@ -4342,6 +4441,14 @@ struct KeepAwakeSelfTestApi final
                 for (size_t index = 0u; index < sources.size(); ++index)
                 {
                     const auto& source = sources[index];
+                    if (compareBoth)
+                    {
+                        const auto& pair = comparisonPairs[index];
+                        std::error_code error;
+                        const bool sourceAsExpected = pair.removeSource ? ! std::filesystem::exists(source, error) && ! error : holds(source, sourceBytes);
+                        all = all && sourceAsExpected && holds(destinationFolder / source.filename(), std::string(pair.destinationSize, 'd'));
+                        continue;
+                    }
                     if (index == 2u)
                     {
                         all = all && holds(source, sourceBytes) && holds(destinationFolder / source.filename(), differentSizeBytes);
@@ -4350,9 +4457,30 @@ struct KeepAwakeSelfTestApi final
                     std::error_code error;
                     all = all && ! std::filesystem::exists(source, error) && ! error && holds(destinationFolder / source.filename(), destinationBytes);
                 }
-                outcome = all && grantCount == 1u && summary.alreadyThereSourceRemovedCount == 2u && summary.removedSourceCount == 2u &&
+                const unsigned long removed = compareBoth ? 3u : 2u;
+                outcome = all && grantCount == 1u && summary.alreadyThereSourceRemovedCount == removed && summary.removedSourceCount == removed &&
                           summary.publishedItemCount == 0u && summary.failedItemCount == 0u &&
-                          (scenario.differentDates ? summary.skippedItemCount == 1u && ! task.CancelRequestedDurable() : finalHr == S_OK);
+                          (compareBoth               ? summary.skippedItemCount == 3u && ! task.CancelRequestedDurable()
+                           : scenario.differentDates ? summary.skippedItemCount == 1u && ! task.CancelRequestedDurable()
+                                                     : finalHr == S_OK);
+                break;
+            }
+            case Shape::KeepUnavailableSource:
+            case Shape::RefusedRecycle:
+            case Shape::KeepRefusedSource:
+            case Shape::DeleteRefusedSource:
+            {
+                std::error_code error;
+                const auto sibling = sources.back();
+                const bool sourceAsExpected =
+                    deleteRefused ? ! std::filesystem::exists(sources.front(), error) && ! error : holds(sources.front(), sourceBytes);
+                const bool nextCollisionSafe =
+                    ! recycleRefused || (holds(sources[1], sourceBytes) && holds(destinationFolder / sources[1].filename(), destinationBytes));
+                outcome = sourceAsExpected && holds(firstDestination, destinationBytes) && ! std::filesystem::exists(sibling, error) && ! error &&
+                          holds(destinationFolder / sibling.filename(), sourceBytes) && grantCount == 0u && nextCollisionSafe &&
+                          summary.alreadyThereSourceRemovedCount == (deleteRefused ? 1u : 0u) && summary.publishedItemCount == 1u &&
+                          summary.failedItemCount == (recycleRefused ? 1u : 0u) && summary.skippedItemCount == (deleteRefused ? 0u : 1u) &&
+                          ! task.CancelRequestedDurable();
                 break;
             }
             case Shape::KeepOversizedSources:
@@ -4392,11 +4520,13 @@ struct KeepAwakeSelfTestApi final
                 break;
             }
         }
-        const unsigned int expectedQuestions = oversized ? 2u : 1u;
+        const unsigned int expectedQuestions = recycleRefused ? 0u : oversized ? 2u : 1u;
         const bool repeatOneShotPrompt       = scenario.contextualRule == Action::None && twoFiles && scenario.shape != Shape::CancelQuestion;
         // No new collision may be shown after the permanent-deletion question is canceled.
-        const unsigned int expectedCollisions =
-            scenario.parallelCancel ? collisionsBeforeCancel : 1u + (repeatOneShotPrompt ? 1u : 0u) + (scenario.differentDates ? 1u : 0u);
+        const unsigned int expectedCollisions = compareBoth               ? 4u
+                                                : recycleRefused          ? 2u
+                                                : scenario.parallelCancel ? collisionsBeforeCancel
+                                                                          : 1u + (repeatOneShotPrompt ? 1u : 0u) + (scenario.differentDates ? 1u : 0u);
         const bool prompts = answersOffered.load(std::memory_order_acquire) && questionShape.load(std::memory_order_acquire) &&
                              questionAnswers.load(std::memory_order_acquire) == expectedQuestions &&
                              collisionAnswers.load(std::memory_order_acquire) == expectedCollisions && task._perf.consentPromptCount == expectedQuestions &&

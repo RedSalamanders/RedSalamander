@@ -1,0 +1,1 @@
+- Retry recycling a conflicting Move source once when Windows confirms the source is still present after a potentially temporary refusal. If it still cannot be recycled, ask separately before deleting it permanently.
