@@ -1243,8 +1243,10 @@ the producer never asks about it again; in a bulk call a root that a sibling's f
 cancellation, not the sibling's failure. A retried directory never counts its entries twice, still
 counts the subtree of a subdirectory that an earlier attempt counted and held by name but never
 walked, and does not walk again a subdirectory that an earlier attempt left incomplete (skipped, or
-failed under continue-on-error). A held subdirectory that is skipped or fails before its listing ends
-stops holding the scope open at once.
+failed under continue-on-error). Native Local Copy reopens a refused listing within the existing
+walk. It verifies the already consumed entries before continuing with unread entries. A changed
+prefix stops the retry and queued children keep their existing outcomes. A held subdirectory that
+is skipped or fails before its listing ends stops holding the scope open at once.
 
 **A producer waiting for queue room (Local walker).** The Local walker's producer waits only for its own
 walk's queue. Each time it has waited 50 ms without room it asks the caller for a cancel (the operation

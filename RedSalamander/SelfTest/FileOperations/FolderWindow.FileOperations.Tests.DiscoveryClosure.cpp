@@ -1908,8 +1908,7 @@ private:
 // R6.3: a directory whose listing fails after entries were counted, and is retried, counts every entry
 // exactly once. The root lists 300 files, a subfolder and 10 more files; the throttled copy keeps the
 // queue full, so the subfolder is held by name when the listing fails after 305 entries. The retry
-// replays the counted entries without counting them again and still counts the held subfolder's
-// subtree, which the failed attempt never walked.
+// resumes after the counted entries and still visits the held subfolder's subtree.
 [[nodiscard]] bool RunDiscoveryScopeRetryDoesNotGrowAfterCloseChecks(SelfTestState& state) noexcept
 {
     const auto reject = [](std::wstring_view reason) noexcept
@@ -1931,7 +1930,7 @@ private:
     constexpr uint64_t kFileBytes      = 4u * 1024u;
     constexpr unsigned long kAllFiles  = kLeadFiles + kSubFiles + kTailFiles;
     const std::filesystem::path root   = state.tempRoot / L"discovery-closure-retry";
-    // Merge into existing folders so a listing failure can offer a safe replay.
+    // Merge into existing folders where the former outer Retry started another provider call.
     if (! RecreateEmptyDirectory(root) || ! RecreateEmptyDirectory(root / L"out" / L"retry" / L"m-sub"))
         return reject(L"case root unavailable");
     const auto removeRoot = wil::scope_exit([&]() noexcept { static_cast<void>(SelfTest::RemoveAll(root)); });
@@ -1968,8 +1967,7 @@ private:
     using Task                                                = FolderWindow::FileOperationState::Task;
     uint64_t answeredGeneration                               = 0u;
     unsigned long retryAnswers                                = 0u;
-    // The listing failure gets Retry; the retry queues again the files the failed attempt already
-    // queued, and their second copies are skipped once for all (the first copies completed).
+    // The listing failure gets Retry. Nothing already queued should create a second collision.
     const auto answer = [&](Task& task) noexcept -> bool
     {
         const auto prompt = TryGetConflictPromptCopy(&task);
@@ -1977,23 +1975,17 @@ private:
             return true;
         if (prompt->generation == answeredGeneration)
             return true; // the answer is on its way
-        if (prompt->bucket == Task::ConflictBucket::SharingViolation && PromptHasAction(prompt.value(), Task::ConflictAction::Retry))
+        if (retryAnswers == 0u && prompt->bucket == Task::ConflictBucket::SharingViolation && PromptHasAction(prompt.value(), Task::ConflictAction::Retry))
         {
             answeredGeneration = prompt->generation;
             ++retryAnswers;
             task.DebugSubmitCurrentConflictDecision(Task::ConflictAction::Retry, false);
             return true;
         }
-        if (PromptHasAction(prompt.value(), Task::ConflictAction::Skip))
-        {
-            answeredGeneration = prompt->generation;
-            task.DebugSubmitCurrentConflictDecision(Task::ConflictAction::Skip, true);
-            return true;
-        }
         return false;
     };
     const auto info = scope.Run(FILESYSTEM_COPY, state.fsLocal, {source}, root / L"out", 256u * 1024u, {}, {}, {}, answer);
-    if (! info.has_value())
+    if (! info.has_value() || info->hr != S_OK)
         return reject(L"the copy did not complete (or asked an unexpected question)");
     // The injection clears its directory when it fires.
     if (GetEnvironmentVariableW(kFailDirectory, nullptr, 0u) != 0u || retryAnswers != 1u)
@@ -2009,10 +2001,16 @@ private:
                                   info->discoveredTotalBytes,
                                   kAllFiles * kFileBytes,
                                   info->discoveryGrowthAfterCloseCount));
-    for (const std::filesystem::path& relative : expected)
+    wil::com_ptr<IFileSystemIO> localIo;
+    if (! state.fsLocal.try_query_to(localIo.put()))
+        return reject(L"Local content check unavailable");
+    for (size_t index = 0u; index < expected.size(); ++index)
     {
-        if (! FileSizeEquals(root / L"out" / L"retry" / relative, kFileBytes))
-            return reject(std::format(L"{} was not copied", relative.native()));
+        std::string copied;
+        const auto expectedByte = static_cast<unsigned char>(index & 0xFFu);
+        if (! ReadFileTextFsIo(localIo, root / L"out" / L"retry" / expected[index], copied) || copied.size() != kFileBytes ||
+            ! std::ranges::all_of(copied, [expectedByte](char value) noexcept { return static_cast<unsigned char>(value) == expectedByte; }))
+            return reject(std::format(L"{} did not arrive with its expected contents", expected[index].native()));
     }
     AppendLog(std::format(L"Discovery closure retry: hr=0x{:08X} files={} dirs={} growthAfterClose=0 after a retried listing (Retry answers: {}).",
                           static_cast<unsigned long>(info->hr),
@@ -2051,17 +2049,11 @@ private:
             return true;
         if (prompt->generation == answeredGeneration)
             return true; // the answer is on its way
-        if (prompt->bucket == Task::ConflictBucket::SharingViolation && PromptHasAction(prompt.value(), Task::ConflictAction::Retry) &&
+        if (sharingAnswers < 2u && prompt->bucket == Task::ConflictBucket::SharingViolation && PromptHasAction(prompt.value(), Task::ConflictAction::Retry) &&
             PromptHasAction(prompt.value(), Task::ConflictAction::Skip))
         {
             answeredGeneration = prompt->generation;
             task.DebugSubmitCurrentConflictDecision(sharingAnswers++ == 0u ? Task::ConflictAction::Skip : Task::ConflictAction::Retry, false);
-            return true;
-        }
-        if (PromptHasAction(prompt.value(), Task::ConflictAction::Skip))
-        {
-            answeredGeneration = prompt->generation;
-            task.DebugSubmitCurrentConflictDecision(Task::ConflictAction::Skip, true);
             return true;
         }
         return false;
@@ -2082,11 +2074,45 @@ private:
                                   infoB->discoveredDirectories,
                                   infoB->discoveryGrowthAfterCloseCount));
     std::error_code ec;
-    if (std::filesystem::exists(root / L"out-b" / L"retry-skip" / L"a-sub" / L"s-1.bin", ec) ||
+    if (! FileSizeEquals(root / L"out-b" / L"retry-skip" / L"a-sub" / L"s-0.bin", kFileBytes) ||
+        std::filesystem::exists(root / L"out-b" / L"retry-skip" / L"a-sub" / L"s-1.bin", ec) ||
         std::filesystem::exists(root / L"out-b" / L"retry-skip" / L"a-sub" / L"s-2.bin", ec))
-        return reject(L"part B: the retry walked the skipped subfolder again");
+        return reject(L"part B: the retry changed the skipped subfolder's partial result");
     AppendLog(std::format(
         L"Discovery closure retry: part B kept the skipped subfolder skipped (files={} dirs={}).", infoB->discoveredFiles, infoB->discoveredDirectories));
+
+    // Change the already consumed prefix while the prompt is open. Retrying must not skip the
+    // inserted entry by ordinal or enqueue more work using a stale count.
+    const auto sourceC      = root / L"retry-changed";
+    const auto destinationC = root / L"out-c";
+    if (! WriteFilledTestFile(sourceC / L"a-first.bin", static_cast<size_t>(kFileBytes), 0x31u) ||
+        ! WriteFilledTestFile(sourceC / L"z-tail.bin", static_cast<size_t>(kFileBytes), 0x32u) || ! RecreateEmptyDirectory(destinationC) ||
+        SetEnvironmentVariableW(kFailAfter, L"1") == FALSE || SetEnvironmentVariableW(kFailDirectory, sourceC.c_str()) == FALSE)
+        return reject(L"part C: changed-prefix fixture unavailable");
+
+    bool changedPrefix = false;
+    answeredGeneration = 0u;
+    const auto answerC = [&](Task& task) noexcept -> bool
+    {
+        const auto prompt = TryGetConflictPromptCopy(&task);
+        if (! prompt.has_value() || prompt->generation == answeredGeneration)
+            return true;
+        if (changedPrefix || prompt->bucket != Task::ConflictBucket::SharingViolation || ! PromptHasAction(prompt.value(), Task::ConflictAction::Retry) ||
+            ! WriteFilledTestFile(sourceC / L"0-inserted.bin", static_cast<size_t>(kFileBytes), 0x33u))
+            return false;
+        changedPrefix      = true;
+        answeredGeneration = prompt->generation;
+        task.DebugSubmitCurrentConflictDecision(Task::ConflictAction::Retry, false);
+        return true;
+    };
+    const auto infoC = scope.Run(FILESYSTEM_COPY, state.fsLocal, {sourceC}, destinationC, 256u * 1024u, {}, {}, {}, answerC);
+    if (! infoC.has_value() || ! changedPrefix || ! FAILED(infoC->hr) || ! infoC->discoveryClosed || infoC->discoveredFiles != 1u ||
+        infoC->discoveredDirectories != 1u || infoC->discoveredTotalBytes != kFileBytes || infoC->discoveryGrowthAfterCloseCount != 0u)
+        return reject(L"part C: retry did not stop at the changed prefix");
+    if (std::filesystem::exists(destinationC / L"retry-changed" / L"0-inserted.bin", ec) ||
+        std::filesystem::exists(destinationC / L"retry-changed" / L"z-tail.bin", ec))
+        return reject(L"part C: work beyond the changed prefix was published");
+    AppendLog(std::format(L"Discovery closure retry: part C stopped after the source listing changed (hr=0x{:08X}).", static_cast<unsigned long>(infoC->hr)));
     return true;
 }
 

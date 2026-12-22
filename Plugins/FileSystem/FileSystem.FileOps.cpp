@@ -1,3 +1,4 @@
+#include "Blake3Digest.h"
 #include "DirectoryRecordCursor.h"
 #include "FileOperationTraversalPolicy.h"
 #include "FileSystem.Internal.h"
@@ -8085,8 +8086,76 @@ struct RecursiveCopyWorkItem
         std::wstring searchPattern;
         WIN32_FIND_DATAW findData{};
         wil::unique_hfind findHandle;
+        Common::Crypto::Blake3Hasher listedPrefix;
         uint64_t cancelCheckCounter = 0;
         RecursiveCopyWorkItem childItem;
+
+        [[nodiscard]] static constexpr HRESULT EndOfListing() noexcept
+        {
+            return HRESULT_FROM_WIN32(ERROR_NO_MORE_FILES);
+        }
+
+        [[nodiscard]] HRESULT OpenListing() noexcept
+        {
+            findHandle.reset();
+            findHandle.reset(FindFirstFileExW(searchPattern.c_str(), FindExInfoBasic, &findData, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
+            if (findHandle)
+                return S_OK;
+
+            const DWORD error = GetLastError();
+            return error == ERROR_FILE_NOT_FOUND ? EndOfListing() : HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
+        }
+
+        [[nodiscard]] HRESULT AdvanceListing() noexcept
+        {
+            if (FindNextFileW(findHandle.get(), &findData))
+                return S_OK;
+
+            const DWORD error = GetLastError();
+            return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
+        }
+
+        void HashListingEntry(Common::Crypto::Blake3Hasher& prefix) const noexcept
+        {
+            const bool directory = IsDirectory(findData.dwFileAttributes);
+            const std::array<DWORD, 6> facts{findData.dwFileAttributes,
+                                             IsReparsePoint(findData.dwFileAttributes) ? findData.dwReserved0 : 0u,
+                                             directory ? 0u : findData.nFileSizeHigh,
+                                             directory ? 0u : findData.nFileSizeLow,
+                                             findData.ftLastWriteTime.dwHighDateTime,
+                                             findData.ftLastWriteTime.dwLowDateTime};
+            prefix.Update(std::as_bytes(std::span(facts)));
+            prefix.Update(std::as_bytes(std::span(findData.cFileName, std::wcslen(findData.cFileName) + 1u)));
+        }
+
+        [[nodiscard]] HRESULT RestartListing(OperationContext& context, uint64_t consumedEntries) noexcept
+        {
+            HRESULT hr = OpenListing();
+            if (consumedEntries == 0u)
+                return hr;
+
+            // Read only the consumed prefix before returning the first unseen entry. The digest
+            // checks order and discovery facts without retaining a name for every dispatched child.
+            Common::Crypto::Blake3Hasher rereadPrefix;
+            for (uint64_t seen = 0u; hr == S_OK; hr = AdvanceListing())
+            {
+                if (IsDotOrDotDot(findData.cFileName))
+                    continue;
+
+                HashListingEntry(rereadPrefix);
+                if (++seen == consumedEntries)
+                {
+                    return rereadPrefix.Finalize() == listedPrefix.Finalize() ? AdvanceListing() : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                }
+                if ((seen % 64u) == 0u)
+                {
+                    hr = CheckCancel(context);
+                    if (FAILED(hr))
+                        return hr;
+                }
+            }
+            return hr == EndOfListing() ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) : hr;
+        }
 
         // D-6.2: entries listed ahead of the queue, in listing order.
         struct HeldChild final
@@ -8142,6 +8211,8 @@ struct RecursiveCopyWorkItem
         {
             return S_OK;
         }
+        if (context.callback && ! context.continueOnError)
+            frame.HashListingEntry(frame.listedPrefix);
         const bool replayedEntry = enumeratedEntries++ < countedEntries;
         const bool countEntry    = countDiscovery && ! replayedEntry;
 
@@ -8292,6 +8363,27 @@ struct RecursiveCopyWorkItem
         frame.drainItem.attributes           = frame.drainEntry.attributes;
     };
 
+    const auto revalidateListingDirectories = [](const RecursiveCopyWorkItem& item) noexcept -> HRESULT
+    {
+        for (const PathInfo* path : {&item.source, &item.destination})
+        {
+            const DWORD attributes = GetFileAttributesW(path->extended.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES)
+            {
+                const DWORD error = GetLastError();
+                return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH)
+                                                                                      : HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
+            }
+            LocalCopyPathKind kind = LocalCopyPathKind::RegularFile;
+            const HRESULT hr       = ClassifyLocalCopyPathKind(path->extended, attributes, kind);
+            if (FAILED(hr))
+                return hr;
+            if (kind != LocalCopyPathKind::RegularDirectory)
+                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        }
+        return S_OK;
+    };
+
     // countedEntries / owedSubtrees / incompleteChildren: what earlier attempts of this directory (a
     // retried directory issue) already reported to discovery or left incomplete (R6.3).
     const auto processDirectory = [&](OperationContext& context,
@@ -8302,7 +8394,8 @@ struct RecursiveCopyWorkItem
                                       std::vector<std::wstring>& owedSubtrees,
                                       std::vector<std::wstring>& incompleteChildren,
                                       bool countDiscovery,
-                                      bool firstAttempt) noexcept -> HRESULT
+                                      bool firstAttempt,
+                                      const auto& retryDirectoryIssue) noexcept -> HRESULT
     {
         auto frame        = std::make_unique<RecursiveCopyDirectoryFrame>();
         maxTraversalDepth = (std::max)(maxTraversalDepth, depth);
@@ -8319,7 +8412,7 @@ struct RecursiveCopyWorkItem
             return HRESULT_FROM_WIN32(ERROR_STACK_OVERFLOW);
         }
 
-        frame->ancestorBytes = AddRecursiveCopyRetainedBytes(RecursiveCopyRetainedPathBytes(item), sizeof(WIN32_FIND_DATAW));
+        frame->ancestorBytes = AddRecursiveCopyRetainedBytes(RecursiveCopyRetainedPathBytes(item), sizeof(frame->findData) + sizeof(frame->listedPrefix));
         if (frame->ancestorBytes > Common::FileOperations::kTraversalMaxMetadataBytes ||
             retainedAncestorMetadataBytes > Common::FileOperations::kTraversalMaxMetadataBytes - frame->ancestorBytes)
         {
@@ -8427,29 +8520,6 @@ struct RecursiveCopyWorkItem
         });
 
         frame->searchPattern = AppendPath(item.source.extended, L"*");
-        frame->findHandle.reset(
-            FindFirstFileExW(frame->searchPattern.c_str(), FindExInfoBasic, &frame->findData, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
-        if (! frame->findHandle)
-        {
-            const DWORD error = GetLastError();
-            if (error == ERROR_FILE_NOT_FOUND)
-            {
-                // Empty: the producer's count is the last one, so its metadata is restored on return.
-                if (depth == 0u)
-                {
-                    rootListingDone = true;
-                }
-                directoryHr = maybeCloseDiscoveryAtListingEnd(context);
-                if (FAILED(directoryHr))
-                {
-                    return directoryHr;
-                }
-                processedDirectories.fetch_add(1, std::memory_order_relaxed);
-                enumerationComplete = true;
-                return S_OK;
-            }
-            return HRESULT_FROM_WIN32(error);
-        }
         // A listing in progress keeps the scope open: a nested directory that ends its listing first
         // must not close it while an ancestor is still listing.
         ++listingsInProgress;
@@ -8466,8 +8536,33 @@ struct RecursiveCopyWorkItem
 #ifdef ENABLE_TESTS
         const bool listFailureArmed = IsListingFailureArmedForSelfTest();
 #endif
-        do
+        for (HRESULT listingHr = frame->OpenListing(); listingHr != RecursiveCopyDirectoryFrame::EndOfListing();)
         {
+            if (FAILED(listingHr))
+            {
+                // Retry the read inside this walk. Holding the frame keeps its queued children,
+                // skipped subdirectories and outstanding discovery work in their original scopes.
+                frame->findHandle.reset();
+                directoryHr = SetProgressPaths(context, item.source.display.c_str(), item.destination.display.c_str());
+                if (FAILED(directoryHr))
+                {
+                    completeWithError(directoryHr);
+                    return directoryHr;
+                }
+                if (! retryDirectoryIssue(context, item, nullptr, listingHr, true))
+                    return listingHr;
+
+                listingHr = revalidateListingDirectories(item);
+                if (SUCCEEDED(listingHr))
+                    listingHr = frame->RestartListing(context, enumeratedEntries);
+                if (listingHr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH))
+                {
+                    completeWithError(listingHr);
+                    return listingHr;
+                }
+                continue;
+            }
+
             ListedEntryStep step = ListedEntryStep::Skip;
             directoryHr = examineEntry(context, item, *frame, enumeratedEntries, countedEntries, owedSubtrees, incompleteChildren, countDiscovery, step);
             if (FAILED(directoryHr))
@@ -8476,6 +8571,7 @@ struct RecursiveCopyWorkItem
             }
             if (step == ListedEntryStep::Skip)
             {
+                listingHr = frame->AdvanceListing();
                 continue;
             }
             if (step == ListedEntryStep::DrainThenHandle)
@@ -8518,19 +8614,12 @@ struct RecursiveCopyWorkItem
 #ifdef ENABLE_TESTS
             if (listFailureArmed)
             {
-                directoryHr = MaybeFailListingForSelfTest(item.source.display, enumeratedEntries);
-                if (FAILED(directoryHr))
-                {
-                    return directoryHr;
-                }
+                listingHr = MaybeFailListingForSelfTest(item.source.display, enumeratedEntries);
+                if (FAILED(listingHr))
+                    continue;
             }
 #endif
-        } while (FindNextFileW(frame->findHandle.get(), &frame->findData));
-
-        const DWORD enumError = GetLastError();
-        if (enumError != ERROR_NO_MORE_FILES)
-        {
-            return HRESULT_FROM_WIN32(enumError);
+            listingHr = frame->AdvanceListing();
         }
 
         frame->findHandle.reset();
@@ -8559,11 +8648,10 @@ struct RecursiveCopyWorkItem
         return S_OK;
     };
 
-    // Decides what a failed attempt of one directory does next: true retries it (itemHr is unchanged),
-    // false returns itemHr from runDirectory (S_FALSE: the directory was left incomplete, skipped or failed
-    // under continue-on-error).
+    // A null replay item permits only a read retry or a skip within the active listing. A directory
+    // restart may also consume a destination decision after its replay barrier has been checked.
     const auto retryFailedDirectory =
-        [&](OperationContext& context, const RecursiveCopyWorkItem& item, RecursiveCopyWorkItem& selectedItem, HRESULT& itemHr, bool canReplay) noexcept -> bool
+        [&](OperationContext& context, const RecursiveCopyWorkItem& item, RecursiveCopyWorkItem* replayItem, HRESULT& itemHr, bool canReplay) noexcept -> bool
     {
         if (context.singleDiscovery != nullptr)
         {
@@ -8626,6 +8714,15 @@ struct RecursiveCopyWorkItem
             itemHr = issueHr;
             return false;
         }
+        if (replayItem == nullptr)
+        {
+            ClearOneShotGrants(context);
+            if (issueAction != FileSystemIssueAction::Retry && issueAction != FileSystemIssueAction::Skip)
+            {
+                itemHr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                return false;
+            }
+        }
 
         switch (issueAction)
         {
@@ -8643,7 +8740,7 @@ struct RecursiveCopyWorkItem
             case FileSystemIssueAction::Retry: return true;
             case FileSystemIssueAction::KeepBoth:
             {
-                const HRESULT keepBothHr = SelectKeepBothPath(item.destination, true, selectedItem.destination);
+                const HRESULT keepBothHr = SelectKeepBothPath(item.destination, true, replayItem->destination);
                 if (FAILED(keepBothHr))
                 {
                     completeWithError(keepBothHr);
@@ -8653,7 +8750,7 @@ struct RecursiveCopyWorkItem
                 return true;
             }
             case FileSystemIssueAction::Skip:
-                ReportSkippedCopyDirectory(context, item.source, selectedItem.destination);
+                ReportSkippedCopyDirectory(context, item.source, replayItem != nullptr ? replayItem->destination : item.destination);
                 hadFailure.store(true, std::memory_order_release);
                 itemHr = S_FALSE;
                 return false;
@@ -8687,8 +8784,9 @@ struct RecursiveCopyWorkItem
                                                             owedSubtrees,
                                                             incompleteChildren,
                                                             countDiscovery,
-                                                            std::exchange(firstAttempt, false));
-            if (SUCCEEDED(itemHr) || ! retryFailedDirectory(context, item, *selectedItem, itemHr, context.copyReplayBarrier == replayBarrier))
+                                                            std::exchange(firstAttempt, false),
+                                                            retryFailedDirectory);
+            if (SUCCEEDED(itemHr) || ! retryFailedDirectory(context, item, selectedItem.get(), itemHr, context.copyReplayBarrier == replayBarrier))
             {
                 return itemHr;
             }
