@@ -8117,13 +8117,12 @@ struct RecursiveCopyWorkItem
 
         void HashListingEntry(Common::Crypto::Blake3Hasher& prefix) const noexcept
         {
-            const bool directory = IsDirectory(findData.dwFileAttributes);
-            const std::array<DWORD, 6> facts{findData.dwFileAttributes,
-                                             IsReparsePoint(findData.dwFileAttributes) ? findData.dwReserved0 : 0u,
-                                             directory ? 0u : findData.nFileSizeHigh,
-                                             directory ? 0u : findData.nFileSizeLow,
-                                             findData.ftLastWriteTime.dwHighDateTime,
-                                             findData.ftLastWriteTime.dwLowDateTime};
+            // Only listing facts that affect discovery belong in the prefix. The earlier work
+            // keeps its own result, even if a timestamp or a non-structural attribute changes.
+            const DWORD shape      = findData.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT);
+            const DWORD tag        = IsReparsePoint(shape) ? findData.dwReserved0 : 0u;
+            const bool countsBytes = ! IsDirectory(shape) && ! IsNameSurrogateReparseTag(tag);
+            const std::array<DWORD, 4> facts{shape, tag, countsBytes ? findData.nFileSizeHigh : 0u, countsBytes ? findData.nFileSizeLow : 0u};
             prefix.Update(std::as_bytes(std::span(facts)));
             prefix.Update(std::as_bytes(std::span(findData.cFileName, std::wcslen(findData.cFileName) + 1u)));
         }
@@ -8145,7 +8144,10 @@ struct RecursiveCopyWorkItem
                 HashListingEntry(rereadPrefix);
                 if (++seen == consumedEntries)
                 {
-                    return rereadPrefix.Finalize() == listedPrefix.Finalize() ? AdvanceListing() : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                    if (rereadPrefix.Finalize() == listedPrefix.Finalize())
+                        return AdvanceListing();
+                    Debug::Perf::EmitCounter(L"FileOps.CopyRecursiveParallel.ListingPrefixChanged");
+                    return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
                 }
                 if ((seen % 64u) == 0u)
                 {
@@ -8700,7 +8702,7 @@ struct RecursiveCopyWorkItem
             itemHr = S_FALSE;
             return false;
         }
-        if (! canReplay)
+        if (! canReplay || (replayItem == nullptr && ! context.callback))
         {
             completeWithError(itemHr);
             return false;

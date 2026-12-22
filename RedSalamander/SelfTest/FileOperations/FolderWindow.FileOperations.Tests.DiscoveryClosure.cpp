@@ -2049,13 +2049,18 @@ private:
             return true;
         if (prompt->generation == answeredGeneration)
             return true; // the answer is on its way
-        if (sharingAnswers < 2u && prompt->bucket == Task::ConflictBucket::SharingViolation && PromptHasAction(prompt.value(), Task::ConflictAction::Retry) &&
-            PromptHasAction(prompt.value(), Task::ConflictAction::Skip))
+        const auto expectedSource = sharingAnswers == 0u ? sourceB / L"a-sub" : sourceB;
+        if (sharingAnswers < 2u && prompt->sourcePath == expectedSource.native() && prompt->bucket == Task::ConflictBucket::SharingViolation &&
+            PromptHasAction(prompt.value(), Task::ConflictAction::Retry) && PromptHasAction(prompt.value(), Task::ConflictAction::Skip))
         {
             answeredGeneration = prompt->generation;
             task.DebugSubmitCurrentConflictDecision(sharingAnswers++ == 0u ? Task::ConflictAction::Skip : Task::ConflictAction::Retry, false);
             return true;
         }
+        AppendLog(std::format(L"Discovery closure retry: part B unexpected question for '{}' (hr=0x{:08X}, answers={}).",
+                              prompt->sourcePath,
+                              static_cast<unsigned long>(prompt->status),
+                              sharingAnswers));
         return false;
     };
     const auto infoB = scope.Run(FILESYSTEM_COPY, state.fsLocal, {sourceB}, root / L"out-b", 256u * 1024u, {}, {}, {}, answerB);
@@ -2090,23 +2095,38 @@ private:
         SetEnvironmentVariableW(kFailAfter, L"1") == FALSE || SetEnvironmentVariableW(kFailDirectory, sourceC.c_str()) == FALSE)
         return reject(L"part C: changed-prefix fixture unavailable");
 
-    bool changedPrefix = false;
-    answeredGeneration = 0u;
-    const auto answerC = [&](Task& task) noexcept -> bool
+    bool changedPrefix  = false;
+    bool changeReported = false;
+    answeredGeneration  = 0u;
+    const auto answerC  = [&](Task& task) noexcept -> bool
     {
         const auto prompt = TryGetConflictPromptCopy(&task);
         if (! prompt.has_value() || prompt->generation == answeredGeneration)
             return true;
-        if (changedPrefix || prompt->bucket != Task::ConflictBucket::SharingViolation || ! PromptHasAction(prompt.value(), Task::ConflictAction::Retry) ||
+        if (changedPrefix && ! changeReported && prompt->sourcePath == sourceC.native() && prompt->status == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) &&
+            PromptHasAction(prompt.value(), Task::ConflictAction::Cancel))
+        {
+            changeReported     = true;
+            answeredGeneration = prompt->generation;
+            task.DebugSubmitCurrentConflictDecision(Task::ConflictAction::Cancel, false);
+            return true;
+        }
+        if (changedPrefix || prompt->sourcePath != sourceC.native() || prompt->bucket != Task::ConflictBucket::SharingViolation ||
+            ! PromptHasAction(prompt.value(), Task::ConflictAction::Retry) ||
             ! WriteFilledTestFile(sourceC / L"0-inserted.bin", static_cast<size_t>(kFileBytes), 0x33u))
+        {
+            AppendLog(std::format(L"Discovery closure retry: part C unexpected question for '{}' (hr=0x{:08X}).",
+                                  prompt->sourcePath,
+                                  static_cast<unsigned long>(prompt->status)));
             return false;
+        }
         changedPrefix      = true;
         answeredGeneration = prompt->generation;
         task.DebugSubmitCurrentConflictDecision(Task::ConflictAction::Retry, false);
         return true;
     };
     const auto infoC = scope.Run(FILESYSTEM_COPY, state.fsLocal, {sourceC}, destinationC, 256u * 1024u, {}, {}, {}, answerC);
-    if (! infoC.has_value() || ! changedPrefix || ! FAILED(infoC->hr) || ! infoC->discoveryClosed || infoC->discoveredFiles != 1u ||
+    if (! infoC.has_value() || ! changedPrefix || SUCCEEDED(infoC->hr) || ! infoC->discoveryClosed || infoC->discoveredFiles != 1u ||
         infoC->discoveredDirectories != 1u || infoC->discoveredTotalBytes != kFileBytes || infoC->discoveryGrowthAfterCloseCount != 0u)
         return reject(L"part C: retry did not stop at the changed prefix");
     if (std::filesystem::exists(destinationC / L"retry-changed" / L"0-inserted.bin", ec) ||
