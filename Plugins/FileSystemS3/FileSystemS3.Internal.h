@@ -364,6 +364,34 @@ template <typename AwsErrors>
     return HresultFromAwsError(err);
 }
 
+template <typename AwsErrors>
+[[nodiscard]] HRESULT HresultFromConditionalWriteError(const Aws::Client::AWSError<AwsErrors>& error, bool destinationMustNotExist) noexcept
+{
+    using Aws::Http::HttpResponseCode;
+    const HttpResponseCode code = error.GetResponseCode();
+    const auto& exceptionName   = error.GetExceptionName();
+    if (! destinationMustNotExist)
+    {
+        if (code == HttpResponseCode::CONFLICT || code == HttpResponseCode::PRECONDITION_FAILED)
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        if (code == HttpResponseCode::NOT_FOUND && exceptionName != "NoSuchBucket" && exceptionName != "NoSuchUpload" && exceptionName != "NoSuchKey")
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    }
+    const int status = static_cast<int>(code);
+    // HTTP 3xx redirects are definitive non-mutating refusals for S3 conditional writes.
+    if (status >= 300 && status < 400)
+    {
+        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, static_cast<DWORD>(status));
+    }
+    // A lost response or server failure may have happened after publication. This includes
+    // an error from parsing the body of a nominally successful copy or completion.
+    if (status < 300 || status == 408 || (status >= 500 && status != 501))
+    {
+        return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+    }
+    return HresultFromS3ConditionalPublicationError(error, destinationMustNotExist);
+}
+
 [[nodiscard]] Aws::Client::ClientConfiguration MakeClientConfig(const ResolvedAwsContext& ctx) noexcept;
 enum class S3RequestRetries : uint8_t
 {

@@ -1065,7 +1065,8 @@ void RunDebugCaseOnlyRenameContractSelfTest(unsigned int& passed, unsigned int& 
     FilesInformationCurl::Entry current{};
     const HRESULT recheckHr = GetEntryInfo(conn, targetPath, current);
     if (FAILED(recheckHr) || current.name != observed.name || current.attributes != observed.attributes || current.sizeKnown != observed.sizeKnown ||
-        (current.sizeKnown && current.sizeBytes != observed.sizeBytes) || current.lastWriteTime != observed.lastWriteTime)
+        (current.sizeKnown && current.sizeBytes != observed.sizeBytes) || current.lastWriteTime == 0 || observed.lastWriteTime == 0 ||
+        current.lastWriteTime != observed.lastWriteTime)
     {
         backupPathOut.clear();
         return FAILED(recheckHr) && recheckHr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) && recheckHr != HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)

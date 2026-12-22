@@ -157,7 +157,7 @@ std::wstring FolderWindow::FileOperationState::FormatIssueProblemText(const Task
         return promptProblem(issue.acceptedDecision.value().scope.bucket);
     // Stable producer codes whose fact is a kept source, a retained cleanup item or a verification
     // outcome. Their status is often S_FALSE or a sentinel whose system message would misstate it.
-    static constexpr std::array<std::pair<std::wstring_view, UINT>, 18> kProducerProblems{{
+    static constexpr std::array<std::pair<std::wstring_view, UINT>, 27> kProducerProblems{{
         {L"identity.sourceMissing", IDS_FILEOPS_DIAG_SOURCE_MISSING},
         {L"identity.sameObject", IDS_FILEOPS_DIAG_SAME_OBJECT},
         {L"identity.sameFolderMove", IDS_FILEOPS_DIAG_SAME_FOLDER_MOVE},
@@ -165,9 +165,18 @@ std::wstring FolderWindow::FileOperationState::FormatIssueProblemText(const Task
         {L"identity.ancestryLink", IDS_FILEOPS_DIAG_ANCESTRY_LINK},
         {L"identity.sourceChanged", IDS_FILEOPS_DIAG_SOURCE_CHANGED},
         {L"identity.destinationChanged", IDS_FILEOPS_DIAG_DESTINATION_CHANGED},
+        {L"identity.destinationUnavailable", IDS_FILEOPS_DIAG_DESTINATION_UNAVAILABLE},
         {L"move.copyOnly.sourceKept", IDS_FILEOPS_RESULT_COPIED_SOURCE_KEPT},
         {L"move.managed.sourceKept", IDS_FILEOPS_RESULT_COPIED_SOURCE_KEPT},
+        {L"move.managed.cleanupIndeterminate", IDS_FILEOPS_DIAG_CLEANUP_INDETERMINATE},
         {L"bridge.move.sourceRetained", IDS_FILEOPS_RESULT_COPIED_SOURCE_KEPT},
+        {L"bridge.move.discardSource.permanentUnknown", IDS_FILEOPS_DIAG_PERMANENT_DELETE_UNKNOWN},
+        {L"bridge.replace.occupantChanged", IDS_FILEOPS_DIAG_REPLACE_OCCUPANT_CHANGED},
+        {L"bridge.destination.fileTooLarge", IDS_FILEOPS_DIAG_DESTINATION_FILE_TOO_LARGE},
+        {L"bridge.renameMerge.unknown", IDS_FILEOPS_DIAG_RENAME_MERGE_UNKNOWN},
+        {L"bridge.renameMerge.failed", IDS_FILEOPS_DIAG_RENAME_MERGE_FAILED},
+        {L"delete.recycle.indeterminate", IDS_FILEOPS_DIAG_RECYCLE_INDETERMINATE},
+        {L"item.destination.fileTooLarge", IDS_FILEOPS_DIAG_DESTINATION_FILE_TOO_LARGE_CONTINUED},
         {L"move.renameMerge.sourceFolderKept", IDS_FILEOPS_RESULT_MOVED_SOURCE_FOLDER_KEPT},
         {L"item.cleanup.retained", IDS_FILEOPS_CLEANUP_ITEM_RETAINED},
         {L"verification.failed", IDS_FILEOPS_RESULT_VERIFICATION_FAILED},
@@ -1482,7 +1491,7 @@ void FolderWindow::FileOperationState::FlushDiagnostics(bool force) noexcept
         return;
     }
 
-    wil::unique_handle file(CreateFileW(
+    wil::unique_hfile file(CreateFileW(
         logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (! file)
     {

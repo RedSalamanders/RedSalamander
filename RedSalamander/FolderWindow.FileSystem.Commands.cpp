@@ -1948,6 +1948,7 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
     // the same local object pinned so failure recovery never modifies a replacement.
     wil::unique_hfile readOnlyFile;
     bool restoreReadOnly = false;
+    bool failureRecorded = false;
 #ifdef ENABLE_TESTS
     bool failReadOnlyRestore = false;
 #endif
@@ -1973,7 +1974,11 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
         }
         if (FAILED(restoreHr))
         {
-            RecordChangeAttributesFailure(report, restoreHr);
+            if (! failureRecorded)
+            {
+                RecordChangeAttributesFailure(report, restoreHr);
+                failureRecorded = true;
+            }
             if (report.firstReadOnlyRestoreFailure.empty())
                 report.firstReadOnlyRestoreFailure = path;
             refreshNeeded = true;
@@ -2061,6 +2066,7 @@ void ApplyChangeAttributesToPath(IFileSystemIO* fileIo,
     if (FAILED(finalHr))
     {
         RecordChangeAttributesFailure(report, finalHr);
+        failureRecorded = true;
         return;
     }
     restoreReadOnly = false;

@@ -1725,7 +1725,7 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::GetFileBasicInformation([[maybe_unused
         return E_POINTER;
     }
 
-    if (info->sizeBytes != sizeof(FileSystemBasicInformation))
+    if (info->sizeBytes < sizeof(FileSystemBasicInformation))
     {
         return E_INVALIDARG;
     }
@@ -1734,6 +1734,7 @@ HRESULT STDMETHODCALLTYPE FileSystemCurl::GetFileBasicInformation([[maybe_unused
     info->lastAccessTime = 0;
     info->lastWriteTime  = 0;
     info->attributes     = 0;
+    FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, UINT64_MAX);
 
     if (path == nullptr || path[0] == L'\0')
     {

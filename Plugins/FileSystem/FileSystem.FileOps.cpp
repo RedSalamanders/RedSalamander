@@ -4765,21 +4765,40 @@ constexpr uint32_t kNativeCopyProtectedContent = FILESYSTEM_METADATA_EFS | FILES
                                                     IFileSystemBoundObject& sourceAuthority,
                                                     IFileSystemBoundMetadata& sourceMetadata,
                                                     uint32_t& acceptedLoss,
-                                                    wil::unique_handle& destinationParentPin) noexcept
+                                                    wil::unique_hfile& destinationParentPin) noexcept
 {
     if (! context.copyMetadataConsent)
         return S_OK;
 
     const std::wstring parent = GetPathDirectory(destination.extended);
-    const auto openParent     = [&]() noexcept
+    const auto probeParent    = [&]() noexcept
     {
-        return wil::unique_handle(
+        return wil::unique_hfile(CreateFileW(parent.c_str(),
+                                             FILE_READ_ATTRIBUTES,
+                                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                             nullptr,
+                                             OPEN_EXISTING,
+                                             FILE_FLAG_BACKUP_SEMANTICS,
+                                             nullptr));
+    };
+    const auto openParent = [&]() noexcept
+    {
+        return wil::unique_hfile(
             CreateFileW(parent.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     };
-    auto directory = openParent();
-    DWORD flags    = 0u;
-    if (! directory || ! GetVolumeInformationByHandleW(directory.get(), nullptr, 0u, nullptr, nullptr, &flags, nullptr, 0u))
+    auto probe  = probeParent();
+    DWORD flags = 0u;
+    if (! probe || ! GetVolumeInformationByHandleW(probe.get(), nullptr, 0u, nullptr, nullptr, &flags, nullptr, 0u))
         return S_OK; // A failed probe cannot establish known loss.
+    probe.reset();
+    auto directory = openParent();
+    if (! directory)
+    {
+        const DWORD openError = GetLastError();
+        if (UnsupportedCopyMetadataFeatures(flags) != 0u)
+            return HRESULT_FROM_WIN32(openError != ERROR_SUCCESS ? openError : ERROR_SHARING_VIOLATION);
+        return S_OK;
+    }
 
     uint32_t unsupported = UnsupportedCopyMetadataFeatures(flags);
 #ifdef ENABLE_TESTS
@@ -5876,7 +5895,7 @@ DWORD CALLBACK CopyProgressRoutine(LARGE_INTEGER totalFileSize,
     }
 
     uint32_t acceptedLoss = 0u;
-    wil::unique_handle destinationParentPin;
+    wil::unique_hfile destinationParentPin;
     hr = ConfirmDirectCopyMetadataLoss(context, source, destination, *sourceAuthority, *sourceMetadata, acceptedLoss, destinationParentPin);
     if (hr != S_OK)
         return finish(hr);
@@ -7477,7 +7496,7 @@ HRESULT CopyDirectoryInternal(OperationContext& context,
         restoreDirectoryMetadata();
     }
 
-    if (hadOversizedFile && ! hadFailure)
+    if (hadOversizedFile && ! hadFailure && ! hadSkipped)
         return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
     if (hadFailure || hadSkipped)
     {
@@ -9178,7 +9197,7 @@ struct RecursiveCopyWorkItem
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
 
-    if (hadOversizedFile.load(std::memory_order_acquire) && ! hadFailure.load(std::memory_order_acquire))
+    if (hadOversizedFile.load(std::memory_order_acquire) && ! hadFailure.load(std::memory_order_acquire) && ! hadSkipped.load(std::memory_order_acquire))
         return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
     if (hadFailure.load(std::memory_order_acquire) || hadSkipped.load(std::memory_order_acquire))
     {
@@ -10139,7 +10158,7 @@ private:
 
         const auto actualPath   = MakePathInfo(itemPath.get());
         const auto expectedPath = MakePathInfo(_context->itemSource);
-        if (actualPath.extended.empty() || actualPath.extended != expectedPath.extended)
+        if (actualPath.extended.empty() || ! OrdinalString::EqualsNoCase(actualPath.extended, expectedPath.extended))
             return false;
 
         FileSystem& provider = *_context->guardedRecycleProvider;

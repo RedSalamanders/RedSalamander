@@ -5386,7 +5386,7 @@ HRESULT STDMETHODCALLTYPE FileSystemDummy::GetFileBasicInformation(const wchar_t
         return E_POINTER;
     }
 
-    if (info->sizeBytes != sizeof(FileSystemBasicInformation))
+    if (info->sizeBytes < sizeof(FileSystemBasicInformation))
     {
         return E_INVALIDARG;
     }
@@ -5395,6 +5395,7 @@ HRESULT STDMETHODCALLTYPE FileSystemDummy::GetFileBasicInformation(const wchar_t
     info->lastAccessTime = 0;
     info->lastWriteTime  = 0;
     info->attributes     = 0;
+    FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, UINT64_MAX);
 
     if (path == nullptr || path[0] == L'\0')
     {
@@ -5425,6 +5426,7 @@ HRESULT STDMETHODCALLTYPE FileSystemDummy::GetFileBasicInformation(const wchar_t
         info->lastAccessTime = node->lastAccessTime;
         info->lastWriteTime  = node->lastWriteTime;
         info->attributes     = node->attributes;
+        FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, node->isDirectory ? UINT64_MAX : node->sizeBytes);
     }
 
     SimulateLatency(1);

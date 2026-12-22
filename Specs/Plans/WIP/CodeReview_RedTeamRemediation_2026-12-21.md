@@ -101,6 +101,34 @@ Resolve all six items before merging `ej/i69-source-removal-continuation` into `
 
 ---
 
+## Remediation ledger (2026-12-22, branch `ej/i70-redteam-fixes-20261221`)
+
+Waves 0–2 implemented locally on `ej/i70-redteam-fixes-20261221` (rebased cleanly onto `origin/main` `4ad0db8c2` after PR #560 and PR #562 merged). Wave 3 remains open, so this plan stays in `Specs/Plans/WIP/`.
+
+| ID | Status | Notes |
+| --- | --- | --- |
+| `RS-RT-01`–`RS-RT-04` | Implemented | Fixed popup callback lifetime, `wil::unique_hfile` at `CreateFileW` sites, `DiscardSameComparison` Apply-to-all clearing + user contextual priority over presets, and `FILESYSTEM_FLAG_CONTINUE_ON_ERROR` on upfront Recycle-unavailable routes. |
+| `RS-RT-05` | Partially implemented (spec-aligned) | Added bounded 25 ms cancel-aware backoff (5×5 ms) and error-accurate localized note `IDS_FILEOPS_NOTE_DISCARD_SOURCE_RECYCLE_REFUSED` across all 5 `.rc` locales. Preserved the normative `Specs/FileSystem/FileSystem_FileOperations.md:2280-2288` per-item permanent-delete consent rule per STOP condition. |
+| `RS-RT-06`–`RS-RT-11` | Implemented | Fixed late-cancel settlement on completed deferred collisions, `AdmitPaneTransfer` kind & `CopyOnly` Move disclosure guard, per-file `sourceRetained` tracking in `CopyDirectoryParallel`, fixed-drive generalization for `verifiedSmbDeleteSourceRoots`, `RetryCollectedCopyLockedSource` state + unsettled `remainingLocks`, mixed confirmation formatting, `DismissCompletedTask` `partialOutcome`, Change Attributes single-failure counting, H-27 `_camelCase` on `QualifiedItemPolicy`, `Common/LocalFileIdentity.h` header guards, and 10 localized diagnostic/note strings across all 5 locales. |
+| `RS-RT-12`–`RS-RT-15` | Implemented | Fixed Microsoft Drive OAuth mutex/cv + cancellation, case-insensitive `MatchesGuardedSource`, Google Drive writer poisoning / `sizeKnown` / `E_OUTOFMEMORY` (with coordinator regression assertion for poisoned `Write`/`Commit` after rejected `SetExpectedReplacement`), and S3 conditional-write 404/3xx classification + zero-buffer streaming (`HandleReadStreamBuf::seekoff`). |
+| `RS-RT-16` | Partially implemented | Fixed `if (progress.anyRemoved) progress.indeterminate = true;` when trailing `ListRecursiveObjects` fails. Reverted the subagent's `witnessAlreadyVerified = true` Pass-2 bypass after `RunDebugR0bResourceBudgetSelfTest` caught 2 failures (both versioned and unversioned same-ETag concurrent replacement checks rely on Pass 2); collapsing 2× `HeadObject` safely requires `ListObjectVersions` and is deferred to Wave 3. |
+| `RS-RT-17`–`RS-RT-20` | Implemented | Fixed Microsoft Drive `{404, 422, 423, 507}` final-status handling + pre-dispatch auth error propagation, Local `ConfirmDirectCopyMetadataLoss` sharing-violation probe + `hadSkipped` precedence (coordinator fixed `openParent()` / `destinationParentPin` from `wil::unique_handle` to `wil::unique_hfile`), `ViewerSqlite` read-only authorizer / `SQLITE_LIMIT_ATTACHED=0` / `E_OUTOFMEMORY` / heap temp path, Curl/MTP/`LocalFileIdentity`/`FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP`, and standardized `GetFileBasicInformation` ABI size handling (coordinator added `FileSystemDummy`, `FileSystemMicrosoftDrive`, and `FileSystemS3.IO.cpp` default initialization). |
+| Wave 3 | Open | Structural decomposition, conflict-rule unification, shared helper extraction, S3 `ListObjectVersions` optimization, and source-scraping test migration remain pending. |
+
+Verified locally (`x64 Debug`):
+- `format.ps1 -Check`: passed (666 files).
+- `build.ps1 -Platform x64 -Configuration Debug`: succeeded (**0 warnings, 0 errors**).
+- `PluginContractTests.exe` (idle under `Z:\RedSalamander.Perf`): passed (`PCT_EXIT=0`; `FileSystem.dll`: 331/0, `FileSystem7z.dll`: 26/0, `FileSystemMicrosoftDrive.dll`: 324/0, `FileSystemGoogleDrive.dll`: 58/0, `FileSystemS3.dll`: 301/0, `FileSystemCurl.dll`: 267/0, `Terminal.dll`: 210/0, `FileSystemS3 multipart`: 50/0, `FileSystemS3 directory-transfer probes`: 237/0).
+- `ViewerSqliteTests.exe`: 13/13 passed, 0 failed.
+- `FileSystemCurlTests.exe`: passed (exit 0).
+- `LocalizationTests.exe`: passed (exit 0).
+- `validate.ps1`: passed (`Blocking findings: 0`).
+- `Tools/Test-Changelog.ps1 -Base origin/main`: passed (6 pending fragments).
+
+Remaining unexecuted gates: `SettingsSchemaTests.exe` / `CrashHandlingTests.exe` via `Tools\Run-AllTests.ps1` governed sandbox, interactive `FileOperations` / `Commands` suites, `x64 Release` and `ASanDebug`, `ARM64` builds, AppVerifier / strict handle checks (`RS-RT-02`), and live UNC SMB verification.
+
+---
+
 ## Verification
 
 - Before editing each wave, run `.\Test-Changes.ps1 -Explain` and targeted affected suites.

@@ -14275,19 +14275,26 @@ void FileOperationsPopupInternal::FileOperationsPopupState::ShowConflictOverflow
         sessionCallbacks = anchor->sessionCallbacks;
     }
     NoteFlyoutOpening(items);
-    static_cast<void>(
-        DxUi::ContextMenu::ShowAsync(hwnd,
-                                     pt,
-                                     items,
-                                     MakeAppThemeDxPalette(folderWindow->GetTheme()),
-                                     [this, hwnd, taskId, generation, overflowActions = std::move(overflowActions)](std::optional<int> chosenOpt) noexcept
+    static_cast<void>(DxUi::ContextMenu::ShowAsync(
+        hwnd,
+        pt,
+        items,
+        MakeAppThemeDxPalette(folderWindow->GetTheme()),
+        [lifetime = hostLifetime, hwnd, taskId, generation, overflowActions = std::move(overflowActions)](std::optional<int> chosenOpt) noexcept
     {
-        if (! chosenOpt.has_value())
+        if (! chosenOpt.has_value() || ! hwnd || IsWindow(hwnd) == FALSE)
         {
             return;
         }
 
-        if (! hwnd || IsWindow(hwnd) == FALSE || ! hostLifetime.lock())
+        const auto hostGuard = lifetime.lock();
+        if (! hostGuard)
+        {
+            return;
+        }
+
+        auto* state = reinterpret_cast<FileOperationsPopupState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (! state || ! state->folderWindow)
         {
             return;
         }
@@ -14301,13 +14308,16 @@ void FileOperationsPopupInternal::FileOperationsPopupState::ShowConflictOverflow
         const size_t index = static_cast<size_t>(chosen - kCmdOverflowBase);
         if (static_cast<ConflictAction>(overflowActions[index]) == ConflictAction::DiscardSourceMatchingNames)
         {
-            const FolderWindow::FileOperationPromptDispatchScope dispatch(*folderWindow);
-            if (! FileOperations::ConfirmDiscardSourceMatchingNames(hwnd) || ! hostLifetime.lock() || IsWindow(hwnd) == FALSE)
+            const FolderWindow::FileOperationPromptDispatchScope dispatch(*state->folderWindow);
+            if (! FileOperations::ConfirmDiscardSourceMatchingNames(hwnd) || IsWindow(hwnd) == FALSE)
+                return;
+            state = reinterpret_cast<FileOperationsPopupState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            if (! state)
                 return;
         }
-        static_cast<void>(SubmitConflictOverflowAction(hwnd, taskId, overflowActions[index], generation));
+        static_cast<void>(state->SubmitConflictOverflowAction(hwnd, taskId, overflowActions[index], generation));
     },
-                                     sessionCallbacks));
+        sessionCallbacks));
 }
 
 // C4: graphics-independent failure surface. One native text, Cancel all, and Close; no Direct2D,

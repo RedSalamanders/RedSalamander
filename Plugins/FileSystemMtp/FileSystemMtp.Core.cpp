@@ -2365,7 +2365,8 @@ private:
                     }
                 };
                 const auto release = wil::scope_exit([&]() noexcept { releaseJournalTurn(); });
-                if (! queued.recoveryDeviceIdentity.empty())
+                if (! queued.recoveryDeviceIdentity.empty() &&
+                    (queued.kind == MtpBackendCommandKind::Mutating || ! CaptureOverwriteJournalCacheState(queued.recoveryDeviceIdentity).absent))
                 {
                     {
                         std::lock_guard lock(g_activeJournalDevicesMutex);
@@ -3619,10 +3620,11 @@ HRESULT STDMETHODCALLTYPE FileSystemMtp::GetFileBasicInformation(const wchar_t* 
     {
         return E_POINTER;
     }
-    if (info->sizeBytes != sizeof(FileSystemBasicInformation))
+    if (info->sizeBytes < sizeof(FileSystemBasicInformation))
     {
         return E_INVALIDARG;
     }
+    FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, UINT64_MAX);
 
     std::wstring normalized;
     HRESULT hr = NormalizeInputPath(path, normalized);

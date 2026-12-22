@@ -4917,6 +4917,10 @@ public:
         {
             return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
         }
+        if (FAILED(_failureStatus))
+        {
+            return _failureStatus;
+        }
         const auto* bytes  = static_cast<const std::byte*>(buffer);
         unsigned long done = 0u;
         while (done < bytesToWrite)
@@ -4968,14 +4972,16 @@ public:
             if (! HasDriveReplacementIdentity(_creationOccupant) ||
                 ! FileSystemWriterReplacement::Matches(expected, std::wstring_view(_creationOccupant.id), std::wstring_view(_creationOccupant.version)))
             {
-                return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                _failureStatus = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+                return _failureStatus;
             }
         }
         // Basic-only callers retain the timestamp check. Missing facts cannot permit replacement.
         else if (_creationOccupant.id.empty() || expected->lastWriteTime == 0 || _creationOccupant.lastWriteTime == 0 ||
                  expected->lastWriteTime != _creationOccupant.lastWriteTime)
         {
-            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            _failureStatus = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+            return _failureStatus;
         }
         _replaceConditional = true;
         return S_OK;
@@ -4986,6 +4992,10 @@ public:
         if (_committed)
         {
             return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+        }
+        if (FAILED(_failureStatus))
+        {
+            return _failureStatus;
         }
         if (_hasExpectedSize && _expectedSize != _position)
         {
@@ -5033,9 +5043,9 @@ public:
             {
                 return hr;
             }
-            if (published.sizeBytes != _position)
+            if (! published.sizeKnown || published.sizeBytes != _position)
             {
-                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
             }
             _committedSize      = _position;
             _publishedSha256Hex = published.sha256Hex; // R3-2
@@ -5044,7 +5054,7 @@ public:
         }
         catch (const std::bad_alloc&)
         {
-            std::terminate();
+            return E_OUTOFMEMORY;
         }
         catch (const std::exception&)
         {
@@ -5119,6 +5129,7 @@ private:
     uint64_t _committedSize  = 0u;
     bool _hasExpectedSize    = false;
     bool _committed          = false;
+    HRESULT _failureStatus   = S_OK;
     std::string _publishedSha256Hex; // R3-2: Drive's digest of the published object
 };
 
@@ -5330,7 +5341,7 @@ HRESULT STDMETHODCALLTYPE FileSystemGoogleDrive::GetFileBasicInformation(const w
     }
     catch (const std::bad_alloc&)
     {
-        std::terminate();
+        return E_OUTOFMEMORY;
     }
     catch (const std::exception&)
     {

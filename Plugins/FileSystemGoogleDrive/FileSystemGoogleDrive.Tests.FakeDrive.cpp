@@ -1604,9 +1604,10 @@ void RunDriveReplacementObservationSelfTests(FakeDriveEndpoint& endpoint, FileSy
         wil::com_ptr<IFileWriter> writer;
         wil::com_ptr<IFileWriterExpectedReplacement> replacement;
         const auto requestsBefore = uploadRequests();
-        if (! DebugCheck(open(writer, replacement) && replacement->SetExpectedReplacement(&expected.basic) == kMismatch && uploadRequests() == requestsBefore &&
-                             storedUnchanged(changed.value()),
-                         L"Google Drive should refuse same-time replacement handoffs before writing or uploading",
+        if (! DebugCheck(open(writer, replacement) && replacement->SetExpectedReplacement(&expected.basic) == kMismatch &&
+                             writer->Write(uploadedBytes.data(), static_cast<unsigned long>(uploadedBytes.size()), nullptr) == kMismatch &&
+                             writer->Commit() == kMismatch && uploadRequests() == requestsBefore && storedUnchanged(changed.value()),
+                         L"Google Drive should refuse same-time replacement handoffs and poison subsequent Write/Commit calls",
                          passed,
                          failed))
             return;

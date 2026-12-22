@@ -25,6 +25,7 @@ enum class OperationKind : uint8_t
     Unknown = 0,
     Browse,
     Copy,
+    Move,
     Compare,
 };
 

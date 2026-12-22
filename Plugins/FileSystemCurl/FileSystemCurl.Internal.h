@@ -991,16 +991,24 @@ struct CurlApprovedBackups final
     uint64_t count = 0u;
     std::vector<std::wstring> paths;
 
-    void AddPath(std::wstring_view path)
+    void AddPath(std::wstring_view path) noexcept
     {
         constexpr size_t kMaxPaths     = 8u;
         constexpr size_t kMaxPathUnits = 512u;
         if (paths.size() < kMaxPaths && ! path.empty() && path.size() <= kMaxPathUnits &&
             std::ranges::none_of(path, [](wchar_t ch) noexcept { return ch < L' ' || ch == 0x7f; }))
-            paths.emplace_back(path);
+        {
+            try
+            {
+                paths.emplace_back(path);
+            }
+            catch (const std::bad_alloc&)
+            {
+            }
+        }
     }
 
-    void Merge(const CurlApprovedBackups& other)
+    void Merge(const CurlApprovedBackups& other) noexcept
     {
         count += other.count;
         for (const auto& path : other.paths)
@@ -1139,6 +1147,16 @@ public:
     [[nodiscard]] CurlPublicationResult Snapshot() const noexcept
     {
         std::scoped_lock lock(_approvedBackupsMutex);
+        CurlApprovedBackups copiedBackups;
+        copiedBackups.count = _approvedBackups.count;
+        try
+        {
+            copiedBackups.paths = _approvedBackups.paths;
+        }
+        catch (const std::bad_alloc&)
+        {
+            copiedBackups.paths.clear();
+        }
         return CurlPublicationResult{
             .primaryMutationHr         = static_cast<HRESULT>(_primaryMutationHr.load(std::memory_order_acquire)),
             .cleanupHr                 = static_cast<HRESULT>(_cleanupHr.load(std::memory_order_acquire)),
@@ -1148,7 +1166,7 @@ public:
             .artifactsPreserved        = _artifactsPreserved.load(std::memory_order_acquire),
             .cleanupDebtMask           = _cleanupDebtMask.load(std::memory_order_acquire),
             .cleanupDebtCount          = _cleanupDebtCount.load(std::memory_order_acquire),
-            .approvedBackups           = _approvedBackups,
+            .approvedBackups           = std::move(copiedBackups),
         };
     }
 
