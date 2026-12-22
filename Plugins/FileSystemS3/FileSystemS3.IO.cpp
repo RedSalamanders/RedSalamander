@@ -3456,6 +3456,7 @@ HRESULT STDMETHODCALLTYPE FileSystemS3::GetFileBasicInformation([[maybe_unused]]
     info->lastAccessTime = 0;
     info->lastWriteTime  = 0;
     info->attributes     = 0;
+    FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, UINT64_MAX);
 
     if (path == nullptr || path[0] == L'\0')
     {

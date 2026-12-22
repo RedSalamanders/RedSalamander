@@ -64,24 +64,6 @@ namespace
                                             S3ObjectRevision* destinationRevision,
                                             const S3DestinationReplacement* replacement) noexcept;
 
-template <typename AwsErrors>
-[[nodiscard]] HRESULT HresultFromConditionalWriteError(const Aws::Client::AWSError<AwsErrors>& error, bool destinationMustNotExist) noexcept
-{
-    using Aws::Http::HttpResponseCode;
-    const HttpResponseCode code = error.GetResponseCode();
-    if (! destinationMustNotExist &&
-        (code == HttpResponseCode::CONFLICT || code == HttpResponseCode::PRECONDITION_FAILED || code == HttpResponseCode::NOT_FOUND))
-        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
-    // A lost response or server failure may have happened after publication. This includes
-    // an error from parsing the body of a nominally successful copy or completion.
-    const int status = static_cast<int>(code);
-    if (status < 400 || status == 408 || (status >= 500 && status != 501))
-    {
-        return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
-    }
-    return HresultFromS3ConditionalPublicationError(error, destinationMustNotExist);
-}
-
 [[nodiscard]] std::string NormalizeBucketLocationRegion(const Aws::S3Crt::Model::BucketLocationConstraint value) noexcept
 {
     using Aws::S3Crt::Model::BucketLocationConstraint;
@@ -816,6 +798,42 @@ protected:
         return traits_type::to_int_type(*gptr());
     }
 
+    pos_type seekoff(off_type off, std::ios_base::seekdir way, std::ios_base::openmode which) override
+    {
+        if ((which & std::ios_base::in) == 0 || ! _file || _file == INVALID_HANDLE_VALUE)
+        {
+            return pos_type(off_type(-1));
+        }
+        const int64_t current = static_cast<int64_t>(GetConsumedBytes());
+        int64_t target        = current;
+        switch (way)
+        {
+            case std::ios_base::beg: target = static_cast<int64_t>(off); break;
+            case std::ios_base::cur: target = current + static_cast<int64_t>(off); break;
+            case std::ios_base::end: target = static_cast<int64_t>(_declaredBytes) + static_cast<int64_t>(off); break;
+            default: return pos_type(off_type(-1));
+        }
+        if (target < 0 || static_cast<uint64_t>(target) > _declaredBytes)
+        {
+            return pos_type(off_type(-1));
+        }
+        LARGE_INTEGER distance{};
+        distance.QuadPart = target;
+        LARGE_INTEGER newPos{};
+        if (SetFilePointerEx(_file, distance, &newPos, FILE_BEGIN) == 0)
+        {
+            return pos_type(off_type(-1));
+        }
+        _fetchedBytes = static_cast<uint64_t>(newPos.QuadPart);
+        setg(_buffer.data(), _buffer.data(), _buffer.data());
+        return pos_type(static_cast<off_type>(_fetchedBytes));
+    }
+
+    pos_type seekpos(pos_type sp, std::ios_base::openmode which) override
+    {
+        return seekoff(off_type(sp), std::ios_base::beg, which);
+    }
+
 private:
     HANDLE _file            = nullptr;
     HRESULT _readErrorHr    = S_OK;
@@ -1503,24 +1521,19 @@ namespace
             req.SetIfNoneMatch("*");
         }
 
-        // The XML client can seek to hash a request before dispatch. Only a
-        // sub-part-sized relay uses this buffer. Finish reading before the final HEAD.
+        // Stream directly from the file handle so conditional uploads never buffer/copy up to 128 MiB in memory.
         std::shared_ptr<HandleReadIStream> body;
-        if (conditional)
-        {
-            if (sizeBytes >= kMultipartMinPartSizeBytes)
-                return E_INVALIDARG;
-            Aws::String bytes(static_cast<size_t>(sizeBytes), '\0');
-            const HRESULT read = ReadExactBytesFromFile(file, bytes.data(), bytes.size());
-            if (FAILED(read))
-                return read;
-            req.SetBody(Aws::MakeShared<Aws::StringStream>("rs3-put-once", std::move(bytes)));
-        }
-        else
+        if (conditional && sizeBytes >= kMultipartMinPartSizeBytes)
+            return E_INVALIDARG;
+        try
         {
             body = Aws::MakeShared<HandleReadIStream>("rs3-put", file, sizeBytes);
-            req.SetBody(body);
         }
+        catch (const std::bad_alloc&)
+        {
+            return E_OUTOFMEMORY;
+        }
+        req.SetBody(body);
 
         if (replacement != nullptr)
         {

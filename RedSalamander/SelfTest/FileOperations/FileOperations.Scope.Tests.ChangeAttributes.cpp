@@ -268,7 +268,7 @@
     constexpr HRESULT restoreError = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
     const auto expectedWarning =
         FormatStringResource(nullptr, IDS_FMT_CHANGE_ATTRIBUTES_RESTORE_READONLY_FAILED, readOnly.native()) + L"\r\n\r\n" +
-        FormatStringResource(nullptr, IDS_FMT_CHANGE_ATTRIBUTES_REPORT_FAILURE, 1ull, 0ull, 0ull, 1ull, 2ull, static_cast<unsigned long>(restoreError));
+        FormatStringResource(nullptr, IDS_FMT_CHANGE_ATTRIBUTES_REPORT_FAILURE, 1ull, 0ull, 0ull, 1ull, 1ull, static_cast<unsigned long>(restoreError));
     const bool readOnlyWasLost = restoreAfter && restoreAfter->FileAttributes == (restoreBefore->FileAttributes & ~FILE_ATTRIBUTE_READONLY);
     AppendLog(std::format(L"I69 Change Attributes restore failure: streamRemoved={} baseBytes={} readOnlyWasLost={} failures={} "
                           L"firstError=0x{:08X} warning='{}'",
@@ -279,7 +279,7 @@
                           static_cast<uint32_t>(failure ? failure->firstFailure : E_PENDING),
                           warning.message));
     if (restoreFault.load(std::memory_order_acquire) || ! streamRemoved || ! originalBytes || ! readOnlyWasLost || ! failure || failure->itemsProcessed != 1u ||
-        failure->attributesChanged != 0u || failure->timesChanged != 0u || failure->streamsRemoved != 1u || failure->failures != 2u ||
+        failure->attributesChanged != 0u || failure->timesChanged != 0u || failure->streamsRemoved != 1u || failure->failures != 1u ||
         failure->firstFailure != restoreError || failure->firstReadOnlyRestoreFailure != readOnly || failure->summary != expectedWarning || ! failureCard ||
         ! failureCard->finished || failureCard->resultHr != restoreError || failureCard->doneSummary != expectedWarning || ! warned ||
         warning.hr != restoreError || warning.message != expectedWarning || GetForegroundWindow() != foreground)

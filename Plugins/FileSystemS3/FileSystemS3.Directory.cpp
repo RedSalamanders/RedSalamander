@@ -3049,6 +3049,8 @@ void RunDebugHiddenSiblingKeyEntropySelfTest(unsigned int& passed, unsigned int&
     const HRESULT residualListHr = ListRecursiveObjects(fs, path, prefix, objects, residualBytes, deleteDeadline);
     if (FAILED(residualListHr))
     {
+        if (progress.anyRemoved)
+            progress.indeterminate = true;
         return complete(residualListHr);
     }
     ++metrics.passCount;
@@ -5571,6 +5573,29 @@ void RunDebugS3FailureMappingSelfTest(unsigned int& passed, unsigned int& failed
     DebugCheck(! IsDefinitiveCurrentKeyDeleteRefusal(throttle) &&
                    translate(S3CrtErrors::UNKNOWN, HttpResponseCode::PRECONDITION_FAILED) == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
                L"S3 throttling should preserve DELETE uncertainty and conditional mismatch handling",
+               passed,
+               failed);
+
+    const auto translateConditionalWrite = [](HttpResponseCode code, const char* exceptionName, bool mustNotExist = false) noexcept
+    {
+        Aws::Client::AWSError<S3CrtErrors> error(S3CrtErrors::UNKNOWN, false);
+        error.SetResponseCode(code);
+        if (exceptionName != nullptr)
+        {
+            error.SetExceptionName(exceptionName);
+        }
+        return FsS3::HresultFromConditionalWriteError(error, mustNotExist);
+    };
+    DebugCheck(translateConditionalWrite(HttpResponseCode::NOT_FOUND, "NoSuchBucket") == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) &&
+                   translateConditionalWrite(HttpResponseCode::NOT_FOUND, "NoSuchUpload") == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) &&
+                   translateConditionalWrite(HttpResponseCode::NOT_FOUND, "NoSuchKey") == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) &&
+                   translateConditionalWrite(HttpResponseCode::NOT_FOUND, "OtherNotFound") == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+               L"S3 conditional write should separate NoSuchBucket/NoSuchUpload/NoSuchKey 404s from destination revision mismatches",
+               passed,
+               failed);
+    DebugCheck(translateConditionalWrite(HttpResponseCode::MOVED_PERMANENTLY, nullptr) == MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, 301) &&
+                   translateConditionalWrite(HttpResponseCode::TEMPORARY_REDIRECT, nullptr) == MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, 307),
+               L"S3 conditional write should map HTTP 301/307 redirects to definitive non-mutating HTTP errors",
                passed,
                failed);
 }

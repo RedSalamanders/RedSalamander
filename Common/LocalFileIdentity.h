@@ -1,5 +1,11 @@
 #pragma once
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Windows.h>
 
 #include <algorithm>
@@ -37,7 +43,7 @@ static_assert(sizeof(LocalObjectIdentityPayload) == 32u);
 [[nodiscard]] inline HRESULT MakePersistentLocalObjectIdentity(const FILE_ID_INFO& fileIdInfo, LocalObjectIdentityPayload& identity) noexcept
 {
     identity = {};
-    if (! HasPersistentFileId(fileIdInfo.FileId))
+    if (fileIdInfo.VolumeSerialNumber == 0u || ! HasPersistentFileId(fileIdInfo.FileId))
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 
     identity.volumeSerialNumber = fileIdInfo.VolumeSerialNumber;
@@ -50,7 +56,7 @@ static_assert(sizeof(LocalObjectIdentityPayload) == 32u);
     if (bytes.size() != sizeof(identity))
         return false;
     std::memcpy(&identity, bytes.data(), bytes.size());
-    return identity.namespaceTag == kPersistentFileIdNamespace && HasPersistentFileId(identity.fileId);
+    return identity.namespaceTag == kPersistentFileIdNamespace && identity.volumeSerialNumber != 0u && HasPersistentFileId(identity.fileId);
 }
 
 [[nodiscard]] inline HRESULT QueryExactLocalObjectIdentity(HANDLE file, LocalObjectIdentityPayload& identity) noexcept

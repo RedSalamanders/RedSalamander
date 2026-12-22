@@ -2,6 +2,7 @@
 #include "WindowActivation.h"
 
 #include "FileOperationConfirmation.h"
+#include "FileSystemRouteContract.h"
 #include "FolderWindow.FileOperations.Popup.h"
 #include "HostServices.h"
 #include "NavigationLocation.h"
@@ -1045,6 +1046,21 @@ HRESULT FolderWindow::FileOperationState::AdmitPaneTransfer(FileSystemOperation 
     if (ReadPaneTransferDestinationIdentity(destinationFolder, destinationIdentity) != S_OK)
         return immediate();
 
+    if (operation == FILESYSTEM_MOVE)
+    {
+        const auto srcRoute = FileSystemRouteContract::Query(src.fileSystem.get(), parent.native(), FILESYSTEM_MOVE, src.pluginId);
+        const auto dstRoute = FileSystemRouteContract::Query(dest.fileSystem.get(), destinationFolder.native(), FILESYSTEM_MOVE, dest.pluginId);
+        if (srcRoute.state != FileSystemRouteContract::QueryState::Available || dstRoute.state != FileSystemRouteContract::QueryState::Available ||
+            srcRoute.snapshot.pathProfileId != L"local-win32" || dstRoute.snapshot.pathProfileId != L"local-win32")
+            return immediate();
+        const bool sameRootNative = srcRoute.snapshot.nativeMoveOperation && dstRoute.snapshot.nativeMoveOperation && ! srcRoute.snapshot.rootId.empty() &&
+                                    srcRoute.snapshot.rootId == dstRoute.snapshot.rootId;
+        const bool managedCapable =
+            srcRoute.snapshot.boundDelete && srcRoute.snapshot.conditionalDelete && dstRoute.snapshot.exclusiveStage && dstRoute.snapshot.conditionalPublish;
+        if (! sameRootNative && ! managedCapable)
+            return immediate();
+    }
+
     const ULONGLONG presentationAdmissionTick = TaskPresentationNowTick();
     const auto options                        = CaptureOperationOptions(operation, src.pluginId, waitForOthers, 0u);
     auto task                                 = std::make_unique<Task>(*this);
@@ -1085,7 +1101,8 @@ HRESULT FolderWindow::FileOperationState::AdmitPaneTransfer(FileSystemOperation 
     destination.instanceContext = target.instanceContext;
     task->InitializeAdmissionInputs({}, std::move(destination));
     task->InitializeSourceProgress(nullptr, presentationAdmissionTick);
-    SessionState::UpdateActiveFileSystemPluginIdsAndOperation({src.pluginId, target.pluginId}, SessionState::OperationKind::Copy);
+    SessionState::UpdateActiveFileSystemPluginIdsAndOperation(
+        {src.pluginId, target.pluginId}, operation == FILESYSTEM_MOVE ? SessionState::OperationKind::Move : SessionState::OperationKind::Copy);
     RETURN_IF_FAILED(PublishPreparingTask(std::move(task), L"pane transfer"));
     if (taskIdOut)
         *taskIdOut = id;
@@ -3690,11 +3707,16 @@ void FolderWindow::FileOperationState::DismissCompletedTask(const uint64_t sessi
                 // Completed entry until the user can recover or dismiss its remaining sources.
                 const bool keepRecovery =
                     summary.clipboardMoveAdmission && summary.clipboardMoveConsumed && (summary.retainedSourceCount != 0u || summary.unknownSourceCount != 0u);
+                const bool partialOutcome =
+                    ! summary.quietUserChoice &&
+                    (summary.failedWorkItemCount > 0u || summary.indeterminateWorkItemCount > 0u || summary.retainedOwnedStageCount > 0u ||
+                     summary.unknownOwnedStageCount > 0u || summary.verificationProblemItemCount > 0u ||
+                     (summary.operation == FILESYSTEM_MOVE && summary.retainedSourceCount > summary.canceledRetainedSourceCount));
                 if (keepRecovery || summary.interruptedMoveNotice ||
                     ! IsAutoDismissableFileOperationCompletion(summary.stoppedByUser ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : summary.resultHr,
                                                                summary.warningCount,
                                                                summary.errorCount,
-                                                               false,
+                                                               partialOutcome,
                                                                summary.quietUserChoice))
                     return;
             }

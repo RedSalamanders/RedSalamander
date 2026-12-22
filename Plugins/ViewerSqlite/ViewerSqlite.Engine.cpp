@@ -377,6 +377,19 @@ template <typename... Args> [[nodiscard]] std::wstring FormatEngineString(const 
     return HRESULT_FROM_WIN32(ERROR_CANCELLED);
 }
 
+int ReadOnlyAuthorizer(
+    void* /*userData*/, const int actionCode, const char* /*arg1*/, const char* /*arg2*/, const char* /*dbName*/, const char* /*triggerName*/) noexcept
+{
+    switch (actionCode)
+    {
+        case SQLITE_SELECT:
+        case SQLITE_READ:
+        case SQLITE_FUNCTION:
+        case SQLITE_RECURSIVE: return SQLITE_OK;
+        default: return SQLITE_DENY;
+    }
+}
+
 [[nodiscard]] HRESULT OpenReadOnlyConnection(const std::filesystem::path& localPath, unique_sqlite3& db, std::wstring& errorText) noexcept
 {
     const std::string pathUtf8 = Utf8FromUtf16(localPath.wstring());
@@ -398,6 +411,8 @@ template <typename... Args> [[nodiscard]] std::wstring FormatEngineString(const 
     static_cast<void>(sqlite3_extended_result_codes(db.get(), 1));
     static_cast<void>(sqlite3_db_config(db.get(), SQLITE_DBCONFIG_DEFENSIVE, 1, nullptr));
     static_cast<void>(sqlite3_db_config(db.get(), SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr));
+    static_cast<void>(sqlite3_limit(db.get(), SQLITE_LIMIT_ATTACHED, 0));
+    static_cast<void>(sqlite3_set_authorizer(db.get(), ReadOnlyAuthorizer, nullptr));
     return S_OK;
 }
 
@@ -464,7 +479,7 @@ void TruncateUtf16Safely(std::wstring& value, const size_t maxChars)
     return value;
 }
 
-[[nodiscard]] std::wstring ReadBoundedRawTextValue(sqlite3_stmt* stmt, const int columnIndex, const size_t maxChars) noexcept
+[[nodiscard]] std::wstring ReadBoundedRawTextValue(sqlite3_stmt* stmt, const int columnIndex, const size_t maxChars)
 {
     const void* text16 = sqlite3_column_text16(stmt, columnIndex);
     const int bytes16  = sqlite3_column_bytes16(stmt, columnIndex);
@@ -481,7 +496,7 @@ void TruncateUtf16Safely(std::wstring& value, const size_t maxChars)
     return value;
 }
 
-[[nodiscard]] std::wstring ReadCellValue(sqlite3_stmt* stmt, const int columnIndex) noexcept
+[[nodiscard]] std::wstring ReadCellValue(sqlite3_stmt* stmt, const int columnIndex)
 {
     const int type = sqlite3_column_type(stmt, columnIndex);
     switch (type)
@@ -525,80 +540,88 @@ void TruncateUtf16Safely(std::wstring& value, const size_t maxChars)
     page.executedSql = std::move(executedSql);
     page.rowOffset   = rowOffset;
 
-    const int columnCount = sqlite3_column_count(stmt.get());
-    page.columns.reserve(static_cast<size_t>(std::max(columnCount, 0)));
-    for (int columnIndex = 0; columnIndex < columnCount; ++columnIndex)
+    try
     {
-        const char* rawName = sqlite3_column_name(stmt.get(), columnIndex);
-        const char* rawDecl = sqlite3_column_decltype(stmt.get(), columnIndex);
-        ColumnInfo columnInfo{};
-        columnInfo.name         = SanitizeIdentifierText(Utf16FromBoundedUtf8String(rawName, kMaxIdentifierChars * 4u, true));
-        columnInfo.declaredType = SanitizeIdentifierText(Utf16FromBoundedUtf8String(rawDecl, kMaxIdentifierChars * 4u, true));
-        page.columns.push_back(std::move(columnInfo));
-    }
-
-    const uint32_t effectiveLimit = std::clamp<uint32_t>(rowLimit, 1u, kMaxQueryRowCap);
-    const uint64_t requestedCells = static_cast<uint64_t>(effectiveLimit) * static_cast<uint64_t>(std::max(columnCount, 0));
-    if (budget.maxResultCells != 0u && requestedCells > budget.maxResultCells)
-    {
-        if (workLimitCount != nullptr)
-        {
-            static_cast<void>(workLimitCount->fetch_add(1u, std::memory_order_relaxed));
-        }
-        errorText = ReadEngineString(IDS_VIEWERSQLITE_ERROR_RESULT_LIMIT);
-        return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
-    }
-
-    uint64_t materializedChars = 0;
-    for (;;)
-    {
-        const int rc = sqlite3_step(stmt.get());
-        if (rc == SQLITE_DONE)
-        {
-            break;
-        }
-
-        if (rc != SQLITE_ROW)
-        {
-            if (rc == SQLITE_INTERRUPT || progress.stopReason != WorkStopReason::None || progress.cancellation.IsCancellationRequested())
-            {
-                return DescribeStoppedWork(progress, errorText, cancelledCount, workLimitCount);
-            }
-            errorText = DescribeSqliteFailure(db, rc, IDS_VIEWERSQLITE_ERROR_READ_QUERY_ROWS_CONTEXT);
-            return E_FAIL;
-        }
-
-        if (page.rows.size() >= effectiveLimit)
-        {
-            page.hasMore   = true;
-            page.truncated = markTruncatedOnOverflow;
-            break;
-        }
-
-        std::vector<std::wstring> row;
-        row.reserve(static_cast<size_t>(std::max(columnCount, 0)));
+        const int columnCount = sqlite3_column_count(stmt.get());
+        page.columns.reserve(static_cast<size_t>(std::max(columnCount, 0)));
         for (int columnIndex = 0; columnIndex < columnCount; ++columnIndex)
         {
-            std::wstring value        = ReadCellValue(stmt.get(), columnIndex);
-            const uint64_t valueChars = static_cast<uint64_t>(value.size());
-            if (valueChars > std::numeric_limits<uint64_t>::max() - materializedChars ||
-                (budget.maxResultChars != 0u && materializedChars + valueChars > budget.maxResultChars))
-            {
-                if (workLimitCount != nullptr)
-                {
-                    static_cast<void>(workLimitCount->fetch_add(1u, std::memory_order_relaxed));
-                }
-                errorText = ReadEngineString(IDS_VIEWERSQLITE_ERROR_RESULT_LIMIT);
-                return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
-            }
-            materializedChars += valueChars;
-            row.push_back(std::move(value));
+            const char* rawName = sqlite3_column_name(stmt.get(), columnIndex);
+            const char* rawDecl = sqlite3_column_decltype(stmt.get(), columnIndex);
+            ColumnInfo columnInfo{};
+            columnInfo.name         = SanitizeIdentifierText(Utf16FromBoundedUtf8String(rawName, kMaxIdentifierChars * 4u, true));
+            columnInfo.declaredType = SanitizeIdentifierText(Utf16FromBoundedUtf8String(rawDecl, kMaxIdentifierChars * 4u, true));
+            page.columns.push_back(std::move(columnInfo));
         }
 
-        page.rows.push_back(std::move(row));
-    }
+        const uint32_t effectiveLimit = std::clamp<uint32_t>(rowLimit, 1u, kMaxQueryRowCap);
+        const uint64_t requestedCells = static_cast<uint64_t>(effectiveLimit) * static_cast<uint64_t>(std::max(columnCount, 0));
+        if (budget.maxResultCells != 0u && requestedCells > budget.maxResultCells)
+        {
+            if (workLimitCount != nullptr)
+            {
+                static_cast<void>(workLimitCount->fetch_add(1u, std::memory_order_relaxed));
+            }
+            errorText = ReadEngineString(IDS_VIEWERSQLITE_ERROR_RESULT_LIMIT);
+            return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+        }
 
-    return S_OK;
+        uint64_t materializedChars = 0;
+        for (;;)
+        {
+            const int rc = sqlite3_step(stmt.get());
+            if (rc == SQLITE_DONE)
+            {
+                break;
+            }
+
+            if (rc != SQLITE_ROW)
+            {
+                if (rc == SQLITE_INTERRUPT || progress.stopReason != WorkStopReason::None || progress.cancellation.IsCancellationRequested())
+                {
+                    return DescribeStoppedWork(progress, errorText, cancelledCount, workLimitCount);
+                }
+                errorText = DescribeSqliteFailure(db, rc, IDS_VIEWERSQLITE_ERROR_READ_QUERY_ROWS_CONTEXT);
+                return E_FAIL;
+            }
+
+            if (page.rows.size() >= effectiveLimit)
+            {
+                page.hasMore   = true;
+                page.truncated = markTruncatedOnOverflow;
+                break;
+            }
+
+            std::vector<std::wstring> row;
+            row.reserve(static_cast<size_t>(std::max(columnCount, 0)));
+            for (int columnIndex = 0; columnIndex < columnCount; ++columnIndex)
+            {
+                std::wstring value        = ReadCellValue(stmt.get(), columnIndex);
+                const uint64_t valueChars = static_cast<uint64_t>(value.size());
+                if (valueChars > std::numeric_limits<uint64_t>::max() - materializedChars ||
+                    (budget.maxResultChars != 0u && materializedChars + valueChars > budget.maxResultChars))
+                {
+                    if (workLimitCount != nullptr)
+                    {
+                        static_cast<void>(workLimitCount->fetch_add(1u, std::memory_order_relaxed));
+                    }
+                    errorText = ReadEngineString(IDS_VIEWERSQLITE_ERROR_RESULT_LIMIT);
+                    return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+                }
+                materializedChars += valueChars;
+                row.push_back(std::move(value));
+            }
+
+            page.rows.push_back(std::move(row));
+        }
+
+        return S_OK;
+    }
+    catch (const std::bad_alloc&)
+    {
+        page = {};
+        return E_OUTOFMEMORY;
+    }
 }
 
 [[nodiscard]] HRESULT PrepareSingleReadonlyStatement(sqlite3* db,
@@ -687,7 +710,21 @@ void TruncateUtf16Safely(std::wstring& value, const size_t maxChars)
 {
     snapshot = {};
 
-    std::array<wchar_t, 32768> tempDirectory{};
+    const DWORD requiredChars = GetTempPathW(0u, nullptr);
+    if (requiredChars == 0u || requiredChars > 32768u)
+    {
+        errorText = ReadEngineString(IDS_VIEWERSQLITE_ERROR_TEMP_DIRECTORY);
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+    std::vector<wchar_t> tempDirectory;
+    try
+    {
+        tempDirectory.resize(static_cast<size_t>(requiredChars) + 1u);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return E_OUTOFMEMORY;
+    }
     const DWORD tempChars = GetTempPathW(static_cast<DWORD>(tempDirectory.size()), tempDirectory.data());
     if (tempChars == 0u || tempChars >= tempDirectory.size())
     {
@@ -1221,54 +1258,63 @@ HRESULT DatabaseSource::ListTablesLocked(std::vector<TableInfo>& tables,
         return E_FAIL;
     }
 
-    _tableColumnCounts.clear();
-    uint64_t retainedTableChars = 0u;
-    for (;;)
+    try
     {
-        const int stepRc = sqlite3_step(stmt.get());
-        if (stepRc == SQLITE_DONE)
+        _tableColumnCounts.clear();
+        uint64_t retainedTableChars = 0u;
+        for (;;)
         {
-            break;
-        }
-        if (stepRc != SQLITE_ROW)
-        {
-            if (stepRc == SQLITE_INTERRUPT || progress.stopReason != WorkStopReason::None || cancellation.IsCancellationRequested())
+            const int stepRc = sqlite3_step(stmt.get());
+            if (stepRc == SQLITE_DONE)
             {
-                return DescribeStoppedWork(progress, errorText, &_cancelledOperationCount, &_workLimitFailureCount);
+                break;
             }
-            errorText = DescribeSqliteFailure(_connection.get(), stepRc, IDS_VIEWERSQLITE_ERROR_ENUMERATE_TABLES_CONTEXT);
-            return E_FAIL;
+            if (stepRc != SQLITE_ROW)
+            {
+                if (stepRc == SQLITE_INTERRUPT || progress.stopReason != WorkStopReason::None || cancellation.IsCancellationRequested())
+                {
+                    return DescribeStoppedWork(progress, errorText, &_cancelledOperationCount, &_workLimitFailureCount);
+                }
+                errorText = DescribeSqliteFailure(_connection.get(), stepRc, IDS_VIEWERSQLITE_ERROR_ENUMERATE_TABLES_CONTEXT);
+                return E_FAIL;
+            }
+
+            TableInfo table{};
+            static_cast<void>(sqlite3_column_text16(stmt.get(), 0));
+            const int tableNameBytes = sqlite3_column_bytes16(stmt.get(), 0);
+            if (tableNameBytes < 0 || static_cast<uint64_t>(tableNameBytes) > static_cast<uint64_t>(kMaxExactIdentifierChars * sizeof(wchar_t)))
+            {
+                errorText = ReadEngineString(IDS_VIEWERSQLITE_ERROR_IDENTIFIER_TOO_LONG);
+                return HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW);
+            }
+
+            table.name        = ReadBoundedRawTextValue(stmt.get(), 0, kMaxExactIdentifierChars);
+            table.displayName = SanitizeIdentifierText(table.name);
+            table.kind        = SanitizeIdentifierText(ReadBoundedRawTextValue(stmt.get(), 1, kMaxIdentifierChars));
+            if (! table.name.empty())
+            {
+                const uint64_t tableChars = static_cast<uint64_t>(table.name.size() + table.displayName.size() + table.kind.size());
+                if (tables.size() >= kMaxRetainedTables || tableChars > std::numeric_limits<uint64_t>::max() - retainedTableChars ||
+                    retainedTableChars + tableChars > kMaxRetainedTableChars)
+                {
+                    errorText = ReadEngineString(IDS_VIEWERSQLITE_ERROR_RESULT_LIMIT);
+                    static_cast<void>(_workLimitFailureCount.fetch_add(1u, std::memory_order_relaxed));
+                    return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+                }
+                retainedTableChars += tableChars;
+                _tableColumnCounts.try_emplace(table.name, kNoSortColumn);
+                tables.push_back(std::move(table));
+            }
         }
 
-        TableInfo table{};
-        static_cast<void>(sqlite3_column_text16(stmt.get(), 0));
-        const int tableNameBytes = sqlite3_column_bytes16(stmt.get(), 0);
-        if (tableNameBytes < 0 || static_cast<uint64_t>(tableNameBytes) > static_cast<uint64_t>(kMaxExactIdentifierChars * sizeof(wchar_t)))
-        {
-            errorText = ReadEngineString(IDS_VIEWERSQLITE_ERROR_IDENTIFIER_TOO_LONG);
-            return HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW);
-        }
-
-        table.name        = ReadBoundedRawTextValue(stmt.get(), 0, kMaxExactIdentifierChars);
-        table.displayName = SanitizeIdentifierText(table.name);
-        table.kind        = SanitizeIdentifierText(ReadBoundedRawTextValue(stmt.get(), 1, kMaxIdentifierChars));
-        if (! table.name.empty())
-        {
-            const uint64_t tableChars = static_cast<uint64_t>(table.name.size() + table.displayName.size() + table.kind.size());
-            if (tables.size() >= kMaxRetainedTables || tableChars > std::numeric_limits<uint64_t>::max() - retainedTableChars ||
-                retainedTableChars + tableChars > kMaxRetainedTableChars)
-            {
-                errorText = ReadEngineString(IDS_VIEWERSQLITE_ERROR_RESULT_LIMIT);
-                static_cast<void>(_workLimitFailureCount.fetch_add(1u, std::memory_order_relaxed));
-                return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
-            }
-            retainedTableChars += tableChars;
-            _tableColumnCounts.try_emplace(table.name, kNoSortColumn);
-            tables.push_back(std::move(table));
-        }
+        return S_OK;
     }
-
-    return S_OK;
+    catch (const std::bad_alloc&)
+    {
+        tables.clear();
+        _tableColumnCounts.clear();
+        return E_OUTOFMEMORY;
+    }
 }
 
 QueryPageResult DatabaseSource::LoadTablePage(std::wstring_view tableName,

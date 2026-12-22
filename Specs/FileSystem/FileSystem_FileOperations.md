@@ -101,10 +101,11 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     qualified proof and removal route. Replace, Keep both, Skip and Cancel follow their separate capabilities.
     The setting `fileOperations.verifiedSmbDeleteSourceRoots` authorizes distinctness checks
     under explicitly registered direct SMB exports. Register a UNC directory only after confirming
-    its backing storage is separate from the machine's native C: volume. A mapping, overlapping
+    its backing storage is separate from any verified fixed local volume. A mapping, overlapping
     export or proxy does not qualify as separate storage. Admission snapshots the registrations.
     Exactly one registration must contain the destination by path component. The opened source
-    must have an exact Local identity on the native C: volume. The opened directory and destination
+    must have an exact Local identity on a verified fixed local volume (`DRIVE_FIXED` backed by
+    `\Device\HarddiskVolume*`). The opened directory and destination
     file must report online, signed or encrypted SMB 2 or later, with neither loopback nor DFS.
     The opened directory must match its registered UNC name, volume serial and directory index.
     The no-follow regular destination must resolve within that directory, report the same SMB

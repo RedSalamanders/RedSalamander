@@ -56,8 +56,6 @@ std::wstring FormatFileOperationConfirmationSource(const std::vector<std::filesy
     }
     if (canGroup)
     {
-        if (counts.unknownCount == 0u && counts.fileCount > 0u && counts.folderCount > 0u && counts.hasSampleFile)
-            return counts.sampleFile.native();
         return JoinFileSystemPath(*sourceIdentity, commonParent, {});
     }
 

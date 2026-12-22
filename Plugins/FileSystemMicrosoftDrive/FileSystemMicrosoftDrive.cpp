@@ -1609,18 +1609,40 @@ void LogAndSleepBeforeGraphRetry(std::wstring_view method, std::wstring_view url
     return S_OK;
 }
 
+struct AuthRedirectControl final
+{
+    AuthRedirectControl()                                      = default;
+    AuthRedirectControl(const AuthRedirectControl&)            = delete;
+    AuthRedirectControl& operator=(const AuthRedirectControl&) = delete;
+    AuthRedirectControl(AuthRedirectControl&&)                 = delete;
+    AuthRedirectControl& operator=(AuthRedirectControl&&)      = delete;
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool ready  = false;
+    bool failed = false;
+    std::atomic<bool> cancelled{false};
+    std::wstring redirectUri;
+};
+
 [[nodiscard]] HRESULT WaitForAuthRedirect(std::wstring_view expectedPath,
                                           std::wstring_view expectedState,
-                                          std::wstring& redirectUriOut,
+                                          AuthRedirectControl& control,
                                           AuthCodeResult& resultOut) noexcept
 {
-    redirectUriOut.clear();
+    const auto signalFailure = [&]() noexcept
+    {
+        std::scoped_lock lock(control.mutex);
+        control.failed = true;
+        control.cv.notify_all();
+    };
     resultOut = {};
 
     WSADATA wsa{};
     HRESULT hr = EnsureWinsockStarted(wsa);
     if (FAILED(hr))
     {
+        signalFailure();
         return hr;
     }
     auto cleanupWsa = wil::scope_exit([&] { WSACleanup(); });
@@ -1630,6 +1652,7 @@ void LogAndSleepBeforeGraphRetry(std::wstring_view method, std::wstring_view url
     hr                  = CreateIpv4LoopbackListener(0, listenerV4, port);
     if (FAILED(hr))
     {
+        signalFailure();
         return hr;
     }
 
@@ -1642,23 +1665,42 @@ void LogAndSleepBeforeGraphRetry(std::wstring_view method, std::wstring_view url
     }
 
     // Desktop app registrations use the localhost exception and vary only the loopback port at runtime.
-    redirectUriOut = std::format(L"http://localhost:{}{}", port, expectedPath);
-
-    fd_set readSet{};
-    FD_ZERO(&readSet);
-    FD_SET(listenerV4.get(), &readSet);
-    if (listenerV6)
     {
-        FD_SET(listenerV6.get(), &readSet);
+        std::scoped_lock lock(control.mutex);
+        control.redirectUri = std::format(L"http://localhost:{}{}", port, expectedPath);
+        control.ready       = true;
+        control.cv.notify_all();
     }
 
-    timeval timeout{};
-    timeout.tv_sec         = static_cast<long>(kAuthTimeoutMs / 1000ull);
-    timeout.tv_usec        = static_cast<long>((kAuthTimeoutMs % 1000ull) * 1000ull);
-    const int selectResult = select(0, &readSet, nullptr, nullptr, &timeout);
-    if (selectResult == 0)
+    const ULONGLONG deadline = GetTickCount64() + kAuthTimeoutMs;
+    fd_set readSet{};
+    int selectResult = 0;
+    for (;;)
     {
-        return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        if (control.cancelled.load(std::memory_order_acquire))
+        {
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline)
+        {
+            return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
+        const ULONGLONG remainingMs = std::min<ULONGLONG>(deadline - now, 100ull);
+        FD_ZERO(&readSet);
+        FD_SET(listenerV4.get(), &readSet);
+        if (listenerV6)
+        {
+            FD_SET(listenerV6.get(), &readSet);
+        }
+        timeval timeout{};
+        timeout.tv_sec  = static_cast<long>(remainingMs / 1000ull);
+        timeout.tv_usec = static_cast<long>((remainingMs % 1000ull) * 1000ull);
+        selectResult    = select(0, &readSet, nullptr, nullptr, &timeout);
+        if (selectResult != 0)
+        {
+            break;
+        }
     }
     if (selectResult == SOCKET_ERROR)
     {
@@ -2618,22 +2660,28 @@ void LogHttpResponseFailure(std::wstring_view method, std::wstring_view url, DWO
         SecureClear(state);
     });
 
+    AuthRedirectControl redirectControl;
     std::wstring redirectUri;
     AuthCodeResult authResult{};
     HRESULT redirectWaitHr = S_OK;
+    bool shellLaunchFailed = false;
     std::thread listenerThread([&]() noexcept
     {
-        const HRESULT localHr = WaitForAuthRedirect(kLoopbackPath, state, redirectUri, authResult);
+        const HRESULT localHr = WaitForAuthRedirect(kLoopbackPath, state, redirectControl, authResult);
         if (FAILED(localHr))
         {
-            redirectWaitHr   = localHr;
-            authResult.error = L"redirect_wait_failed";
+            redirectWaitHr = localHr;
+            if (authResult.error.empty())
+            {
+                authResult.error = L"redirect_wait_failed";
+            }
         }
     });
 
-    while (redirectUri.empty() && authResult.error.empty())
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        std::unique_lock lock(redirectControl.mutex);
+        redirectControl.cv.wait(lock, [&]() noexcept { return redirectControl.ready || redirectControl.failed; });
+        redirectUri = redirectControl.redirectUri;
     }
 
     if (! redirectUri.empty())
@@ -2653,13 +2701,19 @@ void LogHttpResponseFailure(std::wstring_view method, std::wstring_view url, DWO
                            clientId,
                            authority,
                            redirectUri);
-            authResult.error = L"shell_execute_failed";
+            shellLaunchFailed = true;
+            redirectControl.cancelled.store(true, std::memory_order_release);
         }
     }
 
     if (listenerThread.joinable())
     {
         listenerThread.join();
+    }
+
+    if (shellLaunchFailed)
+    {
+        authResult.error = L"shell_execute_failed";
     }
 
     if (! authResult.error.empty())
@@ -3757,8 +3811,13 @@ void AddJsonScalarFields(yyjson_mut_doc* doc, yyjson_mut_val* fields, yyjson_val
                                            std::string_view bodyUtf8,
                                            std::span<const HttpHeader> extraHeaders,
                                            bool allowRetry,
-                                           HttpResponse& responseOut) noexcept
+                                           HttpResponse& responseOut,
+                                           bool* requestStartedOut = nullptr) noexcept
 {
+    if (requestStartedOut != nullptr)
+    {
+        *requestStartedOut = false;
+    }
     for (int attempt = 0; attempt < 2; ++attempt)
     {
         std::string accessToken;
@@ -3782,6 +3841,10 @@ void AddJsonScalarFields(yyjson_mut_doc* doc, yyjson_mut_val* fields, yyjson_val
             headers.push_back(header);
         }
 
+        if (requestStartedOut != nullptr)
+        {
+            *requestStartedOut = true;
+        }
         hr = SendAuthenticatedGraphHttpRequest(fs.SnapshotSettings(),
                                                method,
                                                url,
@@ -4028,7 +4091,12 @@ void AddJsonScalarFields(yyjson_mut_doc* doc, yyjson_mut_val* fields, yyjson_val
         return control;
 
     HttpResponse response{};
-    const HRESULT hr = SendGraphJsonRequest(fs, context, L"DELETE", BuildGraphItemByIdUrl(context, itemId), {}, {}, false, response);
+    bool requestStarted = false;
+    const HRESULT hr    = SendGraphJsonRequest(fs, context, L"DELETE", BuildGraphItemByIdUrl(context, itemId), {}, {}, false, response, &requestStarted);
+    if (FAILED(hr) && ! requestStarted)
+    {
+        return hr;
+    }
     if (FAILED(hr) || response.statusCode == 408u || response.statusCode >= 500u ||
         (response.statusCode >= 200u && response.statusCode < 300u && response.statusCode != 204u))
     {
@@ -7296,7 +7364,7 @@ HRESULT STDMETHODCALLTYPE FileSystemMicrosoftDrive::GetFileBasicInformation(cons
     {
         return E_POINTER;
     }
-    if (info->sizeBytes != sizeof(FileSystemBasicInformation) && info->sizeBytes != sizeof(FileSystemBasicInformationWithSize))
+    if (info->sizeBytes < sizeof(FileSystemBasicInformation))
     {
         return E_INVALIDARG;
     }
@@ -7684,10 +7752,14 @@ HRESULT MicrosoftDriveFileWriter::FinishPublicationResponse(HRESULT transportSta
             case 400u:
             case 401u:
             case 403u:
+            case 404u:
             case 409u:
             case 412u:
             case 413u:
-            case 415u: _publicationIndeterminate = false; return HresultFromGraphError(response.statusCode, response.body);
+            case 415u:
+            case 422u:
+            case 423u:
+            case 507u: _publicationIndeterminate = false; return HresultFromGraphError(response.statusCode, response.body);
             default: break;
         }
     }
@@ -11889,7 +11961,7 @@ void RunDebugWriterStreamsBeforeCommitSelfTest(unsigned int& passed, unsigned in
     }
     DebugCheck(context.cancelDeletes == 1u, L"cancel before final dispatch should discard the private session", passed, failed);
 
-    for (const DWORD finalStatus : {0u, 202u, 412u, 429u, 503u})
+    for (const DWORD finalStatus : {0u, 202u, 404u, 412u, 422u, 423u, 429u, 503u, 507u})
     {
         context = {.expectedBytes = chunkBytes, .finalStatus = finalStatus, .losePublicationReply = finalStatus == 0u};
         writer  = createWriter(chunkBytes);
@@ -11898,10 +11970,11 @@ void RunDebugWriterStreamsBeforeCommitSelfTest(unsigned int& passed, unsigned in
                          passed,
                          failed))
             return;
-        const bool unpublished = finalStatus == 202u || finalStatus == 412u;
-        const HRESULT expected = finalStatus == 202u   ? HRESULT_FROM_WIN32(ERROR_HANDLE_EOF)
-                                 : finalStatus == 412u ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH)
-                                                       : HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+        const bool definiteHttpRefusal = finalStatus == 404u || finalStatus == 412u || finalStatus == 422u || finalStatus == 423u || finalStatus == 507u;
+        const bool unpublished         = finalStatus == 202u || definiteHttpRefusal;
+        const HRESULT expected         = finalStatus == 202u   ? HRESULT_FROM_WIN32(ERROR_HANDLE_EOF)
+                                         : definiteHttpRefusal ? HresultFromGraphError(finalStatus, {})
+                                                               : HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
         DebugCheck(writer->Commit() == expected && writer->Commit() == expected && context.publishingPuts == 1u && ! context.publishingRetryAllowed,
                    L"an incomplete, refused or lost final reply must end publication without retry",
                    passed,

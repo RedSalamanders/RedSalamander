@@ -7706,7 +7706,7 @@ HRESULT STDMETHODCALLTYPE FileSystem::GetFileBasicInformation(const wchar_t* pat
         return E_POINTER;
     }
 
-    if (info->sizeBytes != sizeof(FileSystemBasicInformation))
+    if (info->sizeBytes < sizeof(FileSystemBasicInformation))
     {
         return E_INVALIDARG;
     }
@@ -7715,6 +7715,7 @@ HRESULT STDMETHODCALLTYPE FileSystem::GetFileBasicInformation(const wchar_t* pat
     info->lastAccessTime = 0;
     info->lastWriteTime  = 0;
     info->attributes     = 0;
+    FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, UINT64_MAX);
 
     if (path == nullptr || path[0] == L'\0')
     {
@@ -7746,6 +7747,16 @@ HRESULT STDMETHODCALLTYPE FileSystem::GetFileBasicInformation(const wchar_t* pat
     info->lastAccessTime = basic.LastAccessTime.QuadPart;
     info->lastWriteTime  = basic.LastWriteTime.QuadPart;
     info->attributes     = basic.FileAttributes;
+    if (info->sizeBytes == sizeof(FileSystemBasicInformationWithSize))
+    {
+        uint64_t logicalSize = UINT64_MAX;
+        LARGE_INTEGER size{};
+        if ((basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u && GetFileSizeEx(file.get(), &size) && size.QuadPart >= 0)
+        {
+            logicalSize = static_cast<uint64_t>(size.QuadPart);
+        }
+        FileSystemBasicInformationWithSize::SetSizeIfRequested(*info, logicalSize);
+    }
     return S_OK;
 }
 
@@ -8181,6 +8192,11 @@ HRESULT FileSystemInternal::BindLocalObject(
             static_cast<void>(SetEnvironmentVariableW(L"REDSALAMANDER_FILEOPS_NATIVE_COPY_RECALL_READ_OPENED", L"1"));
 #endif
         file.reset(CreateFileW(extendedPath.c_str(), desiredAccess, shareMode, nullptr, OPEN_EXISTING, openFlags, nullptr));
+        if (! file && GetLastError() == ERROR_ACCESS_DENIED && (flags & FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP) != 0u)
+        {
+            flags = static_cast<FileSystemBindFlags>(flags & ~FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP);
+            file.reset(CreateFileW(extendedPath.c_str(), LocalBindingAccess(flags), shareMode, nullptr, OPEN_EXISTING, openFlags, nullptr));
+        }
     }
     if (! file)
     {

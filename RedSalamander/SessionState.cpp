@@ -101,6 +101,7 @@ std::vector<std::wstring> g_lastActiveFileSystemPluginIds;
     {
         case OperationKind::Browse: return L"browse";
         case OperationKind::Copy: return L"copy";
+        case OperationKind::Move: return L"move";
         case OperationKind::Compare: return L"compare";
         case OperationKind::Unknown: break;
     }
@@ -116,6 +117,10 @@ std::vector<std::wstring> g_lastActiveFileSystemPluginIds;
     if (text == L"copy")
     {
         return OperationKind::Copy;
+    }
+    if (text == L"move")
+    {
+        return OperationKind::Move;
     }
     if (text == L"compare")
     {

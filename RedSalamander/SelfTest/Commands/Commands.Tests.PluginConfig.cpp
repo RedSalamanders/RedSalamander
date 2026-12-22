@@ -5805,7 +5805,7 @@ private:
             executorSource.find("ManagedSourceCleanupRecord") != std::string::npos &&
             executorSource.find("ClassifyManagedCleanupMutation") != std::string::npos &&
             executorSource.find("bridge.move.cleanupIndeterminate") != std::string::npos &&
-            executorSource.find("Destination published; exact source cleanup is indeterminate") != std::string::npos &&
+            executorSource.find("IDS_FILEOPS_DIAG_CLEANUP_INDETERMINATE") != std::string::npos &&
             executorSource.find("BeginConflictPrompt(task") != std::string::npos &&
             executorSource.find("boundObject->DeleteIfUnchanged") != std::string::npos &&
             executorSource.find("ClassifyManagedCleanupConflictBucket") != std::string::npos &&
@@ -5945,16 +5945,13 @@ private:
     const std::vector<std::string_view> parallelReleaseBodies = SourceFunctionBodies(compactExecutorSource, "constautoreleaseDirectory=");
     state.Require(
         parallelReleaseBodies.size() == 1u &&
-            parallelReleaseBodies.front().find(
-                "if(sourceCleanupPermitted&&managedSourceRetentionGeneration.load(std::memory_order_acquire)!=directory->retentionGenerationBefore)"
-                "directory->complete.store(false,std::memory_order_release);if(directory->complete.load(std::memory_order_acquire)&&sourceCleanupPermitted)") !=
-                std::string_view::npos &&
-            parallelReleaseBodies.front().find("if(managedSourceRetentionGeneration.load(std::memory_order_acquire)!=directory->retentionGenerationBefore)"
-                                               "directory->complete.store(false,std::memory_order_release);") != std::string_view::npos &&
+            parallelReleaseBodies.front().find("if(directory->complete.load(std::memory_order_acquire)&&sourceCleanupPermitted)") != std::string_view::npos &&
+            parallelReleaseBodies.front().find("ScopedSourceRetentionObserverobserveCleanup(cleanupRetained);") != std::string_view::npos &&
+            parallelReleaseBodies.front().find("if(cleanupRetained)directory->complete.store(false,std::memory_order_release);") != std::string_view::npos &&
             parallelReleaseBodies.front().find("constboolcomplete=directory->complete.load(std::memory_order_acquire);") != std::string_view::npos &&
             parallelReleaseBodies.front().find("if(!complete&&directory->parent)directory->parent->complete.store(false,std::memory_order_release);") !=
                 std::string_view::npos,
-        L"Parallel Managed Move must observe retention before and after exact directory cleanup and keep containing source directories.");
+        L"Parallel Managed Move must observe per-directory retention during exact directory cleanup and keep containing source directories.");
 
     const std::vector<std::string_view> managedSourceKeptBodies =
         SourceFunctionBodies(compactExecutorSource, "elseif(managedMove&&mutationResult.managedSourceRetained&&SUCCEEDED(itemHr))");

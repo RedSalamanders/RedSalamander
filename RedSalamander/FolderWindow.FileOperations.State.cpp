@@ -6151,6 +6151,11 @@ enum class MoveSourceRemovalPolicy : uint8_t
                 entry.reset();
     }
     *reusable = Task::CachedConflictDecision{scope, action, originatingPromptGeneration};
+    if (scope.bucket == ConflictBucket::RegularFileExists || scope.bucket == ConflictBucket::ReadOnlyRegularFileExists)
+    {
+        // An Apply-to-all file-collision choice supersedes a remembered size/date comparison.
+        arbiter.PolicyGeneration(Task::ConflictArbiter::Policy::DiscardSameComparison) = 0u;
+    }
     return true;
 }
 
@@ -6227,18 +6232,19 @@ struct MatchedConflictRule final
         return match;
     }
 
-    if (arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::Skip || arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::KeepBoth)
-    {
-        const ConflictAction action = arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::Skip ? ConflictAction::Skip : ConflictAction::KeepBoth;
-        if (IsCachedActionOffered(offered, bucket, action))
-            match.Add(action, Task::ConflictArbiter::kPresetPolicyGeneration);
-    }
-
     for (const auto& rule : kContextualCollisionRules)
     {
         const uint64_t generation = arbiter.PolicyGeneration(rule.policy);
         if (generation != 0u && offered.Contains(rule.action))
             match.Add(rule.action, generation);
+    }
+    // Explicit user-granted contextual rules supersede the admission-time preset.
+    if (match.rule == ConflictAction::None &&
+        (arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::Skip || arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::KeepBoth))
+    {
+        const ConflictAction action = arbiter.presetPolicy == FileOperations::PresetCollisionPolicy::Skip ? ConflictAction::Skip : ConflictAction::KeepBoth;
+        if (IsCachedActionOffered(offered, bucket, action))
+            match.Add(action, Task::ConflictArbiter::kPresetPolicyGeneration);
     }
     return match;
 }
@@ -9718,6 +9724,39 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
         {
             Debug::Perf::Emit(L"FileOps.SelfTest.RepeatPolicyMatrixFailure", L"source comparison grant", 0u, 0u, 0u, E_FAIL);
             return false;
+        }
+        // RS-RT-03: Apply-to-all file-collision decision clears DiscardSameComparison, and contextual rules supersede presets.
+        {
+            Task::ConflictArbiter clearComparisonArbiter;
+            const auto clearedMatch = [&](FileOperations::ConflictItemComparison comparison) noexcept
+            {
+                const auto offered = buildMovePolicy(ConflictBucket::RegularFileExists, MoveSourceRemovalPolicy::Contextual, comparison);
+                return LoadConflictPolicyGrantLocked(clearComparisonArbiter, ConflictBucket::RegularFileExists, b6Scope, offered, comparison);
+            };
+            if (! GrantConflictPolicyLocked(clearComparisonArbiter, ConflictAction::DiscardSourceSameComparison, 1u, b6Newer) ||
+                ! clearedMatch(b6Older).requiresDecision || ! StoreConflictDecisionInCacheLocked(clearComparisonArbiter, b6Scope, ConflictAction::Skip, 2u) ||
+                clearedMatch(b6Older).requiresDecision || clearedMatch(b6Newer).rule == ConflictAction::DiscardSourceSameComparison)
+            {
+                Debug::Perf::Emit(L"FileOps.SelfTest.RepeatPolicyMatrixFailure", L"discard comparison cleared by apply-to-all", 0u, 0u, 0u, E_FAIL);
+                return false;
+            }
+            for (const auto preset : {FileOperations::PresetCollisionPolicy::Skip, FileOperations::PresetCollisionPolicy::KeepBoth})
+            {
+                Task::ConflictArbiter presetArbiter;
+                presetArbiter.presetPolicy = preset;
+                const auto offered         = buildMovePolicy(ConflictBucket::RegularFileExists, MoveSourceRemovalPolicy::Contextual, b6Newer);
+                if (! GrantConflictPolicyLocked(presetArbiter, ConflictAction::DiscardSourceSameComparison, 1u, b6Newer))
+                {
+                    Debug::Perf::Emit(L"FileOps.SelfTest.RepeatPolicyMatrixFailure", L"preset comparison setup", 0u, 0u, 0u, E_FAIL);
+                    return false;
+                }
+                const auto match = LoadConflictPolicyGrantLocked(presetArbiter, ConflictBucket::RegularFileExists, b6Scope, offered, b6Newer);
+                if (match.requiresDecision || match.rule != ConflictAction::DiscardSourceSameComparison)
+                {
+                    Debug::Perf::Emit(L"FileOps.SelfTest.RepeatPolicyMatrixFailure", L"contextual rule supersedes preset", 0u, 0u, 0u, E_FAIL);
+                    return false;
+                }
+            }
         }
         const auto eligibleOlder        = buildMovePolicy(ConflictBucket::RegularFileExists, MoveSourceRemovalPolicy::Contextual, b6Older);
         const auto noSourceRemovalOffer = buildMovePolicy(ConflictBucket::RegularFileExists, MoveSourceRemovalPolicy::Unavailable, b6Older);
@@ -14952,7 +14991,7 @@ void FolderWindow::FileOperationState::Task::ThreadMain(std::stop_token stopToke
                 LogDiagnostic(DiagnosticSeverity::Error,
                               destinationHr,
                               L"identity.destinationUnavailable",
-                              L"The destination could not be rechecked before starting the transfer.",
+                              LocalizedDiagnosticText{IDS_FILEOPS_DIAG_DESTINATION_UNAVAILABLE},
                               {},
                               folder);
         }
@@ -18102,15 +18141,29 @@ struct VerifiedSmbDestinationPin final
     return path;
 }
 
+[[nodiscard]] bool TryGetFixedSourceDriveRoot(std::wstring_view source, std::array<wchar_t, 4>& driveRootOut) noexcept
+{
+    if (Common::Paths::ClassifyWindowsPath(source) == Common::Paths::WindowsPathClass::ExtendedDriveAbsolute)
+        source.remove_prefix(4u);
+    if (source.size() < 3u || source[1] != L':' || ! Common::Paths::IsSeparator(source[2]))
+        return false;
+    const wchar_t letter  = source[0];
+    const bool asciiAlpha = (letter >= L'A' && letter <= L'Z') || (letter >= L'a' && letter <= L'z');
+    if (! asciiAlpha)
+        return false;
+    const wchar_t upper = letter >= L'a' ? static_cast<wchar_t>(letter - (L'a' - L'A')) : letter;
+    driveRootOut        = {upper, L':', L'\\', L'\0'};
+    return GetDriveTypeW(driveRootOut.data()) == DRIVE_FIXED;
+}
+
 [[nodiscard]] const Common::Settings::VerifiedSmbDeleteSourceRoot* FindVerifiedSmbDeleteSourceRoot(const Task& task,
                                                                                                    std::wstring_view source,
                                                                                                    std::wstring_view destination) noexcept
 {
     if (task._verifiedSmbDeleteSourceRoots.empty())
         return nullptr;
-    if (Common::Paths::ClassifyWindowsPath(source) == Common::Paths::WindowsPathClass::ExtendedDriveAbsolute)
-        source.remove_prefix(4u);
-    if (! Common::Paths::StartsWithAsciiNoCase(source, LR"(C:\)") || ! Common::Paths::IsUncWindowsPath(destination))
+    std::array<wchar_t, 4> sourceDriveRoot{};
+    if (! TryGetFixedSourceDriveRoot(source, sourceDriveRoot) || ! Common::Paths::IsUncWindowsPath(destination))
         return nullptr;
 
     const std::wstring extendedDestination                     = Common::Paths::ToExtendedWin32Path(destination);
@@ -18185,18 +18238,23 @@ struct VerifiedSmbDestinationPin final
     if (control || GetLastError() != ERROR_SHARING_VIOLATION)
         return {};
 
+    std::array<wchar_t, 4> sourceDriveRoot{};
+    if (! TryGetFixedSourceDriveRoot(extendedSource, sourceDriveRoot))
+        return {};
+
     const wil::unique_hfile source(
         CreateFileW(extendedSource.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    const wil::unique_hfile cDrive(CreateFileW(LR"(C:\)", FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    const wil::unique_hfile sourceDrive(
+        CreateFileW(sourceDriveRoot.data(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     BY_HANDLE_FILE_INFORMATION sourceIdentity{};
     wil::unique_cotaskmem_string sourcePath;
-    wil::unique_cotaskmem_string cDrivePath;
-    if (! source || ! cDrive || ! GetFileInformationByHandle(source.get(), &sourceIdentity) ||
+    wil::unique_cotaskmem_string sourceDrivePath;
+    if (! source || ! sourceDrive || ! GetFileInformationByHandle(source.get(), &sourceIdentity) ||
         (sourceIdentity.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u ||
         sourceIdentity.dwVolumeSerialNumber == destinationIdentity.dwVolumeSerialNumber)
         return {};
     const auto sourceVolume = GetNativeConflictVolume(source.get(), sourcePath);
-    if (sourceVolume.empty() || sourceVolume != GetNativeConflictVolume(cDrive.get(), cDrivePath))
+    if (sourceVolume.empty() || sourceVolume != GetNativeConflictVolume(sourceDrive.get(), sourceDrivePath))
         return {};
 
     perf.SetHr(S_OK);
@@ -18647,6 +18705,33 @@ struct CrossFileSystemBridge
     std::atomic<uint64_t> bandwidthLimitBytesPerSecond{0};
     std::atomic<bool> managedSourceRetained{false};
     std::atomic<uint64_t> managedSourceRetentionGeneration{0};
+    static bool*& ActiveSourceRetentionFlag() noexcept
+    {
+        thread_local bool* flag = nullptr;
+        return flag;
+    }
+    static void NoteCurrentThreadSourceRetained() noexcept
+    {
+        if (bool* flag = ActiveSourceRetentionFlag())
+            *flag = true;
+    }
+    struct ScopedSourceRetentionObserver final
+    {
+        explicit ScopedSourceRetentionObserver(bool& flag) noexcept : _previous(ActiveSourceRetentionFlag())
+        {
+            flag                        = false;
+            ActiveSourceRetentionFlag() = &flag;
+        }
+        ~ScopedSourceRetentionObserver() noexcept
+        {
+            ActiveSourceRetentionFlag() = _previous;
+        }
+        ScopedSourceRetentionObserver(const ScopedSourceRetentionObserver&)            = delete;
+        ScopedSourceRetentionObserver& operator=(const ScopedSourceRetentionObserver&) = delete;
+
+    private:
+        bool* _previous = nullptr;
+    };
     std::atomic<bool> managedCleanupIndeterminate{false};
     std::atomic<bool> ownedStageCleanupIndeterminate{false};
     std::atomic<QualifiedItemFailurePhase> failurePhase{QualifiedItemFailurePhase::None};
@@ -19290,6 +19375,7 @@ struct CrossFileSystemBridge
         }
         managedSourceRetained.store(true, std::memory_order_release);
         managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
+        NoteCurrentThreadSourceRetained();
         const auto severity = retainedByChoice ? FileOperationState::DiagnosticSeverity::Info : FileOperationState::DiagnosticSeverity::Warning;
         task.LogDiagnostic(severity, status, L"bridge.move.sourceRetained", std::move(reason), sourcePath, destinationPath);
     }
@@ -19472,21 +19558,21 @@ struct CrossFileSystemBridge
     static constexpr auto kCleanupRevisionFlags =
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_READ_REVISION);
 
-    [[nodiscard]] wil::unique_handle PinVerifiedMoveDestination(const std::wstring& sourcePath,
-                                                                const std::wstring& destinationPath,
-                                                                const ManagedSourceCleanupRecord& cleanupRecord) noexcept
+    [[nodiscard]] wil::unique_hfile PinVerifiedMoveDestination(const std::wstring& sourcePath,
+                                                               const std::wstring& destinationPath,
+                                                               const ManagedSourceCleanupRecord& cleanupRecord) noexcept
     {
         if (! CanPinManagedFileEndpoints() || ! cleanupRecord.publishedRevision.boundObject || cleanupRecord.authority.identity.revisionId.empty() ||
             cleanupRecord.publishedRevision.identity.revisionId.empty())
             return {};
         // A data read is needed to enforce sharing. Hold it through source disposition.
-        wil::unique_handle pin(CreateFileW(Common::Paths::ToExtendedWin32Path(destinationPath).c_str(),
-                                           FILE_READ_DATA | FILE_READ_ATTRIBUTES,
-                                           FILE_SHARE_READ,
-                                           nullptr,
-                                           OPEN_EXISTING,
-                                           FILE_FLAG_OPEN_REPARSE_POINT,
-                                           nullptr));
+        wil::unique_hfile pin(CreateFileW(Common::Paths::ToExtendedWin32Path(destinationPath).c_str(),
+                                          FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                                          FILE_SHARE_READ,
+                                          nullptr,
+                                          OPEN_EXISTING,
+                                          FILE_FLAG_OPEN_REPARSE_POINT,
+                                          nullptr));
         const auto& published = cleanupRecord.publishedRevision;
         if (! pin || ! IsRegularConflictProbeFile(pin.get()) ||
             ! Common::LocalFileIdentity::MatchesPersistentFile(
@@ -19544,7 +19630,7 @@ struct CrossFileSystemBridge
                 return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             }
 
-            wil::unique_handle destinationPin;
+            wil::unique_hfile destinationPin;
             if (cleanupRecord.readOnlyMoveSource || cleanupRecord.retryCount != 0u)
             {
                 destinationPin = PinVerifiedMoveDestination(sourcePath, destinationPath, cleanupRecord);
@@ -20726,6 +20812,7 @@ struct CrossFileSystemBridge
         const HRESULT status = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         managedSourceRetained.store(true, std::memory_order_release);
         managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
+        NoteCurrentThreadSourceRetained();
         NoteFailure(QualifiedItemFailurePhase::SourceCleanup, status);
         task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
                            status,
@@ -20838,8 +20925,19 @@ struct CrossFileSystemBridge
         if (! route.snapshot.recycleOperation)
         {
             destinationPin = {};
-            return route.snapshot.deleteOperation ? RemoveSourceAfterRecycleRefusal(removal, noRecycle, &route.snapshot)
-                                                  : CollisionSourceRemovalResult{noRecycle};
+            if (route.snapshot.deleteOperation && (flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) == 0)
+                return RemoveSourceAfterRecycleRefusal(removal, noRecycle, &route.snapshot);
+            managedSourceRetained.store(true, std::memory_order_release);
+            managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
+            NoteCurrentThreadSourceRetained();
+            NoteFailure(QualifiedItemFailurePhase::SourceCleanup, noRecycle);
+            task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
+                               noRecycle,
+                               L"bridge.move.discardSource.recycleRefused",
+                               FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN},
+                               sourcePath,
+                               destinationPath);
+            return {noRecycle, true};
         }
 
         wil::com_ptr_nothrow<IFileSystemGuardedRecycle> guardedRecycle;
@@ -20888,15 +20986,25 @@ struct CrossFileSystemBridge
             return FAILED(result.receiptStatus) && result.operationStatus == result.receiptStatus && receipt && receipt->outcomeKnown == TRUE &&
                    receipt->mutationCommitted == FALSE && receipt->originalStillPresent == TRUE;
         };
-        const auto mayBeTransient = [](HRESULT status) noexcept
-        {
-            return status == E_ACCESSDENIED || status == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) || status == HRESULT_FROM_WIN32(ERROR_LOCK_VIOLATION) ||
-                   status == noRecycle || status == COPYENGINE_E_RECYCLE_BIN_NOT_FOUND;
-        };
+        const auto isTransientAccessOrLock = [](HRESULT status) noexcept
+        { return status == E_ACCESSDENIED || status == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) || status == HRESULT_FROM_WIN32(ERROR_LOCK_VIOLATION); };
+        const auto mayBeTransient = [&](HRESULT status) noexcept
+        { return isTransientAccessOrLock(status) || status == noRecycle || status == COPYENGINE_E_RECYCLE_BIN_NOT_FOUND; };
 
         auto attempt = recycleSource();
         if (provedRetained(attempt) && mayBeTransient(attempt.receiptStatus))
         {
+            if (isTransientAccessOrLock(attempt.receiptStatus))
+            {
+                constexpr DWORD kRetryBackoffMs = 25u;
+                constexpr DWORD kBackoffSliceMs = 5u;
+                for (DWORD waited = 0u; waited < kRetryBackoffMs; waited += kBackoffSliceMs)
+                {
+                    if (CancelRequested())
+                        return {HRESULT_FROM_WIN32(ERROR_CANCELLED)};
+                    Sleep(kBackoffSliceMs);
+                }
+            }
             if (CancelRequested())
                 return {HRESULT_FROM_WIN32(ERROR_CANCELLED)};
             if (! RevalidateMoveSourceRemoval(removal, &destinationPin))
@@ -20918,7 +21026,7 @@ struct CrossFileSystemBridge
             task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
                                unknown,
                                L"delete.recycle.indeterminate",
-                               L"Recycle could not prove the source result; permanent deletion was not offered.",
+                               FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_RECYCLE_INDETERMINATE},
                                sourcePath,
                                destinationPath);
             return {unknown};
@@ -20959,13 +21067,16 @@ struct CrossFileSystemBridge
                                destinationPath);
             return {S_OK};
         }
+        const UINT refusedNoteId = IsVerifiedRecycleBinMissing(route.snapshot.providerId, receiptStatus) ? IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN
+                                                                                                         : IDS_FILEOPS_NOTE_DISCARD_SOURCE_RECYCLE_REFUSED;
         managedSourceRetained.store(true, std::memory_order_release);
         managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
+        NoteCurrentThreadSourceRetained();
         NoteFailure(QualifiedItemFailurePhase::SourceCleanup, receiptStatus);
         task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
                            receiptStatus,
                            L"bridge.move.discardSource.recycleRefused",
-                           FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_DISCARD_SOURCE_NO_RECYCLE_BIN},
+                           FileOperationState::LocalizedDiagnosticText{refusedNoteId},
                            sourcePath,
                            destinationPath);
         return {receiptStatus, true};
@@ -21113,6 +21224,7 @@ struct CrossFileSystemBridge
             const HRESULT retainedHr = FAILED(deleteHr) ? deleteHr : E_UNEXPECTED;
             managedSourceRetained.store(true, std::memory_order_release);
             managedSourceRetentionGeneration.fetch_add(1, std::memory_order_acq_rel);
+            NoteCurrentThreadSourceRetained();
             NoteFailure(QualifiedItemFailurePhase::SourceCleanup, retainedHr);
             task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
                                retainedHr,
@@ -21128,7 +21240,7 @@ struct CrossFileSystemBridge
         task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
                            unknownHr,
                            L"bridge.move.discardSource.permanentUnknown",
-                           L"The permanent delete of the source has an unknown outcome; it was not retried.",
+                           FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_PERMANENT_DELETE_UNKNOWN},
                            sourcePath,
                            destinationPath);
         return {HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)};
@@ -23321,9 +23433,17 @@ struct CrossFileSystemBridge
                                bool adoptFileSizeAsTotalWhenUnknown = false,
                                bool publishSelectedLeafDiscovery    = false,
                                bool* deferred                       = nullptr,
-                               const DeferredCopyCollision* replay  = nullptr) noexcept
+                               const DeferredCopyCollision* replay  = nullptr,
+                               bool* sourceRetainedOut              = nullptr) noexcept
     {
-        bool fileWorkStarted = ! deferred;
+        bool sourceRetained = false;
+        ScopedSourceRetentionObserver observeRetention(sourceRetained);
+        const auto publishRetained = wil::scope_exit([&]() noexcept
+        {
+            if (sourceRetainedOut)
+                *sourceRetainedOut = sourceRetained;
+        });
+        bool fileWorkStarted       = ! deferred;
         if (fileWorkStarted)
             ReportFileWork(FileSystemFileWorkPhase::Begin, sourcePath, destinationPath, progressStreamId);
         HRESULT finalStatus = E_UNEXPECTED;
@@ -23440,7 +23560,7 @@ struct CrossFileSystemBridge
                     task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
                                        hr,
                                        L"bridge.replace.occupantChanged",
-                                       L"The destination kept changing after the replace decision; nothing was replaced by the final attempt.",
+                                       FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_REPLACE_OCCUPANT_CHANGED},
                                        sourcePath,
                                        destinationPath);
                 }
@@ -23927,7 +24047,7 @@ struct CrossFileSystemBridge
                         task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
                                            hr,
                                            L"bridge.destination.fileTooLarge",
-                                           L"This file exceeds the destination volume's maximum file size.",
+                                           FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_DESTINATION_FILE_TOO_LARGE},
                                            sourcePath,
                                            destinationPath);
                     return hr;
@@ -25498,7 +25618,9 @@ struct CrossFileSystemBridge
         const DeferredCopyCollision attempt{.sourcePath         = collision.sourcePath,
                                             .destinationPath    = collision.destinationPath,
                                             .source             = std::move(source),
+                                            .remainingQuestions = collision.remainingQuestions,
                                             .fullDirectoryChain = collision.fullDirectoryChain,
+                                            .smbDirectoryChain  = collision.smbDirectoryChain,
                                             .directoryChain     = collision.directoryChain,
                                             .lockedSource       = collision.lockedSource};
         bool stillLocked = false;
@@ -25543,8 +25665,8 @@ struct CrossFileSystemBridge
         bool hadOversizedItem      = false;
         const bool continueOnError = (flags & FILESYSTEM_FLAG_CONTINUE_ON_ERROR) != 0u;
         uint32_t remaining         = static_cast<uint32_t>(deferredCopyCollisions.size() - earlySkipped);
-        size_t remainingLocks =
-            static_cast<size_t>(std::ranges::count_if(deferredCopyCollisions, [](const auto& entry) noexcept { return entry.lockedSource.has_value(); }));
+        size_t remainingLocks      = static_cast<size_t>(
+            std::ranges::count_if(deferredCopyCollisions, [](const auto& entry) noexcept { return ! entry.settled && entry.lockedSource.has_value(); }));
         const auto settle = [&](DeferredCopyCollision& collision, HRESULT hr, bool continueOnFailure) noexcept -> HRESULT
         {
             collision.settled = true;
@@ -26098,7 +26220,7 @@ struct CrossFileSystemBridge
                 task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
                                    hr,
                                    L"bridge.renameMerge.unknown",
-                                   L"The provider did not establish the outcome of the child's rename.",
+                                   FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_RENAME_MERGE_UNKNOWN},
                                    sourcePath,
                                    destinationPath);
                 return RecordWalkFailure(HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE));
@@ -26119,7 +26241,7 @@ struct CrossFileSystemBridge
                 task.LogDiagnostic(FileOperationState::DiagnosticSeverity::Error,
                                    hr,
                                    L"bridge.renameMerge.failed",
-                                   L"The provider refused to rename the child and confirmed that the original was kept.",
+                                   FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_DIAG_RENAME_MERGE_FAILED},
                                    sourcePath,
                                    destinationPath);
                 return RecordWalkFailure(hr);
@@ -27001,18 +27123,21 @@ struct CrossFileSystemBridge
                 // A managed Move keeps exact directory authority through listing and every child.
                 // Only the last finisher can remove it, after successful child publication/cleanup.
                 // A retained descendant conservatively keeps its ancestors, including empty ones.
-                if (sourceCleanupPermitted && managedSourceRetentionGeneration.load(std::memory_order_acquire) != directory->retentionGenerationBefore)
-                    directory->complete.store(false, std::memory_order_release);
                 if (directory->complete.load(std::memory_order_acquire) && sourceCleanupPermitted)
                 {
-                    const HRESULT cleanupHr = FinalizeManagedSourceCleanup(directory->sourcePath, directory->destinationPath, directory->sourceCleanup);
+                    bool cleanupRetained = false;
+                    HRESULT cleanupHr    = S_OK;
+                    {
+                        ScopedSourceRetentionObserver observeCleanup(cleanupRetained);
+                        cleanupHr = FinalizeManagedSourceCleanup(directory->sourcePath, directory->destinationPath, directory->sourceCleanup);
+                    }
                     if (FAILED(cleanupHr))
                     {
                         directory->complete.store(false, std::memory_order_release);
                         NoteFailure(QualifiedItemFailurePhase::SourceCleanup, cleanupHr);
                         recordWorkerFailure(cleanupHr);
                     }
-                    if (managedSourceRetentionGeneration.load(std::memory_order_acquire) != directory->retentionGenerationBefore)
+                    if (cleanupRetained)
                         directory->complete.store(false, std::memory_order_release);
                 }
                 const bool complete = directory->complete.load(std::memory_order_acquire);
@@ -27140,21 +27265,22 @@ struct CrossFileSystemBridge
                 {
                     fileStartedBeforeProducerDone.fetch_add(1u, std::memory_order_acq_rel);
                 }
-                const uint64_t retentionBefore = managedSourceRetentionGeneration.load(std::memory_order_acquire);
-                bool deferred                  = false;
-                const HRESULT hrItem           = PumpAndPublishFile(item.source,
-                                                                    item.destination,
-                                                                    localBuffer.get(),
-                                                                    localBufferBytes,
-                                                                    progressStreamId,
-                                                                    overallCompletedBytes,
-                                                                    false,
-                                                                    false,
-                                                                    item.collectCollision ? &deferred : nullptr);
+                bool deferred        = false;
+                bool sourceRetained  = false;
+                const HRESULT hrItem = PumpAndPublishFile(item.source,
+                                                          item.destination,
+                                                          localBuffer.get(),
+                                                          localBufferBytes,
+                                                          progressStreamId,
+                                                          overallCompletedBytes,
+                                                          false,
+                                                          false,
+                                                          item.collectCollision ? &deferred : nullptr,
+                                                          nullptr,
+                                                          &sourceRetained);
                 if (deferred && item.directory)
                     item.directory->hasDeferredDescendants.store(true, std::memory_order_release);
-                if ((hrItem != S_OK || (sourceCleanupPermitted && managedSourceRetentionGeneration.load(std::memory_order_acquire) != retentionBefore)) &&
-                    item.directory)
+                if ((hrItem != S_OK || (sourceCleanupPermitted && sourceRetained)) && item.directory)
                     item.directory->complete.store(false, std::memory_order_release);
                 if (FAILED(hrItem))
                 {
@@ -28220,13 +28346,13 @@ bool DebugFileOpsChecksPinnedMoveDestinationForSelfTest(IFileSystem& local,
 
     const auto pin = [](const std::wstring& path) noexcept
     {
-        return wil::unique_handle(CreateFileW(Common::Paths::ToExtendedWin32Path(path).c_str(),
-                                              FILE_READ_DATA | FILE_READ_ATTRIBUTES,
-                                              FILE_SHARE_READ,
-                                              nullptr,
-                                              OPEN_EXISTING,
-                                              FILE_FLAG_OPEN_REPARSE_POINT,
-                                              nullptr));
+        return wil::unique_hfile(CreateFileW(Common::Paths::ToExtendedWin32Path(path).c_str(),
+                                             FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                                             FILE_SHARE_READ,
+                                             nullptr,
+                                             OPEN_EXISTING,
+                                             FILE_FLAG_OPEN_REPARSE_POINT,
+                                             nullptr));
     };
     const auto wrongPin = pin(substitutedPin);
     Task::MoveCollisionFacts reopenedDestination;
@@ -31937,7 +32063,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             class QualifiedItemPolicy final : public PerItemExecutionPolicy
             {
             public:
-                QualifiedItemPolicy(Task& owner, QualifiedItemPolicyContext& policyContext) noexcept : task(owner), context(policyContext)
+                QualifiedItemPolicy(Task& owner, QualifiedItemPolicyContext& policyContext) noexcept : _task(owner), _context(policyContext)
                 {
                 }
 
@@ -31946,7 +32072,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
 
                 [[nodiscard]] HRESULT Process(size_t index) noexcept override
                 {
-                    if (context.tryCollectSelectedCopy(index))
+                    if (_context.tryCollectSelectedCopy(index))
                         return S_OK; // Scheduler progress only. The selected item has no receipt yet.
                     return Process(index, nullptr);
                 }
@@ -31955,6 +32081,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                               const CrossFileSystemBridge::DeferredCopyCollision* selectedReplay,
                                               const ConflictPromptBeginResult* settledSkip = nullptr) noexcept
                 {
+                    auto& task    = _task;
+                    auto& context = _context;
                     if (settledSkip && (! selectedReplay || settledSkip->action != ConflictAction::Skip || ! settledSkip->fromCache))
                         return E_UNEXPECTED;
                     if (selectedReplay && ! settledSkip && (task.CancelRequestedDurable() || task._stopToken.stop_requested()))
@@ -32001,7 +32129,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                     auto& failurePhaseText                                 = context.failurePhaseText;
                     auto& stageDispositionText                             = context.stageDispositionText;
                     const unsigned int kMaxCachedModifierAttemptsPerBucket = context.maxCachedModifierAttemptsPerBucket;
-                    const auto LogDiagnostic = [this](auto&&... args) noexcept { task.LogDiagnostic(std::forward<decltype(args)>(args)...); };
+                    const auto LogDiagnostic = [&task](auto&&... args) noexcept { task.LogDiagnostic(std::forward<decltype(args)>(args)...); };
 
                     const std::wstring& sourceText                   = _sourcePaths[index].native();
                     const FileOperations::TransferPlan* transferPlan = nullptr;
@@ -32391,7 +32519,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                 LogDiagnostic(DiagnosticSeverity::Error,
                                               itemHr,
                                               L"item.destination.fileTooLarge",
-                                              L"The destination volume cannot hold this file. The task continued with the remaining items.",
+                                              LocalizedDiagnosticText{IDS_FILEOPS_DIAG_DESTINATION_FILE_TOO_LARGE_CONTINUED},
                                               diagnosticSource,
                                               diagnosticDestination);
                                 itemPartiallyFailed = true;
@@ -32654,7 +32782,7 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                     LogDiagnostic(DiagnosticSeverity::Error,
                                                   itemHr,
                                                   L"move.managed.cleanupIndeterminate",
-                                                  L"Destination published; exact source cleanup is indeterminate and the item will not be recopied or retried.",
+                                                  LocalizedDiagnosticText{IDS_FILEOPS_DIAG_CLEANUP_INDETERMINATE},
                                                   sourceText,
                                                   destinationItemText);
                                 if (continueOnError)
@@ -32999,8 +33127,8 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                 }
 
             private:
-                Task& task;
-                QualifiedItemPolicyContext& context;
+                Task& _task;
+                QualifiedItemPolicyContext& _context;
             };
 
             QualifiedItemPolicyContext itemPolicyContext{useResolvedItems,
@@ -33111,15 +33239,16 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
             {
                 if (FAILED(firstFailure.load(std::memory_order_acquire)) || CancelRequestedDurable() || _stopToken.stop_requested())
                     break;
-                pending.proof.remainingQuestions = remainingSelectedQuestions--;
+                pending.proof.remainingQuestions = remainingSelectedQuestions;
                 const HRESULT itemHr             = itemPolicy.Process(pending.index, &pending.proof);
                 if (FAILED(itemHr))
                 {
                     firstFailure.store(itemHr, std::memory_order_release);
                     break;
                 }
+                --remainingSelectedQuestions;
             }
-            if (! deferredSelectedFiles.empty() && (CancelRequestedDurable() || _stopToken.stop_requested()) &&
+            if (remainingSelectedQuestions != 0u && (CancelRequestedDurable() || _stopToken.stop_requested()) &&
                 SUCCEEDED(firstFailure.load(std::memory_order_acquire)))
                 firstFailure.store(HRESULT_FROM_WIN32(ERROR_CANCELLED), std::memory_order_release);
 

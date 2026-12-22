@@ -1448,6 +1448,18 @@ bool Check(bool condition, std::wstring_view message, bool& success)
     const auto rejectedBatch = source.ValidateReadOnlyQuery(L"SELECT 1; SELECT 2;");
     Check(FAILED(rejectedBatch.hr) && ! rejectedBatch.accepted, L"multiple statements are rejected", success);
 
+    const auto rejectedBegin = source.ValidateReadOnlyQuery(L"BEGIN;");
+    Check(FAILED(rejectedBegin.hr) && ! rejectedBegin.accepted, L"BEGIN transaction statement is rejected by authorizer", success);
+
+    const auto rejectedSavepoint = source.ValidateReadOnlyQuery(L"SAVEPOINT sp;");
+    Check(FAILED(rejectedSavepoint.hr) && ! rejectedSavepoint.accepted, L"SAVEPOINT statement is rejected by authorizer", success);
+
+    const auto rejectedPragma = source.ValidateReadOnlyQuery(L"PRAGMA cache_size=1;");
+    Check(FAILED(rejectedPragma.hr) && ! rejectedPragma.accepted, L"PRAGMA cache_size mutation is rejected by authorizer", success);
+
+    const auto rejectedAttach = source.ValidateReadOnlyQuery(L"ATTACH ':memory:' AS extra;");
+    Check(FAILED(rejectedAttach.hr) && ! rejectedAttach.accepted, L"ATTACH statement is rejected by authorizer", success);
+
     return success;
 }
 
