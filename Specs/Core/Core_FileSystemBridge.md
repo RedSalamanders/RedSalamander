@@ -156,10 +156,12 @@ The bridge uses the single-pass discovery scheduler from
   a pre-existing merge target keeps its own metadata. The bridge holds no handle on a created directory
   while its children copy (I35: a Samba server refuses every rename inside a directory another handle
   holds with DELETE access): it releases the published directory at once and keeps its identity
-  snapshot; when the children have finished it binds the path again, no-follow, and writes the metadata
-  only through a bound directory whose snapshot equals the recorded one. A destination that cannot bind
-  it again records the one-per-task note that it keeps no timestamps; a renamed, replaced or removed
-  directory is never written (Warning `metadata.basic.lost`).
+  snapshot. After the children finish, the provider reopens the path without following its leaf and
+  checks the recorded identity before restoring metadata through that handle. The built-in Local
+  provider shares the native walker's directory check. It uses the volume serial number and file
+  index for this metadata write when the published directory could supply only a file index.
+  If the destination cannot supply a usable identity, the task counts the affected directories in one
+  note. The check refuses changes to a renamed, replaced or removed directory and reports `metadata.basic.lost`.
 - Closure at listing end (I35 S2). The parallel producer counts each listing whole when it reads it
   (a name the destination refuses is not counted; the walk records it as a failure when it reaches
   it), so a root's discovery closes once the root and every directory its listings counted are listed;

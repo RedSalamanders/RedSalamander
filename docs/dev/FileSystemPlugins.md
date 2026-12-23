@@ -350,7 +350,7 @@ The host-recognized document (version 1) requires `operations`, `concurrency`, `
 
 | Field | Meaning |
 | --- | --- |
-| `copy` / `move` / `delete` / `rename` | Whether same-provider mutations are offered. Read-only providers (7-Zip, S3 Table, Google Drive) set these `false`. |
+| `copy` / `move` / `delete` / `rename` | Whether the instance offers each same-provider mutation. Mounted 7-Zip, IMAP and S3 Table are read-only. Google Drive supplies write capabilities for writable profiles. |
 | `properties` | `IFileSystemIO::GetItemProperties` is available. |
 | `read` | Supports enumeration plus `IFileReader`. |
 | `write` | Supports `IFileWriter` via `IFileSystemIO::CreateFileWriter`. |
@@ -361,7 +361,7 @@ Numeric worker budgets the host honors: `copyMoveMax` for copy/move fan-out, `de
 
 ### crossFileSystem
 
-Opt-in allow-lists for the host bridge that copies/moves between two different providers. Plugin ids are long-form `PluginMetaData.id` values, compared case-insensitively; `"*"` means any id. `export` lists the destination ids this provider may be the **source** for; `import` lists the source ids this provider may be the **destination** for. An empty list blocks that direction. The host pairs both sides' lists, so a transfer is allowed only when the source's `export` and the destination's `import` both permit it. The bridge itself reads through `IFileSystemIO::CreateFileReader` and writes through `CreateFileWriter`, so `read`/`write` must also be true for the relevant sides.
+Opt-in allow-lists for transferring between provider instances. Each operation has its own lists. The source `export` must allow the destination plugin ID, and the destination `import` must allow the source plugin ID. IDs match `PluginMetaData.id` case-insensitively. `"*"` allows any ID and an empty list blocks the direction. The route also needs an executable reader and writer. The host checks publication, replacement, verification and source-removal authority separately for the selected items. A route that cannot safely remove the source may offer Copy and keep the original. See the [File Operations contract](../../Specs/FileSystem/FileSystem_FileOperations.md#product-invariants).
 
 ### pathIdentity
 

@@ -8,8 +8,9 @@ Capability v2 is bucket/prefix scoped. `FILESYSTEM_MOVE_NATIVE_ONLY` selects the
 pinned-revision route: conditioned server-side copy or conditioned bounded relay, followed only by
 exact conditional source deletion. The relay is an internal qualified alternative, not a host
 pathname copy/delete fallback. Unknown Move modes fail before S3 I/O. Host-managed Move may remove
-a source only after binding an exact `VersionId` and performing a conditional delete; otherwise it
-reports Copy-only. ETag alone is not a revision id. ETag or CRC64NVME may replace destination
+a source only after binding an exact `VersionId` and performing a conditional delete. The current
+plugin does not expose a bound source for this route, so a supported Move from S3 to a different
+file system uses Copy-only. ETag alone is not a revision id. ETag or CRC64NVME may replace destination
 read-back only when algorithm, byte scope, and revision binding are all declared and contract-tested.
 
 - **S3** (`s3:`)

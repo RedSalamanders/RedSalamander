@@ -4118,12 +4118,13 @@ struct KeepAwakeSelfTestApi final
     };
     struct Scenario final
     {
-        const wchar_t* name   = L"";
-        Shape shape           = Shape::DeletePermanently;
-        bool knownUnavailable = false;
-        Action contextualRule = Action::None;
-        bool differentDates   = false;
-        bool parallelCancel   = false;
+        const wchar_t* name     = L"";
+        Shape shape             = Shape::DeletePermanently;
+        bool knownUnavailable   = false;
+        Action contextualRule   = Action::None;
+        bool differentDates     = false;
+        bool parallelCancel     = false;
+        bool skipWithApplyToAll = false;
     };
     static constexpr std::array kScenarios{
         Scenario{L"delete-permanently", Shape::DeletePermanently},
@@ -4132,6 +4133,10 @@ struct KeepAwakeSelfTestApi final
         Scenario{L"delete-permanently-with-same-size-checkbox", Shape::DeletePermanently, false, Action::None, true},
         Scenario{L"delete-permanently-with-same-size-rule", Shape::DeletePermanently, false, Action::DiscardSourceSameSize, true},
         Scenario{L"delete-permanently-with-same-comparison", Shape::DeletePermanently, false, Action::DiscardSourceSameComparison},
+        Scenario{.name               = L"skip-all-retires-delete-source-comparison",
+                 .shape              = Shape::DeletePermanently,
+                 .contextualRule     = Action::DiscardSourceSameComparison,
+                 .skipWithApplyToAll = true},
         Scenario{L"keep-unavailable-source", Shape::KeepUnavailableSource},
         Scenario{L"keep-capability-unavailable-source", Shape::KeepUnavailableSource, true},
         Scenario{L"recycle-access-denied", Shape::RefusedRecycle},
@@ -4178,7 +4183,8 @@ struct KeepAwakeSelfTestApi final
         {kTicks + 3u * kDayTicks, 112u, true},
         {kTicks - kDayTicks, 48u, false},
     }};
-    const auto holds = [&io](const std::filesystem::path& path, const std::string& expected) noexcept
+    constexpr size_t kFirstChangedComparison = 2u;
+    const auto holds                         = [&io](const std::filesystem::path& path, const std::string& expected) noexcept
     {
         std::string actual;
         return ReadFileTextFsIo(io, path, actual) && actual == expected;
@@ -4394,8 +4400,8 @@ struct KeepAwakeSelfTestApi final
                             if (! sawCorrectRules || (index != 0u && pair.removeSource))
                                 answersOffered.store(false, std::memory_order_release);
                             answer = index == 0u ? Action::DiscardSourceSameComparison : Action::Skip;
-                            // Even the next collision that changes just size must ask after this plain Skip grant.
-                            applyToAll = index == 2u;
+                            // A one-item Skip keeps the comparison. A new task-wide Skip replaces it.
+                            applyToAll = scenario.skipWithApplyToAll && index == kFirstChangedComparison;
                         }
                         else if ((scenario.differentDates && prompt->sourcePath == sources.back().native()) ||
                                  (recycleRefused && std::filesystem::path(prompt->sourcePath).filename() == sources[1].filename()))
@@ -4443,9 +4449,10 @@ struct KeepAwakeSelfTestApi final
                     const auto& source = sources[index];
                     if (compareBoth)
                     {
-                        const auto& pair = comparisonPairs[index];
+                        const auto& pair        = comparisonPairs[index];
+                        const bool shouldRemove = pair.removeSource && (! scenario.skipWithApplyToAll || index < kFirstChangedComparison);
                         std::error_code error;
-                        const bool sourceAsExpected = pair.removeSource ? ! std::filesystem::exists(source, error) && ! error : holds(source, sourceBytes);
+                        const bool sourceAsExpected = shouldRemove ? ! std::filesystem::exists(source, error) && ! error : holds(source, sourceBytes);
                         all = all && sourceAsExpected && holds(destinationFolder / source.filename(), std::string(pair.destinationSize, 'd'));
                         continue;
                     }
@@ -4457,10 +4464,10 @@ struct KeepAwakeSelfTestApi final
                     std::error_code error;
                     all = all && ! std::filesystem::exists(source, error) && ! error && holds(destinationFolder / source.filename(), destinationBytes);
                 }
-                const unsigned long removed = compareBoth ? 3u : 2u;
+                const unsigned long removed = compareBoth && ! scenario.skipWithApplyToAll ? 3u : 2u;
                 outcome = all && grantCount == 1u && summary.alreadyThereSourceRemovedCount == removed && summary.removedSourceCount == removed &&
                           summary.publishedItemCount == 0u && summary.failedItemCount == 0u &&
-                          (compareBoth               ? summary.skippedItemCount == 3u && ! task.CancelRequestedDurable()
+                          (compareBoth               ? summary.skippedItemCount == comparisonPairs.size() - removed && ! task.CancelRequestedDurable()
                            : scenario.differentDates ? summary.skippedItemCount == 1u && ! task.CancelRequestedDurable()
                                                      : finalHr == S_OK);
                 break;
@@ -4523,7 +4530,7 @@ struct KeepAwakeSelfTestApi final
         const unsigned int expectedQuestions = recycleRefused ? 0u : oversized ? 2u : 1u;
         const bool repeatOneShotPrompt       = scenario.contextualRule == Action::None && twoFiles && scenario.shape != Shape::CancelQuestion;
         // No new collision may be shown after the permanent-deletion question is canceled.
-        const unsigned int expectedCollisions = compareBoth               ? 4u
+        const unsigned int expectedCollisions = compareBoth               ? (scenario.skipWithApplyToAll ? 2u : 4u)
                                                 : recycleRefused          ? 2u
                                                 : scenario.parallelCancel ? collisionsBeforeCancel
                                                                           : 1u + (repeatOneShotPrompt ? 1u : 0u) + (scenario.differentDates ? 1u : 0u);

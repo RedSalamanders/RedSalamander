@@ -254,8 +254,9 @@ To apply this choice to matching files for the rest of the Move, open **Collisio
 Choose an offered size or date rule to test that relation for each later pair.
 **Delete all sources with this size and date comparison** uses both displayed comparisons.
 For example, choosing it on a smaller, older source applies it to later smaller, older sources.
-If either comparison changes, RedSalamander asks again. A new explicit rule can replace the
-remembered comparison. For equal size and date, choose **Delete all sources that match destination size and date**.
+If either comparison changes, RedSalamander asks again. An answer for one file keeps the
+rule. A new collision rule or an eligible **Apply to all** answer replaces it. For equal size
+and date, choose **Delete all sources that match destination size and date**.
 
 If **Delete source files with matching names…** is available, choose it and confirm.
 This rule asks for separate consent because **the files can have different contents, sizes and dates**.
@@ -360,7 +361,7 @@ A copy tries to keep timestamps, attributes, named streams, extended attributes 
 
 If RedSalamander cannot read the original’s metadata, it reports a failed item in Issues and keeps the original and any existing destination in place. The result still counts files that already moved.
 
-On some network shares, RedSalamander can copy every file but can’t safely identify a new folder again after filling it. That folder keeps its new dates. Check the task log for the number of affected folders. Existing folders keep their own settings.
+Copy and Move restore a new folder’s dates after its contents finish when the destination can identify the folder RedSalamander created. This includes Windows network shares that report a usable folder file index. If the destination cannot confirm the folder’s identity, the folder keeps its current dates and the task log counts it. Existing merge folders keep their own settings.
 
 If RedSalamander knows a destination cannot store a download marker, another named stream or an extended attribute, it asks before publishing the copy. Choose **Copy anyway** to accept the listed losses, **Skip item** to leave that file alone, or **Cancel** to stop. **Apply to all** covers the same losses at that destination during this task. If you agree to lose a download marker and a later file would lose another stream too, you’ll be asked again.
 

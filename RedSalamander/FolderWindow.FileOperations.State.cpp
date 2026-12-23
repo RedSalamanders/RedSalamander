@@ -15,6 +15,7 @@
 #include "FolderWindow.FileOperations.IssuesPane.h"
 #include "FolderWindow.FileOperations.Tests.OwnedShutdown.h"
 #include "HostServices.h"
+#include "LocalDirectoryMetadata.h"
 #include "LocalFileIdentity.h"
 #include "NavigationLocation.h"
 #include "PathUtils.h"
@@ -41,6 +42,7 @@
 #include <psapi.h>
 #include <set>
 #include <span>
+#include <variant>
 
 #pragma comment(lib, "bcrypt.lib")
 #include <shellapi.h>
@@ -18612,6 +18614,7 @@ struct CrossFileSystemBridge
     HRESULT sourceBindingQueryHr = E_NOINTERFACE;
     wil::com_ptr<IFileSystemObjectBinding> destinationBinding;
     HRESULT destinationBindingQueryHr = E_NOINTERFACE;
+    wil::com_ptr<Common::LocalDirectoryMetadata::ILocalDirectoryMetadata> localDirectoryMetadata;
     // I63 B2: Replace at a destination the location opens and cannot identify. Null where the
     // provider has no such contract; Replace is then withheld there.
     wil::com_ptr<IFileSystemExpectedOccupantPublication> expectedOccupantPublication;
@@ -18690,8 +18693,7 @@ struct CrossFileSystemBridge
     std::atomic<HRESULT> firstCollisionSourceRemovalFailure{S_OK};
     bool collisionSourceRemovalFailureSettled = false;
     std::atomic<bool> destinationPublicationUnknown{false};
-    // Set once a created folder could not be bound again by its path (a destination without FileIdInfo, such as the
-    // Samba NAS of I35): this item's remaining created folders count toward a single folder metadata note.
+    // Cache unsupported rebinding on the generic provider path. Local uses its own directory metadata identity.
     std::atomic<bool> createdDirectoryRebindUnsupported{false};
     // Per-file conflicts answered Skip: the file never reached the destination, so for a
     // MOVE the source stays authoritative (no delete) and the transfer ends PARTIAL.
@@ -19109,6 +19111,11 @@ struct CrossFileSystemBridge
         }
         sourceBindingQueryHr      = sourceFs.QueryInterface(__uuidof(IFileSystemObjectBinding), sourceBinding.put_void());
         destinationBindingQueryHr = destinationFs.QueryInterface(__uuidof(IFileSystemObjectBinding), destinationBinding.put_void());
+        if (FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint))
+        {
+            static_cast<void>(
+                destinationFs.QueryInterface(__uuidof(Common::LocalDirectoryMetadata::ILocalDirectoryMetadata), localDirectoryMetadata.put_void()));
+        }
         static_cast<void>(destinationFs.QueryInterface(__uuidof(IFileSystemExpectedOccupantPublication), expectedOccupantPublication.put_void()));
         static_cast<void>(sourceFs.QueryInterface(__uuidof(IFileSystemIdentityDelete), sourceIdentityDelete.put_void()));
         static_cast<void>(sourceFs.QueryInterface(__uuidof(IFileSystemExpectedOccupantPublication), sourceUnidentifiedFacts.put_void()));
@@ -21246,13 +21253,25 @@ struct CrossFileSystemBridge
         return {HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE)};
     }
 
-    // A created folder's identity snapshot, taken from the object its publication returned, which is released here: the
-    // bridge holds no handle on a folder while its children copy (I35: a Samba server refuses every rename inside a folder
-    // another handle holds with DELETE access, and every child's publication is such a rename). Empty when the provider
-    // gives no usable snapshot; the folder then contributes to the task's unrestored folder count.
-    void RecordCreatedDirectoryIdentity(wil::com_ptr<IFileSystemBoundObject> published, std::vector<std::byte>& identity) noexcept
+    using CreatedDirectoryIdentity = std::variant<std::vector<std::byte>, Common::LocalDirectoryMetadata::Identity>;
+
+    [[nodiscard]] static size_t RetainedDirectoryIdentityBytes(const CreatedDirectoryIdentity& identity) noexcept
     {
-        identity.clear();
+        const auto* providerIdentity = std::get_if<std::vector<std::byte>>(&identity);
+        return providerIdentity ? providerIdentity->size() : sizeof(Common::LocalDirectoryMetadata::Identity);
+    }
+
+    // Capture the published folder before releasing its handle. Some SMB servers refuse child
+    // publication while the parent remains open with DELETE access.
+    void RecordCreatedDirectoryIdentity(wil::com_ptr<IFileSystemBoundObject> published, const std::wstring& path, CreatedDirectoryIdentity& identity) noexcept
+    {
+        if (localDirectoryMetadata && published)
+        {
+            Common::LocalDirectoryMetadata::Identity captured{};
+            if (localDirectoryMetadata->CapturePublishedDirectoryIdentity(published.get(), path.c_str(), &captured) == S_OK)
+                identity = captured;
+            return;
+        }
         FileOperations::ObjectBindingResult captured = FileOperations::CaptureReturnedObjectAuthority(std::move(published), destinationPathProfileId);
         if (captured.state == FileOperations::ObjectBindingState::Bound && captured.authority.kind == FILESYSTEM_BOUND_DIRECTORY)
         {
@@ -21265,8 +21284,8 @@ struct CrossFileSystemBridge
     // handle on the folder outlives this call.
     HRESULT EnsureDestinationDirectory(const std::wstring& sourcePath,
                                        std::wstring& destinationPath,
-                                       bool* createdDestination                = nullptr,
-                                       std::vector<std::byte>* createdIdentity = nullptr) noexcept
+                                       bool* createdDestination                  = nullptr,
+                                       CreatedDirectoryIdentity* createdIdentity = nullptr) noexcept
     {
         if (createdDestination != nullptr)
         {
@@ -21274,7 +21293,7 @@ struct CrossFileSystemBridge
         }
         if (createdIdentity != nullptr)
         {
-            createdIdentity->clear();
+            *createdIdentity = {};
         }
         if (! destinationDirOps && ! destinationBinding)
         {
@@ -21363,7 +21382,7 @@ struct CrossFileSystemBridge
                 }
                 if (createdIdentity != nullptr)
                 {
-                    RecordCreatedDirectoryIdentity(std::move(publishedDirectory), *createdIdentity);
+                    RecordCreatedDirectoryIdentity(std::move(publishedDirectory), destinationPath, *createdIdentity);
                 }
                 Debug::Perf::EmitCounter(L"FileOps.Link.ReplaceConditionalCount");
                 return replaceHr;
@@ -21391,7 +21410,7 @@ struct CrossFileSystemBridge
                 }
                 if (createdIdentity != nullptr)
                 {
-                    RecordCreatedDirectoryIdentity(std::move(publishedDirectory), *createdIdentity);
+                    RecordCreatedDirectoryIdentity(std::move(publishedDirectory), destinationPath, *createdIdentity);
                 }
                 return S_OK;
             }
@@ -21435,85 +21454,57 @@ struct CrossFileSystemBridge
         return false;
     }
 
-    // A created folder's basic information, once its children have finished. The bridge holds no handle on the folder
-    // meanwhile, so it binds the folder's path again, no-follow, and writes only through that bound object when it is a
-    // directory whose identity snapshot is the one recorded at publication. A destination that cannot bind it again
-    // (such as a share without FileIdInfo) keeps the copy's times and contributes to one note per task. A path that
-    // no longer names the created folder (renamed away, replaced, removed) is never
-    // written, and the task warns that the folder's metadata was lost.
-    void RestoreCreatedDirectoryMetadata(const std::wstring& sourcePath,
-                                         const std::wstring& destinationPath,
-                                         bool metadataCaptured,
-                                         const FileSystemBasicInformation& basicInfo,
-                                         const std::vector<std::byte>& createdIdentity) noexcept
+    [[nodiscard]] HRESULT RestoreProviderDirectoryMetadata(const std::wstring& path,
+                                                           const FileSystemBasicInformation& basicInfo,
+                                                           const std::vector<std::byte>& identity) noexcept
     {
-        if (! metadataCaptured)
-        {
-            return;
-        }
-#ifdef ENABLE_TESTS
-        MaybePauseBeforeBridgeDirectoryRestoreForSelfTest(destinationPath);
-#endif
-
-        if (createdIdentity.empty() || createdDirectoryRebindUnsupported.load(std::memory_order_acquire))
-        {
-            // No created-directory identity on this route, or a destination that cannot bind a folder again: one
-            // Information note per task (I35 R5.4), not a Warning per directory.
-            task._metadataUnsupportedDirectories.fetch_add(1u, std::memory_order_relaxed);
-            return;
-        }
-
-        // Bound through the destination's own binding: the identity was recorded from its publication, so the binding
-        // exists. This runs once per created folder, on the producer's thread for a folder whose children are all done
-        // when its listing ends, so it stays a bind, a comparison and one write.
-        const uint64_t restoreStartUs = PerfNowUs();
+        if (identity.empty() || createdDirectoryRebindUnsupported.load(std::memory_order_acquire))
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         const FileSystemBindFlags restoreGrant =
             FileOperations::IsLocalFileSystemEndpoint(destinationEndpoint) ? FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA : FILESYSTEM_BIND_PUBLICATION;
         const auto restoreBindFlags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA | restoreGrant);
         wil::com_ptr<IFileSystemBoundObject> bound;
-        const HRESULT bindHr = destinationBinding ? destinationBinding->BindObject(destinationPath.c_str(), restoreBindFlags, bound.put())
-                                                  : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        const HRESULT bindHr =
+            destinationBinding ? destinationBinding->BindObject(path.c_str(), restoreBindFlags, bound.put()) : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         if (bindHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || bindHr == E_NOTIMPL)
-        {
             createdDirectoryRebindUnsupported.store(true, std::memory_order_release);
-            Debug::Perf::Emit(L"fileops.bridge.created_directory.restore_unsupported", L"", PerfElapsedUs(restoreStartUs), 1u, 0u, bindHr);
+        if (FAILED(bindHr) || ! bound)
+            return FAILED(bindHr) ? bindHr : E_UNEXPECTED;
+        const auto rebound = FileOperations::CaptureReturnedObjectAuthority(std::move(bound), destinationPathProfileId);
+        if (rebound.state != FileOperations::ObjectBindingState::Bound)
+            return FAILED(rebound.status) ? rebound.status : E_UNEXPECTED;
+        if (rebound.authority.kind != FILESYSTEM_BOUND_DIRECTORY || rebound.authority.identity.objectId != identity)
+            return HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+        return rebound.authority.boundObject->SetBasicInformation(&basicInfo);
+    }
+
+    // Once the children have settled, restore only through a handle that still identifies the published directory.
+    void RestoreCreatedDirectoryMetadata(const std::wstring& sourcePath,
+                                         const std::wstring& destinationPath,
+                                         bool metadataCaptured,
+                                         const FileSystemBasicInformation& basicInfo,
+                                         const CreatedDirectoryIdentity& createdIdentity) noexcept
+    {
+        if (! metadataCaptured)
+            return;
+#ifdef ENABLE_TESTS
+        MaybePauseBeforeBridgeDirectoryRestoreForSelfTest(destinationPath);
+#endif
+        const uint64_t restoreStartUs = PerfNowUs();
+        const auto* local             = std::get_if<Common::LocalDirectoryMetadata::Identity>(&createdIdentity);
+        const HRESULT hr              = local ? localDirectoryMetadata->RestorePublishedDirectoryMetadata(destinationPath.c_str(), local, &basicInfo)
+                                              : RestoreProviderDirectoryMetadata(destinationPath, basicInfo, std::get<std::vector<std::byte>>(createdIdentity));
+        task._perf.bridgeDirectoryRestoreUs.fetch_add(PerfElapsedUs(restoreStartUs), std::memory_order_relaxed);
+        task._perf.bridgeDirectoryRestoreCount.fetch_add(1u, std::memory_order_relaxed);
+        if (hr == E_NOTIMPL || hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+        {
+            Debug::Perf::Emit(L"fileops.bridge.created_directory.restore_unsupported", L"", PerfElapsedUs(restoreStartUs), 1u, 0u, hr);
             task._metadataUnsupportedDirectories.fetch_add(1u, std::memory_order_relaxed);
             return;
         }
-        FileOperations::ObjectBindingResult rebound{};
-        if (SUCCEEDED(bindHr) && bound)
-        {
-            rebound = FileOperations::CaptureReturnedObjectAuthority(std::move(bound), destinationPathProfileId);
-        }
-        const bool sameObject = rebound.state == FileOperations::ObjectBindingState::Bound && rebound.authority.kind == FILESYSTEM_BOUND_DIRECTORY &&
-                                rebound.authority.identity.objectId == createdIdentity;
-        if (! sameObject)
-        {
-            const HRESULT refusal = rebound.state == FileOperations::ObjectBindingState::Bound
-                                        ? HRESULT_FROM_WIN32(ERROR_FILE_INVALID)
-                                        : (FAILED(bindHr) ? bindHr : (FAILED(rebound.status) ? rebound.status : E_UNEXPECTED));
-            Debug::Perf::Emit(L"fileops.bridge.created_directory.restore_refused", L"", PerfElapsedUs(restoreStartUs), 1u, 0u, refusal);
-            task.RecordDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
-                                  refusal,
-                                  L"metadata.basic.lost",
-                                  L"The created destination folder was renamed, replaced or removed before its children completed; its times and "
-                                  L"attributes were not restored.",
-                                  FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_METADATA_LOST_BASIC},
-                                  sourcePath,
-                                  destinationPath);
-            return;
-        }
-
-        const HRESULT hr = rebound.authority.boundObject->SetBasicInformation(&basicInfo);
-        rebound.authority.boundObject.reset();
-        task._perf.bridgeDirectoryRestoreUs.fetch_add(PerfElapsedUs(restoreStartUs), std::memory_order_relaxed);
-        task._perf.bridgeDirectoryRestoreCount.fetch_add(1u, std::memory_order_relaxed);
         if (FAILED(hr))
         {
             Debug::Perf::Emit(L"fileops.bridge.created_directory.restore_refused", L"", PerfElapsedUs(restoreStartUs), 1u, 0u, hr);
-        }
-        if (FAILED(hr) && hr != E_NOTIMPL && hr != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
-        {
             task.RecordDiagnostic(FileOperationState::DiagnosticSeverity::Warning,
                                   hr,
                                   L"metadata.basic.lost",
@@ -21521,10 +21512,6 @@ struct CrossFileSystemBridge
                                   FileOperationState::LocalizedDiagnosticText{IDS_FILEOPS_NOTE_METADATA_LOST_BASIC},
                                   sourcePath,
                                   destinationPath);
-        }
-        else if (FAILED(hr))
-        {
-            task._metadataUnsupportedDirectories.fetch_add(1u, std::memory_order_relaxed);
         }
     }
 
@@ -26315,7 +26302,7 @@ struct CrossFileSystemBridge
 
         ManagedSourceCleanupRecord managedDirectoryCleanup{};
         bool createdDestination = false;
-        std::vector<std::byte> createdDestinationIdentity; // charged to retainedMetadataBytes
+        CreatedDirectoryIdentity createdDestinationIdentity; // charged to retainedMetadataBytes
         FileSystemBasicInformation directoryBasicInfo{};
         bool directoryMetadataCaptured = false;
         bool directoryMetadataRestored = false;
@@ -26659,8 +26646,9 @@ struct CrossFileSystemBridge
         {
             return hr;
         }
-        NoteTraversalMetadataRetained(frame.createdDestinationIdentity.size());
-        frame.retainedMetadataBytes = AddRetainedBytes(frame.retainedMetadataBytes, frame.createdDestinationIdentity.size());
+        const size_t identityBytes = RetainedDirectoryIdentityBytes(frame.createdDestinationIdentity);
+        NoteTraversalMetadataRetained(identityBytes);
+        frame.retainedMetadataBytes = AddRetainedBytes(frame.retainedMetadataBytes, identityBytes);
 
         frame.directoryMetadataCaptured = CaptureCreatedDirectoryMetadata(sourcePath, destinationPath, frame.createdDestination, frame.directoryBasicInfo);
         frame.started                   = true; // from here on the pop restores the created directory's metadata
@@ -27049,7 +27037,7 @@ struct CrossFileSystemBridge
             std::wstring destinationPath;
             bool metadataCaptured = false;
             FileSystemBasicInformation basicInfo{};
-            std::vector<std::byte> createdDestinationIdentity;
+            CreatedDirectoryIdentity createdDestinationIdentity;
             ManagedSourceCleanupRecord sourceCleanup;
             uint64_t retentionGenerationBefore = 0u;
             uint64_t cleanupMetadataBytes      = 0u;
@@ -27147,7 +27135,7 @@ struct CrossFileSystemBridge
                     ReportCompletedDirectory(directory->sourcePath, directory->destinationPath);
                 if (! complete && directory->parent)
                     directory->parent->complete.store(false, std::memory_order_release);
-                std::vector<std::byte>().swap(directory->createdDestinationIdentity);
+                directory->createdDestinationIdentity = {};
                 if (directory->parkedMetadataBytes != 0u)
                 {
                     ReleaseTraversalMetadata(directory->parkedMetadataBytes);
@@ -27378,7 +27366,7 @@ struct CrossFileSystemBridge
             uint64_t retainedMetadataBytes = 0u;
             bool metadataReserved          = false;
             bool createdDestination        = false;
-            std::vector<std::byte> createdDestinationIdentity; // charged to retainedMetadataBytes
+            CreatedDirectoryIdentity createdDestinationIdentity; // charged to retainedMetadataBytes
             FileSystemBasicInformation directoryBasicInfo{};
             bool directoryMetadataCaptured = false;
             bool directoryMetadataRestored = false;
@@ -27493,9 +27481,9 @@ struct CrossFileSystemBridge
                 {
                     // Children are still pending: the parked completion keeps its path text and
                     // metadata, so it stays charged (O(depth + directories with in-flight children)).
-                    frame.completion->parkedMetadataBytes =
-                        AddRetainedBytes(AddRetainedBytes(RetainedPathBytes(frame.sourcePath, frame.destinationPath), sizeof(FileSystemBasicInformation)),
-                                         AddRetainedBytes(frame.completion->createdDestinationIdentity.size(), frame.completion->cleanupMetadataBytes));
+                    frame.completion->parkedMetadataBytes = AddRetainedBytes(
+                        AddRetainedBytes(RetainedPathBytes(frame.sourcePath, frame.destinationPath), sizeof(FileSystemBasicInformation)),
+                        AddRetainedBytes(RetainedDirectoryIdentityBytes(frame.completion->createdDestinationIdentity), frame.completion->cleanupMetadataBytes));
                     NoteTraversalMetadataRetained(frame.completion->parkedMetadataBytes);
                     parkedDirectoriesMax = (std::max)(parkedDirectoriesMax, parkedDirectories.fetch_add(1u, std::memory_order_acq_rel) + 1u);
                 }
@@ -27567,8 +27555,9 @@ struct CrossFileSystemBridge
                 return hr;
             }
             ++directoryEnsureCount;
-            NoteTraversalMetadataRetained(frame.createdDestinationIdentity.size());
-            frame.retainedMetadataBytes = AddRetainedBytes(frame.retainedMetadataBytes, frame.createdDestinationIdentity.size());
+            const size_t identityBytes = RetainedDirectoryIdentityBytes(frame.createdDestinationIdentity);
+            NoteTraversalMetadataRetained(identityBytes);
+            frame.retainedMetadataBytes = AddRetainedBytes(frame.retainedMetadataBytes, identityBytes);
 
             frame.directoryMetadataCaptured = CaptureCreatedDirectoryMetadata(currentSource, currentDest, frame.createdDestination, frame.directoryBasicInfo);
             frame.started                   = true;

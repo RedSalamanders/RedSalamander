@@ -5940,6 +5940,7 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
     e.sourcePane      = sourcePane;
     e.destinationPane = destinationPane;
     e.sourcePaths     = task->_sourcePaths;
+    e._outcomePositions.resize(e.operation == FILESYSTEM_CREATE_DIRECTORY ? 1u : e.sourcePaths.size());
     {
         std::scoped_lock lock(task->_sourceItemStatusMutex);
         e.itemOutcomes.reserve(task->_sourceItemResultBuilders.size());
@@ -5959,6 +5960,8 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
                     .finalSourcePath       = std::filesystem::path(result.finalSourcePath),
                     .finalDestinationPath  = std::filesystem::path(result.finalDestinationPath),
                 });
+                if (result.sourceIndex < e._outcomePositions.size())
+                    e._outcomePositions[result.sourceIndex] = e.itemOutcomes.size();
             }
         }
     }
@@ -6010,15 +6013,6 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
 
     PaneState& src            = sourcePane == Pane::Left ? _leftPane : _rightPane;
     DirectoryInfoCache& cache = DirectoryInfoCache::GetInstance();
-
-    std::vector<const FileOperationItemOutcome*> outcomesByIndex(e.operation == FILESYSTEM_CREATE_DIRECTORY ? 1u : task->_sourcePaths.size());
-    for (const FileOperationItemOutcome& outcome : e.itemOutcomes)
-    {
-        if (outcome.sourceIndex < outcomesByIndex.size())
-            outcomesByIndex[outcome.sourceIndex] = &outcome;
-    }
-    const auto outcomeForIndex = [&](size_t index) noexcept -> const FileOperationItemOutcome*
-    { return index < outcomesByIndex.size() ? outcomesByIndex[index] : nullptr; };
 
     const auto sameRoute =
         [](std::wstring_view leftPlugin, std::wstring_view leftInstance, std::wstring_view rightPlugin, std::wstring_view rightInstance) noexcept
@@ -6078,7 +6072,7 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
                 std::unordered_set<std::filesystem::path> destinationParents;
                 for (size_t index = 0; index < task->_sourcePaths.size(); ++index)
                 {
-                    const auto* outcome                  = outcomeForIndex(index);
+                    const auto* outcome                  = e.OutcomeForSource(index);
                     const bool skipped                   = outcome && outcome->completion == FileOperations::ItemCompletion::Skipped;
                     const bool sourceRemoved             = outcome && outcome->sourceDisposition == FileOperations::SourceDisposition::Removed;
                     const bool published                 = outcome && outcome->publication == FileOperations::PublicationState::Published;
@@ -6131,7 +6125,7 @@ void FolderWindow::ApplyFileOperationCompletion(uint64_t taskId, HRESULT hr, uns
                 if (! plans || plans->size() != 1u)
                     break;
                 const auto* create  = std::get_if<FileOperations::CreateDirectoryAdmission>(&plans->front());
-                const auto* outcome = outcomeForIndex(0u);
+                const auto* outcome = e.OutcomeForSource(0u);
                 if (! create || ! outcome || ! create->endpoint.pathIdentity ||
                     (outcome->publication != FileOperations::PublicationState::Published && outcome->publication != FileOperations::PublicationState::Unknown))
                     break;

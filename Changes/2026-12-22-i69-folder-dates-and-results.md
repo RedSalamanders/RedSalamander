@@ -1,0 +1,1 @@
+- Restore folder dates after Bridge Copy and Managed Move to Windows network shares that report a usable directory file index. Compare Directories and the pane refresh use the same per-item completion index to find the paths that actually changed.

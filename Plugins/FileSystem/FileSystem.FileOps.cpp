@@ -7010,7 +7010,7 @@ struct LocalCreatedDirectory final
     // The published object is the stage itself: its handle, which has DELETE access, closes when this function
     // returns. The walker keeps the path and the identity recorded while that handle is still open.
     created.path             = destination.display;
-    const HRESULT identityHr = CaptureLocalDirectoryIdentity(publishedAuthority.get(), destination.display, created.identity);
+    const HRESULT identityHr = CaptureLocalDirectoryIdentity(publishedAuthority.get(), destination.display.c_str(), created.identity);
     if (FAILED(identityHr))
     {
         created.identity = {};

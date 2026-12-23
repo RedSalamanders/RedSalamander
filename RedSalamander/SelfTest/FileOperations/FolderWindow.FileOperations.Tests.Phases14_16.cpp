@@ -1338,9 +1338,20 @@ case SelfTestState::Step::Phase16_RemoteS3FileOps:
             return false;
         }
 
-        if (FAILED(itDirMove->second.hr))
+        // The current S3 route has no bound source for host-managed removal.
+        const CompletedTaskInfo& move = itDirMove->second;
+        if (move.hr != S_FALSE || move.sourceItemResults.size() != 1u || ! move.sourceItemResults.front().has_value())
         {
-            Fail(std::format(L"Phase16_RemoteS3FileOps remote->local directory move failed: 0x{:08X}.", static_cast<unsigned long>(itDirMove->second.hr)));
+            Fail(std::format(L"Phase16_RemoteS3FileOps expected a Copy-only directory Move result (hr=0x{:08X}, items={}).",
+                             static_cast<unsigned long>(move.hr),
+                             move.sourceItemResults.size()));
+            return true;
+        }
+        const auto& item = move.sourceItemResults.front().value();
+        if (item.strategy != FileOperations::OperationStrategy::CopyOnly || item.completion != FileOperations::ItemCompletion::Completed ||
+            item.publication != FileOperations::PublicationState::Published || item.sourceDisposition != FileOperations::SourceDisposition::Retained)
+        {
+            Fail(L"Phase16_RemoteS3FileOps directory Move did not report a published copy and a retained source.");
             return true;
         }
 
@@ -1352,18 +1363,17 @@ case SelfTestState::Step::Phase16_RemoteS3FileOps:
             return true;
         }
 
-        if (PathExistsFsIo(remoteIo, std::filesystem::path(state.remoteS3UploadedDirConn)))
-        {
-            Fail(L"Phase16_RemoteS3FileOps remote directory move left the source directory behind.");
-            return true;
-        }
-
+        const auto remoteSourceFile = std::filesystem::path(state.remoteS3UploadedDirConn) / L"nested" / L"dir-payload.txt";
+        const auto expectedPayload  = state.remoteS3Payload + "-dir";
+        std::string remoteDirText;
         std::string localDirText;
-        if (! ReadFileTextFsIo(localIo, state.remoteS3DirMovedFile, localDirText) || localDirText != state.remoteS3Payload + "-dir")
+        if (! ReadFileTextFsIo(remoteIo, remoteSourceFile, remoteDirText) || remoteDirText != expectedPayload ||
+            ! ReadFileTextFsIo(localIo, state.remoteS3DirMovedFile, localDirText) || localDirText != expectedPayload)
         {
-            Fail(L"Phase16_RemoteS3FileOps local directory move verification failed.");
+            Fail(L"Phase16_RemoteS3FileOps Copy-only directory Move could not verify both the S3 original and the local copy.");
             return true;
         }
+        AppendLog(L"Live S3-to-Local directory Move verified the published copy and retained original.");
 
         state.taskA = StartFileOperationAndGetId(state.fileOps,
                                                  FILESYSTEM_DELETE,
