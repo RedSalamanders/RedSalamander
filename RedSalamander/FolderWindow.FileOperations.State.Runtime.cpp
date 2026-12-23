@@ -2804,6 +2804,7 @@ bool FolderWindow::FileOperationState::ExecuteCompletedRetainedSourceAction(uint
 
     const std::filesystem::path firstPath   = summary.exactRetainedSourceItems.front().providerPath;
     const std::filesystem::path firstParent = firstPath.parent_path();
+    // Recovery can run inside a UI Automation menu dispatch. Let the address bar paint after the callback returns.
     if (firstParent.empty() || FAILED(_owner.ExecuteInPaneLocation(summary.sourcePane,
                                                                    summary.sourcePluginId,
                                                                    summary.sourcePluginShortId,
@@ -2811,7 +2812,8 @@ bool FolderWindow::FileOperationState::ExecuteCompletedRetainedSourceAction(uint
                                                                    firstParent,
                                                                    firstPath.filename().wstring(),
                                                                    0u,
-                                                                   true)))
+                                                                   true,
+                                                                   FolderWindow::PanePaint::Deferred)))
     {
         return false;
     }

@@ -1845,6 +1845,8 @@ Cut-again rebind the complete set on click and compare object identities; one mi
 aborts the action and shows a warning. The current `CF_HDROP` Cut-again action is shown only for the
 Local file provider. Cut-again publishes a new cut payload as an explicit user action; it never
 simulates restoration of the old clipboard sequence.
+Retained-source navigation queues its pane paint so the action can finish inside the menu callback,
+including when a Windows UI Automation client invokes the command.
 
 A live card may render its worker's final status before the completed summary is published. Recovery
 readiness requires that exact task's published summary and its completed popup projection. Validation MUST wait

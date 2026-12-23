@@ -1,0 +1,1 @@
+- Fixed **Cut retained items again** so a UI Automation menu invocation can complete recovery and publish the exact retained files to the clipboard.
