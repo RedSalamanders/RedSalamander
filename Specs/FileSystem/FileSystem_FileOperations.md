@@ -161,7 +161,8 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     same-size-and-date choice. Compare the displayed relations on each later pair. A different
     relation or loss of eligibility requires a fresh decision before any saved answer can apply.
     A new comparison choice replaces the old comparison. Selecting a different explicit collision
-    rule retires the remembered comparison. A one-item answer preserves it.
+    rule or issuing a new eligible **Apply to all** answer retires the remembered comparison.
+    A one-item answer preserves it.
     All task-wide source-removal rules require stable file identities and revisions on both sides
     of each pair. A pair with only corroborated identity may still qualify for the one-file action.
     **Delete source files with matching names…** requires a separate confirmation with Cancel
@@ -1346,9 +1347,8 @@ a worker); a stop releases abandoned queued work so every created directory is s
 first. Folder-on-folder merge never overwrites the metadata of the pre-existing destination
 directory. Restoration is deepest-first and reaches only the directory the operation created. A
 publication rename may clear staging-only Hidden/Temporary state; ordinary source attributes and
-timestamps are therefore applied once more after publication, through an identity-checked reopen of
-the path: the Local provider's walker compares the FileIdInfo identity or file index it recorded, the
-host bridge binds the path again and compares the identity snapshot it recorded (both below).
+timestamps are therefore applied once more after publication through an identity-checked reopen.
+The Local provider uses the same folder check for native and bridge transfers.
 
 **Local walker: no handle on a created directory (I35, NAS nested Copy, 2026-10-12).** The Local
 provider's walker holds no handle on a directory it created while that directory's children copy.
@@ -1380,20 +1380,16 @@ links or security. `R4T5_LocalCopyHoldsNoDirectoryHandle`, `R4T6_LocalDirectoryR
 and `R0fSmb_NestedTreeCopyToShare` guard this.
 
 **Host bridge: no handle on a created directory (I35, NAS Copy and Managed Move, 2026-10-12).** The
-host bridge (a cross-provider Copy, Verify On, a Managed Move) follows the same rule, through the ABI:
-the object a created directory's publication returns is released at once, and the bridge keeps only its
-identity snapshot (the provider's object id, `FileSystemBoundObjectSnapshot::objectId`). The same Samba
-server refused each child's stage publication inside a directory the bridge still held, so a bridge Copy
-or a Managed Move to it ended with `bridge.publication.unknown` and a visible stage, even for a flat
-folder. When the directory's children have finished, the bridge binds its path again, no-follow, through
-the destination's `IFileSystemObjectBinding`. For Local, request `FILESYSTEM_BIND_RESTORE_DIRECTORY_METADATA`
-with no-follow and read-metadata access, without Delete. Other providers use the publication grant.
-Write basic information only to the same plain directory. If the destination cannot identify
-the created directory again, leave its current dates alone. Count each affected folder once
-in the task's `metadata.directory.unsupported` note. An unsupported identity lookup on a plain
-folder can suppress later lookups for the same walk. A different folder, file or junction at
-that path must never suppress unrelated restores. Leave the replacement untouched and warn
-`metadata.basic.lost` for that folder. `R4T7_BridgeCopyHoldsNoDirectoryHandle`,
+host bridge releases the created directory's publication handle before processing its children.
+For a Local destination, the built-in provider captures and checks the same directory identity
+as its native walker, including the metadata-only file index fallback. Other providers record
+`FileSystemBoundObjectSnapshot::objectId` at publication and bind the path again without
+following the leaf. The bridge restores basic information only after the children settle and
+the identity matches the plain directory it created. If the destination cannot identify the
+directory, leave its dates alone and count it once in the task's `metadata.directory.unsupported`
+note. An unsupported bind in the generic provider path can suppress later binds for the same
+walk. A different folder, file or junction must remain untouched. Warn `metadata.basic.lost`
+for that folder and continue unrelated restores. `R4T7_BridgeCopyHoldsNoDirectoryHandle`,
 `R4T8_BridgeDirectoryRestoreChecksIdentity`, `R0fSmb_BridgeTreeCopyToShare` and
 `R0fSmb_ManagedMoveTreeToShare` guard this.
 

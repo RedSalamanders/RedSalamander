@@ -2449,7 +2449,9 @@ state that the checkbox never repeats Delete this source file.
 
 The same-comparison choice repeats only when both displayed relations match. A match for a
 smaller, older source requires another smaller, older source. A change to either relation
-opens a fresh question, including when a checkbox answer is remembered.
+opens a fresh question while the rule is active, including when an earlier checkbox answer
+is remembered. A one-item answer keeps the rule active. A different collision rule or a new
+eligible **Apply to all** answer replaces it.
 Agreeing rules apply once. A disagreement opens a fresh question even when a direct
 checkbox choice is remembered. The Issues pane counts accepted applications by their
 originating rule. The finished card counts completed or skipped work and confirmed source

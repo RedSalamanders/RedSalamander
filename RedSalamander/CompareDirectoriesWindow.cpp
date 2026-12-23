@@ -2770,15 +2770,13 @@ void CompareDirectoriesWindow::OnFolderWindowFileOperationCompleted(const Folder
         const std::filesystem::path& src = e.sourcePaths[index];
         _session->InvalidateForAbsolutePath(src, true);
 
-        const auto outcome =
-            std::ranges::find_if(e.itemOutcomes, [index](const FolderWindow::FileOperationItemOutcome& item) noexcept { return item.sourceIndex == index; });
-        if (outcome != e.itemOutcomes.end() && outcome->publication != FileOperations::PublicationState::Published &&
-            outcome->publication != FileOperations::PublicationState::Unknown)
+        const auto* outcome = e.OutcomeForSource(index);
+        if (outcome && outcome->publication != FileOperations::PublicationState::Published && outcome->publication != FileOperations::PublicationState::Unknown)
         {
             continue;
         }
 
-        if (outcome != e.itemOutcomes.end() && ! outcome->finalDestinationPath.empty())
+        if (outcome && ! outcome->finalDestinationPath.empty())
         {
             _session->InvalidateForAbsolutePath(outcome->finalDestinationPath, true);
         }

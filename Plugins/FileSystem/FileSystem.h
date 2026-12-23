@@ -26,6 +26,7 @@
 #pragma warning(pop)
 
 #include "FileSystemRouteProviderBase.h"
+#include "LocalDirectoryMetadata.h"
 #include "PlugInterfaces/DriveInfo.h"
 #include "PlugInterfaces/FileSystem.h"
 #include "PlugInterfaces/Informations.h"
@@ -120,6 +121,7 @@ class FileSystem final : public IFileSystem,
                          public IFileSystemMoveWithExpectedSource,
                          public FileSystemRouteCapabilitiesBase,
                          public IFileSystemObjectBinding,
+                         public Common::LocalDirectoryMetadata::ILocalDirectoryMetadata,
                          public IFileSystemCorroboratedRename,
                          public IFileSystemExpectedOccupantPublication,
                          public IFileSystemIdentityDelete,
@@ -268,6 +270,12 @@ public:
 
     HRESULT STDMETHODCALLTYPE GetPathCapabilities(const wchar_t* path, FileSystemOperation operation, const char** jsonUtf8) noexcept override;
     HRESULT STDMETHODCALLTYPE BindObject(const wchar_t* path, FileSystemBindFlags flags, IFileSystemBoundObject** bound) noexcept override;
+    HRESULT STDMETHODCALLTYPE CapturePublishedDirectoryIdentity(IFileSystemBoundObject* published,
+                                                                const wchar_t* path,
+                                                                Common::LocalDirectoryMetadata::Identity* identity) noexcept override;
+    HRESULT STDMETHODCALLTYPE RestorePublishedDirectoryMetadata(const wchar_t* path,
+                                                                const Common::LocalDirectoryMetadata::Identity* identity,
+                                                                const FileSystemBasicInformation* info) noexcept override;
     HRESULT STDMETHODCALLTYPE CaptureCorroboratedRenameSource(const wchar_t* path,
                                                               const FileSystemOptions* options,
                                                               IFileSystemCorroboratedRenameSource** source) noexcept override;

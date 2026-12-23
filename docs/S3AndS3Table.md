@@ -68,6 +68,7 @@ Notes and limitations:
 
 Cross-filesystem transfers require both providers to support the selected direction.
 If safe removal is unavailable, the task can offer to copy and keep the original.
+A Move from S3 to a local disk uses this choice. The files remain in S3 after the copy.
 
 ### `s3table:`
 

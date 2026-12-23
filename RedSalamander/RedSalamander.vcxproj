@@ -356,6 +356,7 @@
     <ClInclude Include="ConnectionProfileUtils.h" />
     <ClInclude Include="..\Common\FileSystemPathIdentity.h" />
     <ClInclude Include="..\Common\FileSystemRouteContract.h" />
+    <ClInclude Include="..\Common\LocalDirectoryMetadata.h" />
     <ClInclude Include="..\Common\LocalFileIdentity.h" />
     <ClInclude Include="..\Common\LocalSearchIndexCore.h" />
     <ClInclude Include="..\Common\SearchServiceBroker.h" />

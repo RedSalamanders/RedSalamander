@@ -1075,6 +1075,7 @@ private:
         bool smallPublishedFact       = false;
         bool heldFileContent          = false;
         bool heldFilePublishing       = false;
+        unsigned smallCaptureAttempts = 0u;
         ULONGLONG publicationTick     = 0u;
         const auto smallResult        = scope.Run(FILESYSTEM_COPY,
                                                   state.fsDummy,
@@ -1090,11 +1091,12 @@ private:
                 publicationTick = now;
             if (now - publicationTick < 650u)
                 return;
-            publicationObserved = true;
+            ++smallCaptureAttempts;
             operations->DebugEnsurePopupVisibleForSelfTest();
             const HWND popup = operations->GetPopupHwndForSelfTest();
             PopupLayoutDebugSnapshot painted{};
-            painted.taskId = running._taskId;
+            painted.taskId     = running._taskId;
+            heldFilePublishing = false;
             RedrawWindow(popup, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
             if (popup && DebugGetFileOperationsPopupLayoutSnapshot(popup, painted))
             {
@@ -1130,14 +1132,26 @@ private:
                                                                                                    .expectedColor         = color(file.fillColor),
                                                                                                    .tolerance             = 12u,
                                                                                                    .minimumMatchingPixels = 4u}}};
-                    smallFrameCaptured = SUCCEEDED(RedSalamander::TestSupport::SaveWindowScreenshot(popup, output / L"bridge-small-publishing.png", probes));
-                    AppendLog(std::format(L"FolderLiveProgressFrame: route=bridge-small stage=publishing task={} file={} bytes={}/{} determinate={} pixels={}",
+                    const auto captureName  = smallCaptureAttempts == 1u ? std::wstring(L"bridge-small-publishing.png")
+                                                                         : std::format(L"bridge-small-publishing-attempt-{}.png", smallCaptureAttempts);
+                    const HRESULT captureHr = RedSalamander::TestSupport::SaveWindowScreenshot(popup, output / captureName, probes);
+                    smallFrameCaptured      = SUCCEEDED(captureHr);
+                    const RECT& bounds      = probes[0].clientBounds;
+                    AppendLog(std::format(L"FolderLiveProgressFrame: route=bridge-small stage=publishing task={} file={} bytes={}/{} determinate={} "
+                                          L"attempt={} hr=0x{:08X} bounds=[{},{},{},{}] pixels={}",
                                           running._taskId,
                                           file.sourcePath,
                                           file.completedBytes,
                                           file.totalBytes,
                                           file.determinate,
+                                          smallCaptureAttempts,
+                                          static_cast<unsigned long>(captureHr),
+                                          bounds.left,
+                                          bounds.top,
+                                          bounds.right,
+                                          bounds.bottom,
                                           probes[0].matchedPixels));
+                    break;
                 }
                 AppendLog(std::format(L"FolderLiveProgressSmallPublication: task={} rows={} knownMeter={} publishedCount={} countKnown={} heldContent={}",
                                       running._taskId,
@@ -1146,9 +1160,14 @@ private:
                                       running._copiedFileCount.load(std::memory_order_acquire),
                                       running._copiedFileCountKnown.load(std::memory_order_acquire),
                                       heldFileContent));
-                if (! smallFrameCaptured)
-                    static_cast<void>(RedSalamander::TestSupport::SaveWindowScreenshot(popup, output / L"bridge-small-publishing-diagnostic.png"));
             }
+            // An owned capture can encounter a stale frame while the popup settles. Re-read
+            // the painted geometry on the next pump while the same publication is still held.
+            if (! smallFrameCaptured && smallCaptureAttempts < 3u && GetTickCount64() - publicationTick < 3'500u)
+                return;
+            if (! smallFrameCaptured && popup)
+                static_cast<void>(RedSalamander::TestSupport::SaveWindowScreenshot(popup, output / L"bridge-small-publishing-diagnostic.png"));
+            publicationObserved = true;
             ReleaseFileOpsLiveOutputPublishedPauseForSelfTest();
         });
         ReleaseFileOpsLiveOutputPublishedPauseForSelfTest();

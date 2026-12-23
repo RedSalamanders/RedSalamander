@@ -164,27 +164,11 @@ struct LocalDeleteManifestListing final
                                                       const LocalDeleteManifest* manifest  = nullptr,
                                                       BY_HANDLE_FILE_INFORMATION* observed = nullptr) noexcept;
 
-// I35 NAS nested Copy: which object a folder the Local Copy walker created is. The walker keeps this and the
-// folder's path, never a handle, while the folder's children copy, and finds the folder again with them to
-// restore its basic information (FileSystem.cpp).
-struct LocalDirectoryIdentity final
-{
-    enum class Proof : uint8_t
-    {
-        None,      // not recorded: the folder's basic information is not restored
-        FileId,    // FileIdInfo: the volume serial number and the 128-bit file id
-        FileIndex, // no FileIdInfo: the volume serial number and the nonzero 64-bit file index
-    };
-
-    Proof proof                 = Proof::None;
-    uint64_t volumeSerialNumber = 0u;
-    FILE_ID_128 fileId{};
-    uint64_t fileIndex = 0u;
-};
+using LocalDirectoryIdentity = Common::LocalDirectoryMetadata::Identity;
 
 // Right after publication, while `published` still holds the folder at `path` open: its persistent FileIdInfo
 // identity when it has one, otherwise the volume serial number and nonzero file index of that open handle.
-[[nodiscard]] HRESULT CaptureLocalDirectoryIdentity(IFileSystemBoundObject* published, const std::wstring& path, LocalDirectoryIdentity& identity) noexcept;
+[[nodiscard]] HRESULT CaptureLocalDirectoryIdentity(IFileSystemBoundObject* published, const wchar_t* path, LocalDirectoryIdentity& identity) noexcept;
 
 // Opens `path` again for attribute access only (no DELETE, sharing everything, no-follow) and writes `info` through
 // that handle only when it is a folder, not a reparse point, with `identity`. Changes nothing otherwise and returns

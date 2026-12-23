@@ -10,10 +10,10 @@ v7.0.48 was a reliability and data-safety release. This drop is a product releas
 
 - A built-in **Terminal** in either pane and in one floating window with tabs. The old bottom command line is gone.
 - A global **Command Palette** (`Ctrl+Shift+P`) that works from panes, previews, and terminals.
-- **Move within the same volume, share, server, or cloud drive is now a rename.** Moving a large folder on one disk finishes at once instead of copying every byte.
+- **Move can use native rename.** Moving a folder on one disk can finish without copying its contents. Remote support depends on the provider and the source and destination.
 - **Copy and Move no longer open a dialog first.** `F5` / `F6` start immediately; `Shift+F5` / `Shift+F6` open the options surface.
 - Optional **content verification after copy**, with the source kept when verification fails.
-- **FTP, SFTP, SCP, Amazon S3, Google Drive, Microsoft Drive and SMB shares are now full destinations**, and Cancel works even when a server stops answering.
+- **FTP, SFTP, SCP, Amazon S3, Google Drive, Microsoft Drive and SMB shares can receive files.** Available actions depend on the connection and transfer route.
 - Each pane keeps a persistent **current item** that is independent from selection. `Space`, `Insert`, and `Esc` follow that model.
 - Reorganized menus, split item/background context menus, and a searchable encoding picker in Viewer Text.
 - A brief **theme overlay** when cycling themes, and optional pointer-driven pane focus.
@@ -165,8 +165,8 @@ Every non-empty pane now has exactly one **current item** (the keyboard cursor).
 
 ## Remote, cloud, and archive locations
 
-- **FTP, SFTP and SCP**: full read/write destinations, with same-connection rename for files and folders. Uploads stage first and only then replace the target, so an interrupted upload can no longer destroy the file it was replacing. A server that cannot report a file's size can no longer be used as a Copy or Move destination, because a truncated upload could not be detected there.
-- **Amazon S3**: creating a folder writes a real prefix marker; recursive delete re-checks until the prefix is empty; deletes and rollbacks are pinned to the exact object version observed, so a file replaced by another client is never overwritten or removed. Versioned buckets get delete markers, and public buckets can be browsed anonymously.
+- **FTP, SFTP and SCP** can rename files and folders on the same connection when the server allows it. Uploads stage the incoming file before publication. A server must report the staged size so RedSalamander can detect a truncated upload.
+- **Amazon S3** writes a prefix marker for a new folder. Recursive Delete processes listed objects, and a later arrival can keep the folder visible. RedSalamander rechecks the current object before removal or replacement. The S3 guide describes the remaining race for concurrent writes with the same ETag and how to inspect uncertain results. [S3 and S3 Table](../S3AndS3Table.md)
 - **Microsoft Drive / OneDrive**: same-drive Move is a server-side move by item ID. Delete is a Recycle Bin operation. Ranged downloads validate the returned range, so a shifted response can no longer corrupt a copy.
 - **Google Drive**: full destination with server-side copy, native move and rename. A retried request can no longer create a duplicate folder or copy, and duplicate names are disambiguated rather than guessed.
 - **MTP devices**: object identity is now exact, so recovery and overwrite can never act on the wrong object. Move remains copy-and-keep-source.

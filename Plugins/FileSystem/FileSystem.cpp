@@ -6412,10 +6412,10 @@ namespace
 {
 // The self-test injection that emulates a redirector without FileIdInfo (the NAS probed on 2026-10-11) for every
 // path at or below its root.
-[[nodiscard]] bool LocalDirectoryFileIdUnsupportedForSelfTest([[maybe_unused]] const std::wstring& path) noexcept
+[[nodiscard]] bool LocalDirectoryFileIdUnsupportedForSelfTest([[maybe_unused]] const wchar_t* path) noexcept
 {
 #if defined(ENABLE_TESTS)
-    if (IsBindIdentityUnsupportedForSelfTest(path.c_str()))
+    if (IsBindIdentityUnsupportedForSelfTest(path))
     {
         Debug::Perf::EmitCounter(L"FileOps.Local.DirectoryIdentityUnsupportedInjected");
         return true;
@@ -6556,7 +6556,7 @@ struct LocalRenameSourceCapture final
 
     LocalObjectIdentityPayload exact{};
     const HRESULT exactHr =
-        LocalDirectoryFileIdUnsupportedForSelfTest(path) ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) : QueryExactLocalObjectIdentity(directory, exact);
+        LocalDirectoryFileIdUnsupportedForSelfTest(path.c_str()) ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) : QueryExactLocalObjectIdentity(directory, exact);
     if (exactHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
         return QueryLocalDirectoryFileIndex(directory, identity);
     if (FAILED(exactHr))
@@ -6897,9 +6897,7 @@ HRESULT FileSystemInternal::ValidateLocalVolumeFileSize(HANDLE destination, uint
     return ClassifyLocalVolumeFileSize(fileSystemName.data(), sizeBytes);
 }
 
-HRESULT FileSystemInternal::CaptureLocalDirectoryIdentity(IFileSystemBoundObject* published,
-                                                          const std::wstring& path,
-                                                          LocalDirectoryIdentity& identity) noexcept
+HRESULT FileSystemInternal::CaptureLocalDirectoryIdentity(IFileSystemBoundObject* published, const wchar_t* path, LocalDirectoryIdentity& identity) noexcept
 {
     identity = {};
     if (published == nullptr)
@@ -6949,7 +6947,8 @@ HRESULT FileSystemInternal::RestoreLocalDirectoryBasicInformation(const std::wst
                                                                   const LocalDirectoryIdentity& identity,
                                                                   const FileSystemBasicInformation& info) noexcept
 {
-    if (path.empty() || identity.proof == LocalDirectoryIdentity::Proof::None || info.sizeBytes != sizeof(FileSystemBasicInformation))
+    if (path.empty() || (identity.proof != LocalDirectoryIdentity::Proof::FileId && identity.proof != LocalDirectoryIdentity::Proof::FileIndex) ||
+        info.sizeBytes != sizeof(FileSystemBasicInformation))
     {
         return E_INVALIDARG;
     }
@@ -6981,7 +6980,7 @@ HRESULT FileSystemInternal::RestoreLocalDirectoryBasicInformation(const std::wst
             return HRESULT_FROM_WIN32(ERROR_DIRECTORY);
         }
         // Recorded by FileIdInfo, compared by FileIdInfo only: a file index is never a substitute for it.
-        if (LocalDirectoryFileIdUnsupportedForSelfTest(path))
+        if (LocalDirectoryFileIdUnsupportedForSelfTest(path.c_str()))
         {
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         }
@@ -7019,6 +7018,24 @@ HRESULT FileSystemInternal::RestoreLocalDirectoryBasicInformation(const std::wst
         return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
     }
     return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE FileSystem::CapturePublishedDirectoryIdentity(IFileSystemBoundObject* published,
+                                                                        const wchar_t* path,
+                                                                        Common::LocalDirectoryMetadata::Identity* identity) noexcept
+{
+    if (path == nullptr || *path == L'\0' || identity == nullptr)
+        return E_INVALIDARG;
+    return FileSystemInternal::CaptureLocalDirectoryIdentity(published, path, *identity);
+}
+
+HRESULT STDMETHODCALLTYPE FileSystem::RestorePublishedDirectoryMetadata(const wchar_t* path,
+                                                                        const Common::LocalDirectoryMetadata::Identity* identity,
+                                                                        const FileSystemBasicInformation* info) noexcept
+{
+    if (path == nullptr || *path == L'\0' || identity == nullptr || info == nullptr)
+        return E_INVALIDARG;
+    return FileSystemInternal::RestoreLocalDirectoryBasicInformation(path, *identity, *info);
 }
 
 #if defined(ENABLE_TESTS)
@@ -7167,6 +7184,13 @@ HRESULT STDMETHODCALLTYPE FileSystem::QueryInterface(REFIID riid, void** ppvObje
     if (riid == __uuidof(IFileSystemObjectBinding))
     {
         *ppvObject = static_cast<IFileSystemObjectBinding*>(this);
+        AddRef();
+        return S_OK;
+    }
+
+    if (riid == __uuidof(Common::LocalDirectoryMetadata::ILocalDirectoryMetadata))
+    {
+        *ppvObject = static_cast<Common::LocalDirectoryMetadata::ILocalDirectoryMetadata*>(this);
         AddRef();
         return S_OK;
     }

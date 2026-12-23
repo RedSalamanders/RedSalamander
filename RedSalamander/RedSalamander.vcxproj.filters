@@ -10,6 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\Common\FileSystemPathIdentity.h" />
+    <ClInclude Include="..\Common\LocalDirectoryMetadata.h" />
     <ClInclude Include="..\Common\LocalFileIdentity.h" />
     <ClInclude Include="..\Common\SearchTextHelpers.h" />
     <ClInclude Include="..\Common\SqliteIndexStore.h" />

@@ -1963,8 +1963,9 @@ the same synchronous reporter and counter path as the pointer overload.
   folder, file or junction at its path (replacement and junction target untouched, Warning
   `metadata.basic.lost`, intact parent restored). Check the replacement file’s kind, bytes and time
   and require `ERROR_DIRECTORY`. With `REDSALAMANDER_FILEOPS_BIND_IDENTITY_UNSUPPORTED_PATH`
-  on the destination, require one folder note counting both folders. Both run the parallel walker (Verify
-  Off) and the sequential walker (Verify On). `R4T9_BridgeManyDirectoriesCopy` copies the 1,885-folder
+  on the destination, require matching dates for the unchanged folders and an untouched
+  replacement folder in the separate name-reuse case. Both run the parallel walker (Verify Off)
+  and the sequential walker (Verify On). `R4T9_BridgeManyDirectoriesCopy` copies the 1,885-folder
   tree twice through the bridge with every folder's time restored.
 - Pack and Unpack delete-after-success GUI coverage must prove that the archive prompt's captured
   `ArchiveDeleteAfter` choice reaches a central permanent `DeletePlan`, that the archive disappears

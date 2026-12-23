@@ -18305,10 +18305,9 @@ private:
 // one recorded at publication. tree\folder\last.bin is copied through the bridge with the restore of tree\folder held.
 // Runs: unchanged (restored); the folder renamed away and another folder created at its path (the replacement keeps its
 // time and stays empty, the renamed folder keeps last.bin, and the task warns that the folder's metadata was lost); the
-// folder replaced by a junction or a regular file (refused, the target or replacement left intact); and, with FileIdInfo unsupported on the destination
-// (injection, as on the NAS), unchanged: the folder cannot be bound again, so nothing is written to it and the task
-// carries the one note that the destination keeps no timestamps. Every run goes through both walkers (Verify Off:
-// parallel; Verify On: sequential), and every failing run is reported.
+// folder replaced by a junction or a regular file (refused, the target or replacement left intact).
+// With FileIdInfo unavailable, the Local provider uses the published directory's file index. An
+// unchanged directory gets its dates back and a replacement keeps its own. Both walkers are covered.
 [[nodiscard]] bool RunFileOpsBridgeDirectoryRestoreChecksIdentityChecks(SelfTestState& state) noexcept
 {
     const auto reject = [](std::wstring_view reason) noexcept
@@ -18340,12 +18339,13 @@ private:
         bool withoutFileId;
         Replacement replacement;
     };
-    constexpr std::array<Run, 5> kRuns{{
+    constexpr std::array<Run, 6> kRuns{{
         {L"unchanged", false, Replacement::None},
         {L"replaced", false, Replacement::Directory},
         {L"junction", false, Replacement::Junction},
         {L"regular-file", false, Replacement::RegularFile},
-        {L"identity-less", true, Replacement::None},
+        {L"file-index-unchanged", true, Replacement::None},
+        {L"file-index-replaced", true, Replacement::Directory},
     }};
     constexpr int64_t kTreeTime                  = kSelfTestYear2001Ticks;
     constexpr int64_t kFolderTime                = kSelfTestYear2001Ticks + kSelfTestDayTicks;
@@ -18455,22 +18455,6 @@ private:
             const bool notKept          = HasDiagnosticCategoryForSelfTest(diagnostics, L"metadata.directory.unsupported");
             const int64_t folderTimeNow = DirectoryLastWriteTimeForSelfTest(folder);
             const int64_t treeTimeNow   = DirectoryLastWriteTimeForSelfTest(copied);
-            if (run.withoutFileId)
-            {
-                // Not bound again: nothing written, and the one note names it.
-                if (! FolderMetadataNoteMatchesForSelfTest(diagnostics, 2u) || lost || folderTimeNow == kFolderTime || treeTimeNow == kTreeTime)
-                {
-                    failures += std::format(L" [{}: a folder the bridge cannot bind again must keep the copy's time and carry the "
-                                            L"note counting two folders (note={}, warning={}, folder time {}, tree time {}){}]",
-                                            name,
-                                            notKept,
-                                            lost,
-                                            folderTimeNow,
-                                            treeTimeNow,
-                                            DescribeTaskDiagnosticsForSelfTest(diagnostics));
-                }
-                continue;
-            }
             if (notKept || treeTimeNow != kTreeTime)
             {
                 failures +=

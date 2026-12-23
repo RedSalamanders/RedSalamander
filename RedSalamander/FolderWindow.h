@@ -851,6 +851,18 @@ public:
         std::vector<FileOperationItemOutcome> itemOutcomes;
         std::optional<std::filesystem::path> destinationFolder;
         HRESULT hr = S_OK;
+
+        [[nodiscard]] const FileOperationItemOutcome* OutcomeForSource(size_t sourceIndex) const noexcept
+        {
+            if (sourceIndex >= _outcomePositions.size())
+                return nullptr;
+            const size_t position = _outcomePositions[sourceIndex];
+            return position == 0u ? nullptr : &itemOutcomes[position - 1u];
+        }
+
+    private:
+        friend class FolderWindow;
+        std::vector<size_t> _outcomePositions; // One-based positions in itemOutcomes; zero means no terminal result.
     };
     using FileOperationCompletedCallback = std::function<void(const FileOperationCompletedEvent& e)>;
     // Multicast: several windows (Compare Directories, Find Files) observe completions

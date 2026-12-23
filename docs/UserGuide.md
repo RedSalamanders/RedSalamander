@@ -475,8 +475,8 @@ Plugins provide virtual file systems and file viewers. Open **Plugins -> Plugin 
 | `ftp:` | FTP | Remote FTP servers | Browse, read, upload, overwrite, delete, and use Connections Manager profiles; server capability may limit operations. |
 | `sftp:` | SFTP | SSH file transfer | Browse, read, write, delete, and use SSH credentials or keys through settings or the Connections Manager. |
 | `scp:` | SCP | SSH copy access | Browse and transfer through the shared curl-based plugin; directory operations depend on server SFTP support. |
-| `imap:` | IMAP | Mailbox browsing | Browse mailboxes and messages exposed as `.eml` files; deleting an `.eml` deletes the message when allowed. |
-| `gdrive:` | Google Drive | Google Drive metadata browsing | Browse folders and inspect drive metadata; the current user-facing milestone is read-only metadata and requires an existing OAuth refresh token. |
+| `imap:` | IMAP | Mailbox browsing | Browse mailboxes and open messages as read-only `.eml` files. |
+| `gdrive:` | Google Drive | Google Drive files and folders | Browse and download with an existing OAuth refresh token. Writable profiles also support upload, folder creation, rename, move, and trash. |
 | `mtp:` | MTP/PTP | Phones, cameras and media players | Device/storage pickers, read-only profiles by default, and device-dependent writable operations. See [Portable Devices](PortableDevices.md). |
 | `onedrivep:` | OneDrive Personal | Microsoft Graph personal drive | Browser sign-in, browse, read, write, rename, move, delete, and calculate directory size. |
 | `onedriveb:` | OneDrive Business | Microsoft Graph work drive | Browser sign-in, browse, read, write, rename, move, delete, and calculate directory size. |
