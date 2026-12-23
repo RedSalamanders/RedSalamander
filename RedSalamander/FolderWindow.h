@@ -448,6 +448,12 @@ public:
     [[nodiscard]] bool TryRestoreActivePaneFolderViewFocus() noexcept;
     void RequestRestoreFolderViewFocus(HWND folderView) noexcept;
 
+    enum class PanePaint : uint8_t
+    {
+        Immediate,
+        Deferred
+    };
+
     HRESULT ExecuteInActivePane(const std::filesystem::path& folderPath,
                                 std::wstring_view focusItemDisplayName,
                                 unsigned int folderViewCommandId,
@@ -460,7 +466,8 @@ public:
                           unsigned int folderViewCommandId,
                           bool activateWindow,
                           std::wstring_view navigateToPaintMetricName          = {},
-                          std::chrono::steady_clock::time_point inputStartedAt = {}) noexcept;
+                          std::chrono::steady_clock::time_point inputStartedAt = {},
+                          PanePaint paint                                      = PanePaint::Immediate) noexcept;
     HRESULT ExecuteInPaneLocation(Pane pane,
                                   std::wstring_view pluginId,
                                   std::wstring_view pluginShortId,
@@ -468,7 +475,8 @@ public:
                                   const std::filesystem::path& folderPath,
                                   std::wstring_view focusItemDisplayName,
                                   unsigned int folderViewCommandId,
-                                  bool activateWindow) noexcept;
+                                  bool activateWindow,
+                                  PanePaint paint = PanePaint::Immediate) noexcept;
     HRESULT OpenViewerWithPlugin(std::wstring_view pluginId,
                                  const ViewerOpenContext& context,
                                  std::wstring_view openedBy = {},

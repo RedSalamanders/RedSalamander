@@ -4394,7 +4394,8 @@ HRESULT FolderWindow::ExecuteInPane(Pane pane,
                                     unsigned int folderViewCommandId,
                                     bool activateWindow,
                                     std::wstring_view navigateToPaintMetricName,
-                                    std::chrono::steady_clock::time_point inputStartedAt) noexcept
+                                    std::chrono::steady_clock::time_point inputStartedAt,
+                                    PanePaint paint) noexcept
 {
     if (folderPath.empty())
     {
@@ -4441,6 +4442,11 @@ HRESULT FolderWindow::ExecuteInPane(Pane pane,
 
     const auto flushPaneVisuals = [&]() noexcept
     {
+        if (paint == PanePaint::Deferred)
+        {
+            return;
+        }
+
         if (state.hNavigationView && IsWindow(state.hNavigationView.get()))
         {
             UpdateWindow(state.hNavigationView.get());
@@ -4549,7 +4555,8 @@ HRESULT FolderWindow::ExecuteInPaneLocation(Pane pane,
                                             const std::filesystem::path& folderPath,
                                             std::wstring_view focusItemDisplayName,
                                             unsigned int folderViewCommandId,
-                                            bool activateWindow) noexcept
+                                            bool activateWindow,
+                                            PanePaint paint) noexcept
 {
     if (pluginId.empty() || pluginShortId.empty() || folderPath.empty())
     {
@@ -4594,7 +4601,7 @@ HRESULT FolderWindow::ExecuteInPaneLocation(Pane pane,
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
 
-    return ExecuteInPane(pane, folderPath, focusItemDisplayName, folderViewCommandId, activateWindow);
+    return ExecuteInPane(pane, folderPath, focusItemDisplayName, folderViewCommandId, activateWindow, {}, {}, paint);
 }
 
 void FolderWindow::SetFolderPath(const std::filesystem::path& path)
