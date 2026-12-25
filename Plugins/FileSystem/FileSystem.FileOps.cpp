@@ -5266,22 +5266,42 @@ struct DeleteHandleSnapshot final
     uint64_t fileBytes = 0;
 };
 
+[[nodiscard]] HRESULT OpenDeleteAuthorityNoFollow(
+    const std::wstring& pathExtended, DWORD shareMode, DWORD additionalAccess, bool allowAttributeWrites, wil::unique_handle& handle) noexcept
+{
+    const DWORD requiredAccess = DELETE | FILE_READ_ATTRIBUTES | additionalAccess;
+    const auto attempt         = [&](DWORD access) noexcept -> HRESULT
+    {
+        constexpr DWORD openFlags = FileSystemInternal::kLocalNoFollowNoRecallOpenFlags;
+#ifdef ENABLE_TESTS
+        FileSystemInternal::ObserveLocalDeleteOpenForSelfTest(pathExtended.c_str(), access, openFlags);
+#endif
+        handle.reset(::CreateFileW(pathExtended.c_str(), access, shareMode, nullptr, OPEN_EXISTING, openFlags, nullptr));
+        if (handle)
+            return S_OK;
+        const DWORD error = ::GetLastError();
+        return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_OPEN_FAILED);
+    };
+
+    if (allowAttributeWrites)
+    {
+        const HRESULT hr = attempt(requiredAccess | FILE_WRITE_ATTRIBUTES);
+        if (hr != HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED))
+            return hr;
+        // A recursive grant can still cover ordinary entries on an ACL that
+        // denies attribute writes. A read-only entry still needs the clear to succeed.
+    }
+    return attempt(requiredAccess);
+}
+
 HRESULT OpenPathForDeleteNoFollow(const std::wstring& pathExtended,
                                   DeleteHandleSnapshot& snapshot,
+                                  bool allowAttributeWrites,
                                   DWORD shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) noexcept
 {
     snapshot = {};
-
-    constexpr DWORD access    = DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
-    constexpr DWORD openFlags = FileSystemInternal::kLocalNoFollowNoRecallOpenFlags;
-#ifdef ENABLE_TESTS
-    FileSystemInternal::ObserveLocalDeleteOpenForSelfTest(pathExtended.c_str(), access, openFlags);
-#endif
-    wil::unique_handle handle(::CreateFileW(pathExtended.c_str(), access, shareMode, nullptr, OPEN_EXISTING, openFlags, nullptr));
-    if (! handle)
-    {
-        return HRESULT_FROM_WIN32(::GetLastError());
-    }
+    wil::unique_handle handle;
+    RETURN_IF_FAILED(OpenDeleteAuthorityNoFollow(pathExtended, shareMode, 0u, allowAttributeWrites, handle));
 
     BY_HANDLE_FILE_INFORMATION info{};
     if (! ::GetFileInformationByHandle(handle.get(), &info))
@@ -5699,7 +5719,7 @@ HRESULT RemoveDirectoryRecursiveNoFollow(OperationContext& context, const std::w
     {
         // Changed identity since the caller's check: delete the path as what it is now.
         DeleteHandleSnapshot swappedSnapshot{};
-        hr = OpenPathForDeleteNoFollow(directoryExtended, swappedSnapshot);
+        hr = OpenPathForDeleteNoFollow(directoryExtended, swappedSnapshot, context.allowReplaceReadonly);
         if (FAILED(hr))
         {
             return hr;
@@ -5724,7 +5744,7 @@ HRESULT RemoveDirectoryRecursiveNoFollow(OperationContext& context, const std::w
     }
 
     DeleteHandleSnapshot snapshot{};
-    hr = OpenPathForDeleteNoFollow(directoryExtended, snapshot);
+    hr = OpenPathForDeleteNoFollow(directoryExtended, snapshot, context.allowReplaceReadonly);
     if (FAILED(hr))
     {
         return hr;
@@ -5741,7 +5761,7 @@ HRESULT RemovePathForOverwrite(OperationContext& context, const std::wstring& pa
     }
 
     DeleteHandleSnapshot snapshot{};
-    hr = OpenPathForDeleteNoFollow(pathExtended, snapshot);
+    hr = OpenPathForDeleteNoFollow(pathExtended, snapshot, context.allowReplaceReadonly);
     if (FAILED(hr))
     {
         return hr;
@@ -11233,7 +11253,7 @@ HRESULT DeletePathInternal(OperationContext& context,
     }
 
     DeleteHandleSnapshot snapshot{};
-    hr = OpenPathForDeleteNoFollow(path.extended, snapshot);
+    hr = OpenPathForDeleteNoFollow(path.extended, snapshot, context.allowReplaceReadonly);
     if (FAILED(hr))
     {
         return hr;
@@ -11339,7 +11359,7 @@ struct DeleteWalkFrame final
         frame->concurrency = std::clamp(frameConcurrency, 1u, 8u);
         if (frameDeletesRoot)
         {
-            const HRESULT pinHr = OpenPathForDeleteNoFollow(path.extended, frame->directory, FILE_SHARE_READ);
+            const HRESULT pinHr = OpenPathForDeleteNoFollow(path.extended, frame->directory, context.allowReplaceReadonly, FILE_SHARE_READ);
             if (FAILED(pinHr))
                 return pinHr;
         }
@@ -11539,7 +11559,7 @@ struct DeleteWalkFrame final
         }
 
         DeleteHandleSnapshot snapshot{};
-        hr = OpenPathForDeleteNoFollow(entry.path.extended, snapshot);
+        hr = OpenPathForDeleteNoFollow(entry.path.extended, snapshot, context.allowReplaceReadonly);
         if (FAILED(hr))
         {
             return hr;
@@ -11919,26 +11939,25 @@ struct ByNameTreeWalk final
 [[nodiscard]] HRESULT OpenListedEntryForDeleteByName(const std::wstring& extendedPath,
                                                      const FileSystemInternal::LocalDeleteManifestEntry& listed,
                                                      DeleteHandleSnapshot& snapshot,
+                                                     bool allowReadonly,
                                                      ByNameWalkMetrics& metrics) noexcept
 {
     snapshot               = {};
     const auto openStarted = metrics.enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     // Only a listed readonly entry may need an attribute clear and rollback.
     // The same-handle facts check below refuses a changed readonly bit.
-    const DWORD desiredAccess = DELETE | FILE_READ_ATTRIBUTES | ((listed.attributes & FILE_ATTRIBUTE_READONLY) != 0u ? FILE_WRITE_ATTRIBUTES : 0u);
-    wil::unique_handle handle(::CreateFileW(
-        extendedPath.c_str(), desiredAccess, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FileSystemInternal::kLocalNoFollowNoRecallOpenFlags, nullptr));
-    const DWORD openError = handle ? ERROR_SUCCESS : ::GetLastError();
+    wil::unique_handle handle;
+    const HRESULT openHr =
+        OpenDeleteAuthorityNoFollow(extendedPath, FILE_SHARE_READ, 0u, allowReadonly && (listed.attributes & FILE_ATTRIBUTE_READONLY) != 0u, handle);
     if (metrics.enabled)
         metrics.open.Record(openStarted);
-    if (! handle)
+    if (FAILED(openHr))
     {
-        const DWORD error = openError;
-        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+        if (openHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || openHr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
         {
             return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
         }
-        return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_OPEN_FAILED);
+        return openHr;
     }
     BY_HANDLE_FILE_INFORMATION information{};
     const auto factsStarted = metrics.enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -12002,7 +12021,7 @@ void DeleteByNameListedEntry(ByNameTreeWalk& walk, OperationContext& worker, con
         return;
     }
     DeleteHandleSnapshot child{};
-    HRESULT hr = OpenListedEntryForDeleteByName(extended, entry, child, walk.metrics);
+    HRESULT hr = OpenListedEntryForDeleteByName(extended, entry, child, worker.allowReplaceReadonly, walk.metrics);
     if (FAILED(hr))
     {
         walk.Stop(hr, hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) ? L"compare-entry" : L"entry", display);
@@ -12032,7 +12051,7 @@ void HoldByNameListedFolder(ByNameTreeWalk& walk, OperationContext& worker, cons
     {
         return;
     }
-    const HRESULT hr = OpenListedEntryForDeleteByName(extended, entry, folder.hold, walk.metrics);
+    const HRESULT hr = OpenListedEntryForDeleteByName(extended, entry, folder.hold, worker.allowReplaceReadonly, walk.metrics);
     if (FAILED(hr))
     {
         walk.Stop(hr, hr == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) ? L"compare-folder" : L"folder", display);
@@ -12315,19 +12334,12 @@ HRESULT DeleteRootByNameInternal(OperationContext& context,
 
     const bool pinnedFolder = expected.isDirectory != FALSE;
     DeleteHandleSnapshot snapshot{};
-    snapshot.handle.reset(::CreateFileW(path.extended.c_str(),
-                                        DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | (pinnedFolder ? FILE_LIST_DIRECTORY : 0u),
-                                        FILE_SHARE_READ,
-                                        nullptr,
-                                        OPEN_EXISTING,
-                                        FileSystemInternal::kLocalNoFollowNoRecallOpenFlags,
-                                        nullptr));
-    if (! snapshot.handle)
+    const HRESULT openHr =
+        OpenDeleteAuthorityNoFollow(path.extended, FILE_SHARE_READ, pinnedFolder ? FILE_LIST_DIRECTORY : 0u, context.allowReplaceReadonly, snapshot.handle);
+    if (FAILED(openHr))
     {
         // A sharing violation, access denial or pending delete: the facts were never compared and
         // nothing is deleted; the caller offers Retry, never another route.
-        const DWORD error    = ::GetLastError();
-        const HRESULT openHr = HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_FILE_NOT_FOUND);
         Debug::Warning(L"FileSystem: delete by name of '{}' could not open it: step=open openHr=0x{:08X} identityHr=not compared.",
                        path.display,
                        static_cast<unsigned long>(openHr));

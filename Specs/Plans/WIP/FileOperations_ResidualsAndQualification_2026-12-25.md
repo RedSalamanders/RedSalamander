@@ -16,6 +16,12 @@ The [I69 desktop evidence](../Done/FileOperations_DecisionsAndResults_2026-12-14
 - [Explorer Rename and clipboard](../../../Measurements/TestRuns/46dd84d81e9b/FileOps/2026-12-23_084027_i69_release_desktop_checks/README.md) passed the focused x64 Release replay. Explorer Create Folder was checked on disk. Wider paired Explorer measurements remain open.
 - [Cut retained items again](../../../Measurements/TestRuns/39776167f086/FileOps/2026-12-23_180435_i69_retained_cut_uia/README.md) passed on production x64 Release with both input methods. The fixes and evidence are merged through [PR #565](https://github.com/RedSalamanders/RedSalamander/pull/565).
 
+## 25 December checkpoint
+
+The [scoped x64 Release evidence](../../../Measurements/TestRuns/0fb6a91145f6/FileOps/2026-12-25_170112_i71_x64_release/README.md) verifies two Local access fixes. Ordinary permanent Delete succeeds when the ACL grants Delete and denies attribute writes. Cross-volume Move reports a retained read-only original on denied cleanup and continues. The known-noncommit Retry retains its verified destination and uses one writer. The plug-in host guide now describes typed route admission and Copy-only Move.
+
+The collection, Local route comparison, permanent Delete, Recycle, archive, discovery and controlled provider checks passed. The SMB transfer shapes passed their byte and concurrency assertions, followed by a failed parallel Move Retry and an unverified nested Move. Exact SMB Rename and the loopback Bridge Copy witness lacked their required fixture capabilities. The desktop attempts did not complete the paired Explorer Delete comparison. Live providers still need their declared profiles or device. Full qualification remains open.
+
 ## Open qualification
 
 - [ ] Account for PrePush and Full on x64 and ARM64, including Desktop Full and native Windows ARM64 execution. Retain the previous failed and incomplete attempts and their exact receipts. Full stays open and was excluded from the archival change.

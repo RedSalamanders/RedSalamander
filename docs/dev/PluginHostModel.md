@@ -120,34 +120,13 @@ Every request struct carries `version` and `sizeBytes`. Handlers reject mismatch
 
 When a copy/move resolves a different `IFileSystem` instance for the source and destination panes, the host cannot delegate to a single plugin. The transfer is gated first, then executed by the bridge.
 
-`IFileSystem::GetCapabilities` is **mandatory**: every provider must return `S_OK` and a parseable version-1 UTF-8 JSON document with `operations`, `concurrency`, `crossFileSystem`, and `pathIdentity`. The host-recognized shape (see `Common/PlugInterfaces/FileSystem.h` and `Specs/Plugins/Plugins_VirtualFileSystem.md`) is, abbreviated:
+The host uses typed route facts for the requested path and operation. `IFileSystem::GetCapabilities` still supplies the version-1 JSON for diagnostics and compatibility. Missing or malformed executable route facts cause the host to refuse the operation. [Provider capability contract](../../Specs/Plugins/Plugins_VirtualFileSystem.md#4d-typed-route-capabilities-ifilesystemroutecapabilities-mandatory)
 
-```json
-{
-  "version": 1,
-  "operations": { "copy": true, "move": true, "read": true, "write": true, "delete": true },
-  "concurrency": { "copyMoveMax": 4, "deleteMax": 8, "deleteRecycleBinMax": 2 },
-  "crossFileSystem": {
-    "export": { "copy": ["*"], "move": ["*"] },
-    "import": { "copy": ["builtin/file-system"], "move": [] }
-  },
-  "pathIdentity": { }
-}
-```
+For a cross-filesystem transfer, the source needs Read and the destination needs Write. Both must supply stable path identity and a contained cancellation route. The source's typed Export query must admit the destination plugin ID, and the destination's Import query must admit the source plugin ID.
 
-`TryGetCapabilities` parses the document; any capability failure (failed `GetCapabilities`, null/empty JSON, unparseable JSON, or a document missing `operations`, `concurrency`, `crossFileSystem`, or `pathIdentity`) is **fail-closed**: it returns no capabilities, and `ReportCapabilitiesContractViolationOnce` logs the violation exactly once per provider instance via `Debug::Error`. Capability-gated operations are then disabled. Missing, invalid, unsupported, or unstable `pathIdentity` rejects identity-sensitive planners such as Batch Rename and same-context Copy/Move/Delete before mutation.
+The host can choose **Copy and keep originals** for Move when the Copy direction is admitted and source removal cannot be qualified. This route requires explicit consent. Managed Move needs a qualified removal route and proof that the destination was delivered.
 
-`CanCrossFileSystemCopyMove(sourceFs, sourcePluginId, destFs, destPluginId, operation)` (in `FolderWindow.FileOperations.cpp`) decides whether a cross-FS transfer is allowed:
-
-1. The operation must be `FILESYSTEM_COPY` or `FILESYSTEM_MOVE`.
-2. Both providers must return valid capabilities.
-3. The source must advertise `read` and the destination must advertise `write`.
-4. For `FILESYSTEM_MOVE`, the source must additionally advertise `delete` (the source copy has to be removed after a successful transfer).
-5. The id allow-lists must agree in **both** directions: the source's `crossFileSystem.export.{copy,move}` list must allow the destination plugin id, and the destination's `crossFileSystem.import.{copy,move}` list must allow the source plugin id. `IdListAllows` treats `"*"` as a wildcard and matches ids case-insensitively.
-
-Same-filesystem operations use the parallel `CanSameFileSystemOperation`. `FILESYSTEM_RENAME` is always allowed, but `FILESYSTEM_COPY`/`FILESYSTEM_MOVE`/`FILESYSTEM_DELETE` additionally require a **stable path identity** (`pathIdentity.pathTextStableIdentity: true`) in addition to the relevant `operations` flag.
-
-> **Fail-closed `pathIdentity`.** `pathIdentity` is now a **mandatory** section of the capabilities document. `ParseFileSystemCapabilitiesJson` requires the block to be present and to pass `TryParseFileSystemPathIdentityContract`; if it is missing or fails the strict parser the **entire** capability set is rejected and **all** file operations for that provider (including same-FS copy/move/delete and cross-FS transfers) are refused. The strict parse requires: `version: 1`, `normalization: "none"`, a single-character `preferredSeparator` that is contained in `acceptedSeparators`, valid `componentComparison`/`caseOnlyRename` enum values, and the `casePreserving` + `pathTextStableIdentity` booleans. A plugin that ships a malformed `pathIdentity` is silently disabled — `PluginContractTests` asserts every shipped plugin's block parses under this exact contract so such a regression fails CI rather than reaching users.
+Same-filesystem Copy, Move, Rename and Delete use `CanSameFileSystemOperation`. Rename requires the provider's Rename capability, stable path identity and a contained route. Delete admission depends on the requested Recycle or permanent mode.
 
 ## The cross-FS bridge
 
@@ -213,10 +192,9 @@ When an item is opened with an external program rather than a built-in viewer, t
 
 ## Gotchas
 
-- **Capabilities are fail-closed.** A provider that returns `E_NOTIMPL`, an empty document, or an unparseable document from `GetCapabilities` gets every capability-gated operation disabled, and the violation is logged once per instance.
-- **Cross-FS gating is bidirectional.** Both the source `export` allow-list and the destination `import` allow-list must agree; one side's `"*"` is not enough.
+- **Admission uses the executable route.** The host refuses an unsupported or uncontained route before starting mutations.
 - **Never assume host-services UI is synchronous off-thread.** Prompts and secret reads block via `SendMessageW`; alerts and pane-execute do not block (`PostMessagePayload`). Calling an alert and immediately expecting the user to have responded is a bug.
 - **The retain vote only applies at process shutdown.** Runtime refresh always releases the old module so a fresh DLL image can be loaded.
-- **Atomic-commit only covers the final rename.** The bridge guarantees the destination path either has the fully written file or nothing (temp is cleaned up on failure); it does not make the whole multi-file operation transactional.
+- **Publication and cleanup have separate results.** A provider can lose the final reply after committing. The host preserves delivered objects and retained stages while it reports an unknown result.
 
 See also: [FileOperations.md](../FileOperations.md) for user-facing copy/move/queue behavior, [Plugins.md](../Plugins.md) and [RemoteFileSystems.md](../RemoteFileSystems.md) for the provider list, and `Specs/Plugins/Plugins_VirtualFileSystem.md` for the full capability and `pathIdentity` JSON contracts.
