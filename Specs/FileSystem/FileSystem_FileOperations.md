@@ -426,8 +426,13 @@ the card's question (`consentNote`), never inside the counts text. A directory i
 directory object; descendants keep the provider's own per-observation rules.
 
 The Local provider also implements `IFileSystemIdentityDelete`, for identity-less objects only (I35
-R7.3, D-7.3): `ResolveDeleteIdentity` opens the path no-follow, attributes-only and fully shared and
-returns its corroboration facts as text (`lc1|k=…|a=…[|s=…]|w=…|c=…[|v=…|i=…][|m=…|n=…]`; a folder
+R7.3, D-7.3). `ResolveDeleteIdentity` probes the path with a fully shared, no-follow, no-recall open.
+Regular files on online non-DFS SMB 2 or later UNC shares are sampled with `DELETE | FILE_READ_ATTRIBUTES`
+when this open succeeds and verifies the protocol and file type. This matches the final Delete check's
+requested access so that a redirector's attributes-only creation time does not cause a false mismatch.
+The probe closes before returning and issues no file disposition. Other paths and unsuccessful optional
+probes use the attributes-only open. The provider returns corroboration facts as text
+(`lc1|k=…|a=…[|s=…]|w=…|c=…[|v=…|i=…][|m=…|n=…]`; a folder
 carries kind, attributes, last-write and creation time but no size, and its pinned tree). A folder is
 listed whole through a no-follow listing handle of its own, still fully shared: a link or junction is a
 leaf, never entered; the folders of one depth are listed at the same time on the shared File Operations

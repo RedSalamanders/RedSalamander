@@ -1637,7 +1637,36 @@ struct QueuedByNameDelete final
                                   summary.has_value() ? DescribeIdentityLessIssues(summary.value()) : std::wstring(L"<no summary>")));
     Debug::Perf::EmitDurationUs(L"FileOps.SelfTest.NasDeleteConsent", L"regular-file", Debug::Perf::ElapsedUs(fileAsked), fileAdmissionUs, 1u, ended->hr);
 
-    // Round 2 (pinned tree): a small folder on the share pins its whole listing (digest and counts: two files,
+    // Recycle refusal on a legacy temporary filename must offer corroborated deletion and use
+    // the same metadata access as the deleting handle before the user answers.
+    {
+        const auto recycled = child / L"stale.bin.rs_tmp_0123456789ABCDEF0123456789ABCDEF_0";
+        if (! WriteFilledTestFile(recycled, 4096u, 0x44u))
+            return reject(L"SMB Recycle escalation fixture unavailable");
+        constexpr std::wstring_view observedEnv = L"REDSALAMANDER_FILEOPS_SMB_DELETE_CORROBORATION_OBSERVED";
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable observed(observedEnv, std::nullopt);
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable probe(L"REDSALAMANDER_FILEOPS_SMB_DELETE_CORROBORATION_PROBE", recycled.native());
+        const RedSalamander::TestSupport::ScopedEnvironmentVariable refusal(kIdentityLessRecycleFailEnv, recycled.native());
+        const auto task = scope.StartDelete({recycled}, true);
+        if (! task.has_value())
+            return reject(L"the SMB Recycle was not admitted");
+        const auto question = scope.WaitForQuestion(task.value(), L"SMB Recycle escalation");
+        std::error_code error;
+        if (! question.has_value() || ! IsByNameEscalation(question.value(), false) || ! std::filesystem::is_regular_file(recycled, error) || error ||
+            GetEnvironmentVariableW(observedEnv.data(), nullptr, 0u) == 0u ||
+            ! scope.Answer(task.value(), question.value(), IdentityLessAction::PermanentDelete))
+            return reject(std::format(L"the SMB Recycle did not offer deletion with delete-access corroboration: {}", DescribeIdentityLessPrompt(question)));
+        const auto* completion = scope.WaitForEnd(task.value(), L"SMB Recycle permanent fallback");
+        const auto result      = FindIdentityLessSummary(operations, task.value());
+        const bool stillExists = std::filesystem::exists(recycled, error);
+        if (completion == nullptr || completion->hr != S_OK || stillExists || error || ! result.has_value() ||
+            CountIdentityLessNotes(result.value(), L"delete.recycle.byName", IDS_FILEOPS_NOTE_RECYCLE_ESCALATED_BY_NAME) != 1u)
+            return reject(std::format(L"the SMB Recycle permanent fallback did not remove the file: issues=[{}]",
+                                      result.has_value() ? DescribeIdentityLessIssues(result.value()) : std::wstring(L"<no summary>")));
+        AppendLog(L"NAS delete by name: confirmed Recycle fallback used delete-access corroboration and removed the file.");
+    }
+
+    // A small folder on the share pins its whole listing (digest and counts: two files,
     // one folder, no link); its entries are then compared, one by one, on the share's own handles and the
     // folder is deleted by name.
     const std::filesystem::path tree = child / L"nas-by-name-tree";

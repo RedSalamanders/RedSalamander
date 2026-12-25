@@ -1,0 +1,1 @@
+- Fix a false "item changed" refusal after confirming permanent Delete when an SMB share reports inconsistent creation times on metadata-only opens.

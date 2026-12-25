@@ -8989,15 +8989,44 @@ HRESULT STDMETHODCALLTYPE FileSystem::ResolveDeleteIdentity(const wchar_t* path,
         return controlHr;
     }
 
-    // Read-only, no-follow and fully shared: resolving the facts never blocks another program.
     const std::wstring extendedPath = FileSystemInternal::ToExtendedPath(path);
-    wil::unique_handle file(CreateFileW(extendedPath.c_str(),
-                                        FILE_READ_ATTRIBUTES,
-                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                        nullptr,
-                                        OPEN_EXISTING,
-                                        FileSystemInternal::kLocalNoFollowNoRecallOpenFlags,
-                                        nullptr));
+    const auto openForFacts         = [&extendedPath](DWORD access) noexcept
+    {
+        return wil::unique_handle(CreateFileW(extendedPath.c_str(),
+                                              access,
+                                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                              nullptr,
+                                              OPEN_EXISTING,
+                                              FileSystemInternal::kLocalNoFollowNoRecallOpenFlags,
+                                              nullptr));
+    };
+    wil::unique_handle file;
+    if (IsUncPath(path))
+    {
+        // Some SMB redirectors return different creation times on attribute-only opens. For
+        // regular files, sample on an open with the access used by the final delete check.
+        // This fully shared probe never requests a disposition or survives the call.
+        auto candidate = openForFacts(DELETE | FILE_READ_ATTRIBUTES);
+        FILE_REMOTE_PROTOCOL_INFO protocol{};
+        FILE_ATTRIBUTE_TAG_INFO attributes{};
+        constexpr ULONG smbProtocol = 0x00020000u; // WNNC_NET_SMB.
+        constexpr DWORD nonRegular  = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE;
+        if (candidate && GetFileInformationByHandleEx(candidate.get(), FileRemoteProtocolInfo, &protocol, sizeof(protocol)) &&
+            protocol.StructureVersion >= 2u && protocol.StructureSize >= sizeof(protocol) && protocol.Protocol == smbProtocol &&
+            protocol.ProtocolMajorVersion >= 2u && (protocol.Flags & REMOTE_PROTOCOL_INFO_FLAG_OFFLINE) == 0u &&
+            (protocol.ProtocolSpecific.Smb2.Share.Capabilities & RPI_FLAG_SMB2_SHARECAP_DFS) == 0u &&
+            GetFileInformationByHandleEx(candidate.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) &&
+            (attributes.FileAttributes & nonRegular) == 0u)
+        {
+#if defined(ENABLE_TESTS)
+            if (MatchesPersistentTestPath(path, L"REDSALAMANDER_FILEOPS_SMB_DELETE_CORROBORATION_PROBE"))
+                static_cast<void>(SetEnvironmentVariableW(L"REDSALAMANDER_FILEOPS_SMB_DELETE_CORROBORATION_OBSERVED", L"1"));
+#endif
+            file = std::move(candidate);
+        }
+    }
+    if (! file)
+        file = openForFacts(FILE_READ_ATTRIBUTES);
     // ERROR_NOT_SUPPORTED is this contract's answer for an object with an exact identity; a location that
     // refuses the open itself reports an open failure.
     const auto openFailure = []() noexcept
