@@ -10,6 +10,12 @@ using Task = FolderWindow::FileOperationState::Task;
 
 using Placement = FileOperations::ConflictActionPlacement;
 
+[[nodiscard]] constexpr bool IsSourceRemovalComparisonRule(Task::ConflictAction action) noexcept
+{
+    using Action = Task::ConflictAction;
+    return action == Action::DiscardSourceSameComparison || action == Action::DiscardSourceSameSizeAndDate;
+}
+
 struct Decision final
 {
     Task::ConflictAction action = Task::ConflictAction::None;

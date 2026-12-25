@@ -142,8 +142,9 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     keeps that item as a failure and allows independent siblings and selected roots to continue.
     Preserve the original failure status and keep any source directories that retain children.
     **Keep source** counts as one deliberate skip and grants no permanent deletion.
-    **Delete this source file** is a one-file decision even with
-    **Apply to all** checked. It never grants authority for the next pair.
+     **Delete this source file** by itself approves one pair. With **Apply to all** checked
+     and an eligible comparison rule, it remembers both displayed comparisons for this Move.
+     Each later removal still requires its own eligible pair and revalidation.
     Native merge records child renames and source-only removals independently. Existing destination
     files stay unchanged after source-only removal. All-discard through guarded empty-root cleanup
     records NotPublished and Removed. A skipped child retains its source root and any confirmed
@@ -157,9 +158,10 @@ guard keeps a deferred owner reset from admitting work through a stale window.
     destinations. It also offers a same-size rule and a narrower same-size-and-date rule.
     **Delete all sources with this size and date comparison** remembers both relative comparisons
     for this Move, for example smaller and older. It requires known size and date comparisons and
-    excludes the one-hour timestamp case. When both comparisons are equal, offer the existing
-    same-size-and-date choice. Compare the displayed relations on each later pair. A different
-    relation or loss of eligibility requires a fresh decision before any saved answer can apply.
+     excludes the one-hour timestamp case. When both comparisons are equal, offer the existing
+     same-size-and-date choice. A checked **Delete this source file** uses the exact-comparison
+     policy in either case. Compare the displayed relations on each later pair. A different
+     relation or loss of eligibility requires a fresh decision before any saved answer can apply.
     A new comparison choice replaces the old comparison. Selecting a different explicit collision
     rule or issuing a new eligible **Apply to all** answer retires the remembered comparison.
     A one-item answer preserves it.
@@ -2054,9 +2056,9 @@ write for bandwidth pacing; verification remains separately counted under the sa
 
 ## Delete and Recycle
 
-The host selects the bulk executor for context-menu, Find and Viewer removal requests
-when every admitted child plans Recycle through the Local provider. The pane Delete
-command uses its existing bulk admission. Local groups same-parent items into Shell
+The host selects the bulk executor for context-menu, Find, Viewer and pane removal requests
+when every admitted child plans Local Recycle on a non-UNC path. Ordinary UNC requests
+use per-item execution so ready items can proceed during a transfer. Local bulk Recycle groups same-parent items into Shell
 batches under the configured cap. Each ingress keeps its confirmation policy, and
 provider results still drive per-item outcomes, focus restoration and guarded escalation.
 An explicit executor selection is available to existing callers that require it.
@@ -2085,9 +2087,9 @@ when the attribute clear is denied. `FileOps_CrossVolumeMoveAclCleanup` checks t
 read-only outcomes with an NTFS ACL and verifies removal of the read-only control after restoring
 attribute-write access.
 
-An Unsupported metadata probe never enables the by-name route by itself. The original strict
-Delete bind must also report Unsupported; a denied or failed strict open stays a preparation
-failure. If the strict probe unexpectedly supplies exact identity after metadata could not, the
+An Unsupported metadata probe normally requires an Unsupported strict Delete bind for the by-name
+route. The SMB sharing-violation exception defers that strict open behind the host's overlapping task.
+Other denied or failed strict opens stay preparation failures. If the strict probe unexpectedly supplies exact identity after metadata could not, the
 task refuses with `ERROR_RETRY` rather than weakening identity or retaining a strict queue-time pin.
 
 After every strict directory grant has been checked, `IFileSystemBoundObjectPinHandoff` retires this
@@ -2356,19 +2358,20 @@ tree; a folder over the listing's bounds is refused there, before any card, with
 by name" (`IDS_FILEOPS_NOTE_BY_NAME_TOO_MANY_ITEMS`), nothing deleted. Only `Unsupported` qualifies: an
 `Indeterminate` bind (sharing violation, access denied, delete pending) keeps failing at Preparing and
 logs the open and identity results separately (`Debug::Warning`, `fileops.delete.root.pinFailed`, and
-`preparation.deleteRoot` with `openHr=… identityHr=…`); it is never offered by name. Such a root is
-not retried at Preparing: the task fails with both results and the user starts the delete again once
-the other program let go (an accepted UX gap, S4 departure 2; a root another program takes after the
-card's answer gets the item's Retry question). Only a task that asks its own consent for such a root
+`preparation.deleteRoot` with `openHr=… identityHr=…`). A UNC root whose metadata probe reported
+Unsupported can defer a sharing violation on its strict open when this host already holds a conflicting
+scope. It must still capture corroboration facts and open the same selected item with Delete rights at
+execution. Other preparation refusals retain both results. Only a task that asks its own consent for such a root
 takes this route: the permanent-delete card (`_permanentDeleteConfirmationPending`) or a Recycle's
 escalation question. A Pack or Unpack cleanup, whose consent is captured before the task, keeps the
 refusal (as `DeleteHandoffForPlan` keeps its leftovers' refusal), and execution refuses a by-name root
 whose consent is not the task's own `PermanentDelete` card with `ERROR_NOT_SUPPORTED`. A by-name root
 that another live task of this host holds in a prepared or active scope (the same path, an ancestor or
-a descendant, at the same provider root) is refused with `ERROR_BUSY` and
+a descendant, at the same provider root) is ordinarily refused with `ERROR_BUSY` and
 `delete.byName.heldByAnotherTask`, at Preparing, again after the answer, and again right before each
 `DeleteIfIdentity` (a task admitted after the answer, for example one the user let run at the same
-time, is caught there).
+time, is caught there). Qualified SMB roots may wait behind active transfers at admission or at
+the per-item gate. Their original corroboration facts stay pinned and are compared on the deleting handle.
 
 The same-host overlap advisory compares a by-name root by path, exactly as it compares an exact delete
 root, whether the delete's card waits, it is prepared, waits in the queue or runs: a Permanent Delete
@@ -2740,7 +2743,7 @@ place behind the tasks already admitted. Start now leaves these safety edges in 
 can end the waiting task. The automatic wait records no consent note.
 
 In Parallel, the card offers a choice only if the entire relation set fits the fixed bound and
-the scopes can run concurrently. A by-name Delete, a serialized Local directory Delete, and two
+the scopes can run concurrently. An overlapping by-name Delete, a serialized Local directory Delete, and two
 overlapping transfers require serialization. **Queue after these tasks** is the default.
 **Run at the same time** grants admission only for the captured, still-live relations.
 **Don't start** (Escape) cancels before mutation or clipboard consumption. Cancellation records
@@ -2791,8 +2794,20 @@ relative suffix from that anchor. Equal or ancestor/descendant suffixes under th
 overlap; distinct sibling suffixes do not. This comparison is alias-safe across alternate path
 spellings because the anchor, not the pathname spelling, supplies authority. Binding
 Indeterminate or provider-contract violation rejects the task before mutation. Unsupported identity
-uses a conservative provider/profile identity-domain scope. It serializes potentially aliased
-writers except for the narrowly qualified new-file admission below; it never becomes object authority.
+uses a conservative provider/profile identity-domain scope. Independent new-file transfers and
+qualified SMB Delete paths have narrow exceptions. Deletion still requires its bound or corroborated authority.
+
+A delete by name on an online, direct SMB share can proceed alongside a transfer with a
+disjoint, verified path under the same share. Preparing checks the normalized spelling on a
+no-follow handle and rejects uncertain aliases and reparse points for this scheduling exception.
+A separate verified native volume can run beside a non-loopback SMB Delete. Equality, ancestry,
+and possible staging names in a publisher's directory remain interlocked. For a qualifying
+per-item batch on SMB, ready items can complete while an older transfer holds another item.
+The batch reserves its scopes before dispatch. It waits for the overlapping transfer before
+opening a blocked item for deletion, then compares the originally selected facts on that handle.
+The live output check uses the selected Delete scope and the published path. An unresolved
+publication name or incomplete output index retains the conservative guard. The Queue preference
+and unresolved namespace claims retain their serialization.
 
 Parallel regular-file transfers share one process-wide file budget, default four, controlled by
 `fileOperations.maxParallelTransfers` (`1..16`). It applies across jobs and their per-item workers,

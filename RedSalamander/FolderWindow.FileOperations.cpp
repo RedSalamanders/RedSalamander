@@ -3025,11 +3025,12 @@ HRESULT FolderWindow::FileOperationState::BuildOperationAdmission(OperationConst
                                  [](const FileOperations::FileOperationPlan& plan) noexcept
     {
         const auto* deletion = std::get_if<FileOperations::DeletePlan>(&plan);
-        return deletion != nullptr && deletion->mode == FileOperations::DeleteMode::Recycle && FileOperations::IsLocalFileSystemEndpoint(deletion->endpoint);
+        return deletion != nullptr && deletion->mode == FileOperations::DeleteMode::Recycle && FileOperations::IsLocalFileSystemEndpoint(deletion->endpoint) &&
+               std::ranges::none_of(deletion->selectedItems, [](const auto& item) noexcept { return Common::Paths::IsUncWindowsPath(item.providerPath); });
     }))
     {
-        // The Local provider batches same-parent items in one Shell operation. The route
-        // depends on the admitted plans, so every ordinary Recycle ingress can use it.
+        // The Local provider batches same-parent items in one Shell operation. A UNC
+        // selection needs its per-item route so a waiting item does not hold up the others.
         executionMode = ExecutionMode::BulkItems;
     }
 

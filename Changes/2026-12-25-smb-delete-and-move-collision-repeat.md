@@ -1,0 +1,1 @@
+- Let unrelated items in an SMB Delete proceed during a transfer. In a Move collision, **Apply to all** repeats **Delete this source file** for the same size and date comparison and asks again when the comparison changes.

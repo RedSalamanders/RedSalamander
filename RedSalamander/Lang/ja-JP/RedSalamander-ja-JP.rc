@@ -485,7 +485,7 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "この移動元ファイルを削除すると、移動先のファイルは保持されます。すべてに適用を選んでいても、削除されるのはこのファイルだけです。"
+    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "この移動元ファイルを削除すると、移動先のファイルは保持されます。すべてに適用を選ぶと、サイズと日付の比較結果が同じ場合に適用できるルールがあれば、同じ操作を繰り返します。"
     IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_MATCHING_NAMES_WARNING "この移動処理で、拡張子を含む完全な名前が同じ通常のファイルが移動先に既にある場合、移動元のファイルをごみ箱に移動しますか？移動先のファイルは保持されます。サイズ、更新日時、内容が異なる場合があります。完全に削除するには、別途確認が必要です。"
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "コピーしました。移動先で公開済みの項目を正確に識別できないため、移動元を保持しました。"
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "コピーしました。名前、サイズ、日時を読み取れないため、移動元を保持しました。"

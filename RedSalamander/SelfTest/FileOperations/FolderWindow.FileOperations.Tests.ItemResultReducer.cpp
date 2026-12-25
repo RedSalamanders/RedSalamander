@@ -870,6 +870,7 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
         RecycleRefusedMergeChild,
         RecycleTransientAccessDenied,
         RecycleTransientMissingBin,
+        RepeatDiscard,
     };
     const auto root = state.tempRoot / L"native-source-only";
     wil::com_ptr<IFileSystemIO> io;
@@ -902,7 +903,8 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
                               Shape::RecycleDestroyed,
                               Shape::RecycleRefusedMergeChild,
                               Shape::RecycleTransientAccessDenied,
-                              Shape::RecycleTransientMissingBin})
+                              Shape::RecycleTransientMissingBin,
+                              Shape::RepeatDiscard})
     {
         const auto caseRoot                      = root / std::to_wstring(index++);
         const auto destParent                    = caseRoot / L"outgoing";
@@ -918,7 +920,8 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
         const bool invalidated                   = changedSource || replaceTarget || removeTarget || pinRefused;
         const bool matchingNames                 = shape == Shape::MatchingNames;
         const bool discardAndSkip                = shape == Shape::DiscardAndSkip;
-        const bool merge                         = unknown || matchingNames || shape == Shape::AllDiscard || discardAndSkip || relocateSibling;
+        const bool repeatDiscard                 = shape == Shape::RepeatDiscard;
+        const bool merge                         = unknown || matchingNames || shape == Shape::AllDiscard || discardAndSkip || repeatDiscard || relocateSibling;
         const auto leafName                      = merge ? L"album" : L"alpha.txt";
         const auto selected                      = caseRoot / L"incoming" / leafName;
         const auto target                        = destParent / leafName;
@@ -948,7 +951,7 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
         };
         if ((shape == Shape::AllDiscard || invalidated) && ! matchLastWrite(first, firstTarget))
             return false;
-        if (discardAndSkip && (! matchLastWrite(first, firstTarget) || ! matchLastWrite(second, secondTarget)))
+        if ((discardAndSkip || repeatDiscard) && (! matchLastWrite(first, firstTarget) || ! matchLastWrite(second, secondTarget)))
             return false;
         std::vector<std::filesystem::path> repeatedTargets;
         if (shape == Shape::AllDiscard)
@@ -1049,10 +1052,10 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
                 expectedQuestions        = expectedQuestions && offered &&
                                            (merge || (! PromptHasAction(*prompt, Action::DiscardSourceMatchingNames) &&
                                                       ! PromptHasAction(*prompt, Action::DiscardSourceSameSizeAndDate)));
-                if (discardAndSkip)
+                if (discardAndSkip || repeatDiscard)
                 {
-                    // Whichever collision appears first, Apply to all on the one-file action must
-                    // leave the other equal-size, equal-date collision waiting for its own answer.
+                    // The unchecked action leaves another collision to answer. The checked
+                    // action covers both equal-size, equal-date collisions in this selection.
                     const auto leaf    = std::filesystem::path(prompt->sourcePath).filename();
                     const bool isAlpha = leaf == first.filename();
                     const bool isBeta  = leaf == second.filename();
@@ -1109,9 +1112,8 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
                 }
                 const bool validAnswer =
                     offered && (! invalidated || changed) && (! discardAndSkip || expectedQuestions) && (! recycleDestroyed || prompts == 0u);
-                if (task->SubmitConflictDecision(prompt->generation,
-                                                 validAnswer ? (shouldSkip ? Action::Skip : anticipated) : Action::Cancel,
-                                                 invalidated || (discardAndSkip && ! shouldSkip)))
+                if (task->SubmitConflictDecision(
+                        prompt->generation, validAnswer ? (shouldSkip ? Action::Skip : anticipated) : Action::Cancel, invalidated || repeatDiscard))
                 {
                     lastGeneration = prompt->generation;
                     ++prompts;
@@ -1131,6 +1133,7 @@ constexpr std::wstring_view kSourceOnlyMoveRecycleDestroyPath = L"REDSALAMANDER_
         const unsigned long discardCount = unknown || invalidated || recycleDestroyed || recycleRefused ? 0u
                                            : shape == Shape::AllDiscard                                 ? allDiscardLeaves
                                            : matchingNames                                              ? 3u
+                                           : repeatDiscard                                              ? 2u
                                                                                                         : 1u;
         const size_t expectedPrompts     = discardAndSkip ? 2u : 1u;
         std::error_code error;
@@ -2572,7 +2575,7 @@ static_assert(CompareConflictItems(true, 3u, kBase, true, 5u, kBase).size == Con
 // I63 B4: Delete source. A Managed Move of one file onto an existing file at an ordinary destination (a location
 // that identifies its items). The user answers Delete source. The destination keeps its
 // bytes, nothing is copied or staged, the source goes to the Recycle Bin, and the item is reported as already there
-// with its source removed, not as skipped. Apply to all cannot repeat this choice. The Local provider's Recycle
+// with its source removed, not as skipped. The Local provider's Recycle
 // route is the real one; the runner purges the Recycle Bin items it journals for
 // originals inside the marked test sandbox.
 [[nodiscard]] bool RunFileOperationDiscardSourceSelfTest(FolderWindow::FileOperationState& fileOperations,
@@ -4118,21 +4121,25 @@ struct KeepAwakeSelfTestApi final
     };
     struct Scenario final
     {
-        const wchar_t* name     = L"";
-        Shape shape             = Shape::DeletePermanently;
-        bool knownUnavailable   = false;
-        Action contextualRule   = Action::None;
-        bool differentDates     = false;
-        bool parallelCancel     = false;
-        bool skipWithApplyToAll = false;
+        const wchar_t* name        = L"";
+        Shape shape                = Shape::DeletePermanently;
+        bool knownUnavailable      = false;
+        Action contextualRule      = Action::None;
+        bool differentDates        = false;
+        bool parallelCancel        = false;
+        bool skipWithApplyToAll    = false;
+        bool discardWithApplyToAll = false;
     };
     static constexpr std::array kScenarios{
         Scenario{L"delete-permanently", Shape::DeletePermanently},
+        Scenario{.name = L"delete-permanently-with-same-size-and-date-checkbox", .discardWithApplyToAll = true},
         Scenario{L"delete-permanently-with-contextual-rule", Shape::DeletePermanently, false, Action::DiscardSourceSameSizeAndDate},
         Scenario{L"delete-permanently-with-matching-name-rule", Shape::DeletePermanently, false, Action::DiscardSourceMatchingNames},
         Scenario{L"delete-permanently-with-same-size-checkbox", Shape::DeletePermanently, false, Action::None, true},
         Scenario{L"delete-permanently-with-same-size-rule", Shape::DeletePermanently, false, Action::DiscardSourceSameSize, true},
         Scenario{L"delete-permanently-with-same-comparison", Shape::DeletePermanently, false, Action::DiscardSourceSameComparison},
+        Scenario{
+            .name = L"delete-permanently-with-same-comparison-checkbox", .contextualRule = Action::DiscardSourceSameComparison, .discardWithApplyToAll = true},
         Scenario{.name               = L"skip-all-retires-delete-source-comparison",
                  .shape              = Shape::DeletePermanently,
                  .contextualRule     = Action::DiscardSourceSameComparison,
@@ -4326,7 +4333,7 @@ struct KeepAwakeSelfTestApi final
                     {
                         const bool question = prompt->deferredConsent;
                         Action answer       = scenario.contextualRule == Action::None ? Action::DiscardSource : scenario.contextualRule;
-                        bool applyToAll     = twoFiles && scenario.contextualRule == Action::None;
+                        bool applyToAll     = twoFiles && (scenario.differentDates || scenario.discardWithApplyToAll);
                         if (question)
                         {
                             const auto expectedBucket =
@@ -4399,9 +4406,10 @@ struct KeepAwakeSelfTestApi final
                                                          prompt->defaultAction == Action::Cancel && prompt->escapeAction == Action::Cancel;
                             if (! sawCorrectRules || (index != 0u && pair.removeSource))
                                 answersOffered.store(false, std::memory_order_release);
-                            answer = index == 0u ? Action::DiscardSourceSameComparison : Action::Skip;
+                            answer =
+                                index == 0u ? (scenario.discardWithApplyToAll ? Action::DiscardSource : Action::DiscardSourceSameComparison) : Action::Skip;
                             // A one-item Skip keeps the comparison. A new task-wide Skip replaces it.
-                            applyToAll = scenario.skipWithApplyToAll && index == kFirstChangedComparison;
+                            applyToAll = (scenario.discardWithApplyToAll && index == 0u) || (scenario.skipWithApplyToAll && index == kFirstChangedComparison);
                         }
                         else if ((scenario.differentDates && prompt->sourcePath == sources.back().native()) ||
                                  (recycleRefused && std::filesystem::path(prompt->sourcePath).filename() == sources[1].filename()))
@@ -4415,9 +4423,10 @@ struct KeepAwakeSelfTestApi final
                             answer     = Action::Cancel;
                             applyToAll = false;
                         }
-                        if (applyToAll && scenario.differentDates && ! prompt->applyToAllChecked)
+                        const bool useCheckbox = scenario.differentDates || scenario.discardWithApplyToAll;
+                        if (applyToAll && useCheckbox && ! prompt->applyToAllChecked)
                             task.ToggleConflictApplyToAllChecked(prompt->generation);
-                        const std::optional<bool> repeat = scenario.differentDates ? std::nullopt : std::optional<bool>{applyToAll};
+                        const std::optional<bool> repeat = useCheckbox ? std::nullopt : std::optional<bool>{applyToAll};
                         if (task.SubmitConflictDecision(prompt->generation, answer, repeat))
                         {
                             answeredGeneration = prompt->generation;
@@ -4528,7 +4537,8 @@ struct KeepAwakeSelfTestApi final
             }
         }
         const unsigned int expectedQuestions = recycleRefused ? 0u : oversized ? 2u : 1u;
-        const bool repeatOneShotPrompt       = scenario.contextualRule == Action::None && twoFiles && scenario.shape != Shape::CancelQuestion;
+        const bool repeatOneShotPrompt =
+            scenario.contextualRule == Action::None && twoFiles && scenario.shape != Shape::CancelQuestion && ! scenario.discardWithApplyToAll;
         // No new collision may be shown after the permanent-deletion question is canceled.
         const unsigned int expectedCollisions = compareBoth               ? (scenario.skipWithApplyToAll ? 2u : 4u)
                                                 : recycleRefused          ? 2u

@@ -485,7 +485,7 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Supprimer ce fichier source conserve le fichier de destination et s’applique uniquement à ce fichier, même si Appliquer à tous est coché."
+    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Supprimer ce fichier source conserve le fichier de destination. Appliquer à tous répète cette action si la règle correspondant à la même comparaison de taille et de date est disponible."
     IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_MATCHING_NAMES_WARNING "Mettre à la Corbeille les fichiers sources de ce déplacement lorsqu’un fichier ordinaire portant le même nom complet, extension comprise, existe déjà à l’emplacement de destination prévu ? Les fichiers de destination sont conservés. La taille, la date et le contenu peuvent différer. La suppression définitive nécessite toujours votre accord."
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "Copié ; source conservée car la destination ne peut pas garantir l’identité de l’objet publié."
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "Copié ; source conservée car son nom, sa taille et ses dates n’ont pas pu être lus."

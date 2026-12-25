@@ -1,6 +1,7 @@
 #include "FileSystemPathIdentity.h"
 #include "FolderWindow.FileOperations.Popup.h"
 #include "FolderWindow.FileOperations.State.Private.h"
+#include "PathUtils.h"
 
 #include <algorithm>
 #include <limits>
@@ -955,6 +956,51 @@ namespace
     return left.access != Access::PublishDestination || right.access != Access::PublishDestination;
 }
 
+[[nodiscard]] std::wstring_view SmbPathComponents(std::wstring_view path) noexcept
+{
+    const auto kind = Common::Paths::ClassifyWindowsPath(path);
+    if (kind == Common::Paths::WindowsPathClass::Unc)
+        path.remove_prefix(2u);
+    else if (kind == Common::Paths::WindowsPathClass::ExtendedUnc)
+        path.remove_prefix(8u);
+    else
+        return path;
+    while (! path.empty() && (path.back() == L'\\' || path.back() == L'/'))
+        path.remove_suffix(1u);
+    return path;
+}
+
+[[nodiscard]] bool SmbPathsOverlap(const FileSystemPathIdentity& identity, std::wstring_view left, std::wstring_view right) noexcept
+{
+    left  = SmbPathComponents(left);
+    right = SmbPathComponents(right);
+    return EquivalentPath(identity, left, right) || IsStrictDescendantPath(identity, left, right) || IsStrictDescendantPath(identity, right, left);
+}
+
+[[nodiscard]] bool MatchesVerifiedSmbPath(const FileOperations::MutationInterlockScope& scope, std::wstring_view path) noexcept
+{
+    return FileOperations::IsSmbMutationNamespace(scope.namespaceKind) && scope.endpoint.pathIdentity && Common::Paths::IsUncWindowsPath(path) &&
+           EquivalentPath(scope.endpoint.pathIdentity.value(), SmbPathComponents(scope.providerPath), SmbPathComponents(path));
+}
+
+[[nodiscard]] bool SmbDeleteIsDisjoint(const FileOperations::MutationInterlockScope& deletion, const FileOperations::MutationInterlockScope& other) noexcept
+{
+    using FileOperations::MutationInterlockAccess;
+    using FileOperations::MutationNamespaceKind;
+    if (! deletion.smbDeletePath)
+        return false;
+    if (deletion.namespaceKind == MutationNamespaceKind::SmbRemote && other.namespaceKind == MutationNamespaceKind::NativeVolume)
+        return true;
+    if (! FileOperations::IsSmbMutationNamespace(other.namespaceKind) ||
+        ! FileOperations::QualifiedEndpointsHaveSamePathContract(deletion.endpoint, other.endpoint))
+        return false;
+    // Both paths were checked on a handle. Compare components after removing the
+    // Win32 prefix so an extended UNC spelling of the same item stays protected.
+    const auto& deletePath =
+        other.access == MutationInterlockAccess::PublishDestination && ! deletion.smbStageParent.empty() ? deletion.smbStageParent : deletion.providerPath;
+    return ! SmbPathsOverlap(deletion.endpoint.pathIdentity.value(), deletePath, other.providerPath);
+}
+
 [[nodiscard]] bool MutationScopesOverlap(const FileOperations::MutationInterlockScope& left, const FileOperations::MutationInterlockScope& right) noexcept
 {
     if (! FileOperations::MutationInterlockAccessesConflict(left.access, right.access))
@@ -968,7 +1014,7 @@ namespace
 
     if (left.conservativeIdentityDomain || right.conservativeIdentityDomain)
     {
-        return ! IndependentNewFileScopes(left, right);
+        return ! IndependentNewFileScopes(left, right) && ! SmbDeleteIsDisjoint(left, right) && ! SmbDeleteIsDisjoint(right, left);
     }
 
     if (FileOperations::QualifiedEndpointsReferToSameRoot(left.endpoint, right.endpoint))
@@ -1009,7 +1055,9 @@ namespace
     }
     if (left.conservativeIdentityDomain || right.conservativeIdentityDomain)
     {
-        return ! IndependentNewFileScopes(left, right, leftPath, rightPath);
+        const bool disjointSmbDelete =
+            left.smbDeletePath && MatchesVerifiedSmbPath(left, leftPath) && MatchesVerifiedSmbPath(right, rightPath) && SmbDeleteIsDisjoint(left, right);
+        return ! IndependentNewFileScopes(left, right, leftPath, rightPath) && ! disjointSmbDelete;
     }
     if (FileOperations::QualifiedEndpointsReferToSameRoot(left.endpoint, right.endpoint))
     {
@@ -1405,6 +1453,8 @@ namespace
     {
         return false;
     }
+    if (Common::Paths::IsUncWindowsPath(left.providerPath) && Common::Paths::IsUncWindowsPath(right.providerPath))
+        return SmbPathsOverlap(left.endpoint.pathIdentity.value(), left.providerPath, right.providerPath);
     return ScopeProviderPathsOverlap(left, right);
 }
 
@@ -1624,6 +1674,9 @@ bool FolderWindow::FileOperationState::MutationInterlocksPermit(const uint64_t t
         *identityUnavailable = false;
     if (! candidate.scopes)
         return false;
+    const bool readySmbDelete = candidate.splitSmbDeletes && std::ranges::any_of(*candidate.scopes, [&](const auto& scope) noexcept {
+        return FindSmbDeleteBlocker(scope, active, comparisons) == 0u;
+    });
     return std::ranges::none_of(active,
                                 [&](const ActiveMutationInterlock& published) noexcept
     {
@@ -1631,6 +1684,10 @@ bool FolderWindow::FileOperationState::MutationInterlocksPermit(const uint64_t t
             return false;
         if (! published.admission || ! published.admission->scopes)
             return true;
+        // A Delete can claim its full selection and let ready roots proceed. Its worker
+        // waits for the older transfer before touching an overlapping root.
+        if (readySmbDelete && published.admission->isTransfer)
+            return false;
         // Transfer conflicts remain serialized even if an older caller supplies concurrent
         // consent. The advisory no longer offers that action for two transfers.
         return ((candidate.hasDeferredDirectoryDeletes || published.admission->hasDeferredDirectoryDeletes) &&
@@ -1638,6 +1695,25 @@ bool FolderWindow::FileOperationState::MutationInterlocksPermit(const uint64_t t
                (((candidate.isTransfer && published.admission->isTransfer) || ! candidate.relations.Allows(published.admission->key)) &&
                 TaskScopesOverlap(*candidate.scopes, *published.admission->scopes, comparisons, identityUnavailable));
     });
+}
+
+uint64_t FolderWindow::FileOperationState::FindSmbDeleteBlocker(const FileOperations::MutationInterlockScope& scope,
+                                                                std::span<const ActiveMutationInterlock> active,
+                                                                uint64_t& comparisons) noexcept
+{
+    for (const auto& peer : active)
+    {
+        if (! peer.admission || ! peer.admission->isTransfer || ! peer.admission->scopes)
+            continue;
+        if (std::ranges::any_of(*peer.admission->scopes,
+                                [&](const auto& transferScope) noexcept
+        {
+            ++comparisons;
+            return MutationScopesOverlap(scope, transferScope);
+        }))
+            return peer.taskId;
+    }
+    return 0u;
 }
 
 bool FolderWindow::FileOperationState::HasConcurrentPublisherConsent(const MutationInterlockAdmission& candidate,
@@ -1753,13 +1829,21 @@ FolderWindow::FileOperationState::SameHostOverlapAdvice FolderWindow::FileOperat
         return std::ranges::find(relations.predecessorKeys.begin(), relations.predecessorKeys.begin() + static_cast<std::ptrdiff_t>(count), admission->key) ==
                relations.predecessorKeys.begin() + static_cast<std::ptrdiff_t>(count);
     };
-    const auto consider = [&](const ActiveMutationInterlock& other, bool prepared) noexcept
+    const bool readySmbDelete = admission->splitSmbDeletes && std::ranges::any_of(*admission->scopes,
+                                                                                  [&](const auto& scope) noexcept
+    {
+        uint64_t comparisons = 0u;
+        return FindSmbDeleteBlocker(scope, _activeMutationInterlocks, comparisons) == 0u;
+    });
+    const auto consider       = [&](const ActiveMutationInterlock& other, bool prepared) noexcept
     {
         if (other.taskId == taskId || ! other.admission || ! other.admission->scopes ||
             (prepared && other.admission->key > admission->key && ! newerPeerNameable(other)))
         {
             return;
         }
+        if (! prepared && readySmbDelete && other.admission->isTransfer)
+            return;
         // I35 R7.3: a peer that waits on this task, even through others, runs after it anyway; naming it would
         // close a cycle (D after C after B after D).
         if (WaitsTransitivelyOn(_preparedMutationInterlocks, _activeMutationInterlocks, other.admission->key, admission->key))
@@ -1884,10 +1968,13 @@ uint64_t FolderWindow::FileOperationState::FindLiveTaskHoldingPath(const uint64_
                                    [&](const FileOperations::MutationInterlockScope& scope) noexcept
         {
             // Every access conflicts with a delete; only the same root can be compared by path.
-            return FileOperations::QualifiedEndpointsShareObjectIdentityDomain(scope.endpoint, endpoint) &&
-                   FileOperations::QualifiedEndpointsReferToSameRoot(scope.endpoint, endpoint) &&
-                   (EquivalentPath(identity, scope.providerPath, providerPath) || IsStrictDescendantPath(identity, scope.providerPath, providerPath) ||
-                    IsStrictDescendantPath(identity, providerPath, scope.providerPath));
+            if (! FileOperations::QualifiedEndpointsShareObjectIdentityDomain(scope.endpoint, endpoint) ||
+                ! FileOperations::QualifiedEndpointsReferToSameRoot(scope.endpoint, endpoint))
+                return false;
+            if (Common::Paths::IsUncWindowsPath(scope.providerPath) && Common::Paths::IsUncWindowsPath(providerPath))
+                return SmbPathsOverlap(identity, scope.providerPath, providerPath);
+            return EquivalentPath(identity, scope.providerPath, providerPath) || IsStrictDescendantPath(identity, scope.providerPath, providerPath) ||
+                   IsStrictDescendantPath(identity, providerPath, scope.providerPath);
         });
     };
     std::scoped_lock lock(_queueMutex);
@@ -2120,6 +2207,11 @@ FolderWindow::FileOperationState::LiveOutputConflictAdvice FolderWindow::FileOpe
     std::scoped_lock lock(_queueMutex);
     advice.indexOverflow = _livePublishedIndexOverflow;
 
+    const std::span<const FileOperations::MutationInterlockScope> scopes = *admission->scopes;
+    const auto selectedSmbDelete                                         = std::ranges::find_if(
+        scopes, [&](const auto& scope) noexcept { return scope.access == access && scope.smbDeletePath && MatchesVerifiedSmbPath(scope, providerPath); });
+    const auto applicableScopes = selectedSmbDelete == scopes.end() ? scopes : std::span<const FileOperations::MutationInterlockScope>(&*selectedSmbDelete, 1u);
+
     const auto findActive = [&](uint64_t admissionKey) noexcept -> const ActiveMutationInterlock*
     {
         const auto found = std::ranges::find_if(_activeMutationInterlocks, [&](const ActiveMutationInterlock& active) noexcept {
@@ -2144,6 +2236,8 @@ FolderWindow::FileOperationState::LiveOutputConflictAdvice FolderWindow::FileOpe
             // This transient probe changes the frozen scope's path while holding the queue lock.
             // Clear its stale key and preserve the exact component fallback without allocating one.
             probe.providerPathKey.reset();
+            // An unindexed publication may have used a different name from its plan.
+            probe.smbDeletePath = false;
             for (const FileOperations::MutationInterlockScope& publishedScope : *publisher.admission->scopes)
             {
                 const bool publishesHere =
@@ -2167,7 +2261,7 @@ FolderWindow::FileOperationState::LiveOutputConflictAdvice FolderWindow::FileOpe
         }
         if (publishedScope != nullptr)
         {
-            for (const FileOperations::MutationInterlockScope& currentScope : *admission->scopes)
+            for (const FileOperations::MutationInterlockScope& currentScope : applicableScopes)
             {
                 if (currentScope.access == access && ExactMutationPathsOverlap(currentScope, providerPath, *publishedScope, publishedPath))
                 {
@@ -2240,6 +2334,47 @@ bool FolderWindow::FileOperationState::WaitForLiveOutputPublisher(Task& task, ui
     lock.unlock();
     Debug::Perf::EmitValue(L"FileOps.LiveOutput.WaitUs", PerfElapsedUs(startedUs), completed ? S_OK : HRESULT_FROM_WIN32(ERROR_CANCELLED));
     return completed && ! stopToken.stop_requested() && ! task._cancelled.load(std::memory_order_acquire);
+}
+
+bool FolderWindow::FileOperationState::HasBlockedSmbDeleteItems(std::span<const FileOperations::MutationInterlockScope> scopes) noexcept
+{
+    uint64_t comparisons = 0u;
+    std::scoped_lock lock(_queueMutex);
+    return std::ranges::any_of(scopes, [&](const auto& scope) noexcept { return FindSmbDeleteBlocker(scope, _activeMutationInterlocks, comparisons) != 0u; });
+}
+
+std::optional<size_t> FolderWindow::FileOperationState::WaitForReadySmbDeleteItem(Task& task, std::span<const PendingSmbDeleteItem> pending) noexcept
+{
+    uint64_t comparisons    = 0u;
+    bool waiting            = false;
+    const auto clearWaiting = wil::scope_exit([&]() noexcept
+    {
+        if (waiting)
+        {
+            task._liveOutputWaitCount.fetch_sub(1u, std::memory_order_release);
+            task.MarkRateSamplingStateChanged();
+            task.NotifyTelemetryWorkResumed();
+            Debug::Perf::EmitValue(L"FileOps.Delete.SmbItemWaitComparisons", comparisons, S_OK);
+        }
+    });
+    std::unique_lock lock(_queueMutex);
+    while (! task._stopToken.stop_requested() && ! task._cancelled.load(std::memory_order_acquire))
+    {
+        for (size_t position = 0u; position < pending.size(); ++position)
+        {
+            if (FindSmbDeleteBlocker(*pending[position].scope, _activeMutationInterlocks, comparisons) == 0u)
+                return position;
+        }
+        if (! waiting)
+        {
+            waiting = true;
+            task._liveOutputWaitCount.fetch_add(1u, std::memory_order_release);
+            task.MarkRateSamplingStateChanged();
+            RequestTaskPresentationRefresh();
+        }
+        _queueCv.wait(lock);
+    }
+    return std::nullopt;
 }
 
 #ifdef ENABLE_TESTS
@@ -2712,6 +2847,75 @@ bool FolderWindow::FileOperationState::DebugValidateSharedTransferAdmissionsForS
         destination.independentPathKey   = TryMakePathKey(destination.endpoint.pathIdentity.value(), destination.providerPath);
         return MutationInterlockScopes{std::move(source), std::move(destination)};
     };
+    {
+        using Kind             = FileOperations::MutationNamespaceKind;
+        auto transferScopes    = makeScopes(1u);
+        auto& source           = transferScopes.front();
+        auto& output           = transferScopes.back();
+        source.namespaceKind   = Kind::NativeVolume;
+        output.endpoint.rootId = L"fixture-smb";
+        output.providerPath    = LR"(\\server\share\folder\copy.bin)";
+        output.namespaceKind   = Kind::SmbRemote;
+
+        auto deletion                       = output;
+        deletion.access                     = Access::WriteSource;
+        deletion.byNameCorroborated         = true;
+        deletion.smbDeletePath              = true;
+        deletion.independentNewFileTransfer = false;
+        deletion.providerPath               = LR"(\\server\share\folder\delete.bin)";
+        auto shared                         = deletion;
+        shared.providerPath                 = output.providerPath;
+        auto extendedAlias                  = shared;
+        extendedAlias.providerPath          = LR"(\\?\UNC\server\share\folder\copy.bin)";
+        auto alias                          = deletion;
+        alias.endpoint.rootId               = L"fixture-smb-alias";
+        auto tree                           = deletion;
+        tree.providerPath                   = LR"(\\server\share\folder)";
+        auto siblingTree                    = tree;
+        siblingTree.providerPath            = LR"(\\server\share\other-folder)";
+        auto stage                          = deletion;
+        stage.smbStageParent                = tree.providerPath;
+        auto loopback                       = deletion;
+        loopback.namespaceKind              = Kind::SmbLoopback;
+        auto unverified                     = output;
+        unverified.namespaceKind            = Kind::Unverified;
+        if (MutationScopesOverlap(deletion, output) || MutationScopesOverlap(output, deletion) || MutationScopesOverlap(deletion, source) ||
+            MutationScopesOverlap(siblingTree, output) || ! MutationScopesOverlap(shared, output) || ! MutationScopesOverlap(extendedAlias, output) ||
+            ! MutationScopesOverlap(alias, output) || ! MutationScopesOverlap(tree, output) || ! MutationScopesOverlap(stage, output) ||
+            ! MutationScopesOverlap(loopback, source) || ! MutationScopesOverlap(deletion, unverified))
+        {
+            failure = L"SMB Delete did not distinguish unrelated paths from live output, ancestor, staging or alias claims.";
+            return false;
+        }
+        if (ExactMutationPathsOverlap(deletion, deletion.providerPath, output, output.providerPath) ||
+            ! ExactMutationPathsOverlap(extendedAlias, extendedAlias.providerPath, output, output.providerPath) ||
+            ! ExactMutationPathsOverlap(deletion, deletion.providerPath, output, LR"(\\server\share\folder\retargeted.bin)"))
+        {
+            failure = L"The live output guard did not preserve the SMB comparison for the selected item and actual publication.";
+            return false;
+        }
+
+        auto transfer        = std::make_shared<MutationInterlockAdmission>();
+        transfer->isTransfer = true;
+        transfer->scopes     = std::make_shared<const MutationInterlockScopes>(std::move(transferScopes));
+        const std::array active{ActiveMutationInterlock{1u, nullptr, transfer}};
+        MutationInterlockAdmission candidate;
+        candidate.splitSmbDeletes = true;
+        candidate.scopes          = std::make_shared<const MutationInterlockScopes>(MutationInterlockScopes{shared, deletion});
+        uint64_t comparisons      = 0u;
+        if (! MutationInterlocksPermit(2u, candidate, active, comparisons) || FindSmbDeleteBlocker(shared, active, comparisons) != 1u ||
+            FindSmbDeleteBlocker(deletion, active, comparisons) != 0u)
+        {
+            failure = L"A mixed SMB Delete did not admit its unrelated path while holding back the transfer's output.";
+            return false;
+        }
+        candidate.scopes = std::make_shared<const MutationInterlockScopes>(MutationInterlockScopes{shared, tree});
+        if (MutationInterlocksPermit(2u, candidate, active, comparisons))
+        {
+            failure = L"An SMB Delete with only overlapping roots passed the interlock.";
+            return false;
+        }
+    }
     for (unsigned int variant = 0u; variant < 10u; ++variant)
     {
         auto left  = makeScopes(1u);

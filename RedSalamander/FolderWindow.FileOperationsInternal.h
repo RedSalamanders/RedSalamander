@@ -296,6 +296,14 @@ enum class MutationInterlockAccess : uint8_t
     return left != MutationInterlockAccess::ReadSource || right != MutationInterlockAccess::ReadSource;
 }
 
+enum class MutationNamespaceKind : uint8_t
+{
+    Unverified,
+    NativeVolume,
+    SmbLoopback,
+    SmbRemote,
+};
+
 struct MutationInterlockScope
 {
     QualifiedEndpoint endpoint;
@@ -310,8 +318,8 @@ struct MutationInterlockScope
     bool exactDeleteAuthority      = false;
     // Local directory identity witness only; strict delete authority is acquired after admission.
     bool deferredDirectoryDelete = false;
-    // Exact identity is explicitly unsupported. Keep domain-wide serialization unless both
-    // scopes qualify for distinct new-file admission below. Namespace keys never grant object authority.
+    // Exact identity is explicitly unsupported. Keep domain-wide serialization except for
+    // qualified distinct new files and SMB Delete paths. Namespace facts never grant deletion authority.
     bool conservativeIdentityDomain = false;
     // Automatic concurrency is limited to new regular-file leaves, prepared from a bound
     // regular source and a Missing destination. Existing names and trees never qualify.
@@ -326,7 +334,11 @@ struct MutationInterlockScope
     // facts (kind, attributes, size, times, the 64-bit index when the location reports one), not an
     // identity: the scope is conservative, never exact authority, and the root is deleted by name
     // only after its own consent and only while those facts still match on the deleting handle.
-    bool byNameCorroborated = false;
+    bool byNameCorroborated             = false;
+    MutationNamespaceKind namespaceKind = MutationNamespaceKind::Unverified;
+    bool smbDeletePath                  = false;
+    // A transfer can own a generated staging name in the destination's parent.
+    std::wstring smbStageParent;
     // I35 R7.3: why a Recycle root's best-effort by-name pin failed while the task prepared (its refused
     // Recycle then says so instead of offering a delete by name); S_OK otherwise.
     HRESULT byNamePinStatus = S_OK;
@@ -334,6 +346,16 @@ struct MutationInterlockScope
     wil::com_ptr<IFileSystemCorroboratedRenameSource> corroboratedRenameSource;
     wil::com_ptr<IFileSystemProbedRenameSource> probedRenameSource;
 };
+
+[[nodiscard]] constexpr bool IsSmbMutationNamespace(MutationNamespaceKind kind) noexcept
+{
+    return kind == MutationNamespaceKind::SmbLoopback || kind == MutationNamespaceKind::SmbRemote;
+}
+
+[[nodiscard]] inline bool IsSmbDeleteByNameScope(const MutationInterlockScope& scope) noexcept
+{
+    return scope.byNameCorroborated && scope.smbDeletePath;
+}
 
 enum class TaskLifecyclePhase : uint8_t
 {
@@ -1624,6 +1646,7 @@ struct FolderWindow::FileOperationState
         bool isTransfer                      = false;
         bool hasDataTransfers                = false;
         bool hasDeferredDirectoryDeletes     = false;
+        bool splitSmbDeletes                 = false;
     };
 
     struct AdmissionDestinationInputs final
@@ -3412,6 +3435,16 @@ struct FolderWindow::FileOperationState
                                                        std::span<const ActiveMutationInterlock> active,
                                                        uint64_t& comparisons,
                                                        bool* identityUnavailable = nullptr) noexcept;
+    [[nodiscard]] static uint64_t FindSmbDeleteBlocker(const FileOperations::MutationInterlockScope& scope,
+                                                       std::span<const ActiveMutationInterlock> active,
+                                                       uint64_t& comparisons) noexcept;
+    struct PendingSmbDeleteItem
+    {
+        size_t sourceIndex;
+        const FileOperations::MutationInterlockScope* scope;
+    };
+    [[nodiscard]] bool HasBlockedSmbDeleteItems(std::span<const FileOperations::MutationInterlockScope> scopes) noexcept;
+    [[nodiscard]] std::optional<size_t> WaitForReadySmbDeleteItem(Task& task, std::span<const PendingSmbDeleteItem> pending) noexcept;
     [[nodiscard]] static bool HasConcurrentPublisherConsent(const MutationInterlockAdmission& candidate, const ActiveMutationInterlock& publisher) noexcept;
     void PublishPreparedMutationInterlock(Task& task) noexcept;
     void PublishMutationInterlockDecision(Task& task, MutationInterlockRelations relations) noexcept;

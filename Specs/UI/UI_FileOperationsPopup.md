@@ -2402,8 +2402,9 @@ enabled:
 ### Delete source (I68 D-3)
 
 An eligible Managed or same-root Native Move offers **Delete this source file** immediately
-after Skip. It keeps the destination and affects only this pair, even with **Apply to all**
-checked. State this in the checkbox help and accessible text. Cancel is the default and Escape
+after Skip. It keeps the destination. With **Apply to all** checked, an eligible size-and-date
+comparison repeats for the rest of the Move. The checkbox help and accessible text describe that
+scope. Cancel is the default and Escape
 action. **Delete source files with matching names…** is a separate task-wide rule. Its
 confirmation defaults to Cancel and warns that dates, sizes and contents can differ. Check the
 full name under destination rules for each eligible pair of regular files. Merge ordinary
@@ -2447,9 +2448,9 @@ The engine offers a new bulk rule only for a selection or folder that can contai
 than one file, when the displayed pair matches and the ordinary action is available. The rule has task scope independent of the checkbox. Cancel
 remains rightmost, the default and the Escape action. The decision mirror uses the same
 actions, group order, generation and confirmation rules as the popup. Both surfaces
-state that the checkbox never repeats Delete this source file.
+use the same eligibility for repeating Delete this source file.
 
-The same-comparison choice repeats only when both displayed relations match. A match for a
+The same-comparison choice and a checked **Delete this source file** repeat only when both displayed relations match. A match for a
 smaller, older source requires another smaller, older source. A change to either relation
 opens a fresh question while the rule is active, including when an earlier checkbox answer
 is remembered. A one-item answer keeps the rule active. A different collision rule or a new
