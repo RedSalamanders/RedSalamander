@@ -1,0 +1,1 @@
+- Let Local permanent Delete remove ordinary files when the ACL grants Delete and denies attribute writes. For cross-volume Move, report a read-only original kept when the ACL denies cleanup. Keep the delivered copy and continue the other items.

@@ -2076,6 +2076,15 @@ never receives `DeleteIfUnchanged`. Files, links, native-authority and corrobora
 retain their existing binding rules. Mixed selections retain the ordinary strict file/link pins
 while queued.
 
+The Local provider opens ordinary permanent-delete items with Delete and read-attribute access,
+including on the corroborated by-name route. A read-only grant permits an attribute-write open so
+the provider can clear and, after a failed deletion, restore the read-only attribute on the held
+object. If that broader open is denied, the provider may retry the narrower no-follow, no-recall
+open. An ordinary item can then be removed with its Delete permission. A read-only item remains
+when the attribute clear is denied. `FileOps_CrossVolumeMoveAclCleanup` checks these ordinary and
+read-only outcomes with an NTFS ACL and verifies removal of the read-only control after restoring
+attribute-write access.
+
 An Unsupported metadata probe never enables the by-name route by itself. The original strict
 Delete bind must also report Unsupported; a denied or failed strict open stays a preparation
 failure. If the strict probe unexpectedly supplies exact identity after metadata could not, the

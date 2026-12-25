@@ -1630,6 +1630,9 @@ The host uses it with `FILESYSTEM_BIND_DELETE` for the bound read-only regular o
 explicit Move between separately qualified local volumes. It is unavailable to Recycle, Delete,
 replacement, directory and link removal, and cleanup by name. The provider requests attribute
 write access only on the read-only route and applies the grant to the exact no-follow handle.
+After an access denial the provider may retry without attribute-write access. It can return that
+binding only when the narrower handle identifies a plain regular file with the read-only bit clear.
+For a file that remains read-only, the provider reports the original access denial during binding.
 The host verifies publication and any requested readback, then checks the exact source and
 published revisions while retaining a read pin on the destination through source disposition.
 Read-only cleanup uses extended disposition. Legacy disposition may temporarily clear the

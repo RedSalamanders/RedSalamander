@@ -165,7 +165,7 @@
         SECURITY_INFORMATION scope = DACL_SECURITY_INFORMATION;
         bool changed               = false;
     };
-    std::array<SavedDacl, 2> permissions;
+    std::array<SavedDacl, 3> permissions;
     const auto restoreDacls = [&]() noexcept
     {
         if (! CancelOutstandingSelfTestOperations(operations))
@@ -501,6 +501,41 @@
         ! containsOnly(alternate.value(), std::array{destination}) || ! restoreDacls())
         return reject(L"the fixture had an unexpected file or the original DACL could not be restored");
     AppendLog(L"I69 F6 ACL and Retry: exact fixture inventories, no staging residue, surviving original DACL restored.");
+
+    // Exercise native Permanent Delete separately from the Managed Move cleanup grant.
+    permissions                = {};
+    const auto deleteRoot      = root / L"permanent-delete";
+    const auto deleteOrdinary  = deleteRoot / L"ordinary.bin";
+    const auto deleteWithGrant = deleteRoot / L"ordinary-with-readonly-grant.bin";
+    const auto deleteReadOnly  = deleteRoot / L"readonly.bin";
+    if (! RecreateEmptyDirectory(deleteRoot) || ! SelfTest::WriteTextFile(deleteOrdinary, ordinaryText) ||
+        ! SelfTest::WriteTextFile(deleteWithGrant, ordinaryText) || ! SelfTest::WriteTextFile(deleteReadOnly, readOnlyText) ||
+        ! SetFileAttributesW(deleteReadOnly.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE) ||
+        ! denyAccess(deleteOrdinary, FILE_WRITE_ATTRIBUTES, permissions[0]) || ! denyAccess(deleteWithGrant, FILE_WRITE_ATTRIBUTES, permissions[1]) ||
+        ! denyAccess(deleteReadOnly, FILE_WRITE_ATTRIBUTES, permissions[2]))
+        return reject(L"the native Permanent Delete fixtures could not grant Delete and deny attribute writes");
+
+    const auto originalReadOnly  = proveFile(deleteReadOnly);
+    const HRESULT ordinaryHr     = state.fsLocal->DeleteItem(deleteOrdinary.c_str(), FILESYSTEM_FLAG_NONE);
+    constexpr auto readonlyGrant = FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY;
+    const HRESULT withGrantHr    = state.fsLocal->DeleteItem(deleteWithGrant.c_str(), readonlyGrant);
+    const HRESULT unapprovedHr   = state.fsLocal->DeleteItem(deleteReadOnly.c_str(), FILESYSTEM_FLAG_NONE);
+    const HRESULT approvedHr     = state.fsLocal->DeleteItem(deleteReadOnly.c_str(), readonlyGrant);
+    const auto survivor          = proveFile(deleteReadOnly);
+    AppendLog(std::format(L"I71 native Permanent Delete ACL: ordinary=0x{:08X}, ordinary with read-only grant=0x{:08X}, "
+                          L"read-only without grant=0x{:08X}, read-only with denied attribute writes=0x{:08X}.",
+                          static_cast<unsigned long>(ordinaryHr),
+                          static_cast<unsigned long>(withGrantHr),
+                          static_cast<unsigned long>(unapprovedHr),
+                          static_cast<unsigned long>(approvedHr)));
+    if (ordinaryHr != S_OK || withGrantHr != S_OK || ! absent(deleteOrdinary) || ! absent(deleteWithGrant) || unapprovedHr != denied || approvedHr != denied ||
+        ! originalReadOnly || ! hasBytes(survivor, readOnlyText) || ! readOnlyBit(survivor) || ! sameId(originalReadOnly->id, survivor->id) || ! restoreDacls())
+        return reject(L"native Permanent Delete confused Delete access with attribute-write access");
+    const HRESULT confirmedHr = state.fsLocal->DeleteItem(deleteReadOnly.c_str(), readonlyGrant);
+    if (confirmedHr != S_OK || ! absent(deleteReadOnly))
+        return reject(L"explicit read-only deletion failed after restoring attribute-write access");
+    AppendLog(L"I71 native Permanent Delete ACL: both ordinary files removed, denied read-only file retained, and the authorized control removed after "
+              L"restoring access.");
     passed = true;
     return true;
 }

@@ -8218,8 +8218,20 @@ HRESULT FileSystemInternal::BindLocalObject(
         file.reset(CreateFileW(extendedPath.c_str(), desiredAccess, shareMode, nullptr, OPEN_EXISTING, openFlags, nullptr));
         if (! file && GetLastError() == ERROR_ACCESS_DENIED && (flags & FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP) != 0u)
         {
-            flags = static_cast<FileSystemBindFlags>(flags & ~FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP);
-            file.reset(CreateFileW(extendedPath.c_str(), LocalBindingAccess(flags), shareMode, nullptr, OPEN_EXISTING, openFlags, nullptr));
+            // The read-only bit could have changed since the access hint. Keep
+            // the first denial unless the narrower handle proves an ordinary file.
+            const auto narrowerFlags   = static_cast<FileSystemBindFlags>(flags & ~FILESYSTEM_BIND_MOVE_SOURCE_CLEANUP);
+            const DWORD narrowerAccess = LocalBindingAccess(narrowerFlags);
+#ifdef ENABLE_TESTS
+            ObserveLocalDeleteOpenForSelfTest(path, narrowerAccess, openFlags);
+#endif
+            file.reset(CreateFileW(extendedPath.c_str(), narrowerAccess, shareMode, nullptr, OPEN_EXISTING, openFlags, nullptr));
+            FILE_ATTRIBUTE_TAG_INFO current{};
+            constexpr DWORD requiresOriginalAuthority = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+            if (! file || ! GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &current, sizeof(current)) ||
+                (current.FileAttributes & requiresOriginalAuthority) != 0u)
+                return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+            flags = narrowerFlags;
         }
     }
     if (! file)
