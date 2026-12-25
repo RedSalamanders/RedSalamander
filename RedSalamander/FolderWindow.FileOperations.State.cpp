@@ -5571,7 +5571,7 @@ struct ConflictActionPolicy
             const ConflictAction action = actions[index];
             if (action == ConflictAction::Skip)
                 offersSkip = true;
-            else if (IsCacheableConflictDecision(action))
+            else if (IsCacheableConflictDecision(action) || FileOperations::ConflictBroker::IsSourceRemovalComparisonRule(action))
                 return false;
         }
         return offersSkip;
@@ -6226,8 +6226,9 @@ struct MatchedConflictRule final
     if (! fileCollision || ! scope.applyToAllEligible)
         return match;
 
-    if (arbiter.PolicyGeneration(CollisionPolicy::DiscardSameComparison) != 0u &&
-        (! offered.Contains(ConflictAction::DiscardSourceSameComparison) || comparison != arbiter.discardSourceComparison))
+    const bool comparisonOffered =
+        offered.Contains(ConflictAction::DiscardSourceSameComparison) || offered.Contains(ConflictAction::DiscardSourceSameSizeAndDate);
+    if (arbiter.PolicyGeneration(CollisionPolicy::DiscardSameComparison) != 0u && (! comparisonOffered || comparison != arbiter.discardSourceComparison))
     {
         // A changed comparison needs visible input even when another answer was cached.
         match.requiresDecision = true;
@@ -6237,7 +6238,7 @@ struct MatchedConflictRule final
     for (const auto& rule : kContextualCollisionRules)
     {
         const uint64_t generation = arbiter.PolicyGeneration(rule.policy);
-        if (generation != 0u && offered.Contains(rule.action))
+        if (generation != 0u && (rule.policy == CollisionPolicy::DiscardSameComparison ? comparisonOffered : offered.Contains(rule.action)))
             match.Add(rule.action, generation);
     }
     // Explicit user-granted contextual rules supersede the admission-time preset.
@@ -6268,6 +6269,8 @@ struct MatchedConflictRule final
     {
         if (activeGeneration != 0u && comparison == arbiter.discardSourceComparison)
             return false;
+        if (MatchesContextualCollision(CollisionCondition::SameSizeAndDate, comparison))
+            arbiter.PolicyGeneration(CollisionPolicy::SkipSameSizeAndDate) = 0u;
         arbiter.discardSourceComparison = comparison;
     }
     else
@@ -7256,16 +7259,19 @@ void HoldNativeCapGateForSelfTest(Task& task, std::atomic<unsigned int>& gate, u
                 accepted = MakeAcceptedConflictDiagnosticLocked(
                     task, action, applyToAll, decisionScope, FileOperations::ConflictDecisionOrigin::User, originatingGeneration);
             }
-            if (FileOperations::ConflictBroker::ContextualAnswer(action) != ConflictAction::None)
+            const ConflictAction contextualAction =
+                action == ConflictAction::DiscardSource && applyToAll ? ConflictAction::DiscardSourceSameComparison : action;
+            if (FileOperations::ConflictBroker::ContextualAnswer(contextualAction) != ConflictAction::None)
             {
-                chosenPolicy      = action;
-                chosenPolicyIsNew = GrantConflictPolicyLocked(task._conflictArbiter, action, originatingGeneration, task._conflictArbiter.prompt.comparison);
+                chosenPolicy = contextualAction;
+                chosenPolicyIsNew =
+                    GrantConflictPolicyLocked(task._conflictArbiter, chosenPolicy, originatingGeneration, task._conflictArbiter.prompt.comparison);
                 if (chosenPolicyIsNew)
                 {
                     chosenPolicySourcePath      = task._conflictArbiter.prompt.sourcePath;
                     chosenPolicyDestinationPath = task._conflictArbiter.prompt.destinationPath;
                 }
-                action = ConflictPolicyItemAction(action);
+                action = ConflictPolicyItemAction(chosenPolicy);
             }
         }
         if (nativeItem && action == ConflictAction::Skip && applyToAll && decisionScope.bucket == ConflictBucket::RegularFileExists &&
@@ -12103,6 +12109,53 @@ namespace
 
 // One private arena owns every bind and interned ancestor until the complete scope set succeeds.
 // Initial and replacement preparation cannot append to an already published scope vector.
+// This proof is for scheduling only. The Delete still needs its own pinned facts and consent.
+[[nodiscard]] FileOperations::MutationNamespaceKind ProbeMutationNamespace(const FileOperations::MutationInterlockScope& scope) noexcept
+{
+    using Kind = FileOperations::MutationNamespaceKind;
+    if (! FileOperations::IsLocalFileSystemEndpoint(scope.endpoint) || ! scope.endpoint.pathIdentity || ! scope.endpoint.pathIdentity->pathTextStableIdentity)
+        return Kind::Unverified;
+
+    constexpr DWORD shareAll  = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    constexpr DWORD openFlags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL;
+    auto path                 = Common::Paths::ToExtendedWin32Path(scope.providerPath);
+    wil::unique_hfile file(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, openFlags, nullptr));
+    if (! file && scope.access == FileOperations::MutationInterlockAccess::PublishDestination && GetLastError() == ERROR_FILE_NOT_FOUND)
+    {
+        // A missing destination has no existing alias to resolve. Its parent must still resolve to the admitted spelling.
+        std::wstring parent;
+        if (! TryGetFileSystemParentPath(scope.endpoint.pathIdentity.value(), scope.providerPath, parent))
+            return Kind::Unverified;
+        path = Common::Paths::ToExtendedWin32Path(parent);
+        file.reset(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING, openFlags, nullptr));
+    }
+
+    BY_HANDLE_FILE_INFORMATION information{};
+    if (! file || ! GetFileInformationByHandle(file.get(), &information) || (information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u)
+        return Kind::Unverified;
+
+    wil::unique_cotaskmem_string resolved;
+    if (! Common::Paths::IsUncWindowsPath(path))
+    {
+        constexpr std::wstring_view diskPrefix = LR"(\Device\HarddiskVolume)";
+        return wil::GetFinalPathNameByHandleW(file.get(), resolved, wil::VolumePrefix::NtObjectName) == S_OK && resolved &&
+                       std::wstring_view(resolved.get()).starts_with(diskPrefix)
+                   ? Kind::NativeVolume
+                   : Kind::Unverified;
+    }
+
+    FILE_REMOTE_PROTOCOL_INFO protocol{};
+    constexpr ULONG smbProtocol = 0x00020000u; // WNNC_NET_SMB.
+    if (((information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u && information.nNumberOfLinks != 1u) ||
+        ! GetFileInformationByHandleEx(file.get(), FileRemoteProtocolInfo, &protocol, sizeof(protocol)) || protocol.StructureVersion < 2u ||
+        protocol.StructureSize < sizeof(protocol) || protocol.Protocol != smbProtocol || protocol.ProtocolMajorVersion < 2u ||
+        (protocol.Flags & REMOTE_PROTOCOL_INFO_FLAG_OFFLINE) != 0u || (protocol.ProtocolSpecific.Smb2.Share.Capabilities & RPI_FLAG_SMB2_SHARECAP_DFS) != 0u ||
+        wil::GetFinalPathNameByHandleW(file.get(), resolved) != S_OK || ! resolved || ! OrdinalString::EqualsNoCase(path, resolved.get()))
+        return Kind::Unverified;
+
+    return (protocol.Flags & REMOTE_PROTOCOL_INFO_FLAG_LOOPBACK) != 0u ? Kind::SmbLoopback : Kind::SmbRemote;
+}
+
 class MutationInterlockScopeBuilder final
 {
 public:
@@ -12279,6 +12332,7 @@ public:
         bool attempted                           = false;
         FileOperations::ObjectBindingState state = FileOperations::ObjectBindingState::Indeterminate;
         HRESULT status                           = E_UNEXPECTED;
+        bool metadataIdentityUnsupported         = false;
     };
 
     HRESULT Add(IFileSystem* fileSystem,
@@ -12466,7 +12520,8 @@ public:
                                                                         (retainDeleteAuthority && ! deferLocalDirectoryDelete ? FILESYSTEM_BIND_DELETE : 0u));
             ++_bindCount;
             FileOperations::ObjectBindingResult root = FileOperations::BindObjectAuthority(fileSystem, providerPath, endpoint.profileId, rootBindFlags);
-            if (deferLocalDirectoryDelete && root.state == FileOperations::ObjectBindingState::Unsupported)
+            const bool metadataIdentityUnsupported   = deferLocalDirectoryDelete && root.state == FileOperations::ObjectBindingState::Unsupported;
+            if (metadataIdentityUnsupported)
             {
                 // An identity-less metadata observation does not prove that the
                 // delete-capable open succeeded. Preserve the original strict probe
@@ -12521,7 +12576,8 @@ public:
             }
             if (rootBinding != nullptr)
             {
-                *rootBinding = RootBindingFacts{.attempted = true, .state = root.state, .status = root.status};
+                *rootBinding =
+                    RootBindingFacts{.attempted = true, .state = root.state, .status = root.status, .metadataIdentityUnsupported = metadataIdentityUnsupported};
             }
             if (root.state == FileOperations::ObjectBindingState::Bound)
             {
@@ -12756,6 +12812,32 @@ public:
         }
         if (SUCCEEDED(hr))
         {
+            const bool transfer = operation == FILESYSTEM_COPY || operation == FILESYSTEM_MOVE;
+            if (transfer && std::ranges::any_of(scopes, [](const auto& scope) noexcept { return Common::Paths::IsUncWindowsPath(scope.providerPath); }))
+            {
+                for (auto& scope : scopes)
+                {
+                    if (StopRequested())
+                        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                    scope.namespaceKind = ProbeMutationNamespace(scope);
+                }
+            }
+            if (operation == FILESYSTEM_DELETE)
+            {
+                for (auto& scope : scopes)
+                {
+                    if (StopRequested())
+                        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                    if (! Common::Paths::IsUncWindowsPath(scope.providerPath))
+                        continue;
+                    scope.namespaceKind = ProbeMutationNamespace(scope);
+                    scope.smbDeletePath = FileOperations::IsSmbMutationNamespace(scope.namespaceKind);
+                    std::wstring leaf;
+                    if (scope.smbDeletePath && TryGetFileSystemLeafName(scope.endpoint.pathIdentity.value(), scope.providerPath, leaf) &&
+                        FileOperationArtifacts::HasPossibleArtifactName(leaf))
+                        static_cast<void>(TryGetFileSystemParentPath(scope.endpoint.pathIdentity.value(), scope.providerPath, scope.smbStageParent));
+                }
+            }
             std::ranges::sort(scopes,
                               [](const FileOperations::MutationInterlockScope& left, const FileOperations::MutationInterlockScope& right) noexcept
             {
@@ -13191,7 +13273,12 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
                                              archiveCleanup ? FILESYSTEM_BIND_READ_REVISION : static_cast<FileSystemBindFlags>(0u));
                     const bool identityLessRoot =
                         byNameRouteAvailable && rootBinding.attempted && rootBinding.state == FileOperations::ObjectBindingState::Unsupported;
-                    if (exactDeleteAuthority && hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && identityLessRoot)
+                    // A publication can hold the destination without Delete sharing. When the metadata
+                    // probe already established missing IDs, defer the strict open of this SMB item.
+                    const bool hostHoldsSmbRoot = exactDeleteAuthority && byNameRouteAvailable && rootBinding.metadataIdentityUnsupported &&
+                                                  hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) && Common::Paths::IsUncWindowsPath(item.providerPath) &&
+                                                  _state && _state->FindLiveTaskHoldingPath(_taskId, typedPlan.endpoint, item.providerPath) != 0u;
+                    if ((exactDeleteAuthority && hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && identityLessRoot) || hostHoldsSmbRoot)
                     {
                         hr = builder.Add(
                             _fileSystem.get(), typedPlan.endpoint, item.providerPath, FileOperations::MutationInterlockAccess::WriteSource, false, false);
@@ -13222,8 +13309,10 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
                                           item.providerPath);
                             return hr;
                         }
-                        // Refused (and logged) while another live task holds this path.
-                        hr = RefuseByNameRootHeldByAnotherTask(typedPlan.endpoint, item.providerPath);
+                        // SMB Delete can wait for an active transfer after other selected roots run.
+                        // The immutable facts are rechecked on the deleting handle in either case.
+                        hr = Common::Paths::IsUncWindowsPath(item.providerPath) ? S_OK
+                                                                                : RefuseByNameRootHeldByAnotherTask(typedPlan.endpoint, item.providerPath);
                         if (FAILED(hr))
                         {
                             return hr;
@@ -13608,6 +13697,8 @@ void FolderWindow::FileOperationState::Task::InstallPreparedMutationInterlockSco
     admission->parallelNewFiles = ! admission->scopes->empty() && ! publishesUnderWriteSourceScopes &&
                                   std::ranges::all_of(*admission->scopes, [](const auto& scope) noexcept { return scope.independentNewFileTransfer; });
     admission->isTransfer       = _operation == FILESYSTEM_COPY || _operation == FILESYSTEM_MOVE;
+    admission->splitSmbDeletes  = _operation == FILESYSTEM_DELETE && _executionMode == ExecutionMode::PerItem && admission->scopes->size() > 1u &&
+                                  std::ranges::all_of(*admission->scopes, FileOperations::IsSmbDeleteByNameScope);
     // Add() coalesces equivalent destination paths using the admitted provider's
     // naming contract across all partitions. Two roots sharing a target must not
     // bind it concurrently, even when the first is still reporting publication.
@@ -14103,6 +14194,11 @@ HRESULT FolderWindow::FileOperationState::Task::RunPermanentDeleteConfirmation()
     {
         if (! scope.pinnedDeleteIdentity.has_value())
         {
+            continue;
+        }
+        if (FileOperations::IsSmbDeleteByNameScope(scope) && _state && _state->HasBlockedSmbDeleteItems(std::span(&scope, 1u)))
+        {
+            // Revalidate against the original facts on the deleting handle after the transfer releases the item.
             continue;
         }
         if (scope.byNameCorroborated)
@@ -33147,7 +33243,48 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                                                          kMaxCachedModifierAttemptsPerBucket};
             QualifiedItemPolicy itemPolicy(*this, itemPolicyContext);
 
-            if (_perItemMaxConcurrency > 1u)
+            if (selectedAdmission->interlock && selectedAdmission->interlock->splitSmbDeletes && _state && _state->HasBlockedSmbDeleteItems(scopes))
+            {
+                std::unordered_map<std::wstring_view, const FileOperations::MutationInterlockScope*> byPath;
+                byPath.reserve(scopes.size());
+                for (const auto& scope : scopes)
+                    byPath.emplace(scope.providerPath, &scope);
+                std::vector<FileOperationState::PendingSmbDeleteItem> pending;
+                pending.reserve(_sourcePaths.size());
+                for (size_t index = 0u; index < _sourcePaths.size(); ++index)
+                {
+                    const std::wstring_view path = _sourcePaths[index].native();
+                    const auto found             = byPath.find(path);
+                    if (found != byPath.end())
+                    {
+                        pending.push_back({index, found->second});
+                        continue;
+                    }
+                    // Coalescing equivalent selected spellings can leave one representative scope.
+                    const auto equivalent = std::ranges::find_if(
+                        scopes, [&](const auto& scope) noexcept { return EquivalentPath(scope.endpoint.pathIdentity.value(), scope.providerPath, path); });
+                    if (equivalent == scopes.end())
+                        return E_UNEXPECTED;
+                    pending.push_back({index, &*equivalent});
+                }
+                for (size_t index = 0u; index < pending.size(); ++index)
+                {
+                    const auto ready = _state->WaitForReadySmbDeleteItem(*this, std::span(pending).subspan(index));
+                    if (! ready)
+                    {
+                        firstFailure.store(HRESULT_FROM_WIN32(ERROR_CANCELLED), std::memory_order_release);
+                        break;
+                    }
+                    std::swap(pending[index], pending[index + ready.value()]);
+                    const HRESULT status = itemPolicy.Process(pending[index].sourceIndex);
+                    if (FAILED(status))
+                    {
+                        firstFailure.store(status, std::memory_order_release);
+                        break;
+                    }
+                }
+            }
+            else if (_perItemMaxConcurrency > 1u)
             {
                 auto& scheduler                     = GetPerItemTaskScheduler();
                 const auto schedulerStart           = scheduler.CapturePerfSnapshot();

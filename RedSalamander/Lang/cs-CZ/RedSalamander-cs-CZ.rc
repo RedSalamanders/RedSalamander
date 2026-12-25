@@ -485,7 +485,7 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Odstranit tento zdrojový soubor ponechá cíl a platí jen pro tento soubor, i když je zaškrtnuto Použít pro všechny."
+    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Odstranit tento zdrojový soubor ponechá cíl. Volba Použít pro všechny akci zopakuje, pokud je dostupné pravidlo pro stejné porovnání velikosti a data."
     IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_MATCHING_NAMES_WARNING "Přesunout zdrojové soubory při tomto přesunu do Koše, pokud už na určeném místě existuje běžný soubor se stejným úplným názvem včetně přípony? Cílové soubory zůstanou zachovány. Velikost, datum a obsah se mohou lišit. Trvalé odstranění stále vyžaduje váš souhlas."
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "Zkopírováno; zdroj ponechán, protože cíl nemůže uchovat přesnou identitu zveřejněné položky."
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "Zkopírováno; zdroj ponechán, protože nelze přečíst jeho název, velikost a data."

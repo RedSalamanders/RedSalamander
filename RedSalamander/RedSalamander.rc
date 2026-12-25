@@ -622,7 +622,7 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Delete this source file keeps the destination and acts only on this file, even when Apply to all is checked."
+    IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_SCOPE_HELP "Delete this source file keeps the destination. Apply to all repeats it when the same size and date comparison rule is available."
     IDS_FILEOPS_CONFLICT_DISCARD_SOURCE_MATCHING_NAMES_WARNING "Recycle source files in this Move when a regular file with the same full name, including its extension, already exists at the intended destination? Destination files stay as they are. Size, date, and contents can differ. Permanent deletion still requires your approval."
     IDS_FILEOPS_RETAINED_DESTINATION_AUTHORITY "Copied; source kept because the destination cannot retain exact publication authority."
     IDS_FILEOPS_RETAINED_SOURCE_FACTS "Copied; source kept because its name, size and dates could not be read."

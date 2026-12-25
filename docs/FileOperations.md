@@ -118,6 +118,9 @@ RedSalamander does not scan a folder tree twice just to get totals. Copy, Move a
 
 Preparing status details show elapsed time after the first second. For a queued permanent folder Delete, the elapsed time for final checks starts when the task gets its turn.
 
+On a supported SMB share in Parallel mode, Delete can remove unrelated files and folders while a
+transfer is running. An item in the same selection that overlaps the transfer waits for it to finish.
+
 While the count is still open, the totals are not final, so the card shows what is known instead of guessing:
 
 - Copy/Move shows bytes written first, followed by **Counting…** or **Counting… Folders: N · Files: N**, next to the counting signal. The Counting label marks provisional totals; those numbers are not completed counts.
@@ -247,8 +250,8 @@ turn **Read-only** back on in **Properties** if needed.
 #### Keep the destination and remove the source
 
 During a Move, **Delete this source file** keeps the existing destination and sends only the
-source file to the Recycle Bin. That decision authorizes removing one original. **Apply to all**
-covers eligible choices such as **Skip**.
+source file to the Recycle Bin. Check **Apply to all** to repeat the choice for later pairs
+with the same size and date comparison when that rule is available.
 
 To apply this choice to matching files for the rest of the Move, open **Collision rules**.
 Choose an offered size or date rule to test that relation for each later pair.

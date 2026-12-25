@@ -1669,6 +1669,71 @@ struct QueuedByNameDelete final
                                   treeSummary.has_value() ? DescribeIdentityLessIssues(treeSummary.value()) : std::wstring(L"<no summary>")));
     Debug::Perf::EmitDurationUs(L"FileOps.SelfTest.NasDeleteConsent", L"pinned-tree", Debug::Perf::ElapsedUs(treeAsked), treeAdmissionUs, 4u, treeEnded->hr);
 
+    // Pause a local-to-SMB Copy at publication. Delete its unrelated siblings
+    // during the Copy, then change the held output before Delete can recheck it.
+    const auto copyInput     = state.tempRoot / (child.filename().native() + L"-publisher.bin");
+    const auto output        = child / copyInput.filename();
+    const auto unrelated     = child / L"unrelated.bin";
+    const auto oldStage      = child / L"unrelated.bin.rs_tmp_00000000000000000000000000000001_0";
+    const auto unrelatedTree = child / L"unrelated-folder";
+    const std::string payload(32u * 1024u, 'S');
+    std::error_code treeError;
+    if (! WriteFilledTestFile(copyInput, payload.size(), 0x53u) || ! WriteFilledTestFile(unrelated, 123u, 0x54u) ||
+        ! WriteFilledTestFile(oldStage, 81u, 0x56u) || ! std::filesystem::create_directory(unrelatedTree, treeError) ||
+        ! WriteFilledTestFile(unrelatedTree / L"child.bin", 79u, 0x55u))
+        return reject(L"the SMB overlap fixture could not be seeded");
+    SetFileOpsLiveOutputPublishedPauseForSelfTest(true);
+    const auto copy = StartFileOperationAndGetId(
+        operations, FILESYSTEM_COPY, FolderWindow::Pane::Left, FolderWindow::Pane::Right, state.fsLocal, {copyInput}, child, FILESYSTEM_FLAG_NONE, false);
+    if (! copy)
+        return reject(L"the concurrent SMB Copy was not admitted");
+    scope.Track(copy.value());
+    const auto atPublication = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+        return HasFileOpsLiveOutputPublishedPauseEnteredForSelfTest() || state.completedTasks.contains(copy.value());
+    }, {.timeout = SelfTest::Scale(std::chrono::seconds(10)), .operationName = L"SMB Copy publication gate"});
+    if (! atPublication.conditionMet || ! HasFileOpsLiveOutputPublishedPauseEnteredForSelfTest() || ! FileSizeEquals(output, payload.size()))
+        return reject(L"the SMB Copy did not hold its published output");
+
+    const auto mixed = scope.StartDelete({output, unrelated, oldStage, unrelatedTree}, false);
+    if (! mixed)
+        return reject(L"the mixed SMB Delete was not admitted");
+    const auto mixedCard = scope.WaitForQuestion(mixed.value(), L"mixed SMB Delete by-name card");
+    if (! mixedCard || ! IsByNameCard(mixedCard.value()) || ! scope.Answer(mixed.value(), mixedCard.value(), IdentityLessAction::PermanentDelete))
+        return reject(L"the mixed SMB Delete did not ask about its selection");
+    const auto pathIsGone = [](const std::filesystem::path& path) noexcept
+    {
+        std::error_code error;
+        return ! std::filesystem::exists(path, error) && ! error;
+    };
+    const auto unrelatedGone = [&]() noexcept { return pathIsGone(unrelated) && pathIsGone(oldStage) && pathIsGone(unrelatedTree); };
+    const auto alongside     = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+        return unrelatedGone() || ! HasFileOpsLiveOutputPublishedPauseEnteredForSelfTest();
+    }, {.timeout = std::chrono::seconds(7), .operationName = L"unrelated SMB deletes while Copy is active"});
+    if (! alongside.conditionMet || ! HasFileOpsLiveOutputPublishedPauseEnteredForSelfTest() || ! unrelatedGone() || ! FileSizeEquals(output, payload.size()))
+        return reject(L"the unrelated SMB Delete items did not finish beside the Copy, or the Copy output was removed too soon");
+    SetFileOpsPermanentDeleteBeforeLiveOutputGuardPauseForSelfTest(true);
+    ReleaseFileOpsLiveOutputPublishedPauseForSelfTest();
+    const auto* copyEnd        = scope.WaitForEnd(copy.value(), L"SMB Copy after publication");
+    const bool copySucceeded   = copyEnd != nullptr && copyEnd->hr == S_OK;
+    const auto waitingToDelete = RedSalamander::TestSupport::PumpMessagesUntil([&]() noexcept {
+        return HasFileOpsPermanentDeleteBeforeLiveOutputGuardPauseEnteredForSelfTest() || state.completedTasks.contains(mixed.value());
+    }, {.timeout = std::chrono::seconds(7), .operationName = L"overlapping SMB Delete after the Copy claim ends"});
+    const bool outputChanged   = copySucceeded && waitingToDelete.conditionMet && HasFileOpsPermanentDeleteBeforeLiveOutputGuardPauseEnteredForSelfTest() &&
+                                 ShiftIdentityLessLastWrite(output);
+    ReleaseFileOpsPermanentDeleteBeforeLiveOutputGuardPauseForSelfTest();
+    if (! outputChanged)
+        return reject(L"the fixture could not change the output after the Copy and before Delete rechecked it");
+    constexpr HRESULT outputMismatch = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    const auto refusal               = scope.WaitForQuestion(mixed.value(), L"changed SMB output refusal");
+    if (! refusal || refusal->status != outputMismatch || ! scope.Answer(mixed.value(), refusal.value(), IdentityLessAction::Skip))
+        return reject(L"the overlapping SMB Delete did not refuse the changed output");
+    const auto* mixedEnd = scope.WaitForEnd(mixed.value(), L"overlapping SMB Delete after Copy");
+    if (! mixedEnd || ! unrelatedGone() || ! SelfTest::FileContentsEqual(copyInput, payload) || ! SelfTest::FileContentsEqual(output, payload) ||
+        CountLiveIdentityLessDiagnostics(operations, mixed.value(), L"delete.permanent.byName", outputMismatch, L"openHr=0x00000000 identityHr=0x8007051A") !=
+            1u)
+        return reject(L"the SMB result did not preserve the changed output and account for the unrelated deletions");
+    AppendLog(L"Mixed SMB Delete removed two unrelated files and a folder during Copy, then rechecked and preserved the changed output.");
+
     // Report field names and the measured refusal. These are the provider's actual corroboration values.
     const auto changedFields = [](const FileSystemDeleteIdentity& before, const FileSystemDeleteIdentity& after)
     {

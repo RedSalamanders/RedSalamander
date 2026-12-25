@@ -22,6 +22,13 @@ The [scoped x64 Release evidence](../../../Measurements/TestRuns/0fb6a91145f6/Fi
 
 The collection, Local route comparison, permanent Delete, Recycle, archive, discovery and controlled provider checks passed. The SMB transfer shapes passed their byte and concurrency assertions, followed by a failed parallel Move Retry and an unverified nested Move. Exact SMB Rename and the loopback Bridge Copy witness lacked their required fixture capabilities. The desktop attempts did not complete the paired Explorer Delete comparison. Live providers still need their declared profiles or device. Full qualification remains open.
 
+### SMB Delete admission and matching Move collisions
+
+The [focused x64 Release record](../../../Measurements/TestRuns/351db3b6ea8f/FileOps/2026-12-25_190600_i71_smb_delete_collision_repeat/README.md)
+covers a mixed Delete during a running SMB Copy and **Apply to all** for **Delete this source file**.
+The [File Operations contract](../../FileSystem/FileSystem_FileOperations.md#overlapping-operation-interlock)
+defines which paths can proceed and preserves revalidation for each removal.
+
 ## Open qualification
 
 - [ ] Account for PrePush and Full on x64 and ARM64, including Desktop Full and native Windows ARM64 execution. Retain the previous failed and incomplete attempts and their exact receipts. Full stays open and was excluded from the archival change.
@@ -100,8 +107,9 @@ For every provider, check the actual executor before offering Replace. A same-si
 
 Start with the [I68 delivery record](../Done/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md#8-delivery-and-validation) and its [handoff summary in I69](../Done/FileOperations_DecisionsAndResults_2026-12-14.md#i68-delivery-context).
 
-Use the current source-removal contract when replaying D-3. **Delete this source file** authorizes one removal.
-An ordinary **Apply to all** answer cannot extend that authority to another file. The explicit
+Use the current source-removal contract when replaying D-3. **Delete this source file** authorizes one removal
+by itself. With **Apply to all** checked and a qualified comparison, it repeats for later pairs with both
+relations unchanged. The explicit
 **Delete source files with matching names…** rule has its own confirmation because the two files may contain
 different data. It requires the full name and each pair must still prove distinctness and the current revisions
 before removal. **Delete all sources with this size and date comparison** repeats only while both relative
