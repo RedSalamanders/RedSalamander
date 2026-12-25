@@ -10,7 +10,7 @@ Drift check: inspect `git status --short --branch`, `git diff --stat 040d55aa9..
 
 This plan sequences verified findings from the 2026-12-21 five-day red-team review without superseding existing domain contracts or roadmap owners:
 
-- [I69](FileOperations_DecisionsAndResults_2026-12-14.md) retains File Operations product decisions (`OD-1`–`OD-5`), Explorer parity, and desktop/ARM64 qualification.
+- [I71](FileOperations_ResidualsAndQualification_2026-12-25.md) owns the remaining Explorer parity and desktop/ARM64 qualification under [I69 product decisions](../Done/FileOperations_DecisionsAndResults_2026-12-14.md#everyday-behavior) `OD-1`–`OD-5`.
 - [I60](PreProduction_ReadinessAndSimplification_2026-11-07.md) retains pre-production queue controls (`_queueOrderKey`).
 - [I62](ExplicitStateMachines_2026-11-10.md) retains explicit state-machine and lifetime architecture.
 - [I4](Operation_Astrolabe_TestContractArchitectureMigration_2026-07-17.md) retains runtime test-contract migration from brittle source-shape tests.
@@ -144,7 +144,7 @@ Remaining unexecuted gates: `SettingsSchemaTests.exe` / `CrashHandlingTests.exe`
 
 - All Wave 0 items (`RS-RT-01`–`RS-RT-06`) fixed and verified on `ej/i69-source-removal-continuation` before merging it to `main`.
 - All Wave 1 (`RS-RT-07`–`RS-RT-11`) and Wave 2 (`RS-RT-12`–`RS-RT-20`) items fixed with regression tests and owning spec updates on `main`.
-- Wave 3 items completed (or explicitly split to `I4`/`I62`/`I69` with accepting owners recorded).
+- Wave 3 items completed (or explicitly split to `I4`/`I62`/`I71` with accepting owners recorded).
 - Move this plan to `Specs/Plans/Done/` with exact-path admission in `Test-RSProtectedDoneHistory` and remove its row from `Specs/Plans/WIP/README.md` only after all claimed in-scope items close.
 
 ## STOP conditions

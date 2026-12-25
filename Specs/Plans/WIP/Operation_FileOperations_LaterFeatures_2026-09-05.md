@@ -20,9 +20,9 @@ The original accepted decisions and historical evidence remain in
 ## Deferred scope
 
 The 2026-09-08 request for a **Confirmation** Preferences page and accurate outcomes
-when metadata cannot be preserved (former `I18`) is now owned by
-[I69 — File Operations unified plan](FileOperations_DecisionsAndResults_2026-12-14.md).
-That specification reviews every supplied checkbox/message and default, includes
+when metadata cannot be preserved (former `I18`) was consolidated in
+[the I69 delivery record](../Done/FileOperations_DecisionsAndResults_2026-12-14.md). [I71](FileOperations_ResidualsAndQualification_2026-12-25.md) owns the remaining work.
+The original plan reviews every supplied checkbox/message and default, includes
 Copy/Move, paste and drag/drop start confirmation, and retains unsupported archive
 editing/update and NTFS attribute-operation confirmation rows as deferred capability
 work. It does not add a seventh feature to the six HOLD rows below or reopen the
@@ -40,8 +40,8 @@ completed reliability execution record.
 **Promoted 2026-11-10.** The owner promoted *Continue safe work and review conflicts later*
 to I63, slice G. I63 closed on 2026-11-11 without building it, and the owner moved it to
 former `I64`, which was absorbed into
-[I69](FileOperations_DecisionsAndResults_2026-12-14.md) on 2026-12-15 (`I69` Tier 1.3 owns its scope,
-defaults and tests from now on). The row above and the section "Review conflicts later" below
+[I69](../Done/FileOperations_DecisionsAndResults_2026-12-14.md) on 2026-12-15. [I71 Tier 1.3](FileOperations_ResidualsAndQualification_2026-12-25.md#13-let-independent-files-finish)
+owns its remaining scope, defaults and tests. The row above and the section "Review conflicts later" below
 are kept as the accepted intent that work starts from, not as a HOLD.
 
 The other five rows are HOLD under this document's status. Do not duplicate current core
