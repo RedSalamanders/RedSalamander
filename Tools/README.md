@@ -310,6 +310,10 @@ The I55 unified CI implementation record has exact-file admission after the owne
 Its guard rejects a date-shifted sibling, an unreviewed companion and premature I56 hosted-acceptance
 closeout. Hosted qualification remains explicit in I56; admission is not a product or release pass.
 
+The [I69 delivery record](../Specs/Plans/Done/FileOperations_DecisionsAndResults_2026-12-14.md) has exact-file admission.
+The focused guard rejects a date-shifted sibling and an unreviewed archive of
+[I71](../Specs/Plans/WIP/FileOperations_ResidualsAndQualification_2026-12-25.md), which owns the remaining File Operations work and qualification.
+
 Current CI contract tests follow the shared compiler-free PR and paired Release regression pipeline, manual
 extended/shuffle diagnostics and canonical vcpkg source initializer. The two sealed Terminal workflows retain
 exact Dependabot exclusions; shared-engine updates coordinate the manifest and callers. Winget guards inspect

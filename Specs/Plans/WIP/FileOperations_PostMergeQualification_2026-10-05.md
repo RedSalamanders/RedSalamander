@@ -23,7 +23,7 @@ Current contracts remain [File Operations](../../FileSystem/FileSystem_FileOpera
 [spec authority](../../README.md). Domain specs stay in their canonical folders.
 
 Independent owners remain independent: [DxUi I31](DxUi_HostMessagesToolsetAndRestore_2026-10-01.md),
-[File Operations unified plan I69 (absorbing former I18/I64)](FileOperations_DecisionsAndResults_2026-12-14.md),
+[I71 File Operations follow-up (successor to I69 and former I18/I64)](FileOperations_ResidualsAndQualification_2026-12-25.md),
 [stress validation I3](FileOperations_RemainingStressValidation_2026-08-04.md),
 [provider/harness residuals I25](FileOperations_S3PathStyleCopyAndHarnessResiduals_2026-09-15.md)
 and [deferred platforms H4](DxUi_DeferredPlatformQualification_2026-09-13.md).

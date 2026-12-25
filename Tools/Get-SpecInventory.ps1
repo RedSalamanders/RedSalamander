@@ -5,6 +5,7 @@ Validates specification authority, links, WIP ownership, and consistency evidenc
 .DESCRIPTION
 New completed plans require exact reviewed path admission and a regression check
 that rejects unreviewed siblings; admission does not qualify their implementation. I55 records only CI implementation closeout; I56 retains hosted acceptance.
+The I69 delivery record has exact-file admission. I71 owns remaining File Operations work and qualification.
 The six retired August advisor-survey records have exact-file admission; I58 retains their current documentation remainder. Date-shifted siblings, extra companions and premature I58 closeout remain rejected.
 
 Builds source-derived JSON and Markdown inventories for the repository specification tree, validates normative consistency records and protected completed-plan history, and also emits the generated test inventory.

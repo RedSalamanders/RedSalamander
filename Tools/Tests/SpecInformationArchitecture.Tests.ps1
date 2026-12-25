@@ -650,6 +650,32 @@ $sample = ']('
         @($inventory.ProtectedDone.Modified).Count | Should Be 0
     }
 
+    It 'admits the exact I69 delivery record and rejects an unreviewed archive of I71' {
+        $root = New-RSSpecFixtureRepository
+        $relativePath = 'Specs/Plans/Done/FileOperations_DecisionsAndResults_2026-12-14.md'
+        Set-RSFixtureFile -Root $root -RelativePath $relativePath -Content "# I69 delivery fixture`n"
+        $inventory = Get-RSFixtureInventory -Root $root
+
+        (Get-RSFindingCount -Inventory $inventory -Code 'DONE_HISTORY_CHANGED') | Should Be 0
+        (@($inventory.ProtectedDone.AllowedAdditional) -contains $relativePath) | Should Be $true
+        @($inventory.ProtectedDone.Unexpected).Count | Should Be 0
+
+        $unreviewedPaths = @(
+            'Specs/Plans/Done/FileOperations_DecisionsAndResults_2026-12-15.md'
+            'Specs/Plans/Done/FileOperations_ResidualsAndQualification_2026-12-25.md'
+        )
+        foreach ($path in $unreviewedPaths) {
+            Set-RSFixtureFile -Root $root -RelativePath $path -Content "# Unreviewed closeout`n"
+        }
+        $inventory = Get-RSFixtureInventory -Root $root
+        (Get-RSFindingCount -Inventory $inventory -Code 'DONE_HISTORY_CHANGED') | Should Be 1
+        @($inventory.ProtectedDone.Unexpected).Count | Should Be $unreviewedPaths.Count
+        foreach ($path in $unreviewedPaths) {
+            (@($inventory.ProtectedDone.Unexpected) -contains $path) | Should Be $true
+        }
+        @($inventory.ProtectedDone.Modified).Count | Should Be 0
+    }
+
     It 'admits only the exact H5 closeout record path and refuses an unreviewed sibling' {
         $root = New-RSSpecFixtureRepository
         $relativePath = 'Specs/Plans/Done/DxUiApi6Adoption_2026-11-25.md'

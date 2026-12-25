@@ -1,0 +1,1 @@
+- Archive the delivered I69 File Operations changes and scoped results through the mouse and UI Automation Retained Cut fix. Keep all remaining work, fixtures and qualification open in I71.

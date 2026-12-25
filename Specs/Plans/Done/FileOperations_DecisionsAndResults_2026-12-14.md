@@ -1,6 +1,18 @@
 # I69 File Operations that just work
 
-**ACTIVE · P0 · 21 December 2026** · [Work index](README.md) · [Current behavior](../../FileSystem/FileSystem_FileOperations.md) · [Current popup](../../UI/UI_FileOperationsPopup.md)
+**DONE · 25 December 2026 · Delivered work** · [Done index](README.md) · [I71 follow-up](../WIP/FileOperations_ResidualsAndQualification_2026-12-25.md)
+
+I69 records delivery through `0ffd5178446b1a30dc86b01cd4349d8b979995db`. The merged work includes Move source-removal continuation and Recycle recovery, correct Copy counts after a listing retry, SMB folder date preservation, and **Cut retained items again** through mouse and UI Automation. The focused receipts below retain their original scope.
+
+I71 owns the remaining implementation and qualification. The 21 December failed Full verdict and the earlier skipped, unavailable and pending checks remain in the evidence. The owner excluded a new Full run from this closeout.
+
+The original decisions and acceptance targets below explain the delivery. Current behavior is owned by the [File Operations contract](../../FileSystem/FileSystem_FileOperations.md) and [popup contract](../../UI/UI_FileOperationsPopup.md).
+
+The source commit retains the original plan.
+
+```powershell
+git show 0ffd51784:Specs/Plans/WIP/FileOperations_DecisionsAndResults_2026-12-14.md
+```
 
 **Start ordinary work immediately. Finish what you can safely. Ask once for matching problems and leave the user ready for the next command.**
 
@@ -99,65 +111,17 @@ Use the current localized action labels. Keep the card plain. Put the copyable p
 
 Reuse the plan, arbiter, reducer and queue. Remove duplicate status checks and unused callbacks as consumers switch. No second engine, compatibility layer or new history system.
 
-## Work left
+## Delivery and validation
 
-Finish the outstanding Tier 1 checks before signing off remote providers. Keep independent provider regressions running.
+### I68 delivery context
 
-### I68 handoff for another computer
-
-Start with the [I68 delivery record](../Done/FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md#8-delivery-and-validation).
+Start with the [I68 delivery record](FileOperations_CollisionPoliciesAndPracticalDelete_2026-12-02.md#8-delivery-and-validation).
 PRs #492, #494, #496, #497, #498 and #499 delivered D-6, D-4, D-1, D-2, D-5 and D-3, respectively.
 They paired terminal Recycle HRESULTs with their receipts, scoped SMB Recycle escalation, qualified
 file distinctness, resolved overlapping collision rules, retained selected membership for corroborated
 Delete, and carried source-removal authority through Native Move. I68 closed R-D1, RB5 and RB6 for the
 qualified routes. Its native-profile archive covers focused x64 Debug, Release and ASan Debug and an ARM64
-Release cross-build. Use I69 for active File Operations follow-up.
-
-Use the current source-removal contract when replaying D-3. **Delete this source file** authorizes one removal.
-An ordinary **Apply to all** answer cannot extend that authority to another file. The explicit
-**Delete source files with matching names…** rule has its own confirmation because the two files may contain
-different data. It requires the full name and each pair must still prove distinctness and the current revisions
-before removal. **Delete all sources with this size and date comparison** repeats only while both relative
-comparisons match the confirmed pair. A change to either relation opens a new question. Follow the [current
-product invariants](../../FileSystem/FileSystem_FileOperations.md#product-invariants).
-
-Refresh a clean checkout before starting and record the selected commit. Use the other computer's own
-authorized, marked test sandbox and disposable files. Check each declared volume or share for the capabilities
-the case needs. Acquire the interactive desktop lease with the operator's agreement before exercising Explorer,
-foreground input or clipboard. Use the [test sandbox and lease contract](../../Testing/Testing_SelfTests.md) and
-the [build and run evidence contract](../../Testing/Testing_RunEvidence.md).
-
-```powershell
-git fetch origin main
-git switch main
-git merge --ff-only origin/main
-git rev-parse HEAD
-.\test.ps1 -Explain
-.\test.ps1 -Suite FileOps -CaseFilter FileOps_RepeatDecisionContracts -Platform x64 -Configuration Release
-.\test.ps1 -Suite FileOps -CaseFilter FileOps_ReviewRemediationContracts -Platform x64 -Configuration Release
-```
-
-Run those focused cases for a Windows x64 baseline. On a native ARM64 machine, select `-Platform ARM64` and
-retain the native receipts. Use `.\test.ps1 -Mode PrePush -Explain` and `.\test.ps1 -Full -Explain` to
-inspect the required coverage. Record each executed case, source and build receipt, fixture capability,
-prompts and terminal disk/card outcome. Carry skipped cases as open. For hosted coverage, inspect the
-[native Release qualification run for the desktop baseline](https://github.com/RedSalamanders/RedSalamander/actions/runs/50744423811)
-for actual jobs and results on that revision.
-
-**Resume with the best available fixture.**
-
-| Fixture | Next work and acceptance |
-| --- | --- |
-| Owned weak-identity SMB share | Run the separate folder-date replay. Check Native and Bridge Copy and managed Move on equivalent nested trees. Record source and target directory times, leaf bytes, retained originals, displayed metadata losses and an inventory of remaining stages. Record identity capabilities. For corroborated Delete or Recycle regressions, use `Delete_NasFileIdInfoUnsupportedByName` and `FileOps_SmbRecycleRefusal` on the applicable registered share. |
-| Owned redirected Recycle, oversized Shell item, or independent SMB exports | Close the applicable I68 environment residual. Check the actual Shell status and Recycle contents before attributing the result to endpoint availability. Check source-scoped versus per-item consent and preservation on refusal. On cross-export Move, prove distinctness even when paths differ, with a same-object alias control. Keep the four satellite-language reviews open until a reader checks the prompts. |
-| Disposable Local and registered SMB roots | Finish strict metadata preservation and consent for known stream, Mark of the Web and extended-attribute loss. Match source and selection shape across Native inline, Native collected and Bridge SMB timing. Record open counts and throughput with reversed order. Follow the [performance procedure](../../Testing/Testing_PerformanceValidation.md). |
-| Native ARM64 | Verify native execution on the recorded source and finish the required PrePush and Full coverage. |
-| FAT32, exFAT or live provider fixtures | Check FAT32's per-file limit and exFAT separately. Use a physical MTP device and disposable accounts for live SFTP and OneDrive Personal. Report each unavailable fixture explicitly. |
-
-Keep the real disk-full Copy paused. Skip Google Drive and SharePoint in the follow-up. The
-[desktop evidence](#desktop-evidence) records the completed SMB, Local and Curl replays. Use
-[PR #554](https://github.com/RedSalamanders/RedSalamander/pull/554) for the merged Curl Rename fix and its
-focused x64 evidence.
+Release cross-build. [I71](../WIP/FileOperations_ResidualsAndQualification_2026-12-25.md) owns the remaining File Operations work.
 
 **16 December checkpoint** · A–C matched disk and card results. Deliberate Skips dismissed when enabled. Failures and uncertain removals stayed visible. All 67 command checks and the 10,000-file Copy and Move cases passed on x64. Both physical drives completed the admission replay. SMB preserved contents and reported lost folder dates. Native ARM64 remains pending.
 
@@ -248,7 +212,7 @@ on a different machine.
 
 **23 December retained Cut through UI Automation** · An out-of-process Invoke selected **Cut retained items again** on x64 Release. The command then crashed during its synchronous address-bar repaint, before the clipboard write. Deferred pane painting fixed the crash. On the fixed production x64 Release build, both UI Automation and a mouse click published a fresh Move drop containing only the skipped source, preserved both conflicting files, and left the sibling moved. Both runs restored the saved clipboard and exited normally. [Run evidence](../../../Measurements/TestRuns/39776167f086/FileOps/2026-12-23_180435_i69_retained_cut_uia/README.md)
 
-**Outstanding qualification** · Desktop Full and native Windows ARM64 execution remain open. Explorer Create Folder was checked on disk. Wider paired Explorer timings, equal-shape SMB timings and open counts, and human translation review remain open. FAT32, exFAT, oversized or redirected Recycle, physical MTP, and live OneDrive Personal still need fixtures. A live weak-identity SMB disconnect replay remains open. Real disk-full Copy stays paused. Live Google Drive and SharePoint are deferred.
+**Qualification at closeout** · The completed checks above are source-bound. [I71 open qualification](../WIP/FileOperations_ResidualsAndQualification_2026-12-25.md#open-qualification) tracks every pending check, fixture and explicit hold.
 
 <details>
 <summary>Focused x64 results and regression checks</summary>
@@ -305,18 +269,7 @@ On NTFS, denying attribute writes left all three read-only originals in place wi
 
 </details>
 
-- **Batch operations** · Deeper native conflicts and folder Moves still ask inline. Check those routes before expanding collection. Repeat the [paired comparison](../../Testing/Testing_PerformanceValidation.md) on SMB. Use `REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES=1` on disk and `REDSALAMANDER_FILEOPS_COLLECTED_10K=1` for G.
-- **Metadata and prompts** · The online-only NTFS Delete, Explorer Recycle and paired permanent Delete comparisons passed. Finish strict preservation, wider paired Explorer timings and the remaining storage comparisons.
-- **Provider evidence** · The stable-ID SMB and mapped-drive replays passed. The weak-identity SMB replays verified folder dates and a controlled UNC loss after each rename step. The provider run evidence records each live route and the controlled coverage.
-
-**Finding IDs** · The [earlier reviews](#earlier-reviews) define F01–F27 (I69 findings), A1–A10 (access audit) and R IDs (I63 checks carried by I64).
-
-<details>
-<summary><strong>Tier 1 — Local, SMB, archives and the common UI</strong></summary>
-
-### 1.0 Reproduce before changing the warning
-
-- [ ] Record A–C and one real Explorer discrepancy. Log the first failing call and requested rights. Compare files, prompts and timing on equivalent disposable trees with the same unelevated account, ACLs, filesystem, open handles and network conditions. Reset and reverse the order. Document OD-3 as an intentional difference. RedSalamander never elevates automatically.
+## Completed Tier 1 work
 
 ### 1.1 Protect the originals
 
@@ -326,12 +279,9 @@ On NTFS, denying attribute writes left all three read-only originals in place wi
 - [x] Reproduced a Native Move merge stopping on a Recycle access denial. The repaired Native and Managed cases preserved the refused originals and their destinations, reported the item failure, and moved unrelated files. Both unavailable-Recycle cases accepted one-item **Keep source** and continued without granting permanent deletion. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_132223_i69_move_source_removal/README.md)
 - [x] Verified matching-name and relative-size/date choices for eligible pairs. **Delete all sources with this size and date comparison** removed three matching originals and asked on three different pairs. The checks included a date-only change, a size-only change after an ordinary checkbox grant, and a return to the original comparison. The x64 Debug cases passed and the ARM64 Release application cross-built. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_132223_i69_move_source_removal/README.md)
 - [x] Verified the one-attempt Recycle retry in x64 Release. A one-time access denial and a one-time missing-bin report both recovered on the second attempt after rechecking the files. A repeated refusal offered a separate one-file decision. **Keep source** and **Permanently delete** each preserved the destination and let the next file move. [Run evidence](../../../Measurements/TestRuns/4cb089111a23/FileOps/2026-12-21_154600_i69_release_provider_qualification/README.md)
-- [ ] **F05, F06, F07** · Check the [Local Copy loops](../../../Plugins/FileSystem/FileSystem.FileOps.cpp) before each retry. Switch from native Move to a merge walk only after proving the first attempt changed nothing. Preserve every child's result. Inject a disconnect after an SMB rename on UNC and mapped paths, including both case-only hops. A lost rename reply is a hypothesis to test.
-- [ ] **A2, A3, A5, A6, A7, F25** · Request minimum rights per step. Test ordinary and read-only files with Delete allowed and attribute writes denied. Keep both needs no destructive access to the occupant. Release only disposable app-owned watches, previews and thumbnails, then restore watches. Never close another program's handles or discard unsaved edits.
 - [x] **A1, A4** · Before removing a read-only regular original on an explicit cross-volume Move, confirm delivery, required verification and identity. Prefer [extended disposition](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/4c26c8cb-5a8f-4339-a372-b315c4974131) with `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE`, `DELETE` and `FILE_WRITE_ATTRIBUTES`. Clear the attribute only if extended disposition is unsupported. Access denial never triggers fallback. If removal fails, restore it on the same surviving original and report restoration failure. Never transfer permission to another item, Delete or Replace. Keep invariant 15 for sources without stable IDs.
 - [x] **Recycle** · Compare ordinary and read-only files with File Explorer under the same [delete confirmation settings](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-windowsexplorer#confirmfiledelete). Avoid duplicate prompts. Inject `COPYENGINE_E_RECYCLE_PATH_TOO_LONG` for one path over 260 characters with the original intact. Recheck identity before offering per-item permanent deletion, Skip or Cancel (default). Skip preserves that file and a short sibling still recycles. Never infer a missing bin from length or offer deletion after uncertainty.
 - [x] **F24** · A failed metadata inspection proves nothing about encryption or streams. Check before reading protected content or allowing cleanup. Deleting a local online-only placeholder must not download it.
-- [ ] Reject only the [oversized file](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison) on FAT32 (4 GiB or more). Retain its source, report the failure and continue independent files. Test exFAT separately. Compare known needs including staging with [available space](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw). Label estimates. Avoid a full scan. Test a disk filling mid-copy.
 - [x] **F19, F20, A10** · [Unpack](../../../RedSalamander/FolderWindow.FileSystem.Commands.cpp) must keep affected archives when a mask excludes payloads, nothing matches or a later archive overwrites an earlier output. Test two ZIPs containing different `a.txt` files. Require consent and a surviving output for every payload before cleanup. Preserve backup paths. Check the [dialog tests](../../../RedSalamander/SelfTest/Commands/Commands.Tests.Dialogs.cpp) against the surviving outputs.
 
 ### 1.2 Make results dependable
@@ -339,64 +289,22 @@ On NTFS, denying attribute writes left all three read-only originals in place wi
 - [x] **Partial Delete** · Show the blocking child and retain the actual removed count on Skip or Cancel.
 - [x] **A–C and atomic Move** · On two drives the card matched the files on disk. A renamed folder kept its identity and counted once. Quiet Skips and failures stayed distinct with Notes and automatic dismissal on and off.
 - [x] **F09, F10, F11, F12 result matrix** · Delete with a kept child, mixed Copy-only Move and verification mismatch matched disk with Notes and Auto-dismiss set independently. Each Skip had a matching decision. The verification failure stayed visible.
-- [ ] **F13, F16, A8** · Recheck Cut just before consuming the clipboard once. Cancel before readiness changes nothing. Never overwrite newer clipboard data. Race Keep both so `report (2).txt` is taken. Reveal and Compare must use `report (3).txt`. Run Change Attributes on a cancellable worker, keep a no-op quiet and report any failed restoration.
 
 ### 1.3 Let independent files finish
 
 - [x] **E and F on supported Bridge Copy routes** · In one task, show a single early explanation at the item or memory limit. Retry only the untouched locks. Keep a file that remains locked available for another decision.
 - [x] **G · Selected files and folder Copy** · On disk, 9,990 independent files arrived before one question about ten conflicts. All names and bytes matched with Verify on and off. Both lock cases delivered all 10,000 files.
 - [x] **G · Managed Move** · On both Verify settings the matching-name rule stayed available after 9,990 deliveries. One Skip preserved ten originals. A different file with the same size and timestamp invalidated the bulk choice on the 300-file control.
-- [ ] **Wider collection** · Native Copy and the [bridge](../../Core/Core_FileSystemBridge.md) share the queue for eligible files. Compare native inline, native with collection and host walks on SMB for throughput and open counts. Before extending the routes, check plugin calls, progress, links, metadata, cancellation and cleanup.
-- [ ] Defer untouched items without open handles. When independent work finishes, show one question at a time in collection order with the number left. At 512 records or 4 MiB, ask early and explain once. On **Apply to all**, recheck waiting items immediately. Resolve matches and apply rules or presets before deferring later items. Ask again if the risk changes.
 - [x] **Queue** · Keep the task's slot in the first version. Show the actual blocked count, for example **2 tasks waiting behind this question**. Verify that answering or canceling unblocks tasks in order.
 - [x] **Retry all locked** · Recheck both sides of each outstanding lock once. Retry only unchanged, untouched items with no cleanup pending. Exclude published copies, removal retries and uncertain results. Show any remaining locks.
-- [ ] A destination-wide failure interrupts the question. Retire the old question, pause affected work and resume with fresh facts. For a collected replacement, prove that disk-full Retry rechecks both files after removing the partial stage. Test Cancel, a changed occupant and a repeated failure. Defer folder cleanup and timestamp restoration until children settle. On Cancel leave untouched originals in place. A published Move needing removal retains its exact cleanup authority separately.
 
 ### 1.4 Keep the defaults useful
 
-- [ ] **Metadata** · Track preserved, absent, inapplicable, changed, omitted, failed and unassessed separately. Preserve merge-folder metadata and report unexpected permission loss.
-- [ ] Keep ordinary compatible Copy fast and silent. [Local Copy](../../../Plugins/FileSystem/FileSystem.FileOps.cpp) can expose a new file before metadata transfer. When loss needs consent, decide before creating the final name or use a discardable private copy. If neither works, stop before writing. Report unexpected loss found after publication and keep the copy. Never offer a retroactive Skip.
-- [ ] For compatible Copy with known loss of Mark of the Web, named streams or extended attributes, offer **Copy anyway / Skip item / Cancel**. Limit **Apply to all** to the same task, destination, provider profile and proven loss classes. Test 50 files losing only the marker (one question if checked), then one losing another stream (ask again). Count the marker and its stream once. No bypass of strict preservation, EFS, verification or Move protections. Check sparse expansion and hydration first.
 - [x] **Preferences → Confirmation** · Five switches after File Operations cover Copy, Move, Paste, Drop and Recycle. Resolve policy once per command origin without provider calls. Count existing dialogs as confirmation. Preserve mandatory protections and the saved `fileOperations.mirrorDecisionsInPane` value. Test missing and invalid settings, reload, Apply and Cancel.
-
-**Settings** · Keep the [schema](../../SettingsStore.schema.json), controls, behavior and tests together.
-
-| Setting | Default and scope |
-|---|---|
-| `fileOperations.metadataPolicy` (proposed) | Default `compatible` allows ordinary timestamp or attribute differences. `requirePreservation` requires proof before publication. Allow a task override. |
-| `confirmations.confirmOn` | Off for `copy`, `move`, `paste`, `dragDrop` and `delete`. Each command uses one switch. Still proposed, off for `nonEmptyDirectoryDelete` and `directoryMerge`. Follow-up `userMenuCommand` defaults on. |
-| `confirmations.showMessage` (proposed) | On for `metadataCompatibility` in an existing question. Follow-up defaults on for `stopSearch` and `offerCreateMissingFolder`, off for `closeFindResults` and idle `closeApplication`. |
-
-Leave `hiddenSystemFileDelete`, `hiddenSystemDirectoryDelete`, `hiddenSystemFileOverwrite`, `readOnlyFileDelete` and `readOnlyFileOverwrite` out of `confirmOn` until each has a distinct approved effect and default.
 
 ### 1.5 Prove the whole workflow
 
 - [x] **F27** · Index final results once for pane refresh and Compare. Keep the actual published path for a renamed or **Keep both** destination.
-- [ ] **A9, F27 checks** · Verify affected-only pane refresh, selection and focus, and distinct `/Docs` and `/docs` where case matters. Measure start and completion at 1,000 and 10,000 items, SMB opens, and 100 collected conflicts. Targets are p95 ≤ 1 ms for policy selection over 1,024 roots and ≤ 50 ms for showing a ready question.
-- [ ] **F22, F23** · Correct the plugin, cloud and S3 guides against actual admission. Remove unmeasured SMB offload or block-clone claims. Repeat Explorer comparisons for Copy, Move, Rename, Create folder, Replace, merge, Recycle and permanent Delete.
-- [ ] Cover both directions among disk, SMB, local sync folders and mounted archives. Reject unsupported directions before work. Mounted 7-Zip is export-only. Pack and Unpack have separate dialogs. Include aliases, links, hard links, hidden children, long paths, Unicode, sparse files, stale destinations, changed permissions, different volumes, disconnected shares and write-protected media.
-- [ ] Exercise pane, Paste, Drop, Find, Compare, Viewer, extensions, F2, batch rename, Change Case, F7 and Ctrl+F8. Same-folder pasted Copy gets a new name. Same-folder Move changes nothing. Preserve mandatory task ordering even in Parallel. Check Verify, link policy, bandwidth, buffers, queue order and diagnostic limits against [settings](../../Core/Core_Settings.md).
-
-</details>
-
-**Other prompts (I69 follow-up)** · User Menu, Find, idle Exit and missing-folder prompts do not block Tier 1. Ask before changing state. Cancel launches nothing. Offer creation only for a missing final component under a writable parent.
-
-<details>
-<summary><strong>Tier 2 — check each provider separately</strong></summary>
-
-These are risks found in source review. Reproduce each with controlled failures before claiming provider support. Withhold destructive recovery while the effect of an earlier request is unknown. Local success cannot clear a provider risk.
-
-| Provider | Required evidence |
-|---|---|
-| [S3](../../FileSystem/FileSystem_S3.md) · F01, F14, F15 | Verify that the [journal](../../../Plugins/FileSystemS3/FileSystemS3.Directory.cpp) records a pending removal before DELETE. Lose the reply after success and preserve the destination. Check versioned, suspended (null version) and unversioned keys, paging, markers, skipped keys, partial deletion and new arrivals. Verify the restored object before releasing its backup. Keep Delete and Move. Recheck each current object immediately before removal, disclose the same-ETag race and preserve recovery records, delivered objects and backups on uncertainty. |
-| [Google Drive](../../FileSystem/FileSystem_GoogleDrive.md) · F02, F04, F17, F21 | Add a child after the last listing in a [folder merge](../../../Plugins/FileSystemGoogleDrive/FileSystemGoogleDrive.cpp). Keep the folder unless the service enforces emptiness and identity at removal. Test shared roots, cancellation and routing with Verify on and off. |
-| [OneDrive and SharePoint](../../FileSystem/FileSystem_MicrosoftDrive.md) · F03, F04, F15 | Keep the [last upload fragment](../../../Plugins/FileSystemMicrosoftDrive/FileSystemMicrosoftDrive.cpp) private until validation and Commit. Test empty, exact and short final fragments, extra input, cancellation and lost replies. Keep Replace off the bridge upload question until the final write can enforce the approved revision. Check Keep both and Skip against the original bytes. |
-| [FTP, SFTP and SCP](../../FileSystem/FileSystem_FtpSftpScp.md) · F04, F17, F18 | Check each protocol. Propagate cancellation through upload and final rename. Recheck the occupant. Disclose approved backups once with their locations. Preserve unexpected backups for recovery. |
-| [MTP](../../FileSystem/FileSystem_Mtp.md) · F08, F26 | Disconnect between removal and rename. Preserve the journal, temporary item and any new occupant. Align advertised and actual timeouts. Test reconnect and stale sessions. Keep destructive host commands disabled. |
-
-For every provider, check the actual executor before offering Replace. A same-size, same-time substitute must fail identity and revision checks. Test both directions with Local and SMB, supported archive exports and relevant remote pairs. Keep [IMAP](../../FileSystem/FileSystem_Imap.md) and S3 Table read-only. Exercise missing and contradictory reports with Dummy. Record unsupported and untested routes separately.
-
-</details>
 
 ## Earlier reviews
 
@@ -420,51 +328,6 @@ git show 35486dbac:Specs/Plans/WIP/FileOperations_DecisionsAndResults_2026-12-14
 | I69 follow-up | RF1–RF6, RF8, RF10, RP1 | Layout baseline and shift, numeric widths, reveal and collapse, scroll anchor and gutter, idle cadence, deterministic gallery and layout documentation. Coordinate graph typography with I31. |
 | I69 follow-up | RG1–RG3, RX1 | Resolve keep-awake during long preparation, test a real task and record Modern Standby evidence or a skip. Check the original I63 defaults against shipped behavior. |
 
-RB5, RB6, R-D1 and RW1 remain closed. [I60](PreProduction_ReadinessAndSimplification_2026-11-07.md) owns queue fairness and shutdown coordination. [I62](ExplicitStateMachines_2026-11-10.md) owns state transitions. Preserve [I57](DeliveryReview_Remediation_2026-10-31.md) restart notices and the existing [I25](FileOperations_S3PathStyleCopyAndHarnessResiduals_2026-09-15.md), [I3](FileOperations_RemainingStressValidation_2026-08-04.md), [I29](FileOperations_PostMergeQualification_2026-10-05.md), [I34](Repository_QualificationFollowups_2026-10-22.md) and [I0](FileSystem_GoogleDrivePluginPlan_2026-03-08.md) scopes. Keep actual item paths, kind, action and available identity for [H3](Operation_FileOperations_LaterFeatures_2026-09-05.md). Persistent history and Undo remain on hold.
+RB5, RB6, R-D1 and RW1 remain closed. [I60](../WIP/PreProduction_ReadinessAndSimplification_2026-11-07.md) owns queue fairness and shutdown coordination. [I62](../WIP/ExplicitStateMachines_2026-11-10.md) owns state transitions. Preserve [I57](../WIP/DeliveryReview_Remediation_2026-10-31.md) restart notices and the existing [I25](../WIP/FileOperations_S3PathStyleCopyAndHarnessResiduals_2026-09-15.md), [I3](../WIP/FileOperations_RemainingStressValidation_2026-08-04.md), [I29](../WIP/FileOperations_PostMergeQualification_2026-10-05.md), [I34](../WIP/Repository_QualificationFollowups_2026-10-22.md) and [I0](../WIP/FileSystem_GoogleDrivePluginPlan_2026-03-08.md) scopes. Keep actual item paths, kind, action and available identity for [H3](../WIP/Operation_FileOperations_LaterFeatures_2026-09-05.md). Persistent history and Undo remain on hold.
 
 </details>
-
-## STOP conditions
-
-- Stop the affected operation if proceeding could destroy the only copy, reuse stale consent, or retry a change with an unknown outcome. Keep recoverable files and explain the next safe action.
-- Withhold the affected route if the host, provider, ABI or owning contract disagree about what changed. Reconcile them and verify the result on disk before enabling it.
-- If a fix needs a new DxUi pin, pause that part for the producer change and consumer validation. Continue independent work.
-
-## Tests to start with
-
-Use these focused tests during changes. The two-drive and SMB cases need registered, disposable roots. For A–G, check bytes, visible results and the number of questions and retries. Match each run to its build receipt.
-
-```powershell
-.\test.ps1 -Explain
-.\test.ps1 -Suite FileOps -CaseFilter FileOpsFamily_ClearflowPhase01_DirectoryMerge -AllowAlternateVolumeTestRoot -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter Phase7_RecycleBinTestItemsPurged -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter FileOpsFamily_R0fSmbContainment -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter FileOpsFamily_Notes -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter FileOps_QueuedAdmissionContracts -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter FileOps_IdentityInterlockWaiting -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter Beeline_CopySkipLinksKeepsPlaceholders -AllowAlternateVolumeTestRoot -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter FileOpsFamily_DecisionMirror -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter FileOps_CollectedCollisions
-.\test.ps1 -Suite FileOps -CaseFilter FileOps_CollectedCollisionDecisions -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter R0fGraph_FakeGraphReadWriteCreateRenameRecycle
-.\test.ps1 -Platform x64 -Configuration Release -SkipBuild -Suites standalone.plugin-contract,standalone.settings-schema,standalone.filesystem-curl
-.\test.ps1 -Suite FileOps -CaseFilter FileOpsFamily_SafetyRemediationContracts -AllowAlternateVolumeTestRoot -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter FileOps_RepeatDecisionContracts -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter FileOpsFamily_AdmissionBaseline -AllowAlternateVolumeTestRoot -Interactive
-.\test.ps1 -Suite FileOps -CaseFilter Phase10_PermanentDelete -Interactive
-.\test.ps1 -Suite Commands -CaseFilter cmd_pane_fileops_confirmation_provider_paths -Interactive
-.\test.ps1 -Suite Commands -CaseFilter cmd_pane_fileops_routine_and_with_options_commands -Interactive
-.\test.ps1 -Suite Commands -CaseFilter cmd_pane_clipboardPaste_uses_preferred_move_effect -Interactive
-.\test.ps1 -Suite Commands -CaseFilter folderView_drop_integrity_guards
-.\test.ps1 -Suite Commands -CaseFilter cmd_preferences_dialog_confirmation_apply_cancel -Interactive
-```
-
-For later steps run the decision mirror, repeated decisions, Recycle, archive, Commands, Compare and provider cases. Check keyboard, screen reader, narrow layouts, high contrast, bidirectional paths, 100–300% scaling and `cs-CZ`, `fr-FR`, `ja-JP` and `sk-SK`. Use the approved [test harness](../../Testing/Testing_SelfTests.md) and [performance procedure](../../Testing/Testing_PerformanceValidation.md).
-
-Use the collected decision replay when the disk-full cases are paused. It covers capacity, Skip,
-Cancel, Retry on locked files and the Local folder comparison. The full collection case exercises
-destination halts including disk-full.
-
-**Each change** updates its owning contracts, code, tests, resources and user guides together. Alongside the contracts linked above, check [commands](../../UI/UI_CommandMenuKeyboard.md), [Preferences](../../UI/UI_PreferencesDialog.md), [FolderView](../../UI/UI_FolderView.md), [FolderWindow](../../UI/UI_FolderWindow.md), [Find](../../UI/UI_FindFilesWindow.md), [Compare](../../Core/Core_CompareDirectories.md), [cache](../../Core/Core_DirectoryInfoCache.md), [localization](../../Core/Core_Localization.md), [plugin API](../../Plugins/Plugins_PluginAPI.md) and [VFS](../../Plugins/Plugins_VirtualFileSystem.md) where affected.
-
-**Keep I69 open** until both tiers have evidence tied to the tested revision, PrePush and Full qualification on x64 and ARM64, and updated `Specs/NormativeConsistency.json`, `capabilities.json` and `docs/`. Finish follow-ups or record their accepting owner before [closeout](../../README.md#plan-lifecycle).

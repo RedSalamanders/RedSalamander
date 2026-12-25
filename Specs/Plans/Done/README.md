@@ -7,6 +7,7 @@ and its outcome.
 Each completed plan file is frozen after the change that adds it and admits its exact path in
 `Test-RSProtectedDoneHistory`. See the [plan lifecycle](../../README.md#plan-lifecycle).
 
+- [I69 File Operations that just work](FileOperations_DecisionsAndResults_2026-12-14.md) — Archived 2026-12-25. Records delivery through PR #565 and the scoped x64 Release passes, including mouse and UI Automation activation of Cut retained items again. [I71](../WIP/FileOperations_ResidualsAndQualification_2026-12-25.md) owns the remaining implementation and qualification.
 - [I51 Ghostty 1.4.0 integration](Terminal_Ghostty140_Integration_2026-10-28.md) — Archived 2026-12-21 by owner direction after PR #148 merged. Preserves native qualification and the failed local Commands evidence. October PrePush/Full qualification remained incomplete.
 - [I59 libghostty-vt 1.0.2 and Terminal DxUi questions](Terminal_LibGhosttyVt100_Migration_2026-11-07.md) — Closed 2026-12-08 after native x64 and ARM64 qualification, both original speed comparisons, both portable checks and separate runtime and question rollbacks.
 - [I67 RedSalamander ecosystem audit remediation](EcosystemAuditRemediation_2026-12-01.md) — Merged PRs #509–#515, #517, and #522 resolving RS-01–RS-15 and DxUi API 6 qualification regressions through `f9d163879` (18/19 suites passed on both x64 and ARM64 in run `47677264322`; final 4 `Commands` fixes merged in #522 with run `47694529032` in progress at owner-authorized closeout).
