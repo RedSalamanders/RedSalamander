@@ -134,3 +134,28 @@ The runner used no desktop lease and reported repository qualification as
 - The SMB-only and mixed Local/SMB Recycle cases offered separate permanent
   Delete consent after the SMB refusal. Skip preserved the SMB files and the
   mixed selection verified the Local Recycle result.
+
+## Pull request x64 Release rerun
+
+The compiler-free PR formatter changed spacing in three source files. A clean
+test-enabled x64 Release build of commit `84dcc01fa82d6c800cf43c00e64ded7c2ff3e995` passed with zero warnings
+and errors at 21:06:50 UTC. The build attested 195 outputs.
+
+- Build receipt `57051b7c3716d1d4ed91caf18c28f7e7fe0ed185bbb2d5b6cf1497e3c0174fe1`
+- Source snapshot `206c02a2c02d458ecca49fd0c282178c7a353219cc77a9a7f863d60f8cf74976`
+- Receipt file SHA-256 `6CFB4C478CB42A764754CCB4E8174EEADF6894B3EE46B11590B203885CD5C19B`
+
+| Case | Result | Archived run |
+| --- | --- | --- |
+| `Delete_NasFileIdInfoUnsupportedByName` | Passed | `20261225T210656Z-45524-5e6047696d124969ae718b8158915a2f` |
+| `FileOps_IdentityInterlockWaiting` | Passed | `20261225T210744Z-57404-b899021f210e4fee9de4bcdae672c2b0` |
+| `FileOps_RepeatDecisionContracts` | Passed | `20261225T210843Z-70104-657908d4f18b43b78558814df3d5045e` |
+| `FileOps_ReviewRemediationContracts` | Passed | `20261225T210930Z-37040-a885dd8d78604a88a6926109e052c412` |
+| `FileOps_SmbRecycleRefusal` | Passed | `20261225T211141Z-55388-2731732a990e4ae6b84c379a8bef6e5b` |
+
+Each filtered run has zero failed or skipped records and zero disk audit issues.
+The live SMB case again verified concurrent removal and preservation of the
+changed output. Native and Managed Move verified matching checked decisions and
+fresh prompts for changed size or date comparisons. The delivery scope remains
+the five focused checks and compiler-free validation. I71 tracks the open
+qualification checks.
