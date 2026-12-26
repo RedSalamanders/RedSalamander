@@ -529,13 +529,94 @@
                           static_cast<unsigned long>(unapprovedHr),
                           static_cast<unsigned long>(approvedHr)));
     if (ordinaryHr != S_OK || withGrantHr != S_OK || ! absent(deleteOrdinary) || ! absent(deleteWithGrant) || unapprovedHr != denied || approvedHr != denied ||
-        ! originalReadOnly || ! hasBytes(survivor, readOnlyText) || ! readOnlyBit(survivor) || ! sameId(originalReadOnly->id, survivor->id) || ! restoreDacls())
+        ! originalReadOnly || ! hasBytes(survivor, readOnlyText) || ! readOnlyBit(survivor) || ! sameId(originalReadOnly->id, survivor->id))
         return reject(L"native Permanent Delete confused Delete access with attribute-write access");
+
+    // The task keeps its bound source through both questions. Exercise that path as well as the direct provider call.
+    const auto runExactReadOnlyDelete = [&](const std::filesystem::path& path, bool expectDenial) noexcept
+    {
+        const auto deleteTask =
+            StartFileOperationAndGetId(operations, FILESYSTEM_DELETE, Pane::Left, std::nullopt, state.fsLocal, {path}, {}, FILESYSTEM_FLAG_RECURSIVE, false);
+        if (! deleteTask)
+            return reject(L"the exact read-only Permanent Delete task was not admitted");
+        const uint64_t id = deleteTask.value();
+        scope.tasks.push_back(id);
+        uint64_t answeredGeneration    = 0u;
+        unsigned int permanentConsents = 0u;
+        unsigned int readOnlyConsents  = 0u;
+        unsigned int accessDenials     = 0u;
+        bool unexpectedDecision        = false;
+        const auto done                = RedSalamander::TestSupport::PumpMessagesUntil(
+            [&]() noexcept
+        {
+            auto* const task  = operations->FindTask(id);
+            const auto prompt = TryGetConflictPromptCopy(task);
+            if (task && prompt && ! prompt->metadataLoading && prompt->buttonsPublishable && prompt->generation != answeredGeneration)
+            {
+                answeredGeneration          = prompt->generation;
+                Task::ConflictAction action = Task::ConflictAction::Cancel;
+                if (prompt->bucket == Task::ConflictBucket::PermanentDeleteConfirmation && permanentConsents == 0u)
+                {
+                    ++permanentConsents;
+                    action = Task::ConflictAction::PermanentDelete;
+                }
+                else if (prompt->sourcePath == path.native() && prompt->status == denied && prompt->bucket == Task::ConflictBucket::ReadOnlyRegularFile &&
+                         permanentConsents == 1u && readOnlyConsents == 0u)
+                {
+                    ++readOnlyConsents;
+                    action = Task::ConflictAction::DeleteReadOnly;
+                }
+                else if (expectDenial && prompt->sourcePath == path.native() && prompt->status == denied &&
+                         prompt->bucket == Task::ConflictBucket::AccessDenied && readOnlyConsents == 1u && accessDenials == 0u)
+                {
+                    ++accessDenials;
+                    action = Task::ConflictAction::Skip;
+                }
+                if (action == Task::ConflictAction::Cancel || ! PromptHasAction(*prompt, action) ||
+                    ! task->SubmitConflictDecision(prompt->generation, action, false))
+                {
+                    unexpectedDecision = true;
+                    task->RequestCancel();
+                }
+            }
+            return state.completedTasks.contains(id) && operations->FindTask(id) == nullptr;
+        },
+            {.timeout = SelfTest::Scale(std::chrono::seconds(12)), .operationName = L"exact read-only Permanent Delete ACL consent"});
+
+        const auto completion = state.completedTasks.find(id);
+        const auto summary    = FindNotesCompletedSummary(operations, id);
+        const HRESULT result  = completion != state.completedTasks.end() ? completion->second.hr : E_PENDING;
+        AppendLog(std::format(L"I71 exact read-only Delete ACL {}: permanentConsents={} readonlyConsents={} accessDenials={} hr=0x{:08X} indeterminate={}.",
+                              path.filename().native(),
+                              permanentConsents,
+                              readOnlyConsents,
+                              accessDenials,
+                              static_cast<unsigned long>(result),
+                              summary ? summary->indeterminateItemCount : 0u));
+        return done.conditionMet && ! unexpectedDecision && permanentConsents == 1u && readOnlyConsents == 1u && accessDenials == (expectDenial ? 1u : 0u) &&
+               result == (expectDenial ? S_FALSE : S_OK) && summary && summary->indeterminateItemCount == 0u && summary->unknownSourceCount == 0u &&
+               GetForegroundWindow() == foreground;
+    };
+
+    const bool denialReportedAfterConsent = runExactReadOnlyDelete(deleteReadOnly, true);
+    const auto afterTask                  = proveFile(deleteReadOnly);
+    const bool retainedExactly            = hasBytes(afterTask, readOnlyText) && sameId(originalReadOnly->id, afterTask->id) &&
+                                            afterTask->basic.FileAttributes == originalReadOnly->basic.FileAttributes &&
+                                            afterTask->basic.LastWriteTime.QuadPart == originalReadOnly->basic.LastWriteTime.QuadPart;
+    AppendLog(std::format(L"I71 exact read-only Delete ACL: denied original retained exactly={}.", retainedExactly));
+    if (! denialReportedAfterConsent || ! retainedExactly || ! restoreDacls())
+        return reject(L"exact Permanent Delete did not report Access denied and retain the original after read-only consent");
+
     const HRESULT confirmedHr = state.fsLocal->DeleteItem(deleteReadOnly.c_str(), readonlyGrant);
     if (confirmedHr != S_OK || ! absent(deleteReadOnly))
         return reject(L"explicit read-only deletion failed after restoring attribute-write access");
     AppendLog(L"I71 native Permanent Delete ACL: both ordinary files removed, denied read-only file retained, and the authorized control removed after "
               L"restoring access.");
+    const auto authorizedReadOnly = deleteRoot / L"readonly-authorized.bin";
+    if (! SelfTest::WriteTextFile(authorizedReadOnly, readOnlyText) ||
+        ! SetFileAttributesW(authorizedReadOnly.c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE) ||
+        ! runExactReadOnlyDelete(authorizedReadOnly, false) || ! absent(authorizedReadOnly))
+        return reject(L"exact Permanent Delete did not remove the read-only file after consent with attribute-write access");
     passed = true;
     return true;
 }

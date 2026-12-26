@@ -2152,10 +2152,15 @@ collapsed into Retry.
 
 For ordinary Delete, Local opens the selected file for metadata and removal without
 requesting file data. Use `FILE_FLAG_OPEN_REPARSE_POINT` and `FILE_FLAG_OPEN_NO_RECALL`
-on these handles, including the metadata-only preparation binding. A failed open
+when opening these paths, including the metadata-only preparation binding. A failed open
 does not authorize a retry that reads content. Directory listings still require list
 access. Windows Shell handles Recycle itself. Test real sync-provider behavior
 separately. Archive cleanup that requires a content revision keeps that requirement.
+
+After explicit read-only consent for a regular file on local storage, use an exact no-follow
+metadata reopen to check attribute-write access before setting its delete disposition. Limit
+the check to files without reparse, offline or recall attributes. An ACL refusal at that check
+is a known non-commit. Report `ERROR_ACCESS_DENIED` and retain the original.
 
 For synchronous Local Permanent Delete, a failure before removal of the selected root is reported as
 a known non-commit with that root retained. This includes a locked leaf and a recursive delete that
