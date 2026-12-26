@@ -29,6 +29,14 @@ covers a mixed Delete during a running SMB Copy and **Apply to all** for **Delet
 The [File Operations contract](../../FileSystem/FileSystem_FileOperations.md#overlapping-operation-interlock)
 defines which paths can proceed and preserves revalidation for each removal.
 
+### SMB Recycle fallback
+
+Two permanent Delete fallbacks reported an identity change after Recycle returned `ERROR_NOT_SUPPORTED`.
+Metadata-only probes on the affected share observed alternating creation times with the same file index,
+size, attributes and last-write time. The provider now samples regular files on qualified SMB shares
+using the same requested access as the final Delete. Four [focused x64 Release checks](../../../Measurements/TestRuns/be9b956c5c0d/FileOps/2026-12-25_230313_i71_smb_delete_metadata/README.md)
+passed, including consent and removal on the SMB fixture and refusal when a selected item changed.
+
 ## Open qualification
 
 - [ ] Account for PrePush and Full on x64 and ARM64, including Desktop Full and native Windows ARM64 execution. Retain the previous failed and incomplete attempts and their exact receipts. Full stays open and was excluded from the archival change.
