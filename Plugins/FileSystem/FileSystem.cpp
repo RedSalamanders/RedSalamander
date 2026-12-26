@@ -4729,13 +4729,28 @@ public:
             static_cast<void>(options->fileWorkCallback->FileSystemReportFileWork(&report, options->fileWorkCookie));
         };
         reportWork(FileSystemFileWorkPhase::ScopeSupported);
-        if ((rootBasic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0u && (flags & FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY) == 0u && ! removeReadOnlyMoveSource)
+        const bool allowReadOnly = (flags & FILESYSTEM_FLAG_ALLOW_REPLACE_READONLY) != 0u;
+        if ((rootBasic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0u && ! allowReadOnly && ! removeReadOnlyMoveSource)
         {
             // The exact cleanup primitive may ignore readonly for its already-authorized internal
             // compensation. Public conditional deletion needs a separate explicit readonly grant,
             // including selected files and empty directories before any descendants are touched.
             reportWork(FileSystemFileWorkPhase::ReadOnlyDeleteBlocked);
             return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+        }
+
+        constexpr DWORD excludedAttributes = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_OFFLINE |
+                                             FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+        if (allowReadOnly && _kind == FILESYSTEM_BOUND_REGULAR_FILE &&
+            (rootBasic.FileAttributes & (FILE_ATTRIBUTE_READONLY | excludedAttributes)) == FILE_ATTRIBUTE_READONLY &&
+            ! FileSystemInternal::IsRemoteStoragePath(_path))
+        {
+            // ReOpenFile rejects FILE_FLAG_OPEN_NO_RECALL for this access. The attribute filter excludes recall
+            // targets. Check the ACL on the held file before issuing a disposition so a denial is a known refusal.
+            wil::unique_handle attributeAccess;
+            const HRESULT accessHr = ReopenExactFile(_file.get(), FILE_WRITE_ATTRIBUTES, attributeAccess);
+            if (accessHr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED))
+                return accessHr;
         }
 
         if (_kind != FILESYSTEM_BOUND_DIRECTORY && options != nullptr && options->operationControl != nullptr)

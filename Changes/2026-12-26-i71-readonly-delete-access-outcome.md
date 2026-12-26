@@ -1,0 +1,1 @@
+- Report Access denied after confirming permanent Delete of a read-only local file whose ACL denies attribute writes. The original is retained.
