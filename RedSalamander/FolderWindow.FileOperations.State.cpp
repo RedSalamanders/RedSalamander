@@ -18869,6 +18869,8 @@ struct CrossFileSystemBridge
     {
         FileOperations::BoundObjectAuthority authority{};
         FileOperations::BoundObjectAuthority publishedRevision{};
+        wil::com_ptr<IFileSystemProtectedPublication> protectedPublication;
+        std::optional<FileSystemProtectedPublicationSnapshot> protectedRevision;
         bool armed              = false;
         bool readOnlyMoveSource = false;
         unsigned int retryCount = 0;
@@ -19736,8 +19738,24 @@ struct CrossFileSystemBridge
             wil::unique_hfile destinationPin;
             if (cleanupRecord.readOnlyMoveSource || cleanupRecord.retryCount != 0u)
             {
-                destinationPin = PinVerifiedMoveDestination(sourcePath, destinationPath, cleanupRecord);
-                if (! destinationPin)
+                bool verified = false;
+                if (cleanupRecord.protectedPublication && cleanupRecord.protectedRevision.has_value())
+                {
+                    // This is the original still-open published object. The provider holds its
+                    // write and delete sharing guard until this cleanup record is released.
+                    FileSystemProtectedPublicationSnapshot current{.sizeBytes = sizeof(current)};
+                    verified =
+                        cleanupRecord.protectedPublication->GetProtectedPublicationSnapshot(destinationPath.c_str(), &current) == S_OK &&
+                        current == cleanupRecord.protectedRevision.value() &&
+                        FileOperations::RevalidateObjectAuthority(&sourceFs, sourcePath, sourcePathProfileId, kCleanupRevisionFlags, cleanupRecord.authority)
+                                .state == FileOperations::ObjectRevalidationState::Same;
+                }
+                else
+                {
+                    destinationPin = PinVerifiedMoveDestination(sourcePath, destinationPath, cleanupRecord);
+                    verified       = static_cast<bool>(destinationPin);
+                }
+                if (! verified)
                 {
                     MarkManagedSourceRetained(sourcePath,
                                               destinationPath,
@@ -19881,8 +19899,18 @@ struct CrossFileSystemBridge
             }
 
             const ConflictBucket bucket = ClassifyManagedCleanupConflictBucket(deleteHr);
-            const bool allowRetry =
-                IsRetryableConflictBucket(bucket) && cleanupRecord.retryCount == 0u && cleanupRecord.publishedRevision.boundObject != nullptr;
+            const bool retryable        = IsRetryableConflictBucket(bucket) && cleanupRecord.retryCount == 0u;
+            if (retryable && cleanupRecord.protectedPublication)
+            {
+                FileSystemProtectedPublicationSnapshot current{.sizeBytes = sizeof(current)};
+                const HRESULT snapshotHr = cleanupRecord.protectedPublication->GetProtectedPublicationSnapshot(destinationPath.c_str(), &current);
+                Debug::Perf::Emit(L"FileOps.Bridge.ProtectedPublication", L"retry-admission", 0u, 1u, 0u, snapshotHr);
+                if (snapshotHr == S_OK && current.sizeBytes == sizeof(current) && current.logicalSizeBytes == cleanupRecord.authority.committedSizeBytes)
+                {
+                    cleanupRecord.protectedRevision = current;
+                }
+            }
+            const bool allowRetry = retryable && (cleanupRecord.publishedRevision.boundObject || cleanupRecord.protectedRevision.has_value());
             // The destination is already published. A rule for untouched items
             // must never decide whether to retain or remove this original.
             const ConflictPromptBeginResult promptBegin = BeginConflictPrompt(task,
@@ -20147,7 +20175,8 @@ struct CrossFileSystemBridge
                                            uint64_t progressStreamId,
                                            std::wstring& stagePath,
                                            wil::com_ptr<IFileWriter>& writer,
-                                           wil::com_ptr<IFileSystemBoundObject>& ownedStage) noexcept
+                                           wil::com_ptr<IFileSystemBoundObject>& ownedStage,
+                                           bool protectMovePublication) noexcept
     {
         writer.reset();
         ownedStage.reset();
@@ -20158,6 +20187,9 @@ struct CrossFileSystemBridge
                                                               : (FAILED(destinationBindingQueryHr) ? destinationBindingQueryHr : E_UNEXPECTED);
         }
 
+        FileSystemOptions stageOptions = options;
+        if (protectMovePublication)
+            stageOptions.transferTuning |= FILESYSTEM_TRANSFER_TUNING_PROTECT_MOVE_PUBLICATION;
         constexpr unsigned int kMaximumStageCreateAttempts = 32u;
         for (unsigned int attempt = 0u; attempt < kMaximumStageCreateAttempts; ++attempt)
         {
@@ -20168,7 +20200,7 @@ struct CrossFileSystemBridge
                 return stageNameHr;
             }
             const uint64_t createStartUs = PerfNowUs();
-            const HRESULT createHr       = destinationBinding->CreateExclusiveWriter(stagePath.c_str(), &options, writer.put(), ownedStage.put());
+            const HRESULT createHr       = destinationBinding->CreateExclusiveWriter(stagePath.c_str(), &stageOptions, writer.put(), ownedStage.put());
             task._perf.bridgeStageCreateUs.fetch_add(PerfElapsedUs(createStartUs), std::memory_order_relaxed);
             task._perf.bridgeStageCreateCount.fetch_add(1u, std::memory_order_relaxed);
             if (createHr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) || createHr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
@@ -24109,7 +24141,9 @@ struct CrossFileSystemBridge
         }
         else
         {
-            hr = CreateOwnedStage(destinationPath, progressStreamId, txn.stagePath, writer, txn.ownedStage);
+            const bool protectMovePublication = txn.managedCleanupRecord.armed && ! txn.managedCleanupRecord.readOnlyMoveSource &&
+                                                CanPinManagedFileEndpoints() && Common::Paths::IsUncWindowsPath(destinationPath);
+            hr = CreateOwnedStage(destinationPath, progressStreamId, txn.stagePath, writer, txn.ownedStage, protectMovePublication);
             if (FAILED(hr))
             {
                 return hr;
@@ -25097,7 +25131,13 @@ struct CrossFileSystemBridge
             if (destination.state == FileOperations::ObjectBindingState::Bound && destination.authority.kind == FILESYSTEM_BOUND_REGULAR_FILE &&
                 ! destination.authority.identity.revisionId.empty() &&
                 txn.publishedAuthority->IsSameObject(destination.authority.boundObject.get(), &same) == S_OK && same != FALSE)
+            {
                 txn.managedCleanupRecord.publishedRevision = std::move(destination.authority);
+            }
+            else if (destination.state == FileOperations::ObjectBindingState::Unsupported && ! txn.managedCleanupRecord.readOnlyMoveSource)
+            {
+                static_cast<void>(txn.publishedAuthority.try_query_to(txn.managedCleanupRecord.protectedPublication.put()));
+            }
         }
 
         const uint64_t overallFinal   = overallCompletedBytes.load(std::memory_order_acquire);

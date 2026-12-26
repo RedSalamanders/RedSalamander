@@ -37,6 +37,12 @@ size, attributes and last-write time. The provider now samples regular files on 
 using the same requested access as the final Delete. Four [focused x64 Release checks](../../../Measurements/TestRuns/be9b956c5c0d/FileOps/2026-12-25_230313_i71_smb_delete_metadata/README.md)
 passed, including consent and removal on the SMB fixture and refusal when a selected item changed.
 
+## 26 December checkpoint
+
+The paired Explorer Delete comparison completed all eight trials on NTFS in both run orders. Ordinary files were removed after one confirmation on each surface. Explorer offered elevation for the read-only file. RedSalamander asked for separate read-only consent and then reported `Outcome unknown` with `0x800703E4`. The read-only originals retained their ID, bytes, timestamp and attributes. Record the result classification as an open Tier 1 discrepancy. [Paired Delete and SMB Move evidence](../../../Measurements/TestRuns/bb43afb3e292/FileOps/2026-12-26_123324_i71_explorer_smb_move/README.md)
+
+Parallel SMB Move Retry reproduced on the direct weak-identity share and passed after the publication was kept protected by its original handle. The run matched the held file to the final name before and after consent. One Retry removed the original with four file writers in total. The nested Move passed for 13 files and six directories, including the zero-byte file and both empty directories. The scoped Local ACL, queue interlock, SMB Delete and SMB Recycle cases passed on the same x64 Release receipt. Keep the desktop read-only result classification, wider Tier 1 comparisons and live SMB disconnect open before Tier 2 sign-off. [Focused x64 Release results](../../../Measurements/TestRuns/bb43afb3e292/FileOps/2026-12-26_123324_i71_explorer_smb_move/README.md#verified-x64-release-fix)
+
 ## Open qualification
 
 - [ ] Account for PrePush and Full on x64 and ARM64, including Desktop Full and native Windows ARM64 execution. Retain the previous failed and incomplete attempts and their exact receipts. Full stays open and was excluded from the archival change.

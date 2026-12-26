@@ -1396,6 +1396,19 @@ for identity-less locations (I35 R7.3, D-7.3). The host also uses the file form 
 Managed Move at such a location (I63 B7): it resolves the facts before the copy opens the file and
 deletes after the destination's publication proof.
 
+Optional `IFileSystemProtectedPublication` (`abc69090-ec9c-4bb5-989e-ab99ae03c777`) supplies a live
+observation of an owned, published SMB regular file whose original stage handle still denies data
+writes and deletion. Local may hold this protection when `CreateExclusiveWriter` receives
+`FILESYSTEM_TRANSFER_TUNING_PROTECT_MOVE_PUBLICATION`. The snapshot verifies the current name and
+returns logical size, attributes, and creation, last-write and change times on the original handle.
+If the original handle still reports the owned stage name, Local checks the final name with a
+fresh no-follow read handle and matches its nonzero legacy index, volume, one-link regular-file
+kind, size and last-write time to the original. The index corroborates simultaneously held handles
+and confers no authority to reopen the object for mutation.
+The host may use matching observations from that same retained publication for a removal-only
+Managed Move Retry after a known non-commit. It still requires the source's exact revision. Losing
+the bound object ends the protection.
+
 Optional `IFileSystemGuardedRecycle` (`886ee749-06ad-430d-83a3-5107e92b47ae`) is a single-file
 Local provider extension for Move's Delete source decision. `RecycleIfSourceUnchanged` borrows the
 accepted regular-file object snapshot and last-write time, or the Local provider's corroboration

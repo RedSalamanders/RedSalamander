@@ -1063,6 +1063,13 @@ reader creation through terminal source disposition. After a confirmed copy and 
 refusal to remove the original, offer **Keep original / Cancel**. Offer **Retry removal**
 once when the failure is retryable and the published revision is available. Pin the unchanged
 destination and retry only `DeleteIfUnchanged` on the same authority. Never copy again.
+For a regular file on a direct online SMB 2 or later UNC share without persistent object identity,
+the Local provider can retain the original published stage handle with write and delete sharing
+denied. It checks the current final name, file kind, link count, size and basic metadata before
+offering Retry. If the redirector still reports the owned stage name, it corroborates the final
+name against the still-held object through a second no-follow read handle. After consent it compares
+those facts again and revalidates the exact source
+revision while the original publication remains held. A lost or changed proof retains the source.
 These choices are per file. A Skip or disk-wide rule for unstarted transfers cannot choose
 for a delivered file. Keeping the original is an intentional retention. An uncertain or
 contradictory removal result preserves the destination and blocks any second delete.

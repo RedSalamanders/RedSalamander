@@ -102,6 +102,9 @@ enum FileSystemTransferTuning : uint32_t
     // share: each write returns once the server has it, so the writer never holds more dirty data than
     // one write and its progress follows the server's rate instead of the client cache's.
     FILESYSTEM_TRANSFER_TUNING_WRITE_THROUGH_REMOTE = 0x20,
+    // Managed Move may need to retry removal after publication. An owned SMB stage can retain
+    // its original handle with write and delete sharing denied through that decision.
+    FILESYSTEM_TRANSFER_TUNING_PROTECT_MOVE_PUBLICATION = 0x40,
 };
 
 enum FileSystemDiscoveryMode : uint32_t
@@ -1439,6 +1442,27 @@ interface __declspec(uuid("5ed3921d-a486-42cc-a5c3-33d97f75c5b5")) __declspec(no
     virtual HRESULT STDMETHODCALLTYPE DeleteIfUnchanged(
         FileSystemFlags flags, const FileSystemOptions* options, FileSystemConditionalMutationResult* result) noexcept                         = 0;
     virtual HRESULT STDMETHODCALLTYPE AbortOwnedObject(const FileSystemOptions* options, FileSystemConditionalMutationResult* result) noexcept = 0;
+};
+
+struct FileSystemProtectedPublicationSnapshot
+{
+    uint32_t sizeBytes        = 0u; // sizeof(FileSystemProtectedPublicationSnapshot)
+    uint32_t attributes       = 0u;
+    uint64_t logicalSizeBytes = 0u;
+    int64_t creationTime      = 0;
+    int64_t lastWriteTime     = 0;
+    int64_t changeTime        = 0;
+
+    bool operator==(const FileSystemProtectedPublicationSnapshot&) const noexcept = default;
+};
+
+// Optional evidence from a published regular file whose original stage handle still denies data
+// writes and deletion. The provider verifies the current name and samples the live handle.
+// The protection lasts only while that same bound publication is retained.
+interface __declspec(uuid("abc69090-ec9c-4bb5-989e-ab99ae03c777")) __declspec(novtable) IFileSystemProtectedPublication : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE GetProtectedPublicationSnapshot(const wchar_t* expectedPath,
+                                                                      FileSystemProtectedPublicationSnapshot* snapshot) noexcept = 0;
 };
 
 // Optional source capture for a provider that opens a regular object but definitively cannot
