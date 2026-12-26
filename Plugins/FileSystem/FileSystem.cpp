@@ -1030,6 +1030,15 @@ struct SymbolicLinkReparseDataBufferForProperties final
     return Common::Paths::IsUncWindowsPath(path);
 }
 
+[[nodiscard]] bool IsOnlineDirectSmbHandle(HANDLE file) noexcept
+{
+    FILE_REMOTE_PROTOCOL_INFO protocol{};
+    constexpr ULONG smbProtocol = 0x00020000u; // WNNC_NET_SMB.
+    return GetFileInformationByHandleEx(file, FileRemoteProtocolInfo, &protocol, sizeof(protocol)) && protocol.StructureVersion >= 2u &&
+           protocol.StructureSize >= sizeof(protocol) && protocol.Protocol == smbProtocol && protocol.ProtocolMajorVersion >= 2u &&
+           (protocol.Flags & REMOTE_PROTOCOL_INFO_FLAG_OFFLINE) == 0u && (protocol.ProtocolSpecific.Smb2.Share.Capabilities & RPI_FLAG_SMB2_SHARECAP_DFS) == 0u;
+}
+
 // The root GetDriveTypeW and the storage cache key name a path by: `C:\` for a drive path and the plain
 // `\\server\share\` for a UNC path, either in plain or extended form; empty for any other path.
 [[nodiscard]] std::wstring ExtractDriveRoot(std::wstring_view path) noexcept
@@ -3734,6 +3743,7 @@ class LocalBoundObject final : public IFileSystemBoundObject,
                                public IFileSystemBoundMetadata,
                                public IFileSystemBoundContentProof,
                                public IFileSystemBoundObjectPinHandoff,
+                               public IFileSystemProtectedPublication,
                                public ILocalBoundObjectControl
 {
 public:
@@ -3744,7 +3754,8 @@ public:
                      FileSystemBindFlags grantedFlags,
                      bool ownedStage,
                      std::wstring path,
-                     std::unique_ptr<const LocalFileRevision> revision = {}) noexcept
+                     std::unique_ptr<const LocalFileRevision> revision = {},
+                     std::wstring protectedStagePath                   = {}) noexcept
         : _file(std::move(file)),
           _identity(identity),
           _revision(std::move(revision)),
@@ -3754,6 +3765,7 @@ public:
           _ownedStage(ownedStage),
           _consumableReadWitness(! ownedStage && kind == FILESYSTEM_BOUND_DIRECTORY &&
                                  grantedFlags == static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA)),
+          _protectedStagePath(std::move(protectedStagePath)),
           _path(std::move(path))
     {
 #if defined(ENABLE_TESTS)
@@ -3808,6 +3820,12 @@ public:
         if (riid == __uuidof(IFileSystemBoundContentProof))
         {
             *ppvObject = static_cast<IFileSystemBoundContentProof*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (riid == __uuidof(IFileSystemProtectedPublication) && ! _protectedStagePath.empty())
+        {
+            *ppvObject = static_cast<IFileSystemProtectedPublication*>(this);
             AddRef();
             return S_OK;
         }
@@ -3905,6 +3923,46 @@ public:
 #else
         *same = std::memcmp(otherSnapshot.objectId, &_identity, sizeof(_identity)) == 0 ? TRUE : FALSE;
 #endif
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetProtectedPublicationSnapshot(const wchar_t* expectedPath, FileSystemProtectedPublicationSnapshot* snapshot) noexcept override
+    {
+        if (expectedPath == nullptr || snapshot == nullptr)
+            return E_POINTER;
+        if (expectedPath[0] == L'\0' || snapshot->sizeBytes != sizeof(*snapshot))
+            return E_INVALIDARG;
+        *snapshot = {.sizeBytes = sizeof(*snapshot)};
+        if (_protectedStagePath.empty() || _ownedStage || ! _file || _kind != FILESYSTEM_BOUND_REGULAR_FILE || ! IsUncPath(expectedPath) ||
+            ! IsOnlineDirectSmbHandle(_file.get()))
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+
+        const std::wstring expected = FileSystemInternal::ToExtendedPath(expectedPath);
+        if (! OrdinalString::EqualsNoCase(expected, FileSystemInternal::ToExtendedPath(_path)))
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        RETURN_IF_FAILED(VerifyProtectedPublicationName(expected));
+
+        FILE_STANDARD_INFO standard{};
+        FILE_BASIC_INFO basic{};
+        RETURN_LAST_ERROR_IF(! GetFileInformationByHandleEx(_file.get(), FileStandardInfo, &standard, sizeof(standard)));
+        RETURN_LAST_ERROR_IF(! GetFileInformationByHandleEx(_file.get(), FileBasicInfo, &basic, sizeof(basic)));
+        if (standard.DeletePending || standard.Directory || standard.NumberOfLinks != 1u || standard.EndOfFile.QuadPart < 0 ||
+            (basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) != 0u)
+        {
+            Debug::Perf::Emit(L"FileOps.Local.ProtectedPublication",
+                              L"file-facts",
+                              0u,
+                              standard.NumberOfLinks,
+                              basic.FileAttributes,
+                              HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        }
+
+        snapshot->attributes       = basic.FileAttributes;
+        snapshot->logicalSizeBytes = static_cast<uint64_t>(standard.EndOfFile.QuadPart);
+        snapshot->creationTime     = basic.CreationTime.QuadPart;
+        snapshot->lastWriteTime    = basic.LastWriteTime.QuadPart;
+        snapshot->changeTime       = basic.ChangeTime.QuadPart;
         return S_OK;
     }
 
@@ -5113,6 +5171,56 @@ public:
 private:
     ~LocalBoundObject() = default;
 
+    [[nodiscard]] HRESULT VerifyProtectedPublicationName(const std::wstring& expected) const noexcept
+    {
+        wil::unique_cotaskmem_string resolved;
+        RETURN_IF_FAILED(wil::GetFinalPathNameByHandleW(_file.get(), resolved));
+        if (resolved && OrdinalString::EqualsNoCase(expected, resolved.get()))
+            return S_OK;
+
+        constexpr HRESULT mismatch = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        if (! resolved || ! OrdinalString::EqualsNoCase(_protectedStagePath, resolved.get()))
+        {
+            Debug::Perf::Emit(L"FileOps.Local.ProtectedPublication", L"held-name", 0u, 0u, 0u, mismatch);
+            return mismatch;
+        }
+
+        // SMB can cache the stage's opened name even after the rename has committed.
+        // The original handle still excludes writers and delete opens. Compare two
+        // live handles to prove the final name reaches it without reopening for mutation.
+        wil::unique_handle named(CreateFileW(expected.c_str(),
+                                             FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                             nullptr,
+                                             OPEN_EXISTING,
+                                             FileSystemInternal::kLocalNoFollowNoRecallOpenFlags,
+                                             nullptr));
+        RETURN_LAST_ERROR_IF(! named);
+        if (! IsOnlineDirectSmbHandle(named.get()))
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        resolved.reset();
+        RETURN_IF_FAILED(wil::GetFinalPathNameByHandleW(named.get(), resolved));
+        if (! resolved || ! OrdinalString::EqualsNoCase(expected, resolved.get()))
+            return mismatch;
+
+        BY_HANDLE_FILE_INFORMATION heldInfo{};
+        BY_HANDLE_FILE_INFORMATION namedInfo{};
+        RETURN_LAST_ERROR_IF(! GetFileInformationByHandle(_file.get(), &heldInfo));
+        RETURN_LAST_ERROR_IF(! GetFileInformationByHandle(named.get(), &namedInfo));
+        constexpr DWORD nonRegular = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE;
+        const uint64_t heldIndex   = (static_cast<uint64_t>(heldInfo.nFileIndexHigh) << 32u) | heldInfo.nFileIndexLow;
+        const uint64_t namedIndex  = (static_cast<uint64_t>(namedInfo.nFileIndexHigh) << 32u) | namedInfo.nFileIndexLow;
+        // A legacy index only corroborates the path while the original is held.
+        // Creation time can vary across the two opens on some redirectors.
+        const bool same  = heldIndex != 0u && heldIndex != (std::numeric_limits<uint64_t>::max)() && heldIndex == namedIndex &&
+                           heldInfo.dwVolumeSerialNumber == namedInfo.dwVolumeSerialNumber && heldInfo.nNumberOfLinks == 1u && namedInfo.nNumberOfLinks == 1u &&
+                           ((heldInfo.dwFileAttributes | namedInfo.dwFileAttributes) & nonRegular) == 0u && heldInfo.nFileSizeHigh == namedInfo.nFileSizeHigh &&
+                           heldInfo.nFileSizeLow == namedInfo.nFileSizeLow && CompareFileTime(&heldInfo.ftLastWriteTime, &namedInfo.ftLastWriteTime) == 0;
+        const HRESULT hr = same ? S_OK : mismatch;
+        Debug::Perf::Emit(L"FileOps.Local.ProtectedPublication", L"cached-stage", 0u, heldInfo.nNumberOfLinks, namedInfo.nNumberOfLinks, hr);
+        return hr;
+    }
+
     // Only directory metadata witnesses can surrender their kernel pin. Track their
     // synchronous reads separately from immutable COM snapshots; a busy handoff fails
     // rather than waiting while a reader might call another bound object.
@@ -5537,6 +5645,7 @@ private:
     FileSystemBindFlags _grantedFlags = FILESYSTEM_BIND_NO_FOLLOW;
     bool _ownedStage                  = false;
     const bool _consumableReadWitness = false;
+    const std::wstring _protectedStagePath;
     std::atomic_flag _directoryListingActive{};
     std::mutex _witnessMutex;
     size_t _witnessReaders = 0u;
@@ -9007,14 +9116,9 @@ HRESULT STDMETHODCALLTYPE FileSystem::ResolveDeleteIdentity(const wchar_t* path,
         // regular files, sample on an open with the access used by the final delete check.
         // This fully shared probe never requests a disposition or survives the call.
         auto candidate = openForFacts(DELETE | FILE_READ_ATTRIBUTES);
-        FILE_REMOTE_PROTOCOL_INFO protocol{};
         FILE_ATTRIBUTE_TAG_INFO attributes{};
-        constexpr ULONG smbProtocol = 0x00020000u; // WNNC_NET_SMB.
-        constexpr DWORD nonRegular  = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE;
-        if (candidate && GetFileInformationByHandleEx(candidate.get(), FileRemoteProtocolInfo, &protocol, sizeof(protocol)) &&
-            protocol.StructureVersion >= 2u && protocol.StructureSize >= sizeof(protocol) && protocol.Protocol == smbProtocol &&
-            protocol.ProtocolMajorVersion >= 2u && (protocol.Flags & REMOTE_PROTOCOL_INFO_FLAG_OFFLINE) == 0u &&
-            (protocol.ProtocolSpecific.Smb2.Share.Capabilities & RPI_FLAG_SMB2_SHARECAP_DFS) == 0u &&
+        constexpr DWORD nonRegular = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE;
+        if (candidate && IsOnlineDirectSmbHandle(candidate.get()) &&
             GetFileInformationByHandleEx(candidate.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) &&
             (attributes.FileAttributes & nonRegular) == 0u)
         {
@@ -9145,10 +9249,12 @@ HRESULT STDMETHODCALLTYPE FileSystem::CreateExclusiveWriter(const wchar_t* stage
         }
     }
 
-    const std::wstring extendedStage = FileSystemInternal::ToExtendedPath(stagePath);
+    std::wstring extendedStage        = FileSystemInternal::ToExtendedPath(stagePath);
+    const bool protectMovePublication = (tuning & FILESYSTEM_TRANSFER_TUNING_PROTECT_MOVE_PUBLICATION) != 0u && IsUncPath(stagePath);
+    const DWORD share                 = protectMovePublication ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     wil::unique_handle file(CreateFileW(extendedStage.c_str(),
                                         GENERIC_READ | GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        share,
                                         nullptr,
                                         CREATE_NEW,
                                         stageAttributes | stageWriteFlags | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
@@ -9185,7 +9291,15 @@ HRESULT STDMETHODCALLTYPE FileSystem::CreateExclusiveWriter(const wchar_t* stage
         static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_CONTENT | FILESYSTEM_BIND_READ_METADATA | FILESYSTEM_BIND_DELETE |
                                          FILESYSTEM_BIND_RENAME | FILESYSTEM_BIND_PUBLICATION);
     wil::com_ptr_nothrow<IFileSystemBoundObject> stage;
-    stage.attach(new (std::nothrow) LocalBoundObject(std::move(boundHandle), identity, FILESYSTEM_BOUND_REGULAR_FILE, 0u, stageFlags, true, stagePath));
+    stage.attach(new (std::nothrow) LocalBoundObject(std::move(boundHandle),
+                                                     identity,
+                                                     FILESYSTEM_BOUND_REGULAR_FILE,
+                                                     0u,
+                                                     stageFlags,
+                                                     true,
+                                                     stagePath,
+                                                     {},
+                                                     protectMovePublication ? std::move(extendedStage) : std::wstring{}));
     if (! stage)
     {
         const Common::SynchronousIoCancelWatch::CleanupWindow cleanupWindow(FreshOwnedStageCleanupDeadline());

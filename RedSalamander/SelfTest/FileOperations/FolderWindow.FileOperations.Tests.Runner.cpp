@@ -15814,10 +15814,11 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
         // pause plus four I/O permits also admits files still publishing, whose canceled SMB
         // mutation/abort can legitimately need recovery. Hold the exact cleanup checkpoint instead.
         SetFileOpsBridgeMoveSourceCleanupPauseForSelfTest(true, 60'000ull);
-        bool acted                  = false;
-        bool injectionSucceeded     = false;
-        unsigned int answered       = 0u;
-        uint64_t answeredGeneration = 0u;
+        bool acted                     = false;
+        bool injectionSucceeded        = false;
+        bool retryPublicationProtected = false;
+        unsigned int answered          = 0u;
+        uint64_t answeredGeneration    = 0u;
         std::wstring keptFile;
         const auto observe = [&](Task& task) noexcept
         {
@@ -15827,6 +15828,38 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
                 acted = true;
                 if (cancel)
                     task.RequestCancel();
+                else if (retry)
+                {
+                    // This is a published file, not a stage. With no persistent identity the
+                    // original publication handle must still deny competing write and delete opens.
+                    const auto published = destination / L"tree" / L"file-0.bin";
+                    wil::com_ptr<IFileSystemObjectBinding> binding;
+                    wil::com_ptr<IFileSystemBoundObject> bound;
+                    if (state.fsLocal.try_query_to(binding.put()))
+                    {
+                        constexpr auto flags = static_cast<FileSystemBindFlags>(FILESYSTEM_BIND_NO_FOLLOW | FILESYSTEM_BIND_READ_METADATA);
+                        const HRESULT bindHr = binding->BindObject(published.c_str(), flags, bound.put());
+                        if (bindHr == S_OK && bound)
+                        {
+                            retryPublicationProtected = true;
+                        }
+                        else if (bindHr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+                        {
+                            const auto deniesOpen = [&published](DWORD access) noexcept
+                            {
+                                wil::unique_hfile competing(CreateFileW(published.c_str(),
+                                                                        access,
+                                                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                                        nullptr,
+                                                                        OPEN_EXISTING,
+                                                                        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+                                                                        nullptr));
+                                return ! competing && GetLastError() == ERROR_SHARING_VIOLATION;
+                            };
+                            retryPublicationProtected = deniesOpen(FILE_WRITE_DATA) && deniesOpen(DELETE);
+                        }
+                    }
+                }
                 else if (newChild)
                     injectionSucceeded = WriteFilledTestFile(source / L"unselected.bin", 512u, 0x99u) &&
                                          WriteFilledTestFile(localRoot / mode / L"unselected-expected.bin", 512u, 0x99u);
@@ -15840,8 +15873,17 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
             if (! prompt.has_value() || prompt->generation == answeredGeneration)
                 return true;
             const auto action = retry ? Task::ConflictAction::Retry : Task::ConflictAction::Skip;
-            if ((! retry && ! skip) || prompt->bucket != Task::ConflictBucket::SharingViolation || ! PromptHasAction(prompt.value(), action))
+            if ((! retry && ! skip) || prompt->bucket != Task::ConflictBucket::SharingViolation || ! prompt->decisionScope.removalOnly ||
+                prompt->applyToAllEligible || prompt->skipAllEligible || ! PromptHasAction(prompt.value(), action))
+            {
+                AppendLog(std::format(L"Parallel Move safety {} prompt: bucket={} removalOnly={} retry={} skip={}",
+                                      mode,
+                                      static_cast<unsigned int>(prompt->bucket),
+                                      prompt->decisionScope.removalOnly,
+                                      PromptHasAction(prompt.value(), Task::ConflictAction::Retry),
+                                      PromptHasAction(prompt.value(), Task::ConflictAction::Skip)));
                 return false;
+            }
             answeredGeneration = prompt->generation;
             keptFile           = prompt->sourcePath;
             ++answered;
@@ -15882,7 +15924,8 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
         {
             passed = passed && DescribeTreeDifferenceForSelfTest(expected, copied).empty();
             if (retry)
-                passed = passed && info->hr == S_OK && answered == 1u && ! std::filesystem::exists(source, sourceError) && ! sourceError;
+                passed = passed && retryPublicationProtected && info->hr == S_OK && answered == 1u && info->bridgeStageCreateCount == 4u &&
+                         ! std::filesystem::exists(source, sourceError) && ! sourceError;
             else
             {
                 passed = passed && info->hr == S_FALSE && ! info->sourceItemResults.empty() && info->sourceItemResults.front().has_value() &&
@@ -15896,17 +15939,18 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
                              FilesEqualBytes(std::filesystem::path(keptFile), expected / std::filesystem::path(keptFile).filename());
             }
         }
-        const std::wstring facts =
-            std::format(L"mode={};activeMax={};acted={};answers={};clean={};destinationComplete={};sourceIntact={};growth={};hr=0x{:08X}",
-                        mode,
-                        info->bridgeMaxActiveFileTransfers,
-                        acted,
-                        answered,
-                        destinationClean,
-                        destinationComplete,
-                        sourceIntact,
-                        info->discoveryGrowthAfterCloseCount,
-                        static_cast<unsigned long>(info->hr));
+        const std::wstring facts = std::format(
+            L"mode={};activeMax={};acted={};answers={};clean={};destinationComplete={};sourceIntact={};retryPublicationProtected={};growth={};hr=0x{:08X}",
+            mode,
+            info->bridgeMaxActiveFileTransfers,
+            acted,
+            answered,
+            destinationClean,
+            destinationComplete,
+            sourceIntact,
+            retryPublicationProtected,
+            info->discoveryGrowthAfterCloseCount,
+            static_cast<unsigned long>(info->hr));
         AppendLog(std::format(L"Parallel Move safety: {} {}", passed ? L"passed" : L"FAILED", facts));
         Debug::Perf::Emit(L"FileOps.SelfTest.ParallelMoveSafety", facts, 0u, info->bridgeMaxActiveFileTransfers, 4u, passed ? S_OK : E_FAIL);
         if (! passed)

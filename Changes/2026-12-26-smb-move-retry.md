@@ -1,0 +1,1 @@
+- Offer **Retry removal** after a failed parallel SMB Move cleanup when the published file is still protected. Recheck both files and retry only source removal.
