@@ -1,0 +1,1 @@
+- Preserve metadata on protected SMB Moves and refuse by-name Delete while a Recycle task holds the selected path.

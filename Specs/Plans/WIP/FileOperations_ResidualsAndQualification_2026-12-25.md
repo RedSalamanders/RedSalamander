@@ -47,6 +47,14 @@ After merge, `5b06f5607` passed `FileOps_SelectionShapeSmb` on a fresh test-enab
 
 The exact local read-only Delete task reproduced `0x800703E4` after both consents. On the corrected x64 Release build, the task reported **Access denied** with zero indeterminate items and preserved the original. The authorized control removed the read-only file after the same two consents. The focused case passed with zero sandbox audit issues. [Read-only Delete ACL replay](../../../Measurements/TestRuns/bcd8b0f8da4a/FileOps/2026-12-26_160542_i71_readonly_delete_acl/README.md)
 
+## 27 December checkpoint
+
+The four File Operations failures and related Commands confirmation failure in the [hosted Release run](https://github.com/RedSalamanders/RedSalamander/actions/runs/51977848037) reproduced on unchanged x64 Release and passed on the corrected test-enabled build. A protected SMB stage now applies metadata through its retained writable handle. By-name SMB Delete refuses a path held by Recycle before asking for consent. Waiting behind an active transfer and processing unrelated selected items still pass their controls.
+
+The Issues test checks the specific localized Recycle diagnostic. The pane mirror and task card reask when the comparison changes, and the Commands confirmation uses the qualified common parent. Seven additional Tier 1 controls passed, including collected conflicts, registered SMB Delete, parallel and nested SMB Move, the read-only Delete ACL replay, and Change Attributes. All 12 focused cases completed with no failures, skips or sandbox audit issues. [Local x64 Release evidence](../../../Measurements/TestRuns/5d9306c87605/FileOps/2026-12-27_180912_i71_hosted_fileops/README.md)
+
+Keep the wider Tier 1 comparisons, equal-shape SMB measurements and missing fixtures open before provider sign-off. The current machine has no mounted FAT32 or exFAT fixture. PrePush, Full, native ARM64 and a hosted rerun remain open.
+
 ## Open qualification
 
 - [ ] Account for PrePush and Full on x64 and ARM64, including Desktop Full and native Windows ARM64 execution. Retain the previous failed and incomplete attempts and their exact receipts. Full stays open and was excluded from the archival change.

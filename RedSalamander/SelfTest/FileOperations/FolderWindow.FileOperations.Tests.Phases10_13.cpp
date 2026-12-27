@@ -4686,6 +4686,14 @@ case SelfTestState::Step::Phase10_MetadataPreservationAndSourceRetention:
         const auto completed = state.taskA.has_value() ? state.completedTasks.find(state.taskA.value()) : state.completedTasks.end();
         if (completed == state.completedTasks.end())
         {
+            const auto prompt = state.taskA ? TryGetConflictPromptCopy(state.fileOps->FindTask(state.taskA.value())) : std::nullopt;
+            if (prompt.has_value())
+            {
+                Fail(std::format(L"P4.3 exact-preservation Move asked an unexpected question (bucket={}, status=0x{:08X}).",
+                                 static_cast<unsigned int>(prompt->bucket),
+                                 static_cast<unsigned long>(prompt->status)));
+                return true;
+            }
             return false;
         }
         std::error_code ec;

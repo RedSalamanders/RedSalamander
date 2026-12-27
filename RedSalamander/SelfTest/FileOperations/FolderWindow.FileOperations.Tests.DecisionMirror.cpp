@@ -1173,11 +1173,23 @@ namespace
     const std::string destinationBytes(41u, 'd');
     if (! RecreateEmptyDirectory(source) || ! RecreateEmptyDirectory(target))
         return reject(L"fixture folders unavailable");
+    // The checked direct action repeats only for the same size and date relations.
+    // Give each pair a different date relation so it cannot consume the next question.
+    constexpr std::array dateOffsets{std::chrono::hours(-1), std::chrono::hours(0), std::chrono::hours(1)};
     std::wstring recycleRefusals;
-    for (const auto* name : names)
+    for (size_t index = 0; index < names.size(); ++index)
     {
+        const auto* name = names[index];
         if (! SelfTest::WriteTextFile(source / name, sourceBytes) || ! SelfTest::WriteTextFile(target / name, destinationBytes))
             return reject(L"fixture payloads unavailable");
+        std::error_code timeError;
+        const auto sourceTime = std::filesystem::last_write_time(source / name, timeError);
+        if (timeError)
+            return reject(L"fixture source timestamp unavailable");
+        const auto targetTime = sourceTime + dateOffsets[index];
+        std::filesystem::last_write_time(target / name, targetTime, timeError);
+        if (timeError || std::filesystem::last_write_time(target / name, timeError) != targetTime || timeError)
+            return reject(L"fixture destination timestamp could not be established");
         if (! recycleRefusals.empty())
             recycleRefusals.push_back(L'|');
         recycleRefusals.append((source / name).native());

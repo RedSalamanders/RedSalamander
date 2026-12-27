@@ -842,7 +842,7 @@
         constexpr std::array<SentinelCase, 9u> sentinels{{
             {Severity::Error, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), L"bridge.linkPublication.unknown", IDS_FILEOPS_RESULT_UNKNOWN},
             {Severity::Warning, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), L"bridge.stage.abortUnknown", IDS_FILEOPS_RESULT_UNKNOWN},
-            {Severity::Error, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), L"delete.recycle.indeterminate", IDS_FILEOPS_RESULT_UNKNOWN},
+            {Severity::Error, HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE), L"delete.recycle.indeterminate", IDS_FILEOPS_DIAG_RECYCLE_INDETERMINATE},
             {Severity::Error, HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), L"delete.confirmation.identityChanged", IDS_FILEOPS_DIAG_ITEM_CHANGED},
             {Severity::Error, E_UNEXPECTED, L"delete.recycle.contractViolation", IDS_FILEOPS_CONFLICT_UNKNOWN},
             {Severity::Warning, HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY), L"bridge.stage.abortFailed", IDS_FILEOPS_ISSUES_PROBLEM_NOTE},

@@ -1399,8 +1399,10 @@ deletes after the destination's publication proof.
 Optional `IFileSystemProtectedPublication` (`abc69090-ec9c-4bb5-989e-ab99ae03c777`) supplies a live
 observation of an owned, published SMB regular file whose original stage handle still denies data
 writes and deletion. Local may hold this protection when `CreateExclusiveWriter` receives
-`FILESYSTEM_TRANSFER_TUNING_PROTECT_MOVE_PUBLICATION`. The snapshot verifies the current name and
-returns logical size, attributes, and creation, last-write and change times on the original handle.
+`FILESYSTEM_TRANSFER_TUNING_PROTECT_MOVE_PUBLICATION`. Local finalizes named streams and extended
+attributes through the retained writable stage handle before promotion and keeps the original sharing
+mode throughout finalization. The snapshot verifies the current name and returns logical size,
+attributes, and creation, last-write and change times on the original handle.
 If the original handle still reports the owned stage name, Local checks the final name with a
 fresh no-follow read handle and matches its nonzero legacy index, volume, one-link regular-file
 kind, size and last-write time to the original. The index corroborates simultaneously held handles

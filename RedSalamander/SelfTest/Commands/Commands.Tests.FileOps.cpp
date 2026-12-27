@@ -6987,7 +6987,7 @@ public:
              L"bucket/Sortie/" + longName + L"/"},
             {L"provider directory", {L"bucket/Dossier/"}, L"bucket/Sortie/", &slash, &slash, 1u, L"bucket/Dossier/", L"bucket/Sortie/"},
             {L"independent destination contract", {L"bucket/File"}, L"D:\\Target", &slash, &local, 0u, L"bucket/File", L"D:\\Target\\"},
-            {L"mixed item summary", {L"bucket/dir/a", L"bucket/dir/folder"}, L"bucket/out", &slash, &slash, 1u, L"bucket/dir/a", L"bucket/out/"},
+            {L"mixed item summary", {L"bucket/dir/a", L"bucket/dir/folder"}, L"bucket/out", &slash, &slash, 1u, L"bucket/dir/", L"bucket/out/"},
         };
         for (const PathCase& test : cases)
         {
@@ -7023,15 +7023,21 @@ public:
                                          what,
                                          test.expectedSource,
                                          test.expectedDestination);
-                state.Require(! accepted && HostGetTestPromptRequestCount() == 1u && HostGetTestLastPromptDebugSnapshot(prompt) &&
-                                  prompt.buttons == HOST_PROMPT_BUTTONS_OK_CANCEL && prompt.defaultResult == HOST_PROMPT_RESULT_OK &&
+                const auto requestCount = HostGetTestPromptRequestCount();
+                const bool captured     = HostGetTestLastPromptDebugSnapshot(prompt);
+                state.Require(! accepted && requestCount == 1u && captured && prompt.buttons == HOST_PROMPT_BUTTONS_OK_CANCEL &&
+                                  prompt.defaultResult == HOST_PROMPT_RESULT_OK &&
                                   prompt.presentation == (operation == FILESYSTEM_COPY ? HOST_PROMPT_PRESENTATION_COPY : HOST_PROMPT_PRESENTATION_MOVE) &&
                                   prompt.message == expectedMessage,
-                              std::format(L"{} {} operation {}: captured confirmation must preserve qualified source/destination spelling; message='{}'.",
+                              std::format(L"{} {} operation {}: expected confirmation '{}', observed '{}' (captured={}, requests={}, accepted={}).",
                                           culture,
                                           test.name,
                                           static_cast<unsigned int>(operation),
-                                          prompt.message));
+                                          expectedMessage,
+                                          prompt.message,
+                                          captured,
+                                          requestCount,
+                                          accepted));
             }
             // Delete and Recycle confirmations consume the same qualified source formatter.
             const std::wstring deleteSource   = FormatFileOperationConfirmationSource(test.sources, counts, test.sourceIdentity);

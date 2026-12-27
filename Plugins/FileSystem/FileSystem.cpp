@@ -3066,10 +3066,10 @@ using Common::LocalFileIdentity::ReadLocalFileRevision;
 interface __declspec(uuid("c1884e97-02e5-4c89-99b0-a619e8f78625")) __declspec(novtable) ILocalBoundObjectControl : public IUnknown
 {
     virtual HRESULT STDMETHODCALLTYPE RenameExactTo(
-        const wchar_t* destinationPath, BOOL replaceIfExists, FileSystemConditionalMutationResult* result) noexcept = 0;
-    virtual HRESULT STDMETHODCALLTYPE DeleteExact(FileSystemConditionalMutationResult * result) noexcept            = 0;
-    virtual HRESULT STDMETHODCALLTYPE DuplicateExactHandle(HANDLE * duplicated) noexcept                            = 0;
-    virtual HRESULT STDMETHODCALLTYPE RetireDirectoryReadPin(const LocalObjectIdentityPayload* expected) noexcept   = 0;
+        const wchar_t* destinationPath, BOOL replaceIfExists, FileSystemConditionalMutationResult* result) noexcept           = 0;
+    virtual HRESULT STDMETHODCALLTYPE DeleteExact(FileSystemConditionalMutationResult * result) noexcept                      = 0;
+    virtual HRESULT STDMETHODCALLTYPE DuplicateExactHandle(HANDLE * duplicated, BOOL* protectedOwnedStage = nullptr) noexcept = 0;
+    virtual HRESULT STDMETHODCALLTYPE RetireDirectoryReadPin(const LocalObjectIdentityPayload* expected) noexcept             = 0;
     // The owned stage's side of IFileSystemExpectedOccupantPublication::PublishOverExpectedOccupant.
     virtual HRESULT STDMETHODCALLTYPE PublishOwnedOverExpected(const wchar_t* finalPath,
                                                                const FileSystemExpectedOccupant* expected,
@@ -3355,18 +3355,22 @@ constexpr uint32_t kMetadataBackupFeatures        = FILESYSTEM_METADATA_MOTW | F
 [[nodiscard]] HRESULT CopyBackupMetadataStreams(HANDLE exactSource,
                                                 HANDLE exactDestination,
                                                 [[maybe_unused]] const wchar_t* sourcePath,
-                                                FileSystemMetadataTransferResult& result) noexcept
+                                                FileSystemMetadataTransferResult& result,
+                                                bool useRetainedStageHandle) noexcept
 {
     wil::unique_handle source;
-    wil::unique_handle destination;
     HRESULT hr = ReopenExactFile(exactSource, GENERIC_READ, source);
-    if (SUCCEEDED(hr))
-    {
-        hr = ReopenExactFile(exactDestination, GENERIC_WRITE, destination);
-    }
     if (FAILED(hr))
-    {
         return hr;
+
+    // A protected SMB stage rules out another writable open. The writer has already
+    // committed the content, and this pass sends only metadata streams to BackupWrite.
+    wil::unique_handle reopenedDestination;
+    HANDLE destination = exactDestination;
+    if (! useRetainedStageHandle)
+    {
+        RETURN_IF_FAILED(ReopenExactFile(exactDestination, GENERIC_WRITE, reopenedDestination));
+        destination = reopenedDestination.get();
     }
 
     void* readContext        = nullptr;
@@ -3375,7 +3379,7 @@ constexpr uint32_t kMetadataBackupFeatures        = FILESYSTEM_METADATA_MOTW | F
     {
         DWORD ignored = 0u;
         static_cast<void>(BackupRead(source.get(), nullptr, 0u, &ignored, TRUE, FALSE, &readContext));
-        static_cast<void>(BackupWrite(destination.get(), nullptr, 0u, &ignored, TRUE, FALSE, &writeContext));
+        static_cast<void>(BackupWrite(destination, nullptr, 0u, &ignored, TRUE, FALSE, &writeContext));
     });
     // This path runs under the already-deep host bridge call stack. Keep the
     // bounded transfer buffer off the thread stack so Debug/selftest callers do
@@ -3446,13 +3450,13 @@ constexpr uint32_t kMetadataBackupFeatures        = FILESYSTEM_METADATA_MOTW | F
             hr = HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
         else
 #endif
-            hr = BackupWriteExact(destination.get(), writeContext, &stream, static_cast<DWORD>(kBackupStreamHeaderBytes));
+            hr = BackupWriteExact(destination, writeContext, &stream, static_cast<DWORD>(kBackupStreamHeaderBytes));
         if (SUCCEEDED(hr) && ! nameBytes.empty())
         {
-            hr = BackupWriteExact(destination.get(), writeContext, nameBytes.data(), static_cast<DWORD>(nameBytes.size()));
+            hr = BackupWriteExact(destination, writeContext, nameBytes.data(), static_cast<DWORD>(nameBytes.size()));
         }
         if (SUCCEEDED(hr) && bufferedAttributes)
-            hr = BackupWriteExact(destination.get(), writeContext, buffer.get(), static_cast<DWORD>(payloadBytes));
+            hr = BackupWriteExact(destination, writeContext, buffer.get(), static_cast<DWORD>(payloadBytes));
         while (SUCCEEDED(hr) && remaining != 0u)
         {
             const DWORD chunk = static_cast<DWORD>(std::min<uint64_t>(remaining, kBackupMetadataIoBufferBytes));
@@ -3461,7 +3465,7 @@ constexpr uint32_t kMetadataBackupFeatures        = FILESYSTEM_METADATA_MOTW | F
             if (bytesRead != chunk)
                 return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
             remaining -= chunk;
-            hr = BackupWriteExact(destination.get(), writeContext, buffer.get(), chunk);
+            hr = BackupWriteExact(destination, writeContext, buffer.get(), chunk);
         }
         if (FAILED(hr))
         {
@@ -4425,7 +4429,8 @@ public:
             return FAILED(queryHr) ? queryHr : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         }
         HANDLE duplicatedDestination = INVALID_HANDLE_VALUE;
-        HRESULT hr                   = destinationControl->DuplicateExactHandle(&duplicatedDestination);
+        BOOL protectedOwnedStage     = FALSE;
+        HRESULT hr                   = destinationControl->DuplicateExactHandle(&duplicatedDestination, &protectedOwnedStage);
         if (FAILED(hr))
         {
             return hr;
@@ -4506,7 +4511,7 @@ public:
 #endif
             if (! skipAbsentBackupStreams)
         {
-            backupHr = CopyBackupMetadataStreams(_file.get(), destinationHandle.get(), _path.c_str(), *result);
+            backupHr = CopyBackupMetadataStreams(_file.get(), destinationHandle.get(), _path.c_str(), *result, protectedOwnedStage != FALSE);
         }
         if (FAILED(backupHr))
         {
@@ -5119,13 +5124,15 @@ public:
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE DuplicateExactHandle(HANDLE* duplicated) noexcept override
+    HRESULT STDMETHODCALLTYPE DuplicateExactHandle(HANDLE* duplicated, BOOL* protectedOwnedStage) noexcept override
     {
         if (duplicated == nullptr)
         {
             return E_POINTER;
         }
         *duplicated = INVALID_HANDLE_VALUE;
+        if (protectedOwnedStage)
+            *protectedOwnedStage = FALSE;
         if (_consumableReadWitness)
             return E_ACCESSDENIED;
         if (! _file)
@@ -5140,6 +5147,8 @@ public:
             return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error : ERROR_INVALID_HANDLE);
         }
         *duplicated = result;
+        if (protectedOwnedStage)
+            *protectedOwnedStage = _ownedStage && ! _protectedStagePath.empty();
         return S_OK;
     }
 

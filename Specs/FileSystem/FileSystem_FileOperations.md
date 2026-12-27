@@ -2388,7 +2388,8 @@ a descendant, at the same provider root) is ordinarily refused with `ERROR_BUSY`
 `delete.byName.heldByAnotherTask`, at Preparing, again after the answer, and again right before each
 `DeleteIfIdentity` (a task admitted after the answer, for example one the user let run at the same
 time, is caught there). Qualified SMB roots may wait behind active transfers at admission or at
-the per-item gate. Their original corroboration facts stay pinned and are compared on the deleting handle.
+the per-item gate. Prepared holders that can run ahead and active non-transfer holders still cause
+the refusal. The selected roots’ original corroboration facts stay pinned and are compared on the deleting handle.
 
 The same-host overlap advisory compares a by-name root by path, exactly as it compares an exact delete
 root, whether the delete's card waits, it is prepared, waits in the queue or runs: a Permanent Delete
