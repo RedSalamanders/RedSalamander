@@ -1,0 +1,1 @@
+- Record paired Explorer comparisons and equal-shape SMB Copy measurements on x64 Release. The opt-in selection-shape self-test records actual Copy routes and transfer intervals for client open counts. The live SMB disconnect and wider qualification stay open.

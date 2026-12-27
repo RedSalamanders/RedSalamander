@@ -53,12 +53,19 @@ The four File Operations failures and related Commands confirmation failure in t
 
 The Issues test checks the specific localized Recycle diagnostic. The pane mirror and task card reask when the comparison changes, and the Commands confirmation uses the qualified common parent. Seven additional Tier 1 controls passed, including collected conflicts, registered SMB Delete, parallel and nested SMB Move, the read-only Delete ACL replay, and Change Attributes. All 12 focused cases completed with no failures, skips or sandbox audit issues. [Local x64 Release evidence](../../../Measurements/TestRuns/5d9306c87605/FileOps/2026-12-27_180912_i71_hosted_fileops/README.md)
 
-Keep the wider Tier 1 comparisons, equal-shape SMB measurements and missing fixtures open before provider sign-off. The current machine has no mounted FAT32 or exFAT fixture. PrePush, Full, native ARM64 and a hosted rerun remain open.
+### Paired Explorer and SMB measurements
+
+All 36 paired NTFS trials passed on x64 Release in both run orders. The wider desktop set covered Copy, Move, Rename, Create Folder, Replace, Merge, Recycle and permanent Delete. RedSalamander reported **Access denied** after read-only Delete consent in both orders and preserved the original. Ordinary Delete succeeded with the same rights that denied attribute writes. The evidence records prompts, bytes, identity, dates, and operation-to-disk timings. [Paired desktop results](../../../Measurements/TestRuns/46e481a11d29/FileOps/2026-12-27_194644_i71_tier1_explorer_smb_pairs/README.md#explorer-comparison)
+
+The matched nine-file SMB folder copies recorded 81 client create/open requests per sample on Native and Bridge. Selected leaves used Bridge through automatic admission and by explicit request, with 117 requests per sample. All eight timed samples preserved source and destination bytes. The Native collector requires fixed-drive parents and remains unavailable on SMB. The regular selection-shape check also passed parallel Move Retry and the 13-file nested Move. [SMB route and open counts](../../../Measurements/TestRuns/46e481a11d29/FileOps/2026-12-27_194644_i71_tier1_explorer_smb_pairs/README.md#equal-shape-copy-on-the-registered-smb-share)
+
+The registered share confirmed weak identity. Actual UNC renames with controlled lost replies passed at the ordinary rename and both case-only hops. Each left exactly one surviving payload and an unknown receipt. A live post-rename transport disconnect remains open because the registered fixture shares the NAS transport. The current machine has no mounted FAT32 or exFAT fixture. Finish Tier 1 before provider sign-off. PrePush, Full, native ARM64 and a hosted rerun remain open. [Rename and disconnect evidence](../../../Measurements/TestRuns/46e481a11d29/FileOps/2026-12-27_194644_i71_tier1_explorer_smb_pairs/README.md#weak-identity-smb-rename-and-disconnect)
 
 ## Open qualification
 
 - [ ] Account for PrePush and Full on x64 and ARM64, including Desktop Full and native Windows ARM64 execution. Retain the previous failed and incomplete attempts and their exact receipts. Full stays open and was excluded from the archival change.
-- [ ] Finish the wider paired Explorer timings and equal-shape SMB timings and open counts. Keep the four human translation reviews open for `cs-CZ`, `fr-FR`, `ja-JP` and `sk-SK`.
+- [ ] Resolve the collected Native SMB lane. Its timing and open counts need an eligible route. The paired Explorer timings and applicable SMB timings and client open counts are recorded above.
+- [ ] Complete the four human translation reviews for `cs-CZ`, `fr-FR`, `ja-JP` and `sk-SK`.
 - [ ] Obtain the outstanding FAT32, exFAT, oversized or redirected Recycle, cross-export SMB, physical MTP and live OneDrive Personal fixtures. The earlier mounted VHDX admission case was unavailable in the unelevated desktop session.
 - [ ] Replay a live disconnect on a weak-identity SMB share. Preserve the controlled UNC and mapped-drive pass evidence and record which identity capabilities the live share provides.
 
@@ -86,7 +93,7 @@ On local disk, use `REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES=1` for the
 
 ### 1.3 Let independent files finish
 
-- [ ] **Wider collection** · Native Copy and the [bridge](../../Core/Core_FileSystemBridge.md) share the queue for eligible files. Compare native inline, native with collection and host walks on SMB for throughput and open counts. Before extending the routes, check plugin calls, progress, links, metadata, cancellation and cleanup.
+- [ ] **Wider collection** · Native Copy and the [bridge](../../Core/Core_FileSystemBridge.md) share the queue for eligible files. The SMB pair covers Native inline and Bridge. A collected Native SMB sample needs an eligible route. Before extending the routes, check plugin calls, progress, links, metadata, cancellation and cleanup.
 - [ ] Defer untouched items without open handles. When independent work finishes, show one question at a time in collection order with the number left. At 512 records or 4 MiB, ask early and explain once. On **Apply to all**, recheck waiting items immediately. Resolve matches and apply rules or presets before deferring later items. Ask again if the risk changes.
 - [ ] A destination-wide failure interrupts the question. Retire the old question, pause affected work and resume with fresh facts. For a collected replacement, prove that disk-full Retry rechecks both files after removing the partial stage. Test Cancel, a changed occupant and a repeated failure. Defer folder cleanup and timestamp restoration until children settle. On Cancel leave untouched originals in place. A published Move needing removal retains its exact cleanup authority separately.
 
@@ -109,7 +116,8 @@ Leave `hiddenSystemFileDelete`, `hiddenSystemDirectoryDelete`, `hiddenSystemFile
 ### 1.5 Prove the whole workflow
 
 - [ ] **A9, F27 checks** · Verify affected-only pane refresh, selection and focus, and distinct `/Docs` and `/docs` where case matters. Measure start and completion at 1,000 and 10,000 items, SMB opens, and 100 collected conflicts. Targets are p95 ≤ 1 ms for policy selection over 1,024 roots and ≤ 50 ms for showing a ready question.
-- [ ] **F22, F23** · Correct the plugin, cloud and S3 guides against actual admission. Remove unmeasured SMB offload or block-clone claims. Repeat Explorer comparisons for Copy, Move, Rename, Create folder, Replace, merge, Recycle and permanent Delete.
+- [ ] **F22, F23** · Correct the plugin, cloud and S3 guides against actual admission. Remove unmeasured SMB offload or block-clone claims.
+- [x] Run paired Explorer comparisons for Copy, Move, Rename, Create Folder, Replace, Merge, Recycle and permanent Delete.
 - [ ] Cover both directions among disk, SMB, local sync folders and mounted archives. Reject unsupported directions before work. Mounted 7-Zip is export-only. Pack and Unpack have separate dialogs. Include aliases, links, hard links, hidden children, long paths, Unicode, sparse files, stale destinations, changed permissions, different volumes, disconnected shares and write-protected media.
 - [ ] Exercise pane, Paste, Drop, Find, Compare, Viewer, extensions, F2, batch rename, Change Case, F7 and Ctrl+F8. Same-folder pasted Copy gets a new name. Same-folder Move changes nothing. Preserve mandatory task ordering even in Parallel. Check Verify, link policy, bandwidth, buffers, queue order and diagnostic limits against [settings](../../Core/Core_Settings.md).
 

@@ -17276,9 +17276,13 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
     constexpr size_t kBytesPerFile = 4u * 1024u * 1024u;
     constexpr uint64_t kTotalBytes = uint64_t{kFiles} * kBytesPerFile;
     std::vector<std::wstring> defects;
-    constexpr unsigned int routeCount = 3u;
-    for (unsigned int route = 0u; route < routeCount; ++route)
+    const bool compareSmbRoutes = smb && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_COMPARE_SMB_SELECTION_ROUTES") == L"1";
+    constexpr std::array<unsigned int, 3> defaultRoutes{0u, 1u, 2u};
+    constexpr std::array<unsigned int, 4> pairedRoutes{0u, 1u, 1u, 0u};
+    const std::span<const unsigned int> routes = compareSmbRoutes ? std::span<const unsigned int>{pairedRoutes} : std::span<const unsigned int>{defaultRoutes};
+    for (size_t sample = 0u; sample < routes.size(); ++sample)
     {
+        const unsigned int route               = routes[sample];
         const bool move                        = smb && route == 2u;
         const bool bridge                      = smb && route == 1u;
         const bool autoWithInactiveOne         = ! smb && route == 1u;
@@ -17291,8 +17295,10 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
         SetFileOpsAutoConcurrencyOverrideForSelfTest(autoWithInactiveOne, 4u, FILESYSTEM_STORAGE_SSD);
         for (const bool selectedLeaves : {false, true})
         {
-            const std::wstring label =
+            std::wstring label =
                 std::format(L"{}-{}-route{}-{}", smb ? L"smb" : L"local", move ? L"move" : L"copy", route, selectedLeaves ? L"leaves" : L"folder");
+            if (compareSmbRoutes)
+                label += std::format(L"-sample{}", sample + 1u);
             const auto source      = localRoot / label / L"album";
             const auto expected    = localRoot / label / L"expected";
             const auto destination = destinationRoot / label;
@@ -17355,26 +17361,34 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
                 maximumActiveFiles      = (std::max)(maximumActiveFiles, active);
                 maximumPartialByteFiles = (std::max)(maximumPartialByteFiles, partialByteTransfers);
             };
-            const auto started = std::chrono::steady_clock::now();
-            const auto info    = scope.Run(move ? FILESYSTEM_MOVE : FILESYSTEM_COPY,
-                                           state.fsLocal,
-                                           selectedLeaves ? std::move(leaves) : std::vector<std::filesystem::path>{source},
-                                           destination,
-                                           8u * 1024u * 1024u,
-                                           observe,
-                                           {},
-                                           {},
-                                           {},
-                                           FolderWindow::FileOperationState::ExecutionMode::PerItem,
-                                           FILESYSTEM_FLAG_NONE,
-                                           1024u,
-                                           bridge);
+            // UTC ticks join this transfer window to process-filtered File I/O trace events. Keep
+            // fixture setup, readback and cleanup out of the open counts and the elapsed timer.
+            FILETIME startFileTime{};
+            if (compareSmbRoutes)
+                GetSystemTimePreciseAsFileTime(&startFileTime);
+            const auto started       = std::chrono::steady_clock::now();
+            const auto info          = scope.Run(move ? FILESYSTEM_MOVE : FILESYSTEM_COPY,
+                                                 state.fsLocal,
+                                                 selectedLeaves ? std::move(leaves) : std::vector<std::filesystem::path>{source},
+                                                 destination,
+                                                 8u * 1024u * 1024u,
+                                                 observe,
+                                                 {},
+                                                 {},
+                                                 {},
+                                                 FolderWindow::FileOperationState::ExecutionMode::PerItem,
+                                                 FILESYSTEM_FLAG_NONE,
+                                                 1024u,
+                                                 bridge);
+            const uint64_t elapsedUs = Debug::Perf::ElapsedUs(started);
+            FILETIME endFileTime{};
+            if (compareSmbRoutes)
+                GetSystemTimePreciseAsFileTime(&endFileTime);
             if (! info.has_value())
                 return reject(std::format(L"{}: transfer did not complete or requested an unexpected decision{}",
                                           label,
                                           DescribeTaskDiagnosticsForSelfTest(CollectTaskDiagnosticsForSelfTest(operations, scope.LastTaskId()))));
             maximumActiveFiles               = (std::max)(maximumActiveFiles, static_cast<size_t>(info->bridgeMaxActiveFileTransfers));
-            const uint64_t elapsedUs         = Debug::Perf::ElapsedUs(started);
             const auto copied                = selectedLeaves ? destination : destination / L"album";
             const std::wstring contentDefect = DescribeTreeDifferenceForSelfTest(expected, copied);
             std::error_code sourceError;
@@ -17388,27 +17402,48 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
             {
                 sourcesCorrect = sourcesCorrect && DescribeTreeDifferenceForSelfTest(expected, source).empty();
             }
-            const bool correct       = info->hr == S_OK && info->discoveryClosed && info->discoveredFiles == kFiles + 1u &&
-                                       info->discoveredTotalBytes == kTotalBytes && info->discoveryGrowthAfterCloseCount == 0u &&
-                                       info->discoveryBytesCompletedWhileOpen < kTotalBytes / 8u && maximumActiveFiles == expectedConcurrency &&
-                                       contentDefect.empty() && sourcesCorrect && (! selectedLeaves || liveStatusConverged);
-            const std::wstring facts = std::format(L"scenario={};configured={};activeMax={};discoveryUs={};bytesWhileOpen={};files={};bytes={};growth={};"
-                                                   L"elapsedUs={};contents={};sources={};liveStatus={};hr=0x{:08X}",
-                                                   label,
-                                                   info->configuredMaxConcurrency,
-                                                   maximumActiveFiles,
-                                                   info->discoveryDurationUs,
-                                                   info->discoveryBytesCompletedWhileOpen,
-                                                   info->discoveredFiles,
-                                                   info->discoveredTotalBytes,
-                                                   info->discoveryGrowthAfterCloseCount,
-                                                   elapsedUs,
-                                                   contentDefect.empty(),
-                                                   sourcesCorrect,
-                                                   liveStatusConverged,
-                                                   static_cast<unsigned long>(info->hr));
+            // Folder auto-admission must give the Native comparison baseline. Auto-admission of
+            // selected leaves may already pick the bridge; label that actual route explicitly.
+            const bool nativeCopy        = info->bridgeStageCreateCount == 0u;
+            const bool bridgeCopy        = info->bridgeStageCreateCount == kFiles + 1u;
+            const bool expectedCopyRoute = ! compareSmbRoutes || (bridge ? bridgeCopy : (nativeCopy || (selectedLeaves && bridgeCopy)));
+            const bool correct           = info->hr == S_OK && info->discoveryClosed && info->discoveredFiles == kFiles + 1u &&
+                                           info->discoveredTotalBytes == kTotalBytes && info->discoveryGrowthAfterCloseCount == 0u &&
+                                           info->discoveryBytesCompletedWhileOpen < kTotalBytes / 8u && maximumActiveFiles == expectedConcurrency &&
+                                           contentDefect.empty() && sourcesCorrect && (! selectedLeaves || liveStatusConverged) && expectedCopyRoute;
+            const std::wstring facts     = std::format(L"scenario={};configured={};activeMax={};discoveryUs={};bytesWhileOpen={};files={};bytes={};growth={};"
+                                                       L"elapsedUs={};contents={};sources={};liveStatus={};hr=0x{:08X}",
+                                                       label,
+                                                       info->configuredMaxConcurrency,
+                                                       maximumActiveFiles,
+                                                       info->discoveryDurationUs,
+                                                       info->discoveryBytesCompletedWhileOpen,
+                                                       info->discoveredFiles,
+                                                       info->discoveredTotalBytes,
+                                                       info->discoveryGrowthAfterCloseCount,
+                                                       elapsedUs,
+                                                       contentDefect.empty(),
+                                                       sourcesCorrect,
+                                                       liveStatusConverged,
+                                                       static_cast<unsigned long>(info->hr));
             AppendLog(std::format(L"Selection shape: {} {}", correct ? L"passed" : L"FAILED", facts));
             Debug::Perf::Emit(L"FileOps.SelfTest.SelectionShape", facts, elapsedUs, maximumActiveFiles, expectedConcurrency, correct ? S_OK : E_FAIL);
+            if (compareSmbRoutes)
+            {
+                const auto ticks = [](FILETIME time) noexcept { return (static_cast<uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime; };
+                AppendLog(std::format(L"SMB Copy route sample: scenario={};pid={};startFileTime={};endFileTime={};shareRun={};"
+                                      L"bridgeStageCreates={};actualRoute={};routeVerified={}",
+                                      label,
+                                      GetCurrentProcessId(),
+                                      ticks(startFileTime),
+                                      ticks(endFileTime),
+                                      destinationRoot.filename().native(),
+                                      info->bridgeStageCreateCount,
+                                      nativeCopy   ? L"native"
+                                      : bridgeCopy ? L"bridge"
+                                                   : L"mixed",
+                                      expectedCopyRoute));
+            }
             AppendLog(std::format(L"Selection shape phase witness: scenario={};actualActiveMax={};partialByteActiveMax={};expected={}",
                                   label,
                                   maximumActiveFiles,
@@ -17419,7 +17454,7 @@ constexpr int64_t kSmbLastWriteToleranceTicks = 20'000'000;
                 defects.push_back(std::format(L"{} {}", facts, contentDefect));
         }
     }
-    if (defects.empty())
+    if (defects.empty() && ! compareSmbRoutes)
     {
         if (smb)
         {
