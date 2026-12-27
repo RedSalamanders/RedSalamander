@@ -13275,9 +13275,10 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
                         byNameRouteAvailable && rootBinding.attempted && rootBinding.state == FileOperations::ObjectBindingState::Unsupported;
                     // A publication can hold the destination without Delete sharing. When the metadata
                     // probe already established missing IDs, defer the strict open of this SMB item.
-                    const bool hostHoldsSmbRoot = exactDeleteAuthority && byNameRouteAvailable && rootBinding.metadataIdentityUnsupported &&
-                                                  hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) && Common::Paths::IsUncWindowsPath(item.providerPath) &&
-                                                  _state && _state->FindLiveTaskHoldingPath(_taskId, typedPlan.endpoint, item.providerPath) != 0u;
+                    const bool hostHoldsSmbRoot =
+                        exactDeleteAuthority && byNameRouteAvailable && rootBinding.metadataIdentityUnsupported &&
+                        hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) && Common::Paths::IsUncWindowsPath(item.providerPath) && _state &&
+                        _state->FindLiveTaskHoldingPath(_taskId, typedPlan.endpoint, item.providerPath, 0u, PathHolderFilter::ActiveTransfers) != 0u;
                     if ((exactDeleteAuthority && hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && identityLessRoot) || hostHoldsSmbRoot)
                     {
                         hr = builder.Add(
@@ -13311,8 +13312,7 @@ HRESULT FolderWindow::FileOperationState::Task::PrepareMutationInterlockScopes()
                         }
                         // SMB Delete can wait for an active transfer after other selected roots run.
                         // The immutable facts are rechecked on the deleting handle in either case.
-                        hr = Common::Paths::IsUncWindowsPath(item.providerPath) ? S_OK
-                                                                                : RefuseByNameRootHeldByAnotherTask(typedPlan.endpoint, item.providerPath);
+                        hr = RefuseByNameRootHeldByAnotherTask(typedPlan.endpoint, item.providerPath, Common::Paths::IsUncWindowsPath(item.providerPath));
                         if (FAILED(hr))
                         {
                             return hr;
@@ -13939,11 +13939,13 @@ bool FolderWindow::FileOperationState::Task::PermanentDeleteHasCorroboratedByNam
 }
 
 HRESULT FolderWindow::FileOperationState::Task::RefuseByNameRootHeldByAnotherTask(const FileOperations::QualifiedEndpoint& endpoint,
-                                                                                  const std::wstring_view providerPath) noexcept
+                                                                                  const std::wstring_view providerPath,
+                                                                                  const bool canWaitForActiveTransfer) noexcept
 {
     // Once published, this task's admission names the tasks that queued after it; they do not hold the path.
     const auto admission  = LoadMutationInterlockAdmission();
-    const uint64_t holder = _state != nullptr ? _state->FindLiveTaskHoldingPath(_taskId, endpoint, providerPath, admission ? admission->key : 0u) : 0u;
+    const auto filter     = canWaitForActiveTransfer ? PathHolderFilter::ExcludeActiveTransfers : PathHolderFilter::Any;
+    const uint64_t holder = _state != nullptr ? _state->FindLiveTaskHoldingPath(_taskId, endpoint, providerPath, admission ? admission->key : 0u, filter) : 0u;
     if (holder == 0u)
     {
         return S_OK;
@@ -14196,17 +14198,18 @@ HRESULT FolderWindow::FileOperationState::Task::RunPermanentDeleteConfirmation()
         {
             continue;
         }
-        if (FileOperations::IsSmbDeleteByNameScope(scope) && _state && _state->HasBlockedSmbDeleteItems(std::span(&scope, 1u)))
-        {
-            // Revalidate against the original facts on the deleting handle after the transfer releases the item.
-            continue;
-        }
         if (scope.byNameCorroborated)
         {
-            const HRESULT heldHr = RefuseByNameRootHeldByAnotherTask(scope.endpoint, scope.providerPath);
+            const bool canWaitForActiveTransfer = FileOperations::IsSmbDeleteByNameScope(scope);
+            const HRESULT heldHr                = RefuseByNameRootHeldByAnotherTask(scope.endpoint, scope.providerPath, canWaitForActiveTransfer);
             if (FAILED(heldHr))
             {
                 return heldHr;
+            }
+            if (canWaitForActiveTransfer && _state && _state->HasBlockedSmbDeleteItems(std::span(&scope, 1u)))
+            {
+                // Revalidate against the original facts on the deleting handle after the transfer releases the item.
+                continue;
             }
         }
         wil::com_ptr_nothrow<IFileSystemIdentityDelete> identityDelete;

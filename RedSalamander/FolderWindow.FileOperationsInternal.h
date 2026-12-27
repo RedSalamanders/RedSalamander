@@ -2460,7 +2460,9 @@ struct FolderWindow::FileOperationState
         [[nodiscard]] bool PermanentDeleteHasCorroboratedByNameRoot() const noexcept;
         // I35 R7.3: refuses a by-name root that another live task holds in a prepared or active scope on
         // the same path, an ancestor or a descendant (S_OK when none does). Logs the refusal.
-        [[nodiscard]] HRESULT RefuseByNameRootHeldByAnotherTask(const FileOperations::QualifiedEndpoint& endpoint, std::wstring_view providerPath) noexcept;
+        [[nodiscard]] HRESULT RefuseByNameRootHeldByAnotherTask(const FileOperations::QualifiedEndpoint& endpoint,
+                                                                std::wstring_view providerPath,
+                                                                bool canWaitForActiveTransfer = false) noexcept;
         // I35 R7.6: the paragraph a delete consent ends with (how the location deletes, and the
         // leftover warning when a handed-off root has a possible-artifact name).
         [[nodiscard]] std::wstring BuildPermanentDeleteConsentNote(size_t recycleCount) const;
@@ -3458,10 +3460,17 @@ struct FolderWindow::FileOperationState
     // conservative interlock (the deleting handle's corroboration then sees any replaced object). A
     // prepared task that decided to queue after `admissionKey` (this task's admission) waits for it and
     // does not count.
+    enum class PathHolderFilter : uint8_t
+    {
+        Any,
+        ActiveTransfers,
+        ExcludeActiveTransfers,
+    };
     [[nodiscard]] uint64_t FindLiveTaskHoldingPath(uint64_t taskId,
                                                    const FileOperations::QualifiedEndpoint& endpoint,
                                                    std::wstring_view providerPath,
-                                                   uint64_t admissionKey = 0u) noexcept;
+                                                   uint64_t admissionKey,
+                                                   PathHolderFilter filter) noexcept;
     // I35 R7.5: the first live task (prepared or running) one of whose scopes on this plugin names
     // `folderPath`, one of its ancestors or anything below it, compared with that scope's own path rules;
     // 0 when none. A running Copy's temporary file is a sibling of its destination, so the leftover

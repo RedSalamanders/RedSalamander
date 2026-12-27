@@ -1933,7 +1933,8 @@ FolderWindow::FileOperationState::SameHostOverlapAdvice FolderWindow::FileOperat
 uint64_t FolderWindow::FileOperationState::FindLiveTaskHoldingPath(const uint64_t taskId,
                                                                    const FileOperations::QualifiedEndpoint& endpoint,
                                                                    const std::wstring_view providerPath,
-                                                                   const uint64_t admissionKey) noexcept
+                                                                   const uint64_t admissionKey,
+                                                                   const PathHolderFilter filter) noexcept
 {
     if (! endpoint.pathIdentity.has_value() || providerPath.empty())
     {
@@ -1964,6 +1965,9 @@ uint64_t FolderWindow::FileOperationState::FindLiveTaskHoldingPath(const uint64_
         {
             return false;
         }
+        const bool activeTransfer = ! prepared && other.admission->isTransfer;
+        if (filter != PathHolderFilter::Any && activeTransfer != (filter == PathHolderFilter::ActiveTransfers))
+            return false;
         return std::ranges::any_of(*other.admission->scopes,
                                    [&](const FileOperations::MutationInterlockScope& scope) noexcept
         {
