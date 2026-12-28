@@ -372,7 +372,12 @@ otherwise the receipt can faithfully attest artifacts
 that are incapable of executing the declared Full plan. The writer is `ExactArtifact`: exact Resume may
 reuse its promoted post-entry receipt/epoch evidence; when it executes, pre-existing
 reuse decisions are reset conservatively to current-epoch execution. Failure to produce
-or verify the compatible post-entry receipt is blocking. Before suspension, independently
+or verify the compatible post-entry receipt is blocking. A writer leaves prior failed
+checkpoints and disjoint promotions intact. A preserved promotion binds its original
+immutable decision, receipt, and epoch in the checkpoint. Resume still requires the
+requested current epoch and receipt, while historical readers can verify the older
+promotion against those original bindings. Invalidated readers return to pending with
+fresh fingerprints. Before suspension, independently
 capture any SDK descriptor from the accepted dependency binding, close that reader,
 and pass the original descriptor to re-attestation. Verify the recipe, SDK input key,
 manifest and descriptor hash remain equal before publishing the restored receipt.

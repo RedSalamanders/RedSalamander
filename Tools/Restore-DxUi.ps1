@@ -5,7 +5,8 @@ Restore RedSalamander's exact DxUi source and isolated build dependencies.
 Clones only the locked commit into repository .build, restores WIL and writes platform-specific
 MSBuild properties using the selected first-party compiler host, including explicit overrides.
 Records the pinned producer's native build policy and RedSalamander's consumer policy in the archive identity.
-New managed source clones enable Git long paths for metadata creation and locally for checkout; global Git settings are unchanged.
+New managed source clones enable Git long paths and are staged under a source mutex shared by both architectures.
+Only a verified checkout is published, and on failure the command removes only its owned staging directory.
 Captures VSwhere metadata without a console window, retaining separate stderr and the actual exit.
 Uses the shared-dependency lease and contained child processes. Does not edit
 a sibling checkout or the lock. Unavailable pinned source or a dirty source fails closed; public HTTPS requires no secret.

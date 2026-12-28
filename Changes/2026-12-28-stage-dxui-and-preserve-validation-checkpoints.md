@@ -1,0 +1,1 @@
+- Coordinate x64 and ARM64 pinned DxUi source restores and stage new DxUi and vcpkg checkouts until verified. Preserve completed, disjoint validation evidence across successive artifact writers with its original receipt and decision.

@@ -86,6 +86,19 @@ Describe 'Complete vcpkg checkout for the pinned DxUi restore' {
         Assert-VcpkgCheckoutReady -Fixture $fixture -ToolRoot $tool
     }
 
+    It 'discards a failed fresh stage and publishes a complete checkout on retry' {
+        $fixture = New-VcpkgCheckoutFixture
+        $output = Join-Path $fixture.Root 'retry'
+        $tool = Join-Path $output 'vcpkg-tool'
+        $missing = Join-Path $fixture.Root 'missing.json'
+        @{ repository = $fixture.Url; commit = '0' * 40 } | ConvertTo-Json | Set-Content -LiteralPath $missing
+        (Get-VcpkgCheckoutFailure { Initialize-VcpkgToolCheckout -ToolIdentityPath $missing -ToolRoot $tool }) |
+            Should Match 'Unable to fetch pinned vcpkg commit'
+        @(Get-ChildItem -LiteralPath $output -Force).Count | Should Be 0
+        Initialize-VcpkgToolCheckout -ToolIdentityPath $fixture.Identity -ToolRoot $tool
+        Assert-VcpkgCheckoutReady -Fixture $fixture -ToolRoot $tool
+    }
+
     It 'completes in place the partial, shallow clone an earlier pinned installer left' {
         $fixture = New-VcpkgCheckoutFixture
         $output = Join-Path $fixture.Root 'output'
