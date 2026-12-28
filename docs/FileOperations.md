@@ -184,7 +184,7 @@ When copying files between local folders, RedSalamander can finish independent f
 before asking about matching names. This also works for some Moves that copy files first.
 A direct rename still asks as it goes.
 
-When you copy one folder into an existing folder on the same local drive, files directly
+When you copy one folder into an existing folder on the same fixed local drive, files directly
 inside it can wait for an answer while other files copy. With **Verify** on, files in
 existing subfolders can wait too. A Bridge Copy within one SMB share can also collect
 conflicts in existing subfolders when the server provides stable file and directory IDs

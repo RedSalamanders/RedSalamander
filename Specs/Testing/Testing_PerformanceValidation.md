@@ -244,6 +244,15 @@ CPU, GPU or frame latency and does not authorize future growth.
   on each run. Compare timing on the zero-conflict pairs. The collision trials include an
   observation at the question. Join open counts separately by task ID. Check metadata,
   links, cancellation and SMB independently before changing the default route.
+- Set `REDSALAMANDER_FILEOPS_MEASURE_LOCAL_COLLECTION_SCALE=1` to exercise collected
+  Native Copy on disposable local folders with 1,000 and 10,000 files and 100 collisions
+  in each. The trace records the first observed independent file, the first actionable
+  question and completion. The test checks the number of questions, exact counts, contents
+  and inventories. With the same switch, `FileOps_ReviewRemediationContracts` also checks a
+  500-collision batch with one same-size-and-date grant and three differing pairs.
+- Set `REDSALAMANDER_FILEOPS_ADMISSION_1024_ONLY=1` with `FileOps_AdmissionBaseline` to
+  take the existing whole-command ingress measurements with 1,024 selected roots on each
+  available route. The test retains the cancel-before-work and exact inventory assertions.
 - I35 S6 small-file cost (`FileOps_SmallFileCopyCost`, family `FileOpsFamily_SmallFileCost`): a flat
   folder of `REDSALAMANDER_FILEOPS_SMALLFILE_COUNT` (default 2,000) files of 1 KiB copied from the
   test root on the Local provider's own route and through the host bridge (to the Dummy provider,

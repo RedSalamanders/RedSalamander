@@ -805,6 +805,8 @@ The exact `cmd_pane_batchRename_admission_worker_owned_cancellable` case uses
 owned provider fixtures and a posted close message to verify worker cancellation. The exact FileOps
 `Delete_IdentityLessPinnedTreeArchiveWriter` case submits Pack and Delete through owned task controls.
 Both admit `-NonInteractive` with the activation guard held.
+The exact `cmd_pane_changeCase_task_payload_truth` case admits `-NonInteractive` with the same guard
+for its posted task-payload and receipt checks.
 `ViewerPETests TestViewerDocumentationGallery --no-activate` captures generated
 viewer fixtures; `TestViewerSpaceLifecycleCaptures --no-activate` covers Space.
 These focused captures do not qualify keyboard interaction or a Full run.

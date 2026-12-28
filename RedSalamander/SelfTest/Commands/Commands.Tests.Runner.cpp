@@ -573,8 +573,8 @@ bool CommandsSelfTest::CanRunWithoutActivation(const std::wstring_view name) noe
 {
     return name == L"cmd_directory_cache_invalidation_during_enumeration_is_retained" || name == L"folderView_drop_integrity_guards" ||
            name == L"cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation" || name == L"cmd_guarded_output_and_unpack_policy_contracts" ||
-           name == L"cmd_pane_batchRename_admission_worker_owned_cancellable" || name == L"main_menu_information_architecture" ||
-           (name == kSettingsSaveQueueCase && GetSettingsSaveChildMode() != SettingsSaveChildMode::None);
+           name == L"cmd_pane_batchRename_admission_worker_owned_cancellable" || name == L"cmd_pane_changeCase_task_payload_truth" ||
+           name == L"main_menu_information_architecture" || (name == kSettingsSaveQueueCase && GetSettingsSaveChildMode() != SettingsSaveChildMode::None);
 }
 
 std::vector<std::wstring> CommandsSelfTest::ListCases(const SelfTest::SelfTestOptions& options) noexcept

@@ -246,6 +246,9 @@ no-activation admission. It opens Batch Rename on the guarded UI thread, starts 
 an owned test hook and posts a close message to the window. It verifies worker admission, cancellation and
 teardown using owned provider fixtures.
 
+The exact `cmd_pane_changeCase_task_payload_truth` Commands case also admits `-NonInteractive`.
+It posts tokenized updates to the test-owned window and checks the task receipt and completed card.
+
 Before opening any fixture, bind `LOCALAPPDATA`, `TEMP` and `TMP` to marked
 capture scratch through the canonical `ScopedEnvironmentVariable` helper. Refuse
 capture if that isolation fails, and restore all original environment states.
