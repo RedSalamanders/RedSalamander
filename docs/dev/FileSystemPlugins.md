@@ -361,7 +361,7 @@ Numeric worker budgets the host honors: `copyMoveMax` for copy/move fan-out, `de
 
 ### crossFileSystem
 
-Opt-in allow-lists for transferring between provider instances. Each operation has its own lists. The source `export` must allow the destination plugin ID, and the destination `import` must allow the source plugin ID. IDs match `PluginMetaData.id` case-insensitively. `"*"` allows any ID and an empty list blocks the direction. The route also needs an executable reader and writer. The host checks publication, replacement, verification and source-removal authority separately for the selected items. A route that cannot safely remove the source may offer Copy and keep the original. See the [File Operations contract](../../Specs/FileSystem/FileSystem_FileOperations.md#product-invariants).
+The version-1 JSON allow-lists describe transfer directions for diagnostics. Keep them consistent with the provider's typed route facts. For admission, the host queries `IFileSystemRouteCapabilities` for the requested paths and operation. The source's typed Export must admit the destination plugin ID and the destination's typed Import must admit the source plugin ID. The route also needs an executable reader and writer. The host checks publication, replacement, verification and source-removal authority separately for the selected items. A route that cannot safely remove the source may offer **Copy and keep originals**. See the [File Operations contract](../../Specs/FileSystem/FileSystem_FileOperations.md#product-invariants).
 
 ### pathIdentity
 

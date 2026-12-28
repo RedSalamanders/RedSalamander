@@ -66,7 +66,9 @@ Notes and limitations:
 - **If the result is uncertain**, check both locations and any available version history before trying again. RedSalamander keeps delivered objects and recovery backups on an unresolved Move. Keep any `.rs-bak-` objects until you verify the contents. Save the details before closing the task. Its recovery record is held in memory and cannot resume after a restart.
 - "Folders" are virtual path prefixes, not real directory objects.
 
-Cross-filesystem transfers require both providers to support the selected direction.
+Cross-filesystem transfers require the source to support export to the destination and
+the destination to support import from that source. RedSalamander qualifies the requested
+paths and operation before starting the task.
 If safe removal is unavailable, the task can offer to copy and keep the original.
 A Move from S3 to a local disk uses this choice. The files remain in S3 after the copy.
 

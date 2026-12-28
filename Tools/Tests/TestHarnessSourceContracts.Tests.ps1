@@ -161,7 +161,7 @@ Describe 'Product documentation capture fixtures' {
         $eligibility.Success | Should Be $true
         foreach ($name in @('cmd_directory_cache_invalidation_during_enumeration_is_retained', 'folderView_drop_integrity_guards',
                 'cmd_pane_archive_pack_unpack_zip_roundtrip_and_validation', 'cmd_guarded_output_and_unpack_policy_contracts',
-                'cmd_pane_batchRename_admission_worker_owned_cancellable', 'main_menu_information_architecture')) {
+                'cmd_pane_batchRename_admission_worker_owned_cancellable', 'cmd_pane_changeCase_task_payload_truth', 'main_menu_information_architecture')) {
             $eligibility.Value | Should Match ([regex]::Escape('name == L"' + $name + '"'))
         }
         $eligibility.Value | Should Match 'name == kSettingsSaveQueueCase && GetSettingsSaveChildMode\(\) != SettingsSaveChildMode::None'

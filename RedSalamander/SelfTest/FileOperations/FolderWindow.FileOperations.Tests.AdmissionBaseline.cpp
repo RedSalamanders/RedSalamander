@@ -637,9 +637,13 @@ using MetadataProbe = HRESULT(__stdcall*)(const wchar_t*, BOOL*);
         routes.push_back({L"unc-partitions-move-mixed", FILESYSTEM_MOVE, false, false, false, true});
     }
 
-    uint64_t sampleSerial = 0u;
+    constexpr std::array<size_t, 3> baselineCounts{1u, 128u, 4096u};
+    constexpr std::array<size_t, 1> focusedCounts{1024u};
+    const auto selectedCounts = GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_ADMISSION_1024_ONLY") == L"1" ? std::span<const size_t>{focusedCounts}
+                                                                                                       : std::span<const size_t>{baselineCounts};
+    uint64_t sampleSerial     = 0u;
     for (const auto& route : routes)
-        for (const size_t selectedCount : std::array<size_t, 3>{{1u, 128u, 4096u}})
+        for (const size_t selectedCount : selectedCounts)
             for (const bool alternating : std::array<bool, 2>{{false, true}})
             {
                 if (alternating && ! route.mixedSource)

@@ -3707,7 +3707,7 @@ struct KeepAwakeSelfTestApi final
         Action laterOtherAnswer   = Action::Skip; // every other prompt after the first one, which is answered Skip
         std::vector<CollisionPair> pairs;
     };
-    const std::array<Scenario, 4u> scenarios{{
+    std::array<Scenario, 4u> scenarios{{
         {L"skip-same",
          true,
          false,
@@ -3761,6 +3761,16 @@ struct KeepAwakeSelfTestApi final
           CollisionPair::DestinationSmaller,
           CollisionPair::DestinationNewer}},
     }};
+    if (GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_MEASURE_LOCAL_COLLECTION_SCALE") == L"1")
+    {
+        Scenario& skipSame        = scenarios.front();
+        skipSame.name             = L"skip-same-500";
+        skipSame.laterOtherAnswer = Action::Skip;
+        skipSame.pairs.assign(500u, CollisionPair::SameSizeAndDate);
+        skipSame.pairs[99u]  = CollisionPair::OtherSize;
+        skipSame.pairs[249u] = CollisionPair::DestinationOlder;
+        skipSame.pairs[399u] = CollisionPair::DestinationNewer;
+    }
     constexpr uint64_t kBaseTicks = 133'500'000'000'000'000ull;
     constexpr uint64_t kDayTicks  = 864'000'000'000ull;
     const auto setLastWriteTime   = [](const std::filesystem::path& path, uint64_t ticks) noexcept
@@ -4591,7 +4601,8 @@ struct KeepAwakeSelfTestApi final
                                                      const wil::com_ptr<IFileSystem>& local,
                                                      const std::filesystem::path& testRoot) noexcept
 {
-    if (GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES") != L"1")
+    const bool measureScale = GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_MEASURE_LOCAL_COLLECTION_SCALE") == L"1";
+    if (! measureScale && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES") != L"1")
         return true;
 
     using State  = FolderWindow::FileOperationState;
@@ -4604,8 +4615,7 @@ struct KeepAwakeSelfTestApi final
         CollectedNative,
         Bridge
     };
-    constexpr size_t fileCount = 512u;
-    const auto root            = testRoot / L"local-folder-route-pairs";
+    const auto root = testRoot / L"local-folder-route-pairs";
     wil::com_ptr<IFileSystemIO> io;
     if (! local || ! local.try_query_to(io.put()) || fileOperations.HasActiveOperations() || ! RecreateEmptyDirectory(root))
         return false;
@@ -4632,7 +4642,7 @@ struct KeepAwakeSelfTestApi final
     const auto incoming  = [](size_t index) { return std::format("incoming {:04} {}", index, std::string(240u, 's')); };
     const auto existing  = [](size_t index) { return std::format("existing {:04}", index); };
     size_t sample        = 0u;
-    const auto runSample = [&](Route route, bool reverse, size_t collisions) noexcept
+    const auto runSample = [&](Route route, bool reverse, size_t fileCount, size_t collisions) noexcept
     {
         const bool bridge          = route == Route::Bridge;
         const bool inlineNative    = route == Route::InlineNative;
@@ -4690,10 +4700,16 @@ struct KeepAwakeSelfTestApi final
         size_t questions           = 0u;
         size_t readyBeforeQuestion = 0u;
         bool promptOk              = true;
+
+        const auto firstIndependentPath = destination / name(collisions);
+        std::optional<uint64_t> firstIndependentUs;
+        std::optional<uint64_t> firstQuestionUs;
         std::optional<State::CompletedTaskSummary> summary;
         const auto done = RedSalamander::TestSupport::PumpMessagesUntil(
             [&]() noexcept
         {
+            if (measureScale && ! firstIndependentUs && GetFileAttributesW(firstIndependentPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+                firstIndependentUs = Debug::Perf::ElapsedUs(started);
             auto* const task  = fileOperations.FindTask(taskId);
             const auto prompt = TryGetConflictPromptCopy(task);
             if (task && prompt && prompt->buttonsPublishable && prompt->generation != generation)
@@ -4702,6 +4718,8 @@ struct KeepAwakeSelfTestApi final
                 Action answer = Action::Cancel;
                 if (++questions == 1u && collisions != 0u)
                 {
+                    if (measureScale)
+                        firstQuestionUs = Debug::Perf::ElapsedUs(started);
                     std::error_code error;
                     for (size_t index = collisions; index < fileCount; ++index)
                     {
@@ -4759,10 +4777,11 @@ struct KeepAwakeSelfTestApi final
                     return false;
             return true;
         };
-        const bool disk           = diskMatches(source, true) && diskMatches(destination, false);
-        const auto expectedCopies = fileCount - collisions;
-        const auto expectedStages = bridge ? expectedCopies : 0u;
-        const bool passed = promptOk && questions == (collisions == 0u ? 0u : 1u) && comparison->usedBridge == bridge &&
+        const bool disk              = diskMatches(source, true) && diskMatches(destination, false);
+        const auto expectedCopies    = fileCount - collisions;
+        const auto expectedStages    = bridge ? expectedCopies : 0u;
+        const bool scaleObservations = ! measureScale || (firstIndependentUs.has_value() && firstQuestionUs.has_value());
+        const bool passed = scaleObservations && promptOk && questions == (collisions == 0u ? 0u : 1u) && comparison->usedBridge == bridge &&
                             comparison->bridgeStageCreates == expectedStages && comparison->bridgePublications == expectedStages && disk &&
                             summary->resultHr == (collisions == 0u ? S_OK : S_FALSE) && summary->completedWorkItemCount == expectedCopies &&
                             summary->skippedWorkItemCount == collisions && summary->failedWorkItemCount == 0u && summary->indeterminateWorkItemCount == 0u;
@@ -4788,11 +4807,28 @@ struct KeepAwakeSelfTestApi final
             static_cast<unsigned long>(summary->resultHr),
             disk,
             passed));
+        if (measureScale)
+            AppendLog(std::format(L"Local collection scale: files={}, collisions={}, firstObservedIndependentUs={}, firstQuestionUs={}, wallUs={}",
+                                  fileCount,
+                                  collisions,
+                                  firstIndependentUs.value_or(0u),
+                                  firstQuestionUs.value_or(0u),
+                                  wallUs));
         return passed;
     };
     // Each run owns a fresh folder. Keep the other measurements after an assertion failure,
     // but never start another sample while the previous task is still running.
     bool passedAll = true;
+    if (measureScale)
+    {
+        for (const size_t fileCount : {1'000u, 10'000u})
+        {
+            if (fileOperations.HasActiveOperations())
+                return false;
+            passedAll = runSample(Route::CollectedNative, false, fileCount, 100u) && passedAll;
+        }
+        return passedAll;
+    }
     for (const size_t collisions : {0u, 10u})
     {
         for (const bool reverse : {false, true})
@@ -4804,7 +4840,7 @@ struct KeepAwakeSelfTestApi final
             {
                 if (fileOperations.HasActiveOperations())
                     return false;
-                passedAll = runSample(route, reverse, collisions) && passedAll;
+                passedAll = runSample(route, reverse, 512u, collisions) && passedAll;
             }
         }
     }

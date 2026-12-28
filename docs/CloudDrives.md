@@ -17,6 +17,10 @@ When uploading to OneDrive or SharePoint, an existing file stays in place. Choos
 On Google Drive, if the file or its version changes while the question is open,
 RedSalamander checks again before accepting a replacement.
 
+RedSalamander checks Copy and Move for the specific source, destination and connection
+before starting a task. When copying is supported and safe source removal is unavailable,
+the task can ask you to **Copy and keep originals**.
+
 ## Before you create a connection
 
 Open **Plugins -> Plugin Manager...** and configure the relevant plugin first.
