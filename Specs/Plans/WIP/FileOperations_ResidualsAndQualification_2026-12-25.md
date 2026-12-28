@@ -93,6 +93,12 @@ Native folder Copy collected ordinary direct-child conflicts on the qualified SM
 
 The exact Tier 1 replays also covered Local metadata consent, interlock ordering, UNC archive exports, reparse Copy, successive mirror questions, the Local folder pairs and the registered weak-identity NAS routes. The final receipt included a metadata replay that preserved both the Mark of the Web and an independent named stream on the NAS. The separate Local scale run already recorded 1,000 and 10,000 files with 100 conflicts. Keep the remaining fixtures and wider coverage open. [Ready questions and SMB evidence](../../../Measurements/TestRuns/03f0e0b1102f/FileOps/2026-12-28_142837_i71_ready_questions_and_native_smb/README.md), [Local scale evidence](../../../Measurements/TestRuns/dfad78153d8b/FileOps/2026-12-27_223204_i71_tier1_followup/README.md#focused-harness-follow-up)
 
+## 28 December merged-main popup and SMB Copy
+
+The test-enabled x64 Release replay of merged `682948fbe` met the 50 ms warm popup target twice, at 34.4 and 32.1 ms p95. The other warm run was inconclusive after two late frame confirmations and one unobserved sample. Cold p95 to a confirmed refresh was 54.1, 65.0 and 51.4 ms. The first-display bounds proved two misses and left one run inconclusive. The cold target stays open.
+
+The collected Native SMB route published all 118 independent files before asking about the ten collisions in both route orders. Both inline controls asked with zero independent files ready. The run verified matching Skip, Replace, a changed incumbent and Cancel, including byte readback and stage cleanup. The replay recorded elapsed timings on the owned SMB 3.1 loopback fixture. The earlier traced run supplies the client open counts. [Merged-main x64 Release evidence](../../../Measurements/TestRuns/682948fbe9d5/FileOps/2026-12-28_163040_i71_merged_popup_smb/README.md)
+
 ## Open qualification
 
 - [ ] Account for PrePush and Full on x64 and ARM64, including Desktop Full and native Windows ARM64 execution. Retain the previous failed and incomplete attempts and their exact receipts. Full stays open and was excluded from the archival change.
@@ -150,7 +156,7 @@ Leave `hiddenSystemFileDelete`, `hiddenSystemDirectoryDelete`, `hiddenSystemFile
 
 ### 1.5 Prove the whole workflow
 
-- [ ] **A9, F27 checks** · The Local safety replay verified affected-pane refresh and retained selection. The isolated 1,024-root policy p95 passed its 1 ms target. The Local scale samples cover 1,000 and 10,000 items with 100 conflicts, and the collected Native SMB samples cover client opens. The ready-question p95 target is 50 ms. The warm popup passed. Keep the cold popup and remaining focus and case-sensitive paths open, including distinct `/Docs` and `/docs` where case matters.
+- [ ] **A9, F27 checks** · The Local safety replay verified affected-pane refresh and retained selection. The isolated 1,024-root policy p95 passed its 1 ms target. The Local scale samples cover 1,000 and 10,000 items with 100 conflicts, and the collected Native SMB samples cover client opens. Use the [merged-main replay](#28-december-merged-main-popup-and-smb-copy) for the 50 ms ready-question p95 target. Keep the cold popup and remaining focus and case-sensitive paths open, including distinct `/Docs` and `/docs` where case matters.
 - [x] **F22, F23** · Document typed Export and Import admission and the Copy-and-keep-originals choice in the plugin, cloud and S3 guides. Describe the fixed-drive and qualified same-share UNC routes for collected Native Copy. The checked guides contain no SMB offload or block-clone claim.
 - [x] Run paired Explorer comparisons for Copy, Move, Rename, Create Folder, Replace, Merge, Recycle and permanent Delete.
 - [ ] Cover both directions among disk, SMB, local sync folders and mounted archives. Reject unsupported directions before work. Mounted 7-Zip is export-only. Pack and Unpack have separate dialogs. Include aliases, links, hard links, hidden children, long paths, Unicode, sparse files, stale destinations, changed permissions, different volumes, disconnected shares and write-protected media.
