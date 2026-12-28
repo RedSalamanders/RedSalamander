@@ -759,11 +759,9 @@ void RunOnSharedFileOpsScheduler(const FileSystemOptions* options, unsigned int 
     return failure;
 }
 
-// Recycle must never let the Shell destroy an item. IFileOperation decides recyclability for the
-// whole operation and offers each item to PreDeleteItem with TSF_DELETE_RECYCLE_IF_POSSIBLE only
-// when it will move it to the Recycle Bin. Without that flag (UNC/SMB share, volume without a bin,
-// item over the bin quota) it is about to delete permanently, and FOF_NOCONFIRMATION would answer
-// its own "delete permanently?" question. The sink refuses such an item before any mutation.
+// The recycle flag in PreDeleteItem describes the requested transfer. Refuse offers without it.
+// The Shell can still report a permanent removal for an item offered with the flag, so check
+// known oversize files before giving them to IFileOperation and retain terminal mutation truth.
 constexpr HRESULT kRecycleUnavailableStatus = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 // The Shell reported a delete without a Recycle Bin item: the original is gone but was not recycled.
 constexpr HRESULT kRecycleDestroyedStatus     = COPYENGINE_E_RECYCLE_FORCE_NUKE;
@@ -821,6 +819,29 @@ struct RecycleItemVerdict
         return {kRecycleDestroyedStatus, kCommittedRemoved};
     }
     return {S_OK, kCommittedRemoved};
+}
+
+[[nodiscard]] bool RecycleFileExceedsVolumeCapacity(const PathInfo& path, const WIN32_FILE_ATTRIBUTE_DATA& attributes) noexcept
+{
+    constexpr auto expandable = FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED;
+    constexpr auto excluded   = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+    if ((attributes.dwFileAttributes & expandable) == 0u || (attributes.dwFileAttributes & excluded) != 0u ||
+        FileSystemInternal::IsRemoteStoragePath(path.display))
+        return false;
+
+    const uint64_t bytes = (static_cast<uint64_t>(attributes.nFileSizeHigh) << 32u) | attributes.nFileSizeLow;
+    if (bytes == 0u)
+        return false;
+
+    std::array<wchar_t, MAX_PATH + 1u> volumeRoot{};
+    DISK_SPACE_INFORMATION space{};
+    if (! GetVolumePathNameW(path.extended.c_str(), volumeRoot.data(), static_cast<DWORD>(volumeRoot.size())) ||
+        GetDiskSpaceInformationW(volumeRoot.data(), &space) != S_OK || space.ActualTotalAllocationUnits == 0u)
+        return false;
+
+    const uint64_t bytesPerUnit = static_cast<uint64_t>(space.SectorsPerAllocationUnit) * space.BytesPerSector;
+    // The full volume is an upper bound on its Recycle Bin limit. Compare without multiplying by the unit count.
+    return bytesPerUnit != 0u && (bytes - 1u) / bytesPerUnit >= space.ActualTotalAllocationUnits;
 }
 
 struct RecycleBinBatchEntry
@@ -11157,8 +11178,18 @@ HRESULT DeleteToRecycleBinBatched(OperationContext& context, std::span<RecycleBi
     }
 #endif
 
-    // Let the individual Shell call attribute a path-length refusal to its exact item.
-    if (std::ranges::any_of(items, [](const RecycleBinBatchEntry& entry) noexcept { return entry.path.display.size() >= MAX_PATH; }))
+    // Use individual results for a long path or a file we must keep out of the Shell's batch.
+    if (std::ranges::any_of(items,
+                            [](const RecycleBinBatchEntry& entry) noexcept
+    {
+        if (entry.path.display.size() >= MAX_PATH)
+            return true;
+        if (FileSystemInternal::IsRemoteStoragePath(entry.path.display))
+            return false;
+        WIN32_FILE_ATTRIBUTE_DATA attributes{};
+        return GetFileAttributesExW(entry.path.extended.c_str(), GetFileExInfoStandard, &attributes) &&
+               RecycleFileExceedsVolumeCapacity(entry.path, attributes);
+    }))
         return E_NOTIMPL;
     // Shell paths may return with different casing. Case-folded aliases cannot share a batch receipt.
     if (RecycleBatchHasAliasedPaths(items))
@@ -11236,6 +11267,8 @@ HRESULT DeletePathInternal(OperationContext& context,
                 {
                     return discoveryHr;
                 }
+                if (RecycleFileExceedsVolumeCapacity(path, discoveryData))
+                    return COPYENGINE_E_RECYCLE_SIZE_TOO_BIG;
             }
         }
         return DeleteToRecycleBin(context, path, mutationResult);

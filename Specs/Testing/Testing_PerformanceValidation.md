@@ -2706,6 +2706,11 @@ these prompt/cache counts; it is a bounded correctness witness, not a throughput
 record prompt/cache work counts, including checked/unchecked consent controls; their zero durations
 are not timings. Existing selected-root-to-descendant Keep Both qualification remains required.
 
+With `REDSALAMANDER_FILEOPS_POLICY_1024=1`, the same filter records 200 `FileOps.ConflictPolicy.RootSelectionUs` samples in the
+run-owned self-test JSONL after the matrix warmup. Each sample evaluates
+1,024 pre-classified conflict inputs. Check the nonzero checksum and root count in each record.
+Compute the nearest-rank p95 from the unrounded microsecond durations in x64 Release.
+
 `FileOps_PermanentDeleteCompletionProgress` uses actual sandboxed bound Delete, a normal child
 followed by a read-only child, failed attribute-restoration and cancellation controls, an actual
 host confirmation/resume, and parallel/sequential bridge Copy completed-folder checks. Deleted

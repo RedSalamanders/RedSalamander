@@ -1169,6 +1169,113 @@ case SelfTestState::Step::Beeline_RenameMergeSkipKeepsSourceFolder:
                 ended.conflictPromptCount));
             return true;
         }
+
+        if (! autoDismiss && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_KEEP_BOTH_ACTIONS") == L"1")
+        {
+            constexpr auto kLeft  = FolderWindow::Pane::Left;
+            constexpr auto kRight = FolderWindow::Pane::Right;
+            auto* const folder    = TryGetFolderWindow(state.mainWindow);
+            if (! folder || folder->GetFileSystemPluginId(kLeft) != kPluginIdLocal || folder->GetFileSystemPluginId(kRight) != kPluginIdLocal ||
+                GetCompareDirectoriesWindowHandle() != nullptr)
+            {
+                Fail(L"Keep Both actions require the idle owned Local panes and no existing Compare window.");
+                return true;
+            }
+
+            const auto priorLeft   = folder->GetCurrentPath(kLeft);
+            const auto priorRight  = folder->GetCurrentPath(kRight);
+            const auto priorActive = folder->GetActivePane();
+            const HWND foreground  = GetForegroundWindow();
+            HWND compareWindow     = nullptr;
+            const auto restore     = wil::scope_exit([&]() noexcept
+            {
+                if (compareWindow && IsWindow(compareWindow))
+                    SendMessageW(compareWindow, WM_CLOSE, 0, 0);
+                if (priorLeft.has_value())
+                    folder->SetFolderPath(kLeft, priorLeft.value());
+                if (priorRight.has_value())
+                    folder->SetFolderPath(kRight, priorRight.value());
+                folder->SetActivePane(priorActive);
+            });
+
+            folder->SetFolderPath(kLeft, source.parent_path());
+            folder->SetFolderPath(kRight, target);
+            const auto listed = RedSalamander::TestSupport::PumpMessagesUntil(
+                [&]() noexcept
+            {
+                return CurrentPanePathEquals(folder, kLeft, source.parent_path()) && CurrentPanePathEquals(folder, kRight, target) &&
+                       folder->DebugHasItemDisplayName(kRight, actual.filename().native());
+            },
+                {.timeout = SelfTest::Scale(std::chrono::seconds(10)), .operationName = L"Keep Both action pane listing"});
+            if (! listed.conditionMet || ! folder->DebugFocusItemByDisplayName(kRight, base.filename().native()) ||
+                folder->DebugGetFocusedItemDisplayName(kRight) != base.filename().native())
+            {
+                Fail(L"Keep Both actions could not list the exact directories and focus the original occupant.");
+                return true;
+            }
+
+            state.fileOps->ShowPopup();
+            const HWND popup = state.fileOps->GetPopupHwndForSelfTest();
+            FileOperationsPopupInternal::PopupSelfTestInvoke reveal{};
+            reveal.kind   = FileOperationsPopupInternal::PopupHitTest::Kind::TaskCompletedMore;
+            reveal.taskId = state.taskA.value();
+            reveal.data   = 5u; // Reveal item in the completed task menu.
+            if (! popup || ! DebugInvokeFileOperationsPopup(popup, reveal))
+            {
+                Fail(L"Keep Both could not invoke the completed task's Reveal item action.");
+                return true;
+            }
+            const auto revealed = RedSalamander::TestSupport::PumpMessagesUntil(
+                [&]() noexcept
+            {
+                const auto focused = folder->GetFocusedItemPath(kRight);
+                return focused.has_value() && NormalizePathForCompare(focused.value().native()) == NormalizePathForCompare(actual.native());
+            },
+                {.timeout = SelfTest::Scale(std::chrono::seconds(5)), .operationName = L"Keep Both Reveal focused result"});
+            if (! revealed.conditionMet)
+            {
+                Fail(L"Keep Both Reveal did not focus the winning report (3).txt.");
+                return true;
+            }
+
+            SendMessageW(state.mainWindow, WM_COMMAND, MAKEWPARAM(IDM_APP_COMPARE, 0), 0);
+            const auto opened = RedSalamander::TestSupport::PumpMessagesUntil(
+                [&]() noexcept
+            {
+                compareWindow = GetCompareDirectoriesWindowHandle();
+                return compareWindow != nullptr;
+            },
+                {.timeout = SelfTest::Scale(std::chrono::seconds(5)), .operationName = L"Keep Both Compare open"});
+            auto* const compareFolder = opened.conditionMet ? DebugGetCompareDirectoriesFolderWindowForWindow(compareWindow) : nullptr;
+            if (! compareFolder)
+            {
+                Fail(L"Keep Both could not open Compare Directories for the exact panes.");
+                return true;
+            }
+            SendMessageW(compareWindow, WM_COMMAND, MAKEWPARAM(IDM_COMPARE_RESCAN, 0), 0);
+            const auto compared = RedSalamander::TestSupport::PumpMessagesUntil(
+                [&]() noexcept
+            {
+                CompareDirectoriesRunDebugSnapshot snapshot{};
+                if (! DebugGetCompareDirectoriesRunSnapshotForWindow(compareWindow, snapshot) || ! snapshot.compareStarted || ! snapshot.compareActive ||
+                    snapshot.compareRunPending || snapshot.scanActiveScans != 0u || ! CurrentPanePathEquals(compareFolder, kLeft, source.parent_path()) ||
+                    ! CurrentPanePathEquals(compareFolder, kRight, target))
+                    return false;
+                const auto differences = compareFolder->GetSelectedOrFocusedPaths(kRight);
+                return differences.size() == 3u && std::ranges::any_of(differences, [&](const auto& path) noexcept {
+                    return NormalizePathForCompare(path.native()) == NormalizePathForCompare(actual.native());
+                });
+            },
+                {.timeout = SelfTest::Scale(std::chrono::seconds(15)), .operationName = L"Keep Both Compare winning destination"});
+            if (! compared.conditionMet || GetForegroundWindow() != foreground)
+            {
+                Fail(L"Keep Both Compare did not include the winning report (3).txt among the three right-side differences without changing foreground.");
+                return true;
+            }
+            AppendLog(std::format(
+                L"Keep Both actual-name actions: Reveal focused report (3).txt and Compare selected it among three right-side differences (cross-volume={}).",
+                crossVolume));
+        }
         advance();
         return false;
     }

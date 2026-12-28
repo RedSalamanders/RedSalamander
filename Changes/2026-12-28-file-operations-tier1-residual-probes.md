@@ -1,0 +1,1 @@
+- Keep sparse or compressed files larger than their source volume out of the Windows Recycle Bin. Show the separate permanent-delete decision and let Skip continue with other files.
