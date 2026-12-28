@@ -4599,10 +4599,12 @@ struct KeepAwakeSelfTestApi final
 // the same admission path with collection disabled for just that task.
 [[nodiscard]] bool RunLocalFolderCopyRouteComparison(FolderWindow::FileOperationState& fileOperations,
                                                      const wil::com_ptr<IFileSystem>& local,
-                                                     const std::filesystem::path& testRoot) noexcept
+                                                     const std::filesystem::path& testRoot,
+                                                     const std::filesystem::path& smbTestRoot = {}) noexcept
 {
-    const bool measureScale = GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_MEASURE_LOCAL_COLLECTION_SCALE") == L"1";
-    if (! measureScale && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES") != L"1")
+    const bool smb          = ! smbTestRoot.empty();
+    const bool measureScale = ! smb && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_MEASURE_LOCAL_COLLECTION_SCALE") == L"1";
+    if (! smb && ! measureScale && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES") != L"1")
         return true;
 
     using State  = FolderWindow::FileOperationState;
@@ -4638,10 +4640,16 @@ struct KeepAwakeSelfTestApi final
     if (verify)
         g_settings.fileOperations->verifyAfterCopy = false;
 
-    const auto name      = [](size_t index) { return std::format(L"leaf-{:04}.txt", index); };
-    const auto incoming  = [](size_t index) { return std::format("incoming {:04} {}", index, std::string(240u, 's')); };
-    const auto existing  = [](size_t index) { return std::format("existing {:04}", index); };
-    size_t sample        = 0u;
+    const auto name     = [](size_t index) { return std::format(L"leaf-{:04}.txt", index); };
+    const auto incoming = [](size_t index) { return std::format("incoming {:04} {}", index, std::string(240u, 's')); };
+    const auto existing = [](size_t index) { return std::format("existing {:04}", index); };
+    size_t sample       = 0u;
+    const auto fileTime = []() noexcept
+    {
+        FILETIME time{};
+        GetSystemTimePreciseAsFileTime(&time);
+        return (static_cast<uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime;
+    };
     const auto runSample = [&](Route route, bool reverse, size_t fileCount, size_t collisions) noexcept
     {
         const bool bridge          = route == Route::Bridge;
@@ -4651,6 +4659,9 @@ struct KeepAwakeSelfTestApi final
         const auto source          = caseRoot / L"incoming" / L"folder";
         const auto destinationRoot = caseRoot / L"outgoing";
         const auto destination     = destinationRoot / source.filename();
+        const auto operationRoot   = smb ? smbTestRoot / root.filename() / caseRoot.filename() : caseRoot;
+        const auto operationSource = operationRoot / L"incoming" / source.filename();
+        const auto operationTarget = operationRoot / destinationRoot.filename();
         if (! RecreateEmptyDirectory(source) || ! RecreateEmptyDirectory(destination))
             return false;
         for (size_t index = 0u; index < fileCount; ++index)
@@ -4661,17 +4672,17 @@ struct KeepAwakeSelfTestApi final
         }
 
         const auto comparison                   = std::make_shared<FileOpsLocalFolderComparisonForSelfTest>();
-        comparison->source                      = source;
-        comparison->destination                 = destination;
+        comparison->source                      = operationSource;
+        comparison->destination                 = operationTarget / source.filename();
         comparison->requestBridge               = bridge;
         comparison->disableNativeCopyCollection = inlineNative;
         std::shared_ptr<FileOpsLocalFolderComparisonForSelfTest> empty;
         auto& comparisonSlot = g_fileOpsLocalFolderComparisonForSelfTest;
         if (! comparisonSlot.compare_exchange_strong(empty, comparison, std::memory_order_acq_rel))
             return false;
-        const auto clearComparison = wil::scope_exit([&]() noexcept { comparisonSlot.store(nullptr, std::memory_order_release); });
-        uint64_t taskId            = 0u;
-        const auto retire          = wil::scope_exit([&]() noexcept
+        const auto clearComparison   = wil::scope_exit([&]() noexcept { comparisonSlot.store(nullptr, std::memory_order_release); });
+        uint64_t taskId              = 0u;
+        const auto retire            = wil::scope_exit([&]() noexcept
         {
             if (taskId != 0u && CancelOutstandingSelfTestOperations(&fileOperations))
             {
@@ -4679,20 +4690,21 @@ struct KeepAwakeSelfTestApi final
                 fileOperations.DebugRemoveDiagnosticsForTask(taskId);
             }
         });
-        const auto started         = Clock::now();
-        const HRESULT admission    = fileOperations.AdmitOperation(FILESYSTEM_COPY,
-                                                                   Pane::Left,
-                                                                   Pane::Right,
-                                                                   local,
-                                                                   {source},
-                                                                   destinationRoot,
-                                                                   FILESYSTEM_FLAG_RECURSIVE,
-                                                                   false,
-                                                                   0u,
-                                                                   State::ExecutionMode::PerItem,
-                                                                   false,
-                                                                   nullptr,
-                                                                   &taskId);
+        const uint64_t startFileTime = smb ? fileTime() : 0u;
+        const auto started           = Clock::now();
+        const HRESULT admission      = fileOperations.AdmitOperation(FILESYSTEM_COPY,
+                                                                     Pane::Left,
+                                                                     Pane::Right,
+                                                                     local,
+                                                                     {operationSource},
+                                                                     operationTarget,
+                                                                     FILESYSTEM_FLAG_RECURSIVE,
+                                                                     false,
+                                                                     0u,
+                                                                     State::ExecutionMode::PerItem,
+                                                                     false,
+                                                                     nullptr,
+                                                                     &taskId);
         if (admission != S_OK || taskId == 0u)
             return false;
 
@@ -4718,7 +4730,7 @@ struct KeepAwakeSelfTestApi final
                 Action answer = Action::Cancel;
                 if (++questions == 1u && collisions != 0u)
                 {
-                    if (measureScale)
+                    if (measureScale || smb)
                         firstQuestionUs = Debug::Perf::ElapsedUs(started);
                     std::error_code error;
                     for (size_t index = collisions; index < fileCount; ++index)
@@ -4728,6 +4740,8 @@ struct KeepAwakeSelfTestApi final
                             break;
                     }
                     promptOk = ! error && prompt->applyToAllEligible && PromptHasAction(*prompt, Action::Skip) &&
+                               (! smb || (std::filesystem::path(prompt->sourcePath).parent_path() == operationSource &&
+                                          std::filesystem::path(prompt->destinationPath).parent_path() == comparison->destination)) &&
                                (inlineNative ? prompt->remainingQuestions == 0u
                                              : prompt->remainingQuestions == collisions && readyBeforeQuestion == fileCount - collisions) &&
                                (bridge || (task->_debugNativeDeferredCopyCount.load(std::memory_order_acquire) == (inlineNative ? 0u : collisions) &&
@@ -4755,7 +4769,8 @@ struct KeepAwakeSelfTestApi final
             return true;
         },
             {.timeout = SelfTest::Scale(std::chrono::seconds(90)), .operationName = L"paired Local folder Copy"});
-        const auto wallUs = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count();
+        const auto wallUs          = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count();
+        const uint64_t endFileTime = smb ? fileTime() : 0u;
         if (! done.conditionMet || ! summary || ! comparison->measured.load(std::memory_order_acquire))
         {
             AppendLog(
@@ -4814,6 +4829,22 @@ struct KeepAwakeSelfTestApi final
                                   firstIndependentUs.value_or(0u),
                                   firstQuestionUs.value_or(0u),
                                   wallUs));
+        if (smb)
+            AppendLog(std::format(L"SMB Native collection sample: sample={};route={};reverse={};files={};collisions={};pid={};"
+                                  L"startFileTime={};endFileTime={};firstQuestionUs={};wallUs={};executionUs={};readyBeforeQuestion={};passed={}",
+                                  sample,
+                                  label,
+                                  reverse,
+                                  fileCount,
+                                  collisions,
+                                  GetCurrentProcessId(),
+                                  startFileTime,
+                                  endFileTime,
+                                  firstQuestionUs.value_or(0u),
+                                  wallUs,
+                                  comparison->executionUs,
+                                  readyBeforeQuestion,
+                                  passed));
         return passed;
     };
     // Each run owns a fresh folder. Keep the other measurements after an assertion failure,
@@ -4838,9 +4869,11 @@ struct KeepAwakeSelfTestApi final
                 std::ranges::reverse(routes);
             for (const auto route : routes)
             {
+                if (smb && route == Route::Bridge)
+                    continue;
                 if (fileOperations.HasActiveOperations())
                     return false;
-                passedAll = runSample(route, reverse, 512u, collisions) && passedAll;
+                passedAll = runSample(route, reverse, smb ? 128u : 512u, collisions) && passedAll;
             }
         }
     }

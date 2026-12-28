@@ -11,7 +11,9 @@
     const auto registration = ResolveSmbSelfTestRootForSelfTest(unavailable);
     if (! registration)
         return true;
-    constexpr std::wstring_view loopback = LR"(\\127.0.0.1\C$\)";
+    const bool nativeComparison =
+        EqualsIgnoreCase(state.runFilter, L"FileOps_SmbBridgeNestedCopy") && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_COMPARE_SMB_COLLECTION") == L"1";
+    const std::wstring_view loopback = nativeComparison ? LR"(\\127.0.0.1\D$\)" : LR"(\\127.0.0.1\C$\)";
     if (! registration->starts_with(loopback))
     {
         unavailable = L"the witness requires a Windows loopback share with an independently readable NTFS backing directory";
@@ -20,7 +22,7 @@
 
     const std::filesystem::path relative(registration->substr(loopback.size()));
     const auto run     = relative.parent_path().parent_path();
-    const auto backing = std::filesystem::path(L"C:\\") / relative;
+    const auto backing = std::filesystem::path(nativeComparison ? L"D:\\" : L"C:\\") / relative;
     std::error_code error;
     if (relative.filename() != L"selftest" || relative.parent_path().filename() != L"scratch" || run.parent_path() != LR"(RedSalamander.Perf\runs)" ||
         ! RedSalamander::TestSupport::IsSafeTestRunId(run.filename().native()) || ! Common::Testing::IsAuthorizedTestSandboxPath(backing, {}, false, error))
@@ -61,6 +63,12 @@
     RedSalamander::TestSupport::ScopedWindowActivationBlocker activation;
     if (! RedSalamander::TestSupport::ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! activation.Start())
         return reject(L"the no-activation guard is unavailable");
+    RedSalamander::TestSupport::ScopedNonActivatingDesktopObserver desktop;
+    if (! desktop.Start())
+        return reject(L"the no-activation observer could not start");
+
+    if (nativeComparison && ! RunLocalFolderCopyRouteComparison(*operations, state.fsLocal, backing, *registration))
+        return reject(L"the paired Native SMB Copy benchmark failed");
 
     const auto suffix    = std::format(L"i69-bridge-copy-run-{}-{}", GetCurrentProcessId(), GetTickCount64());
     const auto localRoot = backing / suffix;
@@ -89,20 +97,29 @@
     const std::string substitute(64u, 'n');
     const auto copyPath = [&](size_t index) { return (index < clearCount / 2u ? conflict.parent_path() : sibling) / std::format(L"10-copy-{:03}.bin", index); };
     const auto copyBytes = [](size_t index) { return std::format("nested Bridge copy file {:03}", index); };
-    const auto runSample = [&](bool replaceWhileWaiting) noexcept
+    enum class Answer
     {
-        const auto mode        = replaceWhileWaiting ? L"swapped" : L"unchanged";
-        const auto local       = localRoot / mode;
-        const auto unc         = uncRoot / mode;
-        const auto source      = local / L"source" / L"tree";
-        const auto destination = local / L"destination" / L"tree";
-        const auto current     = destination / conflict;
-        const auto former      = local / L"previous.bin";
-        const auto next        = local / L"replacement.bin";
-        const auto remoteFile  = unc / L"destination" / L"tree" / conflict;
+        Replace,
+        ReplacedOccupant,
+        Cancel
+    };
+    const auto runSample = [&](Answer answer, bool native) noexcept
+    {
+        const bool replaceWhileWaiting = answer == Answer::ReplacedOccupant;
+        const bool cancel              = answer == Answer::Cancel;
+        const auto mode                = replaceWhileWaiting ? L"swapped" : cancel ? L"canceled" : L"unchanged";
+        const auto local               = localRoot / (native ? L"native" : L"bridge") / mode;
+        const auto unc                 = uncRoot / (native ? L"native" : L"bridge") / mode;
+        const auto collision           = native ? std::filesystem::path(L"00-occupied.bin") : conflict;
+        const auto source              = local / L"source" / L"tree";
+        const auto destination         = local / L"destination" / L"tree";
+        const auto current             = destination / collision;
+        const auto former              = local / L"previous.bin";
+        const auto next                = local / L"replacement.bin";
+        const auto remoteFile          = unc / L"destination" / L"tree" / collision;
         if (! RecreateEmptyDirectory(source / conflict.parent_path()) || ! RecreateEmptyDirectory(source / sibling) ||
             ! RecreateEmptyDirectory(destination / conflict.parent_path()) || ! RecreateEmptyDirectory(destination / sibling) ||
-            ! WriteFileTextFsIo(io, source / conflict, incoming) || ! WriteFileTextFsIo(io, current, original) || ! WriteFileTextFsIo(io, next, substitute))
+            ! WriteFileTextFsIo(io, source / collision, incoming) || ! WriteFileTextFsIo(io, current, original) || ! WriteFileTextFsIo(io, next, substitute))
             return reject(L"the existing nested directory fixture could not be seeded");
         for (size_t index = 0u; index < clearCount; ++index)
         {
@@ -114,6 +131,10 @@
         const auto listed = std::filesystem::last_write_time(current, error);
         if (error)
             return reject(L"could not read the initial occupant's timestamp");
+        const auto incomingTime = listed - std::chrono::hours(24);
+        std::filesystem::last_write_time(source / collision, incomingTime, error);
+        if (error)
+            return reject(L"could not seed a distinct incoming timestamp");
         std::filesystem::last_write_time(next, listed, error);
         if (error || ! readId(current, localId) || ! readId(remoteFile, remoteId) || ! readId(remoteFile, reopened) ||
             ! readId(current.parent_path(), parent) || ! readId(remoteFile.parent_path(), remoteParent) || ! readId(next, nextId) ||
@@ -141,7 +162,7 @@
                                                          0u,
                                                          State::ExecutionMode::PerItem,
                                                          false,
-                                                         state.fsLocal);
+                                                         native ? wil::com_ptr<IFileSystem>{} : state.fsLocal);
         if (! admitted)
             return reject(L"the nested Bridge merge was not admitted");
         const auto id = admitted.value();
@@ -152,6 +173,7 @@
         uint32_t collected   = 0u;
         uint64_t directories = 0u;
         uint64_t stages      = 0u;
+        uint64_t nativeCount = 0u;
         bool submitted       = false;
         bool swapped         = false;
         const auto settled   = RedSalamander::TestSupport::PumpMessagesUntil(
@@ -169,6 +191,7 @@
                             ++beforePrompt;
                     directories              = task->_bridgeSourceDirectoryEnumerationCount.load(std::memory_order_acquire);
                     stages                   = task->_perf.bridgeStageCreateCount.load(std::memory_order_acquire);
+                    nativeCount              = task->_debugNativeDeferredCopyCount.load(std::memory_order_acquire);
                     collected                = prompt->remainingQuestions;
                     const bool exactQuestion = prompt->bucket == Task::ConflictBucket::RegularFileExists &&
                                                PromptHasAction(*prompt, Task::ConflictAction::Overwrite) && prompt->destinationPath == remoteFile.native() &&
@@ -181,10 +204,11 @@
                                   std::filesystem::last_write_time(current, timestampError) == listed && ! timestampError && readId(remoteFile, replaced) &&
                                   equalId(replaced, nextId) && holds(current, substitute) && holds(former, original);
                     }
-                    submitted =
-                        exactQuestion && (! replaceWhileWaiting || swapped) && task->SubmitConflictDecision(generation, Task::ConflictAction::Overwrite, false);
+                    submitted = exactQuestion && (! replaceWhileWaiting || swapped) &&
+                                task->SubmitConflictDecision(generation, cancel ? Task::ConflictAction::Cancel : Task::ConflictAction::Overwrite, false);
                     AppendLog(std::format(
-                        L"SMB Bridge nested Copy {}: SMB {}.{}, before prompt={}/{}, enumerated={}, stages={}, collected={}, swapped={}, Replace={}.",
+                        L"SMB {} Copy {}: SMB {}.{}, before prompt={}/{}, enumerated={}, stages={}, collected={}, native deferred={}, swapped={}, accepted={}.",
+                        native ? L"Native" : L"Bridge nested",
                         mode,
                         protocol.ProtocolMajorVersion,
                         protocol.ProtocolMinorVersion,
@@ -193,6 +217,7 @@
                         directories,
                         stages,
                         collected,
+                        nativeCount,
                         swapped,
                         submitted));
                     if (submitted)
@@ -210,7 +235,8 @@
         const auto summary = FindNotesCompletedSummary(operations, id);
         FileOperationsPopupInternal::TaskSnapshot card{};
         const bool hasCard     = TryGetPopupTaskSnapshot(operations, id, card);
-        const auto copiedCount = static_cast<unsigned long long>(clearCount + (replaceWhileWaiting ? 0u : 1u));
+        const bool replaced    = ! replaceWhileWaiting && ! cancel;
+        const auto copiedCount = static_cast<unsigned long long>(clearCount + (replaced ? 1u : 0u));
         const auto copiedText  = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_COPIED, copiedCount);
         auto expected          = copiedText;
         if (replaceWhileWaiting)
@@ -218,7 +244,13 @@
             const auto failedText = FormatStringResource(nullptr, IDS_FMT_FILEOPS_WORK_FAILED, 1ull);
             expected              = FormatEmbeddedStringResource(nullptr, IDS_FMT_FILEOPS_TERMINAL_FACT_JOIN, copiedText, failedText);
         }
-        bool exactDisk = holds(source / conflict, incoming) && holds(current, replaceWhileWaiting ? substitute : incoming);
+        const auto storedTime = std::filesystem::last_write_time(current, error);
+        bool exactDisk        = ! error && storedTime == (replaced ? incomingTime : listed) && holds(source / collision, incoming) &&
+                                holds(current,
+                                      replaced              ? incoming
+                                      : replaceWhileWaiting ? substitute
+                                                            : original) &&
+                                std::filesystem::last_write_time(source / collision, error) == incomingTime && ! error;
         FILE_ID_INFO finalId{};
         if (replaceWhileWaiting)
             exactDisk = exactDisk && holds(former, original) && readId(remoteFile, finalId) && equalId(finalId, nextId);
@@ -234,14 +266,15 @@
             if (FileOperationArtifacts::HasPossibleArtifactName(entry->path().filename().native()))
                 ++artifacts;
         }
-        exactDisk                = exactDisk && ! walkError && files == 2u * (clearCount + 1u) + 1u;
-        const size_t failedCount = replaceWhileWaiting ? 1u : 0u;
-        const bool exactCard     = summary && hasCard && card.finished && card.completedSummaryProjected && summary->resultSummary == expected &&
-                                   card.resultSummary == expected && summary->completedWorkItemCount == copiedCount &&
-                                   summary->failedWorkItemCount == failedCount && summary->skippedWorkItemCount == 0u &&
-                                   summary->indeterminateWorkItemCount == 0u && ! card.hasIndeterminateResult;
-        const bool exactResult   = result.hr == (replaceWhileWaiting ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : S_OK) && result.conflictPromptCount == 1u &&
-                                   result.bridgeStageCreateCount == copiedCount;
+        exactDisk                   = exactDisk && ! walkError && files == 2u * (clearCount + 1u) + 1u;
+        const size_t failedCount    = replaceWhileWaiting ? 1u : 0u;
+        const bool exactCard        = summary && hasCard && card.finished && card.completedSummaryProjected &&
+                                      (cancel || (summary->resultSummary == expected && card.resultSummary == expected)) &&
+                                      summary->completedWorkItemCount == copiedCount && summary->failedWorkItemCount == failedCount &&
+                                      summary->skippedWorkItemCount == 0u && summary->indeterminateWorkItemCount == 0u && ! card.hasIndeterminateResult;
+        const size_t expectedStages = native ? (replaced ? 1u : 0u) : copiedCount;
+        const HRESULT expectedHr    = cancel ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : replaceWhileWaiting ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : S_OK;
+        const bool exactResult      = result.hr == expectedHr && result.conflictPromptCount == 1u && result.bridgeStageCreateCount == expectedStages;
         std::vector<State::TaskDiagnosticEntry> diagnostics;
         operations->CollectDiagnostics(diagnostics);
         const bool changed = std::ranges::any_of(diagnostics,
@@ -250,8 +283,9 @@
             return entry.taskId == id && entry.category == L"bridge.conflict.collectedItemChanged" &&
                    entry.status == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) && entry.destinationPath == remoteFile.native();
         });
-        AppendLog(std::format(L"SMB Bridge nested Copy {} result: status=0x{:08X}, questions={}, stages={}, files={}, private artifacts={}, changed={}, "
+        AppendLog(std::format(L"SMB {} Copy {} result: status=0x{:08X}, questions={}, stages={}, files={}, private artifacts={}, changed={}, "
                               L"disk={}, card='{}', exact card={}.",
+                              native ? L"Native" : L"Bridge nested",
                               mode,
                               static_cast<unsigned long>(result.hr),
                               questions,
@@ -262,11 +296,23 @@
                               exactDisk,
                               card.resultSummary,
                               exactCard));
-        return submitted && questions == 1u && collected == 1u && beforePrompt == clearCount && directories != 0u && stages == clearCount && exactResult &&
-               exactDisk && artifacts == 0u && exactCard && changed == replaceWhileWaiting;
+        const bool expectedRoute =
+            native ? directories == 0u && stages == 0u && nativeCount == 1u : directories != 0u && stages == clearCount && nativeCount == 0u;
+        return submitted && questions == 1u && collected == 1u && beforePrompt == clearCount && expectedRoute && exactResult && exactDisk && artifacts == 0u &&
+               exactCard && changed == replaceWhileWaiting && desktop.Sample();
     };
 
-    const bool swapped = runSample(true);
-    passed             = ! operations->HasActiveOperations() && runSample(false) && swapped;
+    const bool swapped = runSample(Answer::ReplacedOccupant, false);
+    passed             = ! operations->HasActiveOperations() && runSample(Answer::Replace, false) && swapped;
+    if (nativeComparison && ! operations->HasActiveOperations())
+    {
+        const bool nativeSwapped = runSample(Answer::ReplacedOccupant, true);
+        const bool nativeReplace = ! operations->HasActiveOperations() && runSample(Answer::Replace, true);
+        passed                   = ! operations->HasActiveOperations() && runSample(Answer::Cancel, true) && nativeReplace && nativeSwapped && passed;
+    }
+    if (! desktop.Finish())
+        return reject(std::format(L"desktop observation failed (reason={}, owned foreground transitions={})",
+                                  static_cast<int>(desktop.Failure()),
+                                  desktop.OwnedForegroundTransitions()));
     return passed;
 }

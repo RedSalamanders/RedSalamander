@@ -1740,7 +1740,8 @@ If the occupant changes before publication, recheck the original before reportin
 
 When copying one Local folder into an existing plain folder, keep the native walk and
 its normal clear-file path with Verify off. For a merge on the same fixed Local volume
-the provider may hand off untouched regular files directly under that root to the
+or an eligible direct UNC share, the provider may hand off untouched regular-file
+collisions directly under that root to the
 [shared queue](../Plugins/Plugins_VirtualFileSystem.md). Deeper native conflicts stay
 inline. A bridge walk also collects eligible files in nested existing folders. Exclude
 resolved manifests, shared names and selections with writes affecting another source.
@@ -1750,10 +1751,11 @@ earlier Skips that require no file transfer.
 Reuse ordinary per-file policy, including Verify when requested and Keep both.
 Require distinct files with matching actual names, stable revisions and unchanged plain parents.
 For nested existing folders on fixed drives check the full plain path, up to 32 components per side.
-Bridge Copy can collect within one direct SMB 2 or later UNC share when the share root and
-every ancestor on both sides have exact normalized names and stable directory IDs within
-the same depth limit. Require an online non-DFS share. Recheck both chains after consent and hold directory handles that
-exclude delete sharing during stage creation and publication. New folders, links and unproved
+Native folder Copy and Bridge Copy can collect within one direct SMB 2 or later UNC share when
+the share root and every ancestor on both sides have exact normalized names and stable
+directory IDs within the same depth limit. Require an online non-DFS share. Recheck both
+chains after consent and hold directory handles that exclude delete sharing during stage
+creation and publication. SMB source sharing violations, new folders, links and unproved
 paths use the ordinary question.
 Retain only paths and facts, up to 512 conflicts and 4 MiB including identity data.
 At capacity, log the reason once before any overflowing worker asks. Explain the early question

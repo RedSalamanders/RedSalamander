@@ -1,0 +1,3 @@
+- Improve File Operations Copy conflict handling.
+  - Show ready questions sooner on the transfer popup.
+  - Continue independent files during a Native folder Copy with regular-file conflicts on the same SMB share when both directory paths and files have stable identities.

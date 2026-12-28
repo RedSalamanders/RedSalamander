@@ -10288,8 +10288,205 @@ using TickResult = std::optional<bool>;
            run(L"viewer-cancel", true, false, startViewerRecycle) && run(L"viewer", true, true, startViewerRecycle);
 }
 
+[[nodiscard]] bool RunFileOpsReadyToVisibleChecks(SelfTestState& state, std::wstring& failureReason) noexcept
+{
+    using namespace std::chrono_literals;
+    using namespace FileOperationsPopupInternal;
+    using namespace RedSalamander::TestSupport;
+    using Task        = FolderWindow::FileOperationState::Task;
+    const auto reject = [&](std::wstring_view reason) noexcept
+    {
+        failureReason.assign(reason);
+        return false;
+    };
+    auto* const operations = state.fileOps;
+    wil::com_ptr<IFileSystemIO> io;
+    LARGE_INTEGER frequency{};
+    if (! operations || operations->HasActiveOperations() || ! state.fsLocal || ! state.fsLocal.try_query_to(io.put()) ||
+        ! QueryPerformanceFrequency(&frequency))
+        return reject(L"the idle Local owner or performance clock was unavailable");
+    ScopedWindowActivationBlocker activation;
+    if (! ScopedWindowActivationBlocker::IsActiveForCurrentThread() && ! activation.Start())
+        return reject(L"the no-activation guard was unavailable");
+    ScopedNonActivatingDesktopObserver desktop;
+    if (! desktop.Start())
+        return reject(L"the no-activation observer could not start");
+    const auto root   = state.tempRoot / L"ready-to-visible";
+    const auto source = root / L"source" / L"collision.bin";
+    const auto target = root / L"target" / source.filename();
+    if (! RecreateEmptyDirectory(source.parent_path()) || ! RecreateEmptyDirectory(target.parent_path()) ||
+        ! WriteFileTextFsIo(io, source, "incoming payload") || ! WriteFileTextFsIo(io, target, "retained incumbent"))
+        return reject(L"the owned collision fixture could not be seeded");
+
+    uint64_t taskId        = 0u;
+    auto& verify           = EnsureFileOperationsSettingsForSelfTest().verifyAfterCopy;
+    const bool savedVerify = std::exchange(verify, false);
+    const bool autoDismiss = operations->GetAutoDismissSuccess();
+    operations->SetAutoDismissSuccess(false);
+    const auto cleanup = wil::scope_exit([&]() noexcept
+    {
+        if (CancelOutstandingSelfTestOperations(operations))
+        {
+            operations->DismissCompletedTask(taskId);
+            operations->DebugRemoveDiagnosticsForTask(taskId);
+            operations->DebugResetPopupForSelfTest();
+            static_cast<void>(SelfTest::RemoveAll(root));
+        }
+        else
+        {
+            state.retainTempRootOnFailure = true;
+        }
+        verify = savedVerify;
+        operations->SetAutoDismissSuccess(autoDismiss);
+    });
+
+    constexpr size_t samples = 48u;
+    AppendLog(
+        std::format(L"Ready to visible setup: frequency={}; monitors={}; samplesPerMode={}", frequency.QuadPart, GetSystemMetrics(SM_CMONITORS), samples));
+    for (const bool warm : {true, false})
+    {
+        for (size_t sample = 0u; sample < samples; ++sample)
+        {
+            operations->DebugResetPopupForSelfTest();
+            UINT previousSubmission = 0u;
+            HWND warmPopup          = nullptr;
+            if (warm)
+            {
+                operations->DebugEnsurePopupVisibleForSelfTest();
+                const auto open = PumpMessagesUntil(
+                    [&]() noexcept
+                {
+                    warmPopup = operations->GetPopupHwndForSelfTest();
+                    if (! warmPopup || ! IsWindowVisible(warmPopup))
+                        return false;
+                    const auto* popupState = reinterpret_cast<const FileOperationsPopupState*>(GetWindowLongPtrW(warmPopup, GWLP_USERDATA));
+                    DXGI_FRAME_STATISTICS displayed{};
+                    bool hasActions = false;
+                    return popupState && popupState->DebugReadConflictFrameForSelfTest(0u, 0u, previousSubmission, displayed, hasActions) &&
+                           displayed.PresentCount != 0u;
+                },
+                    {.timeout = 3s, .operationName = L"first frame of the already-open transfer popup"});
+                if (! open.conditionMet)
+                    return reject(open.timeoutDiagnostic);
+            }
+            const auto admitted = StartFileOperationAndGetId(operations,
+                                                             FILESYSTEM_COPY,
+                                                             FolderWindow::Pane::Left,
+                                                             FolderWindow::Pane::Right,
+                                                             state.fsLocal,
+                                                             {source},
+                                                             target.parent_path(),
+                                                             FILESYSTEM_FLAG_NONE,
+                                                             false);
+            if (! admitted)
+                return reject(L"the Copy operation was not admitted");
+            taskId = admitted.value();
+
+            std::optional<Task::ConflictPromptState> question;
+            std::array<UINT, 240u> matchingSubmissions{};
+            size_t matchingCount       = 0u;
+            const UINT beforeAdmission = previousSubmission;
+            DXGI_FRAME_STATISTICS confirmed{};
+            LARGE_INTEGER observed{};
+            LARGE_INTEGER firstSubmitted{};
+            const auto admissionDeadline = std::chrono::steady_clock::now() + 6s;
+            auto displayDeadline         = admissionDeadline;
+            while (std::chrono::steady_clock::now() < displayDeadline)
+            {
+                const auto dispatched = PumpPendingMessages(1u);
+                if (! question)
+                {
+                    question = TryGetConflictPromptCopy(operations->FindTask(taskId));
+                    if (question)
+                        displayDeadline = std::chrono::steady_clock::now() + 1200ms;
+                }
+                const HWND popup = operations->GetPopupHwndForSelfTest();
+                if (warm && popup != warmPopup)
+                    return reject(L"the already-open transfer popup was replaced during the sample");
+                if (question && popup && IsWindowVisible(popup) && ! IsIconic(popup))
+                {
+                    const auto* popupState = reinterpret_cast<const FileOperationsPopupState*>(GetWindowLongPtrW(popup, GWLP_USERDATA));
+                    UINT submitted         = 0u;
+                    DXGI_FRAME_STATISTICS displayed{};
+                    bool hasActions = false;
+                    const bool hasStatistics =
+                        popupState && popupState->DebugReadConflictFrameForSelfTest(taskId, question->generation, submitted, displayed, hasActions);
+                    if (submitted > previousSubmission)
+                    {
+                        if (hasActions && matchingCount < matchingSubmissions.size())
+                        {
+                            if (matchingCount == 0u)
+                                static_cast<void>(QueryPerformanceCounter(&firstSubmitted));
+                            matchingSubmissions[matchingCount++] = submitted;
+                        }
+                        previousSubmission = submitted;
+                    }
+                    if (hasStatistics && displayed.PresentCount != 0u &&
+                        std::ranges::contains(std::span(matchingSubmissions).first(matchingCount), displayed.PresentCount) &&
+                        QueryPerformanceCounter(&observed))
+                    {
+                        confirmed = displayed;
+                        break;
+                    }
+                }
+                if (dispatched == 0u)
+                    static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 1u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
+            }
+            auto* const task = operations->FindTask(taskId);
+            if (! question || ! task || question->readyQpcForSelfTest <= 0 || question->bucket != Task::ConflictBucket::RegularFileExists ||
+                question->sourcePath != source.native() || question->destinationPath != target.native() ||
+                ! PromptHasAction(*question, Task::ConflictAction::Skip) || ! PromptHasAction(*question, Task::ConflictAction::Overwrite))
+                return reject(L"the exact actionable Copy collision was unavailable");
+            const auto toMicroseconds = [&](int64_t tick) noexcept -> int64_t
+            { return tick >= question->readyQpcForSelfTest ? (tick - question->readyQpcForSelfTest) * 1'000'000 / frequency.QuadPart : -1; };
+            const auto displayQpc = confirmed.PresentRefreshCount == confirmed.SyncRefreshCount && confirmed.SyncQPCTime.QuadPart <= observed.QuadPart
+                                        ? confirmed.SyncQPCTime.QuadPart
+                                        : 0;
+            AppendLog(std::format(L"Ready to visible: mode={}; sample={}; task={}; generation={}; ready={}; beforeAdmission={}; firstSubmitted={}; "
+                                  L"lastSubmitted={}; submitObservedUs={}; displayed={}; displayRefresh={}; syncRefresh={}; syncQpc={}; observedQpc={}; "
+                                  L"upperUs={}; atRefreshUs={}",
+                                  warm ? L"warm" : L"cold",
+                                  sample + 1u,
+                                  taskId,
+                                  question->generation,
+                                  question->readyQpcForSelfTest,
+                                  beforeAdmission,
+                                  matchingSubmissions.front(),
+                                  previousSubmission,
+                                  toMicroseconds(firstSubmitted.QuadPart),
+                                  confirmed.PresentCount,
+                                  confirmed.PresentRefreshCount,
+                                  confirmed.SyncRefreshCount,
+                                  confirmed.SyncQPCTime.QuadPart,
+                                  observed.QuadPart,
+                                  toMicroseconds(observed.QuadPart),
+                                  toMicroseconds(displayQpc)));
+            if (! task->SubmitConflictDecision(question->generation, Task::ConflictAction::Skip, false))
+                return reject(L"the exact displayed generation did not accept Skip");
+            const auto retired = PumpMessagesUntil([&]() noexcept { return state.completedTasks.contains(taskId) && operations->FindTask(taskId) == nullptr; },
+                                                   {.timeout = 5s, .operationName = L"Copy collision Skip settlement"});
+            std::string bytes;
+            if (! retired.conditionMet || state.completedTasks.at(taskId).hr != S_FALSE || state.completedTasks.at(taskId).conflictPromptCount != 1u ||
+                ! ReadFileTextFsIo(io, source, bytes) || bytes != "incoming payload" || ! ReadFileTextFsIo(io, target, bytes) ||
+                bytes != "retained incumbent" || ! desktop.Sample())
+                return reject(L"Skip did not retire as one unchanged collision, or the test app took foreground");
+            operations->DismissCompletedTask(taskId);
+            operations->DebugRemoveDiagnosticsForTask(taskId);
+            state.completedTasks.erase(taskId);
+            taskId = 0u;
+        }
+    }
+    if (! desktop.Finish())
+        return reject(std::format(L"desktop observation failed (reason={}, owned foreground transitions={})",
+                                  static_cast<int>(desktop.Failure()),
+                                  desktop.OwnedForegroundTransitions()));
+    return true;
+}
+
 [[nodiscard]] bool RunFileOpsPopupIdleCadenceChecks(SelfTestState& state, std::wstring& failureReason) noexcept
 {
+    if (EqualsIgnoreCase(state.runFilter, L"FileOps_PopupIdleCadence") && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_READY_TO_VISIBLE") == L"1")
+        return RunFileOpsReadyToVisibleChecks(state, failureReason);
     using namespace std::chrono_literals;
     using namespace FileOperationsPopupInternal;
     using State = FolderWindow::FileOperationState;

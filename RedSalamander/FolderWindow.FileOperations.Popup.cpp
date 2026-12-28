@@ -14978,6 +14978,37 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnPaint(HWND hwnd
     return 0;
 }
 
+#ifdef ENABLE_TESTS
+bool FileOperationsPopupInternal::FileOperationsPopupState::DebugReadConflictFrameForSelfTest(
+    uint64_t taskId, uint64_t generation, UINT& submitted, DXGI_FRAME_STATISTICS& displayed, bool& hasActions) const noexcept
+{
+    const auto binding = std::ranges::find(_publishedConflictKeyboardBindings, taskId, &PublishedConflictKeyboardBinding::taskId);
+    hasActions         = false;
+    if (binding != _publishedConflictKeyboardBindings.end() && binding->generation == generation && binding->actionable &&
+        _controlsHost.DebugGetLastPresentResult() == S_OK)
+    {
+        bool skip    = false;
+        bool replace = false;
+        for (size_t index = 0u; index < _hostedButtons.size() && index < _buttons.size(); ++index)
+        {
+            const auto* control = _hostedButtons[index];
+            const auto& button  = _buttons[index];
+            const auto& hit     = button.hit;
+            const auto& bounds  = button.bounds;
+            if (hit.taskId != taskId || hit.promptGeneration != generation || hit.kind != PopupHitTest::Kind::TaskConflictAction || ! control ||
+                ! control->IsVisible() || ! control->IsEnabled() || bounds.right <= bounds.left || bounds.bottom <= bounds.top ||
+                bounds.left < _listViewportRect.left || bounds.top < _listViewportRect.top || bounds.right > _listViewportRect.right ||
+                bounds.bottom > _listViewportRect.bottom)
+                continue;
+            skip |= hit.data == static_cast<uint32_t>(ConflictAction::Skip);
+            replace |= hit.data == static_cast<uint32_t>(ConflictAction::Overwrite);
+        }
+        hasActions = skip && replace;
+    }
+    return _controlsHost.DebugGetPresentStatisticsForTest(submitted, displayed);
+}
+#endif
+
 LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnSize(HWND hwnd, WPARAM sizeType, UINT width, UINT height) noexcept
 {
     _clientSize.cx = static_cast<LONG>(width);
@@ -17267,7 +17298,24 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::WndProc(HWND hwnd
         case WM_ENTERSIZEMOVE: return OnEnterSizeMove(hwnd);
         case WM_EXITSIZEMOVE: return OnExitSizeMove(hwnd);
         case WM_TIMER: return OnTimer(hwnd, static_cast<UINT_PTR>(wp));
-        case WndMsg::kFileOperationPresentationChanged: RefreshTelemetryTimer(hwnd); return 0;
+        case WndMsg::kFileOperationPresentationChanged:
+        {
+            if (wp != 0u && ! IsWindowVisible(hwnd) && ! _failureSurface)
+            {
+                RECT client{};
+                if (GetClientRect(hwnd, &client))
+                {
+                    _clientSize.cx = client.right - client.left;
+                    _clientSize.cy = client.bottom - client.top;
+                    Render(hwnd);
+                    if (! _deletePending && _preparedBackground)
+                        static_cast<void>(_controlsHost.RenderInitialFrameForShow());
+                }
+            }
+            if (! _deletePending)
+                RefreshTelemetryTimer(hwnd);
+            return 0;
+        }
         case WM_VSCROLL: return OnVScroll(hwnd, static_cast<UINT>(LOWORD(wp)));
         case WM_MOUSEWHEEL: return OnMouseWheel(hwnd, GET_WHEEL_DELTA_WPARAM(wp), POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
         case WM_COMMAND:
@@ -17368,13 +17416,13 @@ LRESULT CALLBACK FileOperationsPopupInternal::FileOperationsPopupState::WndProcT
     return state->WndProc(hwnd, msg, wp, lp);
 }
 
-void FileOperationsPopup::RefreshTelemetry(HWND popup) noexcept
+void FileOperationsPopup::RefreshTelemetry(HWND popup, bool prepareDecisionForShow) noexcept
 {
     if (popup && IsWindow(popup) && GetWindowThreadProcessId(popup, nullptr) == GetCurrentThreadId())
     {
         // Normal HWND dispatch retains the popup state across reentrant COM or
         // owner teardown, unlike directly borrowing its GWLP_USERDATA pointer.
-        SendMessageW(popup, WndMsg::kFileOperationPresentationChanged, 0, 0);
+        SendMessageW(popup, WndMsg::kFileOperationPresentationChanged, prepareDecisionForShow ? 1u : 0u, 0);
     }
 }
 

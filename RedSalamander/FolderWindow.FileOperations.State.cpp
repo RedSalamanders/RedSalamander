@@ -7048,6 +7048,11 @@ void HoldNativeCapGateForSelfTest(Task& task, std::atomic<unsigned int>& gate, u
     diagnostic.category    = L"item.conflict.prompt";
     diagnostic.message     = attemptCount != 0u ? L"Conflict prompt shown after a failed attempt." : L"Conflict prompt shown for item.";
     auto pendingAggregates = TakePendingCachedConflictAggregatesLocked(task);
+#ifdef ENABLE_TESTS
+    LARGE_INTEGER ready{};
+    if (QueryPerformanceCounter(&ready))
+        task._conflictArbiter.prompt.readyQpcForSelfTest = ready.QuadPart;
+#endif
     lock.unlock();
 
     if (promptOptions.observedPair)
@@ -22401,6 +22406,14 @@ struct CrossFileSystemBridge
         return true;
     }
 
+    [[nodiscard]] static bool HasSameDeferredCopySmbShare(std::wstring_view source, std::wstring_view destination) noexcept
+    {
+        if (! Common::Paths::IsUncWindowsPath(source) || ! Common::Paths::IsUncWindowsPath(destination))
+            return false;
+        const auto sourceShare = TryGetUncShareRootBoundary(Common::Paths::ToExtendedWin32Path(source));
+        return sourceShare && sourceShare == TryGetUncShareRootBoundary(Common::Paths::ToExtendedWin32Path(destination));
+    }
+
     [[nodiscard]] static bool RevalidateDeferredCopyDirectoryChain(const DeferredCopyCollision& collision,
                                                                    std::vector<wil::unique_hfile>* pins = nullptr) noexcept
     {
@@ -22581,19 +22594,17 @@ struct CrossFileSystemBridge
         std::vector<DeferredCopyDirectoryIdentity> directoryChain;
         std::vector<wil::unique_hfile> directoryPins;
         const auto sourceParent = std::filesystem::path(sourcePath).parent_path();
-        const bool fullChain    = sourceLocked || sourceParent != std::filesystem::path(rootSourcePath);
-        bool smbChain           = false;
-        if (fullChain && ! sourceLocked && ! nativeOwner && task.GetOperation() == FILESYSTEM_COPY && Common::Paths::IsUncWindowsPath(sourcePath) &&
-            Common::Paths::IsUncWindowsPath(destinationPath) && FileOperations::QualifiedEndpointsReferToSameRoot(sourceEndpoint, destinationEndpoint))
-        {
-            const auto sourceShare = TryGetUncShareRootBoundary(Common::Paths::ToExtendedWin32Path(sourcePath));
-            const auto targetShare = TryGetUncShareRootBoundary(Common::Paths::ToExtendedWin32Path(destinationPath));
-            smbChain               = sourceShare && sourceShare == targetShare;
-        }
-        const bool captured = smbChain
-                                  ? ReadDeferredCopySmbDirectoryChain(sourceParent, directoryChain, &directoryPins) &&
-                                        ReadDeferredCopySmbDirectoryChain(std::filesystem::path(destinationPath).parent_path(), directoryChain, &directoryPins)
-                                  : CaptureDeferredCopyParents(sourcePath, destinationPath, fullChain, directoryChain, directoryPins);
+        const bool nested       = sourceParent != std::filesystem::path(rootSourcePath);
+        const bool smbChain     = (nested || nativeOwner) && ! sourceLocked && task.GetOperation() == FILESYSTEM_COPY &&
+                                  FileOperations::QualifiedEndpointsReferToSameRoot(sourceEndpoint, destinationEndpoint) &&
+                                  HasSameDeferredCopySmbShare(sourcePath, destinationPath);
+        if (nativeOwner && ! smbChain && Common::Paths::IsUncWindowsPath(sourcePath))
+            return false;
+        const bool fullChain = sourceLocked || nested || smbChain;
+        const bool captured  = smbChain
+                                   ? ReadDeferredCopySmbDirectoryChain(sourceParent, directoryChain, &directoryPins) &&
+                                         ReadDeferredCopySmbDirectoryChain(std::filesystem::path(destinationPath).parent_path(), directoryChain, &directoryPins)
+                                   : CaptureDeferredCopyParents(sourcePath, destinationPath, fullChain, directoryChain, directoryPins);
         if (! captured)
             return false;
 
@@ -30310,12 +30321,13 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
         {
             const auto* transfer = transferPlanBySourceIndex.front();
             std::wstring target;
+            const bool fixedRoots = CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(_sourcePaths.front().parent_path()) &&
+                                    CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(destinationFolder);
             if (! transfer || transfer->strategy != FileOperations::OperationStrategy::Copy || ! transfer->explicitMappings.empty() ||
                 ! FileOperations::IsLocalFileSystemEndpoint(transfer->sourceEndpoint) ||
                 ! FileOperations::QualifiedEndpointsReferToSameRoot(transfer->sourceEndpoint, transfer->destinationEndpoint) ||
                 ! FileOperations::TryResolveTransferDestinationProviderPath(*transfer, 0u, target) || target != folderComparison->destination.native() ||
-                ! CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(_sourcePaths.front().parent_path()) ||
-                ! CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(destinationFolder) ||
+                (! fixedRoots && ! CrossFileSystemBridge::HasSameDeferredCopySmbShare(_sourcePaths.front().native(), target)) ||
                 ! IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transfer->sourceEndpoint.profileId, _sourcePaths.front().native()) ||
                 ! IsRegularDirectoryObject(*_fileSystem, *fileSystemIo, transfer->destinationEndpoint.profileId, target))
                 folderComparison.reset();
@@ -31644,8 +31656,9 @@ HRESULT FolderWindow::FileOperationState::Task::ExecuteOperation(std::shared_ptr
                         // Local implementation can offer proven untouched leaf refusals.
                         const auto prepareReplay = [&]() noexcept -> std::unique_ptr<CrossFileSystemBridge>
                         {
-                            if (! CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(sourceText) ||
-                                ! CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(destinationItemText))
+                            const bool fixedRoots = CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(sourceText) &&
+                                                    CrossFileSystemBridge::CanPinDeferredCopyDirectoryChain(destinationItemText);
+                            if (! fixedRoots && ! CrossFileSystemBridge::HasSameDeferredCopySmbShare(sourceText, destinationItemText))
                                 return {};
                             auto replay = std::make_unique<CrossFileSystemBridge>(*this,
                                                                                   *_fileSystem,
