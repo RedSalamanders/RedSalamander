@@ -1,0 +1,1 @@
+- Reduce the work needed to prepare the File Operations popup when its scrollbar is hidden.

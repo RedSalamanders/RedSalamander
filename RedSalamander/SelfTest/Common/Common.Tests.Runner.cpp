@@ -1873,6 +1873,12 @@ void InitSelfTestRun(const SelfTestOptions& options)
     g_runArtifactStartTime            = std::filesystem::file_time_type::clock::now();
     g_runArtifactStartTimeInitialized = true;
 
+    if (! options.capturePerfJsonl)
+    {
+        Debug::Perf::ClearJsonlOutput();
+        return;
+    }
+
     const std::filesystem::path lastRunRoot = SelfTestRoot() / kLastRunDirName;
     const std::filesystem::path perfPath    = lastRunRoot / kPerfDirName / kPerfMetricsFileName;
 

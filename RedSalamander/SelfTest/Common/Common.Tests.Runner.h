@@ -58,6 +58,8 @@ struct SelfTestOptions
     double timeoutScale = 1.0;
     // Write a results.json file to the suite artifact directory on completion.
     bool writeJsonSummary = true;
+    // Keep diagnostic file writes out of a focused display timing measurement unless requested.
+    bool capturePerfJsonl = true;
     // Enumerate declared cases without executing their bodies.
     bool listCasesOnly = false;
     // When set, run the exact matching case name (case-insensitive), every case with that

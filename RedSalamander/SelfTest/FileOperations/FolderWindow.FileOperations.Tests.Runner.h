@@ -27,6 +27,7 @@ namespace FileOperationsSelfTest
 // The caller owns the timer; call Tick() periodically until it returns true.
 #ifdef ENABLE_TESTS
 void Start(HWND mainWindow, const SelfTest::SelfTestOptions& options = {}) noexcept;
+[[nodiscard]] bool UsesReadyToVisibleProbe(std::wstring_view caseFilter) noexcept;
 std::vector<std::wstring> BuildRunFilters(const SelfTest::SelfTestOptions& options);
 std::vector<std::wstring> BuildExpectedCaseNames(const SelfTest::SelfTestOptions& options);
 #endif
