@@ -1080,6 +1080,9 @@ public:
     std::weak_ptr<void> hostLifetime;
 
 #ifdef ENABLE_TESTS
+    [[nodiscard]] bool DebugReadConflictFrameForSelfTest(
+        uint64_t taskId, uint64_t generation, UINT& submitted, DXGI_FRAME_STATISTICS& displayed, bool& hasActions) const noexcept;
+
     // UI-thread-only F6 counterfactual; no product setting or process-global policy.
     void DebugSetIdleSuspensionEnabled(HWND hwnd, bool enabled) noexcept
     {
@@ -2429,7 +2432,7 @@ public:
     static HWND Create(FolderWindow::FileOperationState* fileOps, FolderWindow* folderWindow, HWND ownerWindow, std::weak_ptr<void> hostLifetime) noexcept;
     // UI-thread-only, nonactivating notification after a task/worker or
     // informational transition, always sent outside the state ownership lock.
-    static void RefreshTelemetry(HWND popup) noexcept;
+    static void RefreshTelemetry(HWND popup, bool prepareDecisionForShow = false) noexcept;
 
 private:
     FileOperationsPopup() = delete;

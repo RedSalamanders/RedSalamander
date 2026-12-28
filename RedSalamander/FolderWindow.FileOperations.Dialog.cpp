@@ -181,6 +181,14 @@ void FolderWindow::FileOperationState::EnsurePopupVisible(PopupRevealReason reas
     }
 
     Debug::Perf::EmitCounter(L"FileOps.InfoTask.EnsurePopupVisibleCreateCount");
+    // Prepare the first complete decision while the new popup is hidden. DxUi
+    // can then show the ready frame without waiting on the visible paint queue.
+    if (reason == PopupRevealReason::ActionableTask)
+    {
+        FileOperationsPopup::RefreshTelemetry(popup, true);
+        if (! IsWindow(popup))
+            return;
+    }
     const bool capturePerf       = Debug::Perf::IsCaptureEnabled();
     const uint64_t showStartedUs = capturePerf ? PerfNowUs() : 0u;
     ShowWindow(popup, SW_SHOWNOACTIVATE);

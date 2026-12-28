@@ -2785,6 +2785,16 @@ preparing and queued tasks, a prior individual pause, a stopping task and a late
 popup model keeps a captured queue wait and keeps Resume all available when another task arrives.
 Capture `FileOps.Queue.BulkPauseUs` for the duration and visited task count of each command.
 
+Set `REDSALAMANDER_FILEOPS_READY_TO_VISIBLE=1` with the exact no-activation
+`FileOps_PopupIdleCadence` case to measure 48 real Local Copy questions in each mode.
+Begin warm samples after the existing popup has a displayed frame. Start cold samples with
+no popup. Measure from the worker publishing one actionable generation to a DXGI display
+record for a submission containing its enabled Skip and Replace buttons inside the viewport.
+Record both refresh counters and the QPC sample after confirmation. Use the synchronized QPC
+time when the display and synchronization refresh counts match. Otherwise the observation
+time bounds when that frame displayed. Retain missed samples. Report nearest-rank p95 for
+each mode against 50 ms. Every generation must accept Skip and preserve both payloads.
+
 ## Completed-card collapse after telemetry stops (2026-10-18)
 
 `FileOps_ReviewRemediationContracts` includes a private, no-activation production popup whose live
@@ -2874,9 +2884,17 @@ Do not infer denominator publication from a changing operation/subject heading.
 
 Exact no-activation `FileOps_SelectionShapeLocal` and `FileOps_SelectionShapeSmb` cases use raw selected paths, fresh independent fixtures and independently checked destination bytes. The matrix compares one folder with its nine selected files (eight distinct 4 MiB payloads and one empty file). Local Copy covers Manual four, Auto with an inactive Manual one, and Manual one. Real disk-to-SMB covers automatic Copy, explicit host-bridge Copy and managed Move at four. Record `FileOps.SelfTest.SelectionShape`: actual admitted file overlap, resolved budget, discovery duration, payload bytes completed while counting, final counts/bytes, frozen-total growth, content/source preservation and terminal result. Selected-file popup snapshots must reach determinate, closed discovery with the exact total during the transfer. Bridge overlap uses I/O-permit ownership through publication/source cleanup, excluding queued Opening rows; native overlap observes active payload/finalization/publication work. Neither is selected-root thread count.
 
-For `FileOps_SelectionShapeSmb`, set `REDSALAMANDER_FILEOPS_COMPARE_SMB_SELECTION_ROUTES=1` to compare equal-shape Copy in both route orders. The paired mode runs automatic and forced Bridge admission on fresh folder and selected-leaf fixtures. Verify the admitted route using the Bridge stage count and the `SMB Copy route sample` trace rows. Automatic selected-leaf admission can choose Bridge. Native collected Copy requires fixed-drive parents, so register its SMB lane as unavailable until the route is eligible.
+For `FileOps_SelectionShapeSmb`, set `REDSALAMANDER_FILEOPS_COMPARE_SMB_SELECTION_ROUTES=1` to compare equal-shape Copy in both route orders. The paired mode runs automatic and forced Bridge admission on fresh folder and selected-leaf fixtures. Verify the admitted route using the Bridge stage count and the `SMB Copy route sample` trace rows. Automatic selected-leaf admission can choose Bridge.
 
-For process-scoped open counts, join Windows kernel Create events to the exact self-test PID, owned SMB paths and UTC start and end times in the sample rows. Pilot the capture with two opens of an owned file and verify that the measurement has no lost events. Count the client create/open requests inside the transfer interval, excluding seeding, readback and cleanup. SMB2 wire requests, server-side activity and offload require separate measurements.
+Set `REDSALAMANDER_FILEOPS_COMPARE_SMB_COLLECTION=1` with exact
+`FileOps_SmbBridgeNestedCopy` on a registered Windows loopback NTFS test directory.
+Use fresh 128-file merges with zero and ten direct-child collisions, running inline and
+collected Native Copy in both orders. Require the expected deferred count. Record the independent
+files ready before the first question, task completion, and exact file results. The same case verifies
+Replace, a same-size and same-date replacement of the incumbent, and Cancel against real
+SMB identities. Keep the separate weak-identity share results with their original routes.
+
+For process-scoped open counts, join Windows kernel Create events to the exact self-test PID, owned SMB paths and UTC start and end times in the sample rows. Pilot the capture with two opens of an owned file and verify that the measurement has no lost events. Count client create/open requests inside the transfer interval, including exact ancestor paths used for directory proof. Compare timings from runs without the trace as well. SMB2 wire requests, server-side activity and offload require separate measurements.
 
 `FileOps.Discovery.SelectedFiles` measures the fresh selected-file metadata phase and the number counted. `FileOps.SelfTest.SelectedFilesConvergence` exercises 4,097 selected local files (4,096 empty and one 8 MiB payload): exact totals must close within two seconds on the qualified machine, before any payload bytes. Duplicate-report and changed-size protocol controls must respectively preserve the frozen denominator and withdraw byte certainty without reopening discovery. Cancellation must preserve every source and leave no staging debris. These controls do not stand in for an actual source mutation.
 

@@ -3858,15 +3858,9 @@ void FolderWindow::FileOperationState::RequestActionablePromptPresentation() noe
 
 std::optional<UINT> FolderWindow::FileOperationState::RefreshDeferredTaskPresentation() noexcept
 {
-    if (_actionablePromptPresentationPending.exchange(false, std::memory_order_acq_rel))
-    {
-        EnsurePopupVisible(PopupRevealReason::ActionableTask);
-    }
-    if (_interruptedMoveSummariesPendingPresentation.exchange(false, std::memory_order_acq_rel))
-    {
-        EnsurePopupVisible(PopupRevealReason::InterruptedMoveNotice);
-    }
-    const ULONGLONG nowTick = TaskPresentationNowTick();
+    const bool actionablePrompt = _actionablePromptPresentationPending.exchange(false, std::memory_order_acq_rel);
+    const bool interruptedMove  = _interruptedMoveSummariesPendingPresentation.exchange(false, std::memory_order_acq_rel);
+    const ULONGLONG nowTick     = TaskPresentationNowTick();
     std::optional<ULONGLONG> nextDeadline;
     bool showPopup = false;
 
@@ -3941,11 +3935,24 @@ std::optional<UINT> FolderWindow::FileOperationState::RefreshDeferredTaskPresent
         }
     }
 
-    if (showPopup)
+    const bool updateExistingPrompt = actionablePrompt && _popup;
+    if (actionablePrompt)
+    {
+        EnsurePopupVisible(PopupRevealReason::ActionableTask);
+    }
+    else if (interruptedMove)
+    {
+        EnsurePopupVisible(PopupRevealReason::InterruptedMoveNotice);
+    }
+    else if (showPopup)
     {
         EnsurePopupVisible(PopupRevealReason::RoutineTask);
     }
     FileOperationsPopup::RefreshTelemetry(_popup.get());
+    // The model is ready and the popup has an update region. Submit the decision frame
+    // before waiting for a low-priority WM_PAINT behind other posted messages.
+    if (updateExistingPrompt && _popup)
+        UpdateWindow(_popup.get());
     // x-lifetime#7: the completion-recovery safety net stays armed for as long as work exists, but
     // it wakes every 100 ms only while a fallback completion waits; otherwise once a second. A
     // payload-less completion wake re-arms the fast cadence (FolderWindow::OnFileOperationCompleted).

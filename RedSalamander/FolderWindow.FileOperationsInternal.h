@@ -1860,6 +1860,9 @@ struct FolderWindow::FileOperationState
         struct ConflictPromptState
         {
             uint64_t generation = 0u;
+#ifdef ENABLE_TESTS
+            int64_t readyQpcForSelfTest = 0;
+#endif
             std::optional<size_t> sourceItemIndex;
             // Five primary actions, Retry, and up to four date and size rules.
             static constexpr size_t kMaxActions = 12u;
