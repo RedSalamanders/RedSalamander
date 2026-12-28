@@ -3948,7 +3948,7 @@ std::optional<UINT> FolderWindow::FileOperationState::RefreshDeferredTaskPresent
     {
         EnsurePopupVisible(PopupRevealReason::RoutineTask);
     }
-    FileOperationsPopup::RefreshTelemetry(_popup.get());
+    FileOperationsPopup::RefreshTelemetry(_popup.get(), updateExistingPrompt);
     // The model is ready and the popup has an update region. Submit the decision frame
     // before waiting for a low-priority WM_PAINT behind other posted messages.
     if (updateExistingPrompt && _popup)

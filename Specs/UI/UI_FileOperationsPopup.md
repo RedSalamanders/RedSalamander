@@ -1052,6 +1052,10 @@ coordinate system beneath the hosted controls; replay performs no layout or tree
 The previous prepared frame is released on replacement, theme reset or device-context change.
 A frame from a different context MUST NOT be replayed. Caption GDI drawing and the native failure
 surface remain separate non-client/fallback paths. No second HWND client render target is created.
+The opaque client uses the WindowHost HWND flip-model swap chain. When the host can prepare a
+frame, a new popup requested explicitly or for an actionable decision prepares that complete
+frame before its non-activating reveal. Explicit opening and a newly actionable decision on an
+existing popup can schedule one follow-up paint before returning to the normal telemetry cadence.
 After host device recreation, normal painting MUST replace the consumer's previous context and
 prepared frame, restore readable text and controls, and preserve disclosure actions. Hidden timer
 delivery may update taskbar progress, but MUST NOT submit hosted client frames. Showing the popup
