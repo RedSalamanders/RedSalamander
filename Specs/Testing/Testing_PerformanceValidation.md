@@ -2790,6 +2790,11 @@ Set `REDSALAMANDER_FILEOPS_READY_TO_VISIBLE=1` with the exact no-activation
 Begin warm samples after the existing popup has a displayed frame. Start cold samples with
 no popup. Measure from the worker publishing one actionable generation to a DXGI display
 record for a submission containing its enabled Skip and Replace buttons inside the viewport.
+The timing probe keeps the general self-test JSONL sink off by default. The suite trace
+records every QPC and DXGI witness. Use `--perf` for a separate diagnostic capture and label
+its timing results with the capture mode.
+After observing a matching submission, the test observer requests one-shot 1 ms wakes from a
+high-resolution waitable timer and continues dispatching window messages. [Waitable timer resolution](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw)
 Record both refresh counters and the QPC sample after confirmation. Use the synchronized QPC
 time when the display and synchronization refresh counts match. Otherwise the observation
 time bounds when that frame displayed. When a later matching submission is the first one

@@ -7733,6 +7733,11 @@ struct DiscoveryFixtureSelection final
 
 } // namespace
 
+bool FileOperationsSelfTest::UsesReadyToVisibleProbe(std::wstring_view caseFilter) noexcept
+{
+    return EqualsIgnoreCase(caseFilter, L"FileOps_PopupIdleCadence") && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_READY_TO_VISIBLE") == L"1";
+}
+
 std::vector<std::wstring> FileOperationsSelfTest::BuildRunFilters(const SelfTest::SelfTestOptions& options)
 {
     return BuildRunFiltersImpl(options.caseFilter);
@@ -10311,6 +10316,12 @@ using TickResult = std::optional<bool>;
     ScopedNonActivatingDesktopObserver desktop;
     if (! desktop.Start())
         return reject(L"the no-activation observer could not start");
+    const wil::unique_handle displayTimer{CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE)};
+    if (! displayTimer)
+        return reject(std::format(L"the display observation timer could not start: {}", GetLastError()));
+    const HANDLE displayTimerHandle = displayTimer.get();
+    const LARGE_INTEGER displayRetryDueTime{.QuadPart = -10'000}; // A relative 1 ms wait in 100 ns units.
+
     const auto root   = state.tempRoot / L"ready-to-visible";
     const auto source = root / L"source" / L"collision.bin";
     const auto target = root / L"target" / source.filename();
@@ -10341,8 +10352,11 @@ using TickResult = std::optional<bool>;
     });
 
     constexpr size_t samples = 48u;
-    AppendLog(
-        std::format(L"Ready to visible setup: frequency={}; monitors={}; samplesPerMode={}", frequency.QuadPart, GetSystemMetrics(SM_CMONITORS), samples));
+    AppendLog(std::format(L"Ready to visible setup: frequency={}; monitors={}; samplesPerMode={}; observer=high-resolution-after-submit; perfJsonl={}",
+                          frequency.QuadPart,
+                          GetSystemMetrics(SM_CMONITORS),
+                          samples,
+                          Debug::Perf::HasJsonlOutput()));
     for (const bool warm : {true, false})
     {
         for (size_t sample = 0u; sample < samples; ++sample)
@@ -10430,7 +10444,17 @@ using TickResult = std::optional<bool>;
                     }
                 }
                 if (dispatched == 0u)
-                    static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 1u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
+                {
+                    if (matchingCount == 0u)
+                    {
+                        static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 1u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
+                        continue;
+                    }
+                    // Observe the swap chain before another refresh can replace its display record.
+                    if (! SetWaitableTimerEx(displayTimerHandle, &displayRetryDueTime, 0, nullptr, nullptr, nullptr, 0) ||
+                        MsgWaitForMultipleObjectsEx(1u, &displayTimerHandle, 20u, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
+                        return reject(std::format(L"the display observation timer wait failed: {}", GetLastError()));
+                }
             }
             auto* const task = operations->FindTask(taskId);
             if (! question || ! task || question->readyQpcForSelfTest <= 0 || question->bucket != Task::ConflictBucket::RegularFileExists ||
@@ -10485,7 +10509,7 @@ using TickResult = std::optional<bool>;
 
 [[nodiscard]] bool RunFileOpsPopupIdleCadenceChecks(SelfTestState& state, std::wstring& failureReason) noexcept
 {
-    if (EqualsIgnoreCase(state.runFilter, L"FileOps_PopupIdleCadence") && GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_READY_TO_VISIBLE") == L"1")
+    if (FileOperationsSelfTest::UsesReadyToVisibleProbe(state.runFilter))
         return RunFileOpsReadyToVisibleChecks(state, failureReason);
     using namespace std::chrono_literals;
     using namespace FileOperationsPopupInternal;

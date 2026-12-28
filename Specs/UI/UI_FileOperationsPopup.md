@@ -1056,6 +1056,8 @@ The opaque client uses the WindowHost HWND flip-model swap chain. When the host 
 frame, a new popup requested explicitly or for an actionable decision prepares that complete
 frame before its non-activating reveal. Explicit opening and a newly actionable decision on an
 existing popup can schedule one follow-up paint before returning to the normal telemetry cadence.
+The native scrollbar range is updated only while the bar is visible. The layout restores the
+range for the current viewport when it shows the bar.
 After host device recreation, normal painting MUST replace the consumer's previous context and
 prepared frame, restore readable text and controls, and preserve disclosure actions. Hidden timer
 delivery may update taskbar progress, but MUST NOT submit hosted client frames. Showing the popup

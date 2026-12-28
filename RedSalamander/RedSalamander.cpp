@@ -7816,6 +7816,8 @@ static int RunApplication(HINSTANCE hInstance, int nCmdShow)
 
     if (g_runFileOpsSelfTest || g_runCompareDirectoriesSelfTest || g_runCommandsSelfTest)
     {
+        g_selfTestOptions.capturePerfJsonl =
+            customPerfPath || hasArg(L"--perf") || ! g_runFileOpsSelfTest || ! FileOperationsSelfTest::UsesReadyToVisibleProbe(g_selfTestOptions.caseFilter);
         if (! TryAcquireSelfTestRunMutex())
         {
             return 3;

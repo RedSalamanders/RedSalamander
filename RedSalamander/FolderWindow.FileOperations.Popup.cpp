@@ -6944,15 +6944,16 @@ void FileOperationsPopupInternal::FileOperationsPopupState::UpdateScrollBar(HWND
         return;
     }
 
-    const int viewHeight = std::max(0, static_cast<int>(std::ceil(viewH)));
-    // I63 slice F: while the bar is withheld (a pending automatic resize will make the content fit) the native range
-    // says "fits", so SetScrollInfo cannot show the bar ahead of that resize.
-    const int contentHeightPx = std::max(0, static_cast<int>(std::ceil(_scrollBarVisible ? contentH : std::min(contentH, viewH))));
-
     if (! _scrollBarVisible)
     {
         _scrollPos = 0;
+        return;
     }
+
+    // ShowScrollBar controls visibility. Publish the range only for the visible bar,
+    // after layout has accounted for any pending automatic resize.
+    const int viewHeight      = std::max(0, static_cast<int>(std::ceil(viewH)));
+    const int contentHeightPx = std::max(0, static_cast<int>(std::ceil(contentH)));
 
     SCROLLINFO si{};
     si.cbSize      = sizeof(si);
