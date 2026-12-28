@@ -69,13 +69,19 @@ At 1,000 and 10,000 files, Native Local collection delivered 900 and 9,900 indep
 
 An unelevated copy to a disposable FAT32 volume rejected the 4 GiB file, preserved its original, and delivered the independent sibling. The exFAT task showed both files copied, with the exact large-file length. Its observer timed out before verifying the checksum. The mounted NTFS Move returned the documented linked-ancestor refusal. The checksum replay and mounted NTFS admission still need the owned disks. [Source-bound x64 Release evidence](../../../Measurements/TestRuns/dfad78153d8b/FileOps/2026-12-27_223204_i71_tier1_followup/README.md)
 
+## 28 December desktop and volume replay
+
+The merged test-enabled x64 Release build at `091bbe548` passed New Folder Enter/Escape, Find action buttons, Compare navigation and Viewer same-instance reopen. All four reached their case bodies under the desktop lease and had clean sandbox audits.
+
+exFAT Copy delivered the 4 GiB file and the independent sibling. The source and destination SHA-256 matched, and the destination contained exactly those two files. The mounted NTFS trace recorded 144 verified samples at 1, 128 and 4,096 roots before the local driver deadline interrupted the later loopback controls. The focused 1,024-root native admission replay passed with 48 additional mounted samples across all six routes and zero owned foreground transitions. The disposable disks detached cleanly. [Focused x64 Release evidence](../../../Measurements/TestRuns/091bbe548a09/FileOps/2026-12-28_100022_i71_desktop_and_owned_volumes/README.md)
+
 ## Open qualification
 
 - [ ] Account for PrePush and Full on x64 and ARM64, including Desktop Full and native Windows ARM64 execution. Retain the previous failed and incomplete attempts and their exact receipts. Full stays open and was excluded from the archival change.
 - [ ] Resolve the collected Native SMB lane. Its timing and open counts need an eligible route. The paired Explorer timings and applicable SMB timings and client open counts are recorded above.
 - [ ] Complete the four human translation reviews for `cs-CZ`, `fr-FR`, `ja-JP` and `sk-SK`.
-- [ ] Complete exFAT byte readback and admission on the owned mounted NTFS volume. Reprovision the disposable disks with the Windows helper. FAT32 passed its boundary and independent-sibling checks.
-- [ ] Complete the foreground-dependent New Folder Enter/Escape, Find, Compare and Viewer checks. The recorded attempts stopped at the desktop handoff.
+- [x] Complete exFAT byte readback and admission on the owned mounted NTFS volume. The 1,024-root native case passed, and the separate three-size run preserved the mounted witnesses before its loopback timeout.
+- [x] Complete the foreground-dependent New Folder Enter/Escape, Find, Compare and Viewer checks. All four passed on merged x64 Release.
 - [ ] Obtain oversized or redirected Recycle and cross-export SMB fixtures for Tier 1. Physical MTP and live OneDrive Personal still need their Tier 2 fixtures.
 - [ ] Replay a live disconnect on a weak-identity SMB share. Preserve the controlled UNC and mapped-drive pass evidence and record which identity capabilities the live share provides.
 
