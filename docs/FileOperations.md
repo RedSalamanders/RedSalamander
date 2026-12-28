@@ -421,9 +421,9 @@ dialog counts once. Permanent deletion still requires confirmation.
 - For an online-only file, RedSalamander asks Windows to avoid downloading the contents when checking or deleting it. Windows and the sync service control what happens when the file goes to the Recycle Bin.
 - **Move to Recycle Bin** in ViewerSpace asks before sending the selection to the Windows Recycle Bin. Cancel is the default.
 - **Delete** (`Del` / `F8`) uses the Recycle Bin where supported. When RedSalamander already knows some selected items cannot be recycled, it asks for permanent deletion before starting. On a mixed selection, the question identifies the items to be permanently deleted and gives the number to be recycled. **Cancel** leaves the whole selection in place.
-  A read-only file that can be recycled normally needs no extra approval. If Windows refuses
-  a long path, **Skip** keeps that file and lets the remaining items go to the Recycle Bin.
-  Permanent deletion of that long path requires a separate choice.
+  A read-only file that can be recycled normally needs no extra approval. A refused long path
+  or a sparse or compressed file whose logical size exceeds its volume's capacity gets a
+  separate permanent-delete question. **Skip** keeps that file and continues with the other items.
 
   After a refused Recycle attempt, the original must still be present for permanent deletion to be offered. When Windows specifically reports that the source has no Recycle Bin, the question offers **Permanently delete** and **Cancel**. Approval covers eligible items at that source location for the rest of the task.
   For an item-specific refusal or when the location's availability is unknown, **Skip** keeps the item and continues the task. On an eligible multi-item Delete, **Delete all remaining permanently** can cover later refused items at the same location that pass their own checks. A per-item folder question shows its count and size when they can be determined. Permanent deletion of a folder includes its contents. If a checked item changed after the Recycle refusal, the task keeps it and stops. With **Continue on error** enabled, a refused Recycle attempt leaves the original in place, records the failure and continues. If Windows permanently removes an item while attempting to recycle it, the task records a failed item with its source removed.

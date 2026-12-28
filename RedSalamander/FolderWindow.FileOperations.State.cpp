@@ -9495,6 +9495,46 @@ bool DebugFileOpsConflictActionPolicyCoverageForSelfTest() noexcept
         measurement.SetValue1(runMatrixWorkload() + warmupChecksum);
     }
 
+    std::array<wchar_t, 2> measurePolicy{};
+    if (GetEnvironmentVariableW(L"REDSALAMANDER_FILEOPS_POLICY_1024", measurePolicy.data(), static_cast<DWORD>(measurePolicy.size())) == 1u &&
+        measurePolicy.front() == L'1')
+    {
+        constexpr size_t kRootsPerSample = 1'024u;
+        constexpr size_t kSamples        = 200u;
+        constexpr size_t kBuckets        = static_cast<size_t>(ConflictBucket::Count);
+        std::array<std::pair<size_t, unsigned int>, kRootsPerSample> inputs{};
+        for (size_t root = 0u; root < inputs.size(); ++root)
+        {
+            inputs[root] = {root % kBuckets, static_cast<unsigned int>((root / kBuckets) % 64u)};
+        }
+        std::array<uint64_t, kSamples> durationUs{};
+        std::array<uint64_t, kSamples> checksums{};
+        for (size_t sample = 0u; sample < kSamples; ++sample)
+        {
+            uint64_t checksum = 0u;
+            const auto start  = std::chrono::steady_clock::now();
+            for (size_t root = 0u; root < inputs.size(); ++root)
+            {
+                const auto& [bucket, flags] = inputs[(root + sample) % kRootsPerSample];
+                const auto policy           = buildMatrixPolicy(bucket, flags);
+                checksum +=
+                    policy.actionCount + 17u * policy.primaryActionCount + 31u * policy.overflowActionCount + static_cast<uint64_t>(policy.defaultAction);
+            }
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            durationUs[sample] = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+            checksums[sample]  = checksum;
+        }
+        for (size_t sample = 0u; sample < kSamples; ++sample)
+        {
+            Debug::Perf::Emit(L"FileOps.ConflictPolicy.RootSelectionUs",
+                              L"pre-classified roots, no storage opens",
+                              durationUs[sample],
+                              kRootsPerSample,
+                              checksums[sample],
+                              S_OK);
+        }
+    }
+
     for (size_t bucketIndex = 0u; bucketIndex < static_cast<size_t>(ConflictBucket::Count); ++bucketIndex)
     {
         for (unsigned int flags = 0u; flags < 64u; ++flags)

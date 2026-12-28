@@ -2193,14 +2193,16 @@ consent and cannot consume or create a broader grant. Skip leaves that item in p
 and does not prevent other names from going to the Recycle Bin. Length alone never
 establishes that Recycle failed or that the volume has no Recycle Bin.
 
-Recycle never deletes permanently. Local Recycle runs the Shell's `IFileOperation` without its
-confirmation UI, which would otherwise answer the Shell's own "delete permanently?" question when it
-cannot recycle an item. The Shell offers each item to the progress sink's `PreDeleteItem` with
-`TSF_DELETE_RECYCLE_IF_POSSIBLE` only when it will move it to the Recycle Bin, so the sink refuses
-every item offered without that flag before any mutation. This flag behavior is measured for a
-UNC/SMB share (the loopback administrative-share alias); for a volume without a Recycle Bin or an
-item over the bin quota it is expected, and the backstop below covers a Shell that deletes such an
-item anyway. Only an uncontradicted refusal is a known non-commit with the original
+Recycle requires a recoverable move to the bin. The Local provider calls the Shell through
+`IFileOperation` and the app owns the confirmation. The progress sink refuses any
+`PreDeleteItem` offer without
+`TSF_DELETE_RECYCLE_IF_POSSIBLE`. A flagged offer can still result in a permanent deletion.
+Before calling the Shell, the Local provider refuses regular sparse or compressed files whose
+logical size exceeds the source volume's measured total capacity. It returns `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG`
+with a known non-commit. A batch containing such a file uses the per-item route so this
+refusal carries the exact source and the remaining files can still be recycled.
+The volume capacity is an upper bound. The configured bin quota and other Shell decisions
+require their own evidence. Only an uncontradicted refusal is a known non-commit with the original
 still present. A positive removal result or a Recycle Bin item after a veto makes the
 outcome uncertain. Never offer permanent deletion or replay that operation.
 The provider preserves Shell `COPYENGINE_E_RECYCLE_BIN_NOT_FOUND`, `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG`

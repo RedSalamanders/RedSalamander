@@ -75,6 +75,16 @@ The merged test-enabled x64 Release build at `091bbe548` passed New Folder Enter
 
 exFAT Copy delivered the 4 GiB file and the independent sibling. The source and destination SHA-256 matched, and the destination contained exactly those two files. The mounted NTFS trace recorded 144 verified samples at 1, 128 and 4,096 roots before the local driver deadline interrupted the later loopback controls. The focused 1,024-root native admission replay passed with 48 additional mounted samples across all six routes and zero owned foreground transitions. The disposable disks detached cleanly. [Focused x64 Release evidence](../../../Measurements/TestRuns/091bbe548a09/FileOps/2026-12-28_100022_i71_desktop_and_owned_volumes/README.md)
 
+## 28 December remaining Tier 1 replay
+
+Keep both Reveal focused the exact `report (3).txt` and Compare Directories selected it among the three right-side differences. Both volume shapes passed. The Local safety replay also verified affected-pane refresh, intact selection, same-object and hard-link refusals, case-only Rename rollback, and real ACL denial before and after folder publication.
+
+The oversized sparse Recycle probe exposed a permanent-removal status with no bin entry. The Local provider now refuses sparse or compressed files larger than their source volume before handing them to the Shell. The final Release replay checked the size refusal, one permanent-delete question, Skip, exact retention, and Recycle of the independent sibling. The SMB refusal and bulk resume controls passed.
+
+The registered NAS and Windows loopback covered exact Rename refusal and success according to their identity capabilities, Recycle fallback, nested metadata, and the Bridge replacement race. The raw NAS reader observed 1,000 successful replacing renames with no missing names or partial bytes. Continuous Windows loopback stopped at 21 replacements and retained the final payload. Loopback with a paced reader completed all 1,000. The checked routes and earlier attempts remain in the evidence.
+
+Isolated policy selection over 1,024 pre-classified roots passed its 1 ms p95 target. The separate 50 ms ready-to-display question target still needs readiness and visible-frame timing. The provider tier is pending Tier 1. [Focused x64 Release evidence](../../../Measurements/TestRuns/6d7888dfad56/FileOps/2026-12-28_115126_i71_remaining_tier1/README.md)
+
 ## Open qualification
 
 - [ ] Account for PrePush and Full on x64 and ARM64, including Desktop Full and native Windows ARM64 execution. Retain the previous failed and incomplete attempts and their exact receipts. Full stays open and was excluded from the archival change.
@@ -82,7 +92,7 @@ exFAT Copy delivered the 4 GiB file and the independent sibling. The source and 
 - [ ] Complete the four human translation reviews for `cs-CZ`, `fr-FR`, `ja-JP` and `sk-SK`.
 - [x] Complete exFAT byte readback and admission on the owned mounted NTFS volume. The 1,024-root native case passed, and the separate three-size run preserved the mounted witnesses before its loopback timeout.
 - [x] Complete the foreground-dependent New Folder Enter/Escape, Find, Compare and Viewer checks. All four passed on merged x64 Release.
-- [ ] Obtain oversized or redirected Recycle and cross-export SMB fixtures for Tier 1. Physical MTP and live OneDrive Personal still need their Tier 2 fixtures.
+- [ ] Exercise the Windows bin quota for a file that fits on its source volume, and obtain a redirected Recycle fixture and independent SMB exports for Tier 1. The source-volume-capacity check has focused x64 Release evidence. Physical MTP and live OneDrive Personal still need their Tier 2 fixtures.
 - [ ] Replay a live disconnect on a weak-identity SMB share. Preserve the controlled UNC and mapped-drive pass evidence and record which identity capabilities the live share provides.
 
 **Paused or deferred** · The real disk-full Copy remains paused. Live Google Drive and SharePoint remain deferred. [I0](FileSystem_GoogleDrivePluginPlan_2026-03-08.md) owns deferred Google Drive qualification and [H3](Operation_FileOperations_LaterFeatures_2026-09-05.md) owns deferred OneDrive Business and SharePoint qualification.
@@ -106,7 +116,7 @@ On local disk, use `REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES=1` for the
 ### 1.2 Make results dependable
 
 - [x] **F13, A8** · The clipboard and admission replays checked the one-time Cut gate, cancellation before readiness, and protection for a newer clipboard generation. Change Attributes verified worker cancellation, a quiet no-op and a named warning for failed read-only restoration.
-- [ ] **F16** · Exercise Reveal and Compare on the winning `report (3).txt` after the Keep both race. The race itself passed on one and two volumes, and the exact published path reached the receipt and completed card.
+- [x] **F16** · Reveal focused the winning `report (3).txt` and Compare Directories selected it among the three right-side differences. The exact publication, both original occupants and the prior foreground were verified on one and two volumes. [Focused x64 Release evidence](../../../Measurements/TestRuns/6d7888dfad56/FileOps/2026-12-28_115126_i71_remaining_tier1/README.md)
 
 ### 1.3 Let independent files finish
 
@@ -132,7 +142,7 @@ Leave `hiddenSystemFileDelete`, `hiddenSystemDirectoryDelete`, `hiddenSystemFile
 
 ### 1.5 Prove the whole workflow
 
-- [ ] **A9, F27 checks** · Verify affected-only pane refresh, selection and focus, and distinct `/Docs` and `/docs` where case matters. Measure start and completion at 1,000 and 10,000 items, SMB opens, and 100 collected conflicts. Targets are p95 ≤ 1 ms for policy selection over 1,024 roots and ≤ 50 ms for showing a ready question.
+- [ ] **A9, F27 checks** · The Local safety replay verified affected-pane refresh and retained selection. The isolated 1,024-root policy p95 passed. Verify the remaining focus and case-sensitive paths, including distinct `/Docs` and `/docs` where case matters. Measure start and completion at 1,000 and 10,000 items, SMB opens, and 100 collected conflicts. Targets are p95 ≤ 1 ms for policy selection over 1,024 roots and ≤ 50 ms for showing a ready question.
 - [x] **F22, F23** · Document typed Export and Import admission and the Copy-and-keep-originals choice in the plugin, cloud and S3 guides. Describe the fixed-drive limit on collected Native Copy. The checked guides contain no SMB offload or block-clone claim.
 - [x] Run paired Explorer comparisons for Copy, Move, Rename, Create Folder, Replace, Merge, Recycle and permanent Delete.
 - [ ] Cover both directions among disk, SMB, local sync folders and mounted archives. Reject unsupported directions before work. Mounted 7-Zip is export-only. Pack and Unpack have separate dialogs. Include aliases, links, hard links, hidden children, long paths, Unicode, sparse files, stale destinations, changed permissions, different volumes, disconnected shares and write-protected media.
