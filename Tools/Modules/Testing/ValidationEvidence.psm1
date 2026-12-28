@@ -555,6 +555,7 @@ function Set-RSValidationEntryCheckpoint {
     $entry = @($Run.State.entries | Where-Object id -eq $EntryId)
     if ($entry.Count -ne 1) { throw "Validation run does not contain entry '$EntryId'." }
     $entry[0].status = $Status
+    $entry[0].PSObject.Properties.Remove('promotion_context')
     $entry[0].promotion_digest = if ($null -eq $PromotionDigest -or [string]::IsNullOrEmpty([string]$PromotionDigest)) {
         $null
     } else { [string]$PromotionDigest }
@@ -949,8 +950,7 @@ function Read-RSVerifiedValidationPromotionEvidence {
         throw "Validation origin does not contain one complete contract for '$EntryId'."
     }
     if ($stateEntry[0].status -ne 'promoted' -or
-        $stateEntry[0].promotion_digest -ne $PromotionDigest -or
-        $decisionEntry[0].expected_fingerprint -ne $stateEntry[0].expected_fingerprint) {
+        $stateEntry[0].promotion_digest -ne $PromotionDigest) {
         throw "Validation origin entry '$EntryId' is not consistently promoted."
     }
 
@@ -992,6 +992,26 @@ function Read-RSVerifiedValidationPromotionEvidence {
     $expectedCoverageDigest = Get-RSCanonicalJsonDigest -InputObject $planEntry[0].coverage_contract
     $expectedOutcomeDigest = Get-RSCanonicalJsonDigest -InputObject $planEntry[0].outcome_contract
     $fingerprint = [string]$stateEntry[0].expected_fingerprint
+    $promotionEpoch = [int64]$state.artifact_epoch
+    $promotionReceiptId = $state.build_receipt_id
+    $priorPromotion = $stateEntry[0].PSObject.Properties['promotion_context']
+    if ($null -ne $priorPromotion) {
+        $context = $priorPromotion.Value
+        $priorDecision = Read-RSValidationDecisionRecord -RunDirectory $originRoot `
+            -DecisionDigest $context.decision_digest -SchemaRoot $SchemaRoot
+        $priorEntry = @($priorDecision.entries | Where-Object id -eq $EntryId)
+        if ([int64]$context.artifact_epoch -ge $promotionEpoch -or
+            $priorDecision.plan_digest -ne $state.plan_digest -or $priorDecision.snapshot_id -ne $state.snapshot_id -or
+            $priorEntry.Count -ne 1 -or $priorEntry[0].expected_fingerprint -ne $fingerprint) {
+            throw "Validation prior-epoch decision does not bind '$EntryId'."
+        }
+        $promotionEpoch = [int64]$context.artifact_epoch
+        $promotionReceiptId = $context.build_receipt_id
+        $decision = $priorDecision
+        $decisionEntry = $priorEntry
+    } elseif ($decisionEntry[0].expected_fingerprint -ne $fingerprint) {
+        throw "Validation origin entry '$EntryId' does not match the current decision."
+    }
     if (-not [string]::IsNullOrWhiteSpace($ExpectedEntryFingerprint) -and
         $fingerprint -ne $ExpectedEntryFingerprint) {
         throw "Validation origin fingerprint does not match the current entry '$EntryId'."
@@ -1003,8 +1023,8 @@ function Read-RSVerifiedValidationPromotionEvidence {
             $record.coverage_plan_digest -ne $state.coverage_plan_digest -or
             $record.pre_snapshot_id -ne $state.snapshot_id -or
             $record.post_snapshot_id -ne $state.snapshot_id -or
-            $record.build_receipt_id -ne $state.build_receipt_id -or
-            [int64]$record.artifact_epoch -ne [int64]$state.artifact_epoch -or
+            $record.build_receipt_id -ne $promotionReceiptId -or
+            [int64]$record.artifact_epoch -ne $promotionEpoch -or
             $record.coverage_digest -ne $expectedCoverageDigest -or
             $record.outcome_digest -ne $expectedOutcomeDigest) {
             throw "Validation promotion/evidence binding mismatch for '$EntryId'."
@@ -1037,11 +1057,11 @@ function Read-RSVerifiedValidationPromotionEvidence {
     if (-not [string]::IsNullOrWhiteSpace($ExpectedSnapshotId) -and $state.snapshot_id -ne $ExpectedSnapshotId) {
         throw "Validation origin snapshot does not match the current entry '$EntryId'."
     }
-    if ($ExpectedArtifactEpoch -ge 0 -and [int64]$state.artifact_epoch -ne $ExpectedArtifactEpoch) {
+    if ($ExpectedArtifactEpoch -ge 0 -and $promotionEpoch -ne $ExpectedArtifactEpoch) {
         throw "Validation origin artifact epoch does not match the current entry '$EntryId'."
     }
     if ($null -ne $ExpectedBuildReceipt) {
-        if ($state.build_receipt_id -ne $ExpectedBuildReceipt.receipt_id) {
+        if ($promotionReceiptId -ne $ExpectedBuildReceipt.receipt_id) {
             throw "Validation origin build receipt does not match the current entry '$EntryId'."
         }
         $expectedArtifacts = [ordered]@{}
@@ -1247,6 +1267,7 @@ function Start-RSValidationArtifactMutation {
         if ($stateEntry.Count -eq 1 -and $stateEntry[0].status -eq 'promoted') {
             $stateEntry[0].status = 'invalidated'
             $stateEntry[0].promotion_digest = $null
+            $stateEntry[0].PSObject.Properties.Remove('promotion_context')
             $stateEntry[0].reason_codes = @('ARTIFACT_EPOCH_CHANGED')
         }
     }
@@ -1269,7 +1290,8 @@ function Complete-RSValidationArtifactMutation {
     Assert-RSValidationIdentifier -Id $MutatorEntryId
     if ($Run.State.status -ne 'running' -or
         $Run.State.mutation_state -ne 'mutating' -or
-        [int64]$Run.State.artifact_epoch -ne $ExpectedEpoch) {
+        [int64]$Run.State.artifact_epoch -ne $ExpectedEpoch -or
+        $Decision.snapshot_id -ne $Run.State.snapshot_id -or $Decision.plan_digest -ne $Run.State.plan_digest) {
         throw 'Validation artifact mutation completion does not match the active epoch.'
     }
     $decisionPath = Publish-RSValidationDecisionRecord -RunDirectory $Run.RunDirectory `
@@ -1279,13 +1301,27 @@ function Complete-RSValidationArtifactMutation {
         if ($stateEntry.Count -ne 1) {
             throw "Artifact epoch decision lost entry '$($decisionEntry.id)'."
         }
+        $isMutator = $stateEntry[0].id -eq $MutatorEntryId
+        if (-not $isMutator -and $stateEntry[0].status -eq 'promoted') {
+            # Keep the certificate bound to the immutable decision and receipt that originally produced it.
+            if ($null -eq $stateEntry[0].PSObject.Properties['promotion_context']) {
+                $stateEntry[0] | Add-Member -NotePropertyName promotion_context -NotePropertyValue ([pscustomobject]@{
+                    artifact_epoch = $ExpectedEpoch - 1L
+                    build_receipt_id = $Run.State.build_receipt_id
+                    decision_digest = $Run.State.decision_digest
+                })
+            }
+            continue
+        }
+        if (-not $isMutator -and $stateEntry[0].status -notin @('pending', 'invalidated', 'reused')) { continue }
         $stateEntry[0].decision = 'execute'
-        $stateEntry[0].status = if ($stateEntry[0].id -eq $MutatorEntryId) { 'running' } else { 'pending' }
+        $stateEntry[0].status = if ($isMutator) { 'running' } else { 'pending' }
         $stateEntry[0].reason_codes = @($decisionEntry.reason_codes)
         $stateEntry[0].expected_fingerprint = $decisionEntry.expected_fingerprint
         $stateEntry[0].origin_run_id = $null
         $stateEntry[0].origin_evidence_digest = $null
         $stateEntry[0].promotion_digest = $null
+        $stateEntry[0].PSObject.Properties.Remove('promotion_context')
     }
     $Run.State.snapshot_id = $Decision.snapshot_id
     $Run.State.build_receipt_id = $BuildReceipt.receipt_id

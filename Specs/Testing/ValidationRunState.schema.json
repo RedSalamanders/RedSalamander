@@ -42,7 +42,17 @@
         "expected_fingerprint": { "$ref": "#/definitions/digest" },
         "origin_run_id": { "anyOf": [{ "$ref": "#/definitions/runId" }, { "type": "null" }] },
         "origin_evidence_digest": { "anyOf": [{ "$ref": "#/definitions/digest" }, { "type": "null" }] },
-        "promotion_digest": { "anyOf": [{ "$ref": "#/definitions/digest" }, { "type": "null" }] }
+        "promotion_digest": { "anyOf": [{ "$ref": "#/definitions/digest" }, { "type": "null" }] },
+        "promotion_context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["artifact_epoch", "build_receipt_id", "decision_digest"],
+          "properties": {
+            "artifact_epoch": { "type": "integer", "minimum": 0 },
+            "build_receipt_id": { "$ref": "#/definitions/digest" },
+            "decision_digest": { "$ref": "#/definitions/digest" }
+          }
+        }
       }
     }
   }

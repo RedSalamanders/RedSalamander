@@ -24,11 +24,12 @@ function Update-RSEvidenceDecisionDigest([object]$Decision) {
     return $Decision
 }
 
-function New-RSEvidenceFixture([string]$Root, [string]$RunId = '20260813T120000Z-42-0123456789abcdef0123456789abcdef', [string]$RequestedSuite = 'Full', [switch]$Cacheable) {
+function New-RSEvidenceFixture([string]$Root, [string]$RunId = '20260813T120000Z-42-0123456789abcdef0123456789abcdef',
+        [string]$RequestedSuite = 'Full', [switch]$Cacheable, [object[]]$AdditionalEntry = @()) {
     $execution = New-RSTestRunPlanEntry -Id 'tooling.pester' -Name 'Tooling' -Kind Pester `
         -Path (Join-Path $repoRoot 'Tools\Tests')
     if ($Cacheable) { $execution.CachePolicy = 'ExactArtifact' }
-    $plan = New-RSValidationPlan -RepoRoot $repoRoot -RequestedSuite $RequestedSuite -Entries @($execution)
+    $plan = New-RSValidationPlan -RepoRoot $repoRoot -RequestedSuite $RequestedSuite -Entries (@($execution) + $AdditionalEntry)
     $entry = $plan.entries[0]
     $snapshot = [pscustomobject]@{ snapshot_id = 'a' * 64 }
     $fingerprint = 'b' * 64
@@ -36,10 +37,10 @@ function New-RSEvidenceFixture([string]$Root, [string]$RunId = '20260813T120000Z
         schema = 'red-salamander.validation-plan-decision.v1'; canonicalization = 'rs-canonical-json-v1'
         decision_digest = 'c' * 64; planner_mode = 'shadow'; snapshot_id = $snapshot.snapshot_id
         plan_digest = $plan.plan_digest; changed_paths = @(); matched_impact_rules = @(); advisory_build_action = 'none'
-        entries = @([pscustomobject][ordered]@{
-                id = $entry.id; ordinal = 0L; affected = $false; matched_impact_tags = @(); decision = 'EXECUTE'
+        entries = @(for ($ordinal = 0; $ordinal -lt $plan.entries.Count; $ordinal++) { [pscustomobject][ordered]@{
+                id = $plan.entries[$ordinal].id; ordinal = $ordinal; affected = $false; matched_impact_tags = @(); decision = 'EXECUTE'
                 reason_codes = @('FORCED'); expected_fingerprint = $fingerprint; origin_run_id = $null; origin_evidence_digest = $null
-            })
+            } })
         estimated_fresh_duration_ms = 0L; estimated_executed_duration_ms = 0L; estimated_avoided_duration_ms = 0L
     }
     $decision = Update-RSEvidenceDecisionDigest -Decision $decision
@@ -467,6 +468,44 @@ Describe 'Operation Startrail provisional evidence and promotion barriers' {
                 Publish-RSValidationDecisionRecord -RunDirectory $fixture.Run.RunDirectory `
                     -Decision $fixture.Decision -SchemaRoot $fixture.Run.SchemaRoot
             }) | Should Be $true
+    }
+
+    It 'preserves disjoint promotions across two mutators with their original verified receipt and decision' {
+        $entries = foreach ($id in @('tooling.writer-first','tooling.writer-second','tooling.reader')) {
+            New-RSTestRunPlanEntry -Id $id -Name $id -Kind Pester -Path (Join-Path $repoRoot 'Tools/Tests')
+        }
+        $entries[2].ArtifactReadIds = @('artifact.second')
+        $fixture = New-RSEvidenceFixture -Root (Join-Path $TestDrive 'serial-writers') -AdditionalEntry $entries
+        $initial = Publish-RSEvidenceFixturePass -Fixture $fixture
+        $sourceEntry = $fixture.Entry.id
+        foreach ($index in 0..1) {
+            $writer = $entries[$index]
+            $artifact = @('artifact.first','artifact.second')[$index]
+            $epoch = Start-RSValidationArtifactMutation -Run $fixture.Run -Plan $fixture.Plan -WrittenArtifactId $artifact
+            $nextDecision = $fixture.Decision | ConvertTo-Json -Depth 30 | ConvertFrom-Json
+            foreach ($row in $nextDecision.entries) { $row.expected_fingerprint = ([string]($index + 2)) * 64 }
+            $nextDecision = Update-RSEvidenceDecisionDigest $nextDecision
+            $receipt = [pscustomobject]@{ receipt_id = ([string]($index + 4)) * 64; outputs = $fixture.Receipt.outputs }
+            [void](Complete-RSValidationArtifactMutation -Run $fixture.Run -Decision $nextDecision -BuildReceipt $receipt `
+                -MutatorEntryId $writer.Id -ExpectedEpoch $epoch)
+            $fixture.Entry = $fixture.Plan.entries | Where-Object id -eq $writer.Id
+            $fixture.Fingerprint = ($nextDecision.entries | Where-Object id -eq $writer.Id).expected_fingerprint
+            $fixture.Receipt = $receipt
+            [void](Publish-RSEvidenceFixturePass $fixture)
+            if ($index -eq 0) {
+                $fixture.Entry = $fixture.Plan.entries | Where-Object id -eq $entries[2].Id
+                [void](Publish-RSEvidenceFixturePass $fixture)
+            }
+        }
+        $state = Get-Content -Raw (Join-Path $fixture.Run.RunDirectory 'run-state.json') | ConvertFrom-Json
+        ($state.entries | Where-Object id -eq $sourceEntry).promotion_digest | Should Be $initial.Promotion.promotion_digest
+        ($state.entries | Where-Object id -eq $entries[0].Id).status | Should Be 'promoted'
+        ($state.entries | Where-Object id -eq $entries[2].Id).status | Should Be 'pending'
+        ($state.entries | Where-Object id -eq $entries[2].Id).promotion_digest | Should BeNullOrEmpty
+        $origin = @{ OriginRunDirectory = $fixture.Run.RunDirectory; EntryId = $sourceEntry
+            PromotionDigest = $initial.Promotion.promotion_digest; SchemaRoot = $fixture.Run.SchemaRoot }
+        (Read-RSVerifiedValidationPromotionEvidence @origin).Promotion.artifact_epoch | Should Be 0
+        (Test-RSEvidenceActionThrows { Read-RSVerifiedValidationPromotionEvidence @origin -ExpectedArtifactEpoch 2 }) | Should Be $true
     }
 
     It 'accepts only exact promoted origin evidence and materializes direct resume provenance' {

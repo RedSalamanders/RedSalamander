@@ -1,8 +1,57 @@
-# Prepares the complete vcpkg checkout that a pinned DxUi's vcpkg-install.ps1 restores with. The same file is in
-# RedXe, RedPrism, RedTilde, RedMonitor and RedSalamander; it moves to the shared toolchain home with CV-5-07 and
-# is unnecessary once every DxUi pin holds DxUi's own complete-clone installer. ASCII only; parses in Windows
-# PowerShell 5.1.
+# Compatibility bootstrap for the pinned DxUi installer. It prepares the complete vcpkg checkout
+# consumed during the restore. ASCII only; parses in Windows PowerShell 5.1.
 Set-StrictMode -Version Latest
+
+function Assert-VcpkgCheckoutPlainPath([string] $Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    for ($cursor = $full; $cursor; $cursor = [IO.Path]::GetDirectoryName($cursor)) {
+        try { $attributes = [IO.File]::GetAttributes($cursor) }
+        catch [IO.FileNotFoundException] { continue }
+        catch [IO.DirectoryNotFoundException] { continue }
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse path refused: $cursor" }
+    }
+    return $full
+}
+
+function Select-VcpkgCheckoutCommit([string] $Root, [string] $Commit) {
+    if (-not (& git.exe -C $Root rev-parse --verify --quiet "$Commit^{commit}")) {
+        & git.exe -C $Root fetch origin $Commit
+        if ($LASTEXITCODE -ne 0) { throw "Unable to fetch pinned vcpkg commit $Commit." }
+    }
+    & git.exe -C $Root checkout --detach --quiet $Commit
+    if ($LASTEXITCODE -ne 0) { throw "Unable to check out pinned vcpkg commit $Commit." }
+}
+
+function Publish-VcpkgSourceCheckout([string] $Root, [string] $Repository, [string] $Commit) {
+    $parent = Split-Path -Parent $Root
+    [void][IO.Directory]::CreateDirectory($parent)
+    $stage = Assert-VcpkgCheckoutPlainPath (Join-Path $parent ('~v' + [guid]::NewGuid().ToString('N').Substring(0,12)))
+    [void](New-Item -ItemType Directory -Path $stage -ErrorAction Stop)
+    try {
+        & git.exe -c core.longpaths=true clone -c core.longpaths=true --no-checkout $Repository $stage
+        if ($LASTEXITCODE -ne 0) { throw "git clone failed with exit code $LASTEXITCODE." }
+        Select-VcpkgCheckoutCommit $stage $Commit
+        $head = & git.exe -C $stage rev-parse HEAD
+        if ($LASTEXITCODE -ne 0 -or $head -cne $Commit) { throw 'The staged vcpkg checkout has the wrong commit.' }
+        $dirty = & git.exe -C $stage --no-optional-locks status --porcelain
+        if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'The staged vcpkg checkout could not be verified clean.' }
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                [IO.Directory]::Move((Assert-VcpkgCheckoutPlainPath $stage), (Assert-VcpkgCheckoutPlainPath $Root))
+                $stage = $null
+                break
+            } catch [IO.IOException] {
+                if ($attempt -ge 10 -or ($_.Exception.GetBaseException().HResult -band 0xffff) -notin @(32, 33)) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    } finally {
+        if ($stage -and (Test-Path -LiteralPath $stage)) {
+            try { Remove-Item -LiteralPath (Assert-VcpkgCheckoutPlainPath $stage) -Recurse -Force -ErrorAction Stop }
+            catch { Write-Warning "Could not remove the failed vcpkg stage '$stage': $($_.Exception.Message)" }
+        }
+    }
+}
 
 function Initialize-VcpkgToolCheckout {
     <#
@@ -15,7 +64,8 @@ function Initialize-VcpkgToolCheckout {
     GIT_INDEX_FILE. Without SystemRoot that Git resolves no host, so a blob a partial clone left on the server fails
     the restore with "Could not resolve host: github.com". Call this with that installer's <OutputRoot>\vcpkg-tool
     before running it: it clones completely, or completes an earlier partial clone in place, and checks out the
-    pinned commit. It never deletes anything and refuses a checkout of another repository.
+    pinned commit. A fresh clone is staged, verified and published by rename. A failed
+    attempt cleans up its own stage and preserves an existing checkout.
     .PARAMETER ToolIdentityPath
     The vcpkg-tool.json that names the vcpkg repository URL and full commit.
     .PARAMETER ToolRoot
@@ -31,14 +81,14 @@ function Initialize-VcpkgToolCheckout {
     if ([string]::IsNullOrWhiteSpace($repository) -or $commit -notmatch '^[0-9a-f]{40}$') {
         throw "$ToolIdentityPath must contain a repository URL and a full 40-character commit hash."
     }
-    $root = [IO.Path]::GetFullPath($ToolRoot)
-    if (-not (Test-Path -LiteralPath (Join-Path $root '.git') -PathType Container)) {
+    $root = Assert-VcpkgCheckoutPlainPath $ToolRoot
+    $gitDirectory = Assert-VcpkgCheckoutPlainPath (Join-Path $root '.git')
+    if (-not [IO.Directory]::Exists($gitDirectory)) {
         if (Test-Path -LiteralPath $root) { throw "The managed vcpkg path exists but is not a Git checkout: $root" }
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $root) | Out-Null
         Write-Host "Cloning the complete vcpkg checkout into $root" -ForegroundColor Cyan
-        # Set only this managed checkout: deep consumer output roots may exceed the traditional Win32 path limit.
-        & git.exe clone -c core.longpaths=true --no-checkout $repository $root
-        if ($LASTEXITCODE -ne 0) { throw "git clone failed with exit code $LASTEXITCODE." }
+        Publish-VcpkgSourceCheckout $root $repository $commit
+        $global:LASTEXITCODE = 0
+        return
     } else {
         $origin = & git.exe -C $root remote get-url origin
         if ($LASTEXITCODE -ne 0 -or ([string]$origin).TrimEnd('/') -ne $repository.TrimEnd('/')) {
@@ -59,12 +109,7 @@ function Initialize-VcpkgToolCheckout {
     }
     if ((& git.exe -C $root rev-parse --verify --quiet HEAD) -ne $commit) {
         # The default branch normally holds the pinned commit; fetch it, with its history, only when it is missing.
-        if (-not (& git.exe -C $root rev-parse --verify --quiet "$commit^{commit}")) {
-            & git.exe -C $root fetch origin $commit
-            if ($LASTEXITCODE -ne 0) { throw "Unable to fetch pinned vcpkg commit $commit." }
-        }
-        & git.exe -C $root checkout --detach --quiet $commit
-        if ($LASTEXITCODE -ne 0) { throw "Unable to check out pinned vcpkg commit $commit." }
+        Select-VcpkgCheckoutCommit $root $commit
     }
     $global:LASTEXITCODE = 0
 }

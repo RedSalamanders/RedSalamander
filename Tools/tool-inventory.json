@@ -760,7 +760,7 @@
       ],
       "sideEffects": [
         "Explicit restore and provenance functions write guarded repository build outputs; identity reads are read-only",
-        "A failed restore removes only the partial source checkout it created, beneath the guarded dependency root",
+        "A cross-platform source mutex fences staged DxUi checkouts and atomic publication; a failed restore removes only its owned stage",
         "Evaluates the selected consumer profile and temporarily forwards its compiler host to the canonical identity probe, restoring the caller environment on success or failure",
         "Optional SDK artifact checks independently select native MSBuild, authenticate original SDK inputs and hold/release a guarded reader",
         "SDK package staging copies verified module provenance and the complete SDK licenses"
@@ -2335,7 +2335,7 @@
       "kind": "module",
       "visibility": "internal",
       "lifecycle": "active",
-      "purpose": "Prepare the complete vcpkg checkout the pinned DxUi installer restores with: clone without a blob filter, complete an earlier partial or shallow clone in place, and select the commit the pinned source's vcpkg-tool.json names, refusing another repository. It is the consumers' byte-identical shared copy and calls Git directly, so the DxUi restore runs it in the contained child process that runs the pinned installer.",
+      "purpose": "Prepare the complete vcpkg checkout the pinned DxUi installer restores with: stage and verify fresh clones, complete an earlier partial clone in place, and select the exact commit named by vcpkg-tool.json. The DxUi restore uses a contained child process for its Git calls.",
       "usage": "Run by Restore-RSDxUiDependency in a contained child PowerShell immediately before the pinned DxUi vcpkg-install.ps1 runs with the same output root.",
       "usedBy": [
         "Tools/Modules/Build/DxUiDependency.psm1",
@@ -2346,7 +2346,7 @@
         "Network access to the pinned vcpkg repository for a first clone or a completion"
       ],
       "sideEffects": [
-        "Clones, fetches into, completes and checks out the managed vcpkg checkout beneath the DxUi dependency output root; never deletes files or changes user or global Git configuration"
+        "Publishes a verified fresh vcpkg checkout under the dependency output root, removes only its owned staging directory on failure, and completes earlier partial clones in place"
       ],
       "outputs": [
         "A complete, clean vcpkg checkout at the pinned commit"
@@ -2847,7 +2847,7 @@
       ],
       "sideEffects": [
         "Creates immutable run records, decision-digest files, and flushed content-bound result artifacts under X:/RedSalamander.Perf/evidence",
-        "Atomically replaces run-state.json across stable, mutating, and interrupted states",
+        "Atomically replaces run-state.json across stable, mutating, and interrupted states, preserving the original epoch bindings for disjoint promotions",
         "Reads, rehashes, and semantically verifies promoted local evidence for Resume, summaries, scheduling history, and prune provenance",
         "Explicit prune application can remove only identity-matching validated unreferenced inactive run directories"
       ],

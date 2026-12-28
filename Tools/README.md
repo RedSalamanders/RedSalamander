@@ -325,7 +325,9 @@ The source and compiler/SDK/CRT-isolated outputs stay under `.build/dependencies
 managed source rejects build/test reuse. The optional newer-version notice never edits the lock; a validated candidate
 is yellow and prints the normal update command plus its `-UpdateOnly` alternative. A candidate without a successful
 completed DxUi validation is red and must remain pinned.
-New managed clones enable Git long paths for metadata creation and persist them locally before checkout; user/global Git settings are unchanged.
+New managed clones enable Git long paths for metadata creation and persist them locally before checkout.
+Both architectures share a source mutex. The tool stages and verifies each fresh DxUi and vcpkg checkout
+before publication, so a failed attempt can be retried.
 The vcpkg safety data checks need the normal DxUi restore and locally available Git objects for the exact
 `vcpkg.json` `builtin-baseline`, using Git with `--no-lazy-fetch` support. Only executing data cases materialize the
 required version database and ARM64 AWS port files into an owned TestSandbox fixture. They verify each materialized blob

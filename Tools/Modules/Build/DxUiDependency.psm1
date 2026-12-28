@@ -123,10 +123,7 @@ function Invoke-RSDxUiRestoreProcess {
 }
 
 function Install-RSDxUiPinnedSource {
-    <# Clones the library at exactly Commit into Source, with Git long paths and without the paths the restore does not need
-       (RSDxUiSparseCheckoutPatterns). Private: Restore-RSDxUiDependency passes the lock's repository, and the restore test
-       passes a local origin from a deep root. A failure removes the partial checkout this call created, so the next restore
-       clones again instead of reusing a half-written source that fails its clean-source check. #>
+    <# Stages and verifies the exact sparse checkout before publishing the canonical source directory. #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$RepoRoot,
@@ -134,37 +131,71 @@ function Install-RSDxUiPinnedSource {
         [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Commit,
         [Parameter(Mandatory)][string]$Source
     )
-    [void](New-Item -ItemType Directory -Path (Split-Path -Parent $Source) -Force)
+    $guard = '.build/dependencies/DxUi'
+    $Source = Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot $guard -Path $Source
+    $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Source.ToUpperInvariant())))
+    $mutex = [Threading.Mutex]::new($false, "Global\RedSalamander.DxUiSource.$key")
+    $locked = $false
     try {
-        # A consumer root can be deep enough that library paths, and Git's own template hooks, pass MAX_PATH. Two settings
-        # serve two moments: the process-level -c covers `git init`, which copies the hooks before the new repository's
-        # configuration exists, and clone's own -c stores the setting in that configuration for every later git command on
-        # this checkout (the clean-source check). No user or global Git configuration changes.
-        Invoke-RSDxUiRestoreProcess $RepoRoot 'git.exe' @('-c', 'core.longpaths=true', 'clone', '-c', 'core.longpaths=true', '--no-checkout', $Repository, $Source)
-        Invoke-RSDxUiRestoreProcess $RepoRoot 'git.exe' (@('-C', $Source, 'sparse-checkout', 'set', '--no-cone') + $script:RSDxUiSparseCheckoutPatterns)
-        Invoke-RSDxUiRestoreProcess $RepoRoot 'git.exe' @('-C', $Source, '-c', 'core.longpaths=true', 'checkout', '--detach', $Commit)
-        # git checkout can name files it could not write and still exit 0; the status shows each as a deletion.
-        $statusResult = Invoke-RSDxUiSourceGitCapture -WorkingDirectory $RepoRoot `
-            -Arguments @('-C', $Source, '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal')
-        $dirty = @($statusResult.StdOut)
-        if ($statusResult.ExitCode -ne 0 -or $dirty.Count -gt 0) {
-            throw "The DxUi checkout is incomplete: $($dirty.Count) path(s) were not written, such as '$($dirty | Select-Object -First 1)'."
+        try { $locked = $mutex.WaitOne([TimeSpan]::FromMinutes(15)) }
+        catch [Threading.AbandonedMutexException] { $locked = $true }
+        if (-not $locked) { throw "Timed out waiting for the pinned DxUi source at '$Source'." }
+        if (Test-Path -LiteralPath $Source) { return }
+        $parent = Split-Path -Parent $Source
+        [void](Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot $guard -Path $parent -CreateDirectory)
+        $stage = Join-Path $parent ('~' + [guid]::NewGuid().ToString('N').Substring(0,12))
+        [void](Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot $guard -Path $stage)
+        # New-Item without -Force claims a previously absent path before Git may write to it.
+        [void](New-Item -ItemType Directory -Path $stage -ErrorAction Stop)
+        try {
+            # A consumer root can be deep enough that library paths, and Git's own template hooks, pass MAX_PATH. Two settings
+            # serve two moments: the process-level -c covers `git init`, which copies the hooks before the new repository's
+            # configuration exists, and clone's own -c stores the setting in that configuration for every later git command on
+            # this checkout (the clean-source check). No user or global Git configuration changes.
+            Invoke-RSDxUiRestoreProcess $RepoRoot 'git.exe' @('-c', 'core.longpaths=true', 'clone', '-c', 'core.longpaths=true', '--no-checkout', $Repository, $stage)
+            Invoke-RSDxUiRestoreProcess $RepoRoot 'git.exe' (@('-C', $stage, 'sparse-checkout', 'set', '--no-cone') + $script:RSDxUiSparseCheckoutPatterns)
+            Invoke-RSDxUiRestoreProcess $RepoRoot 'git.exe' @('-C', $stage, '-c', 'core.longpaths=true', 'checkout', '--detach', $Commit)
+            $head = Invoke-RSDxUiSourceGitCapture -WorkingDirectory $RepoRoot -Arguments @('-C', $stage, 'rev-parse', 'HEAD')
+            if ($head.ExitCode -ne 0 -or ($head.StdOut -join '').Trim() -cne $Commit) { throw 'The staged DxUi checkout does not match the product pin.' }
+            # git checkout can name files it could not write and still exit 0; the status shows each as a deletion.
+            $statusResult = Invoke-RSDxUiSourceGitCapture -WorkingDirectory $RepoRoot `
+                -Arguments @('-C', $stage, '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal')
+            $dirty = @($statusResult.StdOut)
+            if ($statusResult.ExitCode -ne 0 -or $dirty.Count -gt 0) {
+                throw "The DxUi checkout is incomplete: $($dirty.Count) path(s) were not written, such as '$($dirty | Select-Object -First 1)'."
+            }
+            foreach ($required in $script:RSDxUiRequiredSourcePaths) {
+                if (-not (Test-Path -LiteralPath (Join-Path $stage $required))) {
+                    throw "The sparse DxUi checkout lacks '$required'; its patterns must keep everything the restore and the build read."
+                }
+            }
+            for ($attempt = 1; ; $attempt++) {
+                [void](Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot $guard -Path $stage)
+                [void](Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot $guard -Path $Source)
+                try {
+                    [IO.Directory]::Move($stage, $Source)
+                    $stage = $null
+                    break
+                }
+                catch [IO.IOException] {
+                    if ($attempt -ge 10 -or ($_.Exception.GetBaseException().HResult -band 0xffff) -notin @(32, 33)) { throw }
+                    Start-Sleep -Milliseconds 100
+                }
+            }
         }
-        foreach ($required in $script:RSDxUiRequiredSourcePaths) {
-            if (-not (Test-Path -LiteralPath (Join-Path $Source $required))) {
-                throw "The sparse DxUi checkout lacks '$required'; its patterns must keep everything the restore and the build read."
+        finally {
+            if ($stage) {
+                try {
+                    $guarded = Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot $guard -Path $stage
+                    if (Test-Path -LiteralPath $guarded) { Remove-Item -LiteralPath $guarded -Recurse -Force -ErrorAction Stop }
+                }
+                catch { Write-Warning "Could not remove the DxUi staging directory '$stage'. $($_.Exception.Message)" }
             }
         }
     }
-    catch {
-        $failure = $_
-        # Remove only what this call created, and only beneath the guarded dependency root.
-        try {
-            $guarded = Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot '.build/dependencies/DxUi' -Path $Source
-            if (Test-Path -LiteralPath $guarded) { Remove-Item -LiteralPath $guarded -Recurse -Force -ErrorAction Stop }
-        }
-        catch { Write-Warning "The partial DxUi checkout could not be removed; delete '$Source' before restoring again. $($_.Exception.Message)" }
-        throw $failure
+    finally {
+        if ($locked) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
     }
 }
 
@@ -236,7 +267,8 @@ function Restore-RSDxUiDependency {
         Assert-RSNoResidualArtifactToolProcesses -RepoRoot $RepoRoot -Scope $scope
         $dependency = Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot '.build/dependencies/DxUi' `
             -Path (Join-Path $RepoRoot '.build/dependencies/DxUi') -CreateDirectory
-        $source = Get-DxUiSourcePath -DependencyRoot $dependency -Commit $pin.commit
+        $source = Resolve-RSGuardedRepositoryPath -RepoRoot $RepoRoot -GuardedRelativeRoot '.build/dependencies/DxUi' `
+            -Path (Get-DxUiSourcePath -DependencyRoot $dependency -Commit $pin.commit)
         if (-not (Test-Path -LiteralPath $source)) {
             Install-RSDxUiPinnedSource -RepoRoot $RepoRoot -Repository "$($pin.repository).git" -Commit $pin.commit -Source $source
         }
@@ -287,7 +319,7 @@ function Restore-RSDxUiDependency {
         # The pinned installer clones vcpkg with --filter=blob:none unless its output root already holds a clean checkout
         # at the commit its vcpkg-tool.json names. vcpkg cannot read that partial clone: it extracts versioned ports with
         # Git in an environment holding only GIT_INDEX_FILE, which resolves no host ("Could not resolve host"). Prepare
-        # the complete checkout first. The helper is the consumers' shared copy and calls Git directly, so it runs in the
+        # the complete checkout first. The compatibility helper calls Git directly, so it runs in the
         # same contained, logged child process as the pinned installer rather than in this module.
         $quote = { param([string]$Value) "'" + $Value.Replace("'", "''") + "'" }
         $checkout = 'Import-Module -Name {0} -ErrorAction Stop; Initialize-VcpkgToolCheckout -ToolIdentityPath {1} -ToolRoot {2}' -f `

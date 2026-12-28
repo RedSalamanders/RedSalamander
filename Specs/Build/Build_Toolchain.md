@@ -260,15 +260,18 @@ measurements, specifications and gallery sheets are most of the library's tracke
 interface. Omitted paths are not deletions, so the clean-source check still holds. After checkout the restore requires a
 clean status (a checkout can name files it could not write and still exit 0) and the paths restore and build read
 (`capabilities.json`, `vcpkg-install.ps1`, `vcpkg-tool.json`, `Tools/ConsumerBuild.psm1`, `Build/DxUi.Consumer.props`/`.targets`,
-`src/DxUi.vcxproj`, `include`). A restore that fails removes only the partial checkout it created, beneath the guarded
-dependency root, so the next run clones again. A restore test from a 160-character root, where a kept library file's
+`src/DxUi.vcxproj`, `include`). A Windows global source mutex coordinates both architectures for the same destination.
+Restore verifies a sibling staging checkout and renames it into place atomically, retrying transient sharing violations.
+A failure removes only that attempt's stage beneath the guarded dependency root. A restore test from a 160-character root, where a kept library file's
 restored path passes MAX_PATH, covers all of it. Long paths do not lift the 258-character Win32 limit on a current
 directory, which `git -C` needs, so the checkout directory (the consumer root plus 72 characters) must stay within it: a
 root of at most 186 characters.
 
 Before the pinned `vcpkg-install.ps1` runs, the restore prepares the complete vcpkg checkout it restores with,
 `<output>/vcpkg-tool` at the repository and commit of the pinned source's `vcpkg-tool.json`
-(`Initialize-VcpkgToolCheckout` in `Tools/Modules/Build/VcpkgToolCheckout.psm1`). The pinned installer otherwise clones
+(`Initialize-VcpkgToolCheckout` in `Tools/Modules/Build/VcpkgToolCheckout.psm1`). A fresh tool clone is staged until
+the exact pinned worktree is clean. A failed stage is removed and the managed path stays available for retry.
+The pinned installer otherwise clones
 vcpkg with `--filter=blob:none`, and vcpkg cannot read a partial clone: it extracts each versioned port with `git
 read-tree` and `git checkout-index` in an environment that holds only `GIT_INDEX_FILE`, where Git resolves no host, so a
 blob left on the server fails the restore ("Could not resolve host: github.com"; first seen on 2026-11-18, when upstream

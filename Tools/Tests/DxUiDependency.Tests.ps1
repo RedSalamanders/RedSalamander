@@ -623,6 +623,7 @@ Describe 'Lighter DxUi source restore' {
         # Without include/ the sparse checkout lacks a path the build reads.
         $head = New-RSDxUiRestoreOrigin -Path $origin -DeepDirectory 'Tools/deep' -Omit @('include')
         $root = Join-Path $TestDrive 'failing-restore'
+        [void][IO.Directory]::CreateDirectory($root)
         $source = Join-Path $root ".build/dependencies/DxUi/source/$($head.Substring(0,16))"
         $install = { param($Root, $Repository, $Commit, $Checkout)
             Install-RSDxUiPinnedSource -RepoRoot $Root -Repository $Repository -Commit $Commit -Source $Checkout }
@@ -637,6 +638,43 @@ Describe 'Lighter DxUi source restore' {
         'untouched' | Set-Content -LiteralPath (Join-Path $sibling 'marker.txt')
         { & (Get-Module DxUiDependency) $install $root $origin ('9' * 40) $source } | Should Throw 'DxUi restore failed'
         Test-Path -LiteralPath (Join-Path $sibling 'marker.txt') | Should Be $true
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $source) -Force).Count | Should Be 1
+    }
+
+    It 'serializes two platform callers at the same pinned source and publishes one checkout' {
+        $origin = Join-Path $TestDrive 'concurrent-origin'
+        $head = New-RSDxUiRestoreOrigin -Path $origin -DeepDirectory 'Tools/deep'
+        $root = Join-Path $TestDrive 'concurrent-restore'
+        [void][IO.Directory]::CreateDirectory($root)
+        $source = Join-Path $root ".build/dependencies/DxUi/source/$($head.Substring(0,16))"
+        $modulePath = Join-Path $repoRoot 'Tools/Modules/Build/DxUiDependency.psm1'
+        $start = [Threading.ManualResetEventSlim]::new($false)
+        $jobs = @()
+        try {
+            foreach ($platform in @('x64','ARM64')) {
+                $jobs += Start-ThreadJob -Name "restore-$platform" -ArgumentList $modulePath,$start,$root,$origin,$head,$source -ScriptBlock {
+                    param($ModulePath,$Start,$Root,$Origin,$Commit,$Source)
+                    $ErrorActionPreference = 'Stop'
+                    $module = Import-Module $ModulePath -PassThru
+                    if (-not $Start.Wait(15000)) { throw 'Fixture did not start.' }
+                    & $module { param($Root,$Origin,$Commit,$Source)
+                        Install-RSDxUiPinnedSource -RepoRoot $Root -Repository $Origin -Commit $Commit -Source $Source
+                    } $Root $Origin $Commit $Source
+                }
+            }
+            $start.Set()
+            Wait-Job -Job $jobs -Timeout 45 | Out-Null
+            foreach ($job in $jobs) {
+                Receive-Job -Job $job -ErrorAction Stop | Out-Null
+                $job.State | Should Be 'Completed'
+            }
+            (Invoke-RSDxUiTestGit -C $source rev-parse HEAD).Trim() | Should Be $head
+            @(Get-ChildItem -LiteralPath (Split-Path -Parent $source) -Force).Count | Should Be 1
+            @(Get-ChildItem -Path (Join-Path $root '.build/logs/dxui-restore-*.log')).Count | Should Be 3
+        } finally {
+            foreach ($job in $jobs) { Remove-Job -Job $job -Force }
+            $start.Dispose()
+        }
     }
 }
 
