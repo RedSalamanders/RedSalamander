@@ -1,0 +1,1 @@
+- Show the first File Operations conflict question sooner by revealing the prepared popup in one window update.

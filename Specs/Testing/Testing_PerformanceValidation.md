@@ -2792,8 +2792,11 @@ no popup. Measure from the worker publishing one actionable generation to a DXGI
 record for a submission containing its enabled Skip and Replace buttons inside the viewport.
 Record both refresh counters and the QPC sample after confirmation. Use the synchronized QPC
 time when the display and synchronization refresh counts match. Otherwise the observation
-time bounds when that frame displayed. Retain missed samples. Report nearest-rank p95 for
-each mode against 50 ms. Every generation must accept Skip and preserve both payloads.
+time bounds when that frame displayed. When a later matching submission is the first one
+confirmed, its display timestamp is an upper bound on the first display of the question.
+Keep unobserved samples unbounded above and retain incomplete runs with their failure reasons.
+Report nearest-rank p95 for each mode against 50 ms, including the per-run outcomes if several
+processes are sampled. Every generation must accept Skip and preserve both payloads.
 
 ## Completed-card collapse after telemetry stops (2026-10-18)
 

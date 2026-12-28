@@ -433,6 +433,8 @@ private:
 constexpr wchar_t kFileOperationsPopupClassName[] = L"RedSalamander.FileOperationsPopup";
 
 constexpr UINT_PTR kFileOperationsPopupTimerId                      = 1;
+constexpr UINT_PTR kFileOperationsPopupFollowupPaintTimerId         = 2;
+constexpr UINT kFileOperationsPopupFollowupPaintDelayMs             = 16;
 constexpr UINT kFileOperationsPopupTimerIntervalMs                  = 100;
 constexpr UINT kFileOperationsPopupUiMotionTimerIntervalMs          = 16;
 constexpr UINT kFileOperationsPopupWaitingTimerIntervalMs           = 1000;
@@ -446,6 +448,13 @@ constexpr ULONGLONG kFileOperationsPopupHostReattachRetryMaxMs      = 60000ull;
 constexpr uint32_t kFileOperationsPopupFramePrepareFailureLimit     = 5u;
 constexpr ULONGLONG kFileOperationsPopupAccessibleTextIntervalMs    = 1000ull;
 constexpr ULONGLONG kRateSampleBucketMs                             = 100ull;
+
+enum class PopupPresentationUpdate : WPARAM
+{
+    Telemetry,
+    PrepareFrame,
+    FollowupFrame
+};
 // I63 slice F: UpdateRates runs at most once per telemetry interval, however fast the motion timer ticks. A timer tick is
 // rarely exact, so the gap is one motion tick short of the interval.
 constexpr ULONGLONG kRateUpdateMinGapMs = static_cast<ULONGLONG>(kFileOperationsPopupTimerIntervalMs - kFileOperationsPopupUiMotionTimerIntervalMs);
@@ -4727,7 +4736,7 @@ void PopulateGraphHueDebugSummary(const RateHistory& history, FileOperationsPopu
 }
 #endif
 
-void FileOperationsPopupInternal::FileOperationsPopupState::ApplyScrollBarTheme(HWND hwnd) const noexcept
+void FileOperationsPopupInternal::FileOperationsPopupState::ApplyScrollBarTheme(HWND hwnd) noexcept
 {
     if (! hwnd)
     {
@@ -4744,7 +4753,11 @@ void FileOperationsPopupInternal::FileOperationsPopupState::ApplyScrollBarTheme(
         return;
     }
 
-    const AppTheme& theme = folderWindow->GetTheme();
+    // SetWindowTheme sends WM_THEMECHANGED to this window. The caller has
+    // already applied the popup theme, so only change the scrollbar style.
+    const bool wasInThemeChange = std::exchange(_inThemeChange, true);
+    const auto restoreThemeFlag = wil::scope_exit([&]() noexcept { _inThemeChange = wasInThemeChange; });
+    const AppTheme& theme       = folderWindow->GetTheme();
     if (theme.highContrast)
     {
         SetWindowTheme(hwnd, L"", nullptr);
@@ -10259,6 +10272,10 @@ void FileOperationsPopupInternal::FileOperationsPopupState::Render(HWND hwnd) no
                 _scrollPos = 0;
                 _scrollY   = 0.0f;
             }
+            else
+            {
+                ApplyScrollBarTheme(hwnd);
+            }
 
             ShowScrollBar(hwnd, SB_VERT, shouldShowScrollBar ? TRUE : FALSE);
 
@@ -14648,6 +14665,9 @@ bool FileOperationsPopupInternal::FileOperationsPopupState::HandleFailureSurface
 LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnCreate(HWND hwnd) noexcept
 {
     _dpi = GetDpiForWindow(hwnd);
+    RECT client{};
+    if (GetClientRect(hwnd, &client))
+        _clientSize = SIZE{client.right - client.left, client.bottom - client.top};
     RefreshLocalizedFooterText();
 
     if (folderWindow && hostLifetime.lock())
@@ -14657,13 +14677,6 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnCreate(HWND hwn
         if (! TryAttachHost(hwnd))
             static_cast<void>(EnterFailureSurface(hwnd));
     }
-    ApplyScrollBarTheme(hwnd);
-    ShowScrollBar(hwnd, SB_VERT, FALSE);
-    _scrollBarVisible = false;
-
-    UpdateLastPopupRect(hwnd);
-
-    RefreshTelemetryTimer(hwnd);
     return 0;
 }
 
@@ -14671,16 +14684,16 @@ bool FileOperationsPopupInternal::FileOperationsPopupState::TryAttachHost(HWND h
 {
     if (! hwnd || ! folderWindow || ! hostLifetime.lock())
         return false;
-    const AppTheme& theme = folderWindow->GetTheme();
-    const auto palette    = MakeAppThemeDxPalette(theme, theme.windowBackground);
-    _reducedMotion        = palette.reducedMotion;
-    DxUi::WindowHost::AttachOptions options{};
-    options.presentationMode = DxUi::WindowHost::PresentationMode::CompositionSwapChain;
-    bool forceAttachFailure  = false;
+    const AppTheme& theme   = folderWindow->GetTheme();
+    const auto palette      = MakeAppThemeDxPalette(theme, theme.windowBackground);
+    _reducedMotion          = palette.reducedMotion;
+    bool forceAttachFailure = false;
 #ifdef ENABLE_TESTS
     forceAttachFailure = _debugFailureSurfacePinned || ConsumeForcedFailure(g_fileOperationsDxUiHostAttachForcedFailures);
 #endif
-    if (forceAttachFailure || ! _controlsHost.Attach(hwnd, options))
+    // The popup paints an opaque client area. Present it directly to the HWND
+    // so the first decision frame can show without a separate visual commit.
+    if (forceAttachFailure || ! _controlsHost.Attach(hwnd))
     {
         if (! forceAttachFailure)
             Debug::Error(L"File operations popup could not attach its DxUi control host.");
@@ -14852,7 +14865,8 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnThemeChanged(HW
         ApplyWindowChromeTheme(hwnd, theme, WindowBackdropTarget::Tool, GetActiveWindow() == hwnd);
         FileOperationsSpeedLimitPromptWindow::RefreshOwnedPrompts(hwnd, theme);
     }
-    ApplyScrollBarTheme(hwnd);
+    if (_scrollBarVisible)
+        ApplyScrollBarTheme(hwnd);
 
     RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_NOERASE | RDW_NOCHILDREN);
     Invalidate(hwnd);
@@ -14867,6 +14881,7 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnNcDestroy(HWND 
     _failureCancelAllEnterArmed = false;
     _inspectionLifetime.reset();
     KillTimer(hwnd, kFileOperationsPopupTimerId);
+    KillTimer(hwnd, kFileOperationsPopupFollowupPaintTimerId);
     _telemetryTimerIntervalMs = 0u;
     _pathDetailTaskId         = 0u;
     _pathDetailId.clear();
@@ -15146,6 +15161,14 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnMove(HWND hwnd)
 
 LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnTimer(HWND hwnd, UINT_PTR timerId) noexcept
 {
+    if (timerId == kFileOperationsPopupFollowupPaintTimerId)
+    {
+        KillTimer(hwnd, timerId);
+        if (hostLifetime.lock() && IsWindowVisible(hwnd) && ! IsIconic(hwnd) && ! _failureSurface)
+            Invalidate(hwnd);
+        return 0;
+    }
+
     if (timerId == kFileOperationsPopupTimerId)
     {
 #ifdef ENABLE_TESTS
@@ -17131,6 +17154,7 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::OnShowWindow(HWND
 {
     if (! showing)
     {
+        KillTimer(hwnd, kFileOperationsPopupFollowupPaintTimerId);
         _failureCancelAllEnterArmed = false;
         ClosePathDetail(hwnd, false);
         SyncPathDetail(hwnd);
@@ -17300,20 +17324,29 @@ LRESULT FileOperationsPopupInternal::FileOperationsPopupState::WndProc(HWND hwnd
         case WM_TIMER: return OnTimer(hwnd, static_cast<UINT_PTR>(wp));
         case WndMsg::kFileOperationPresentationChanged:
         {
-            if (wp != 0u && ! IsWindowVisible(hwnd) && ! _failureSurface)
+            const auto update = static_cast<PopupPresentationUpdate>(wp);
+            if (update == PopupPresentationUpdate::PrepareFrame)
             {
+                if (_deletePending || _failureSurface || IsWindowVisible(hwnd))
+                    return 0;
+
                 RECT client{};
-                if (GetClientRect(hwnd, &client))
-                {
-                    _clientSize.cx = client.right - client.left;
-                    _clientSize.cy = client.bottom - client.top;
-                    Render(hwnd);
-                    if (! _deletePending && _preparedBackground)
-                        static_cast<void>(_controlsHost.RenderInitialFrameForShow());
-                }
+                if (! GetClientRect(hwnd, &client))
+                    return 0;
+
+                _clientSize.cx = client.right - client.left;
+                _clientSize.cy = client.bottom - client.top;
+                Render(hwnd);
+                return ! _deletePending && _preparedBackground && _controlsHost.RenderInitialFrameForShow();
             }
-            if (! _deletePending)
-                RefreshTelemetryTimer(hwnd);
+
+            RefreshTelemetryTimer(hwnd);
+            if (update == PopupPresentationUpdate::FollowupFrame && ! _deletePending && ! _failureSurface && IsWindowVisible(hwnd) && ! IsIconic(hwnd))
+            {
+                // Give an explicit show or a newly actionable decision one more
+                // paint opportunity before settling into the normal cadence.
+                SetTimer(hwnd, kFileOperationsPopupFollowupPaintTimerId, kFileOperationsPopupFollowupPaintDelayMs, nullptr);
+            }
             return 0;
         }
         case WM_VSCROLL: return OnVScroll(hwnd, static_cast<UINT>(LOWORD(wp)));
@@ -17416,14 +17449,21 @@ LRESULT CALLBACK FileOperationsPopupInternal::FileOperationsPopupState::WndProcT
     return state->WndProc(hwnd, msg, wp, lp);
 }
 
-void FileOperationsPopup::RefreshTelemetry(HWND popup, bool prepareDecisionForShow) noexcept
+void FileOperationsPopup::RefreshTelemetry(HWND popup, bool scheduleFollowupPaint) noexcept
 {
     if (popup && IsWindow(popup) && GetWindowThreadProcessId(popup, nullptr) == GetCurrentThreadId())
     {
         // Normal HWND dispatch retains the popup state across reentrant COM or
         // owner teardown, unlike directly borrowing its GWLP_USERDATA pointer.
-        SendMessageW(popup, WndMsg::kFileOperationPresentationChanged, prepareDecisionForShow ? 1u : 0u, 0);
+        const auto update = scheduleFollowupPaint ? PopupPresentationUpdate::FollowupFrame : PopupPresentationUpdate::Telemetry;
+        SendMessageW(popup, WndMsg::kFileOperationPresentationChanged, static_cast<WPARAM>(update), 0);
     }
+}
+
+bool FileOperationsPopup::PrepareFrameForShow(HWND popup) noexcept
+{
+    return popup && IsWindow(popup) && GetWindowThreadProcessId(popup, nullptr) == GetCurrentThreadId() &&
+           SendMessageW(popup, WndMsg::kFileOperationPresentationChanged, static_cast<WPARAM>(PopupPresentationUpdate::PrepareFrame), 0) != 0;
 }
 
 HWND FileOperationsPopup::Create(FolderWindow::FileOperationState* fileOps,
@@ -17455,7 +17495,8 @@ HWND FileOperationsPopup::Create(FolderWindow::FileOperationState* fileOps,
     const int desiredClientWidth  = DipsToPixels(480, ownerDpi);
     const int desiredClientHeight = DipsToPixels(460, ownerDpi);
 
-    const DWORD style   = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_VSCROLL;
+    // The first layout adds the standard scrollbar if the cards need one.
+    const DWORD style   = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
     const DWORD exStyle = WS_EX_APPWINDOW;
 
     int width  = 0;
@@ -17579,9 +17620,8 @@ HWND FileOperationsPopup::Create(FolderWindow::FileOperationState* fileOps,
     // The saved rectangle may be on a monitor with a different scale from its
     // owner. Once the HWND is associated with that monitor, normalize the saved
     // placement at the popup's actual DPI before it is first shown.
-    if (fileOps)
+    if (const UINT popupDpi = GetDpiForWindow(popup); popupDpi != ownerDpi)
     {
-        const UINT popupDpi = GetDpiForWindow(popup);
         RECT targetRect{};
         bool targetMaximized = false;
         bool haveTargetRect  = false;

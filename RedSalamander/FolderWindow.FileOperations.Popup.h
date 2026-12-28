@@ -1746,7 +1746,7 @@ private:
         Error,
     };
 
-    void ApplyScrollBarTheme(HWND hwnd) const noexcept;
+    void ApplyScrollBarTheme(HWND hwnd) noexcept;
     void RefreshLocalizedFooterText();
     [[nodiscard]] bool IsReducedMotionEnabled() const noexcept;
 
@@ -2432,7 +2432,8 @@ public:
     static HWND Create(FolderWindow::FileOperationState* fileOps, FolderWindow* folderWindow, HWND ownerWindow, std::weak_ptr<void> hostLifetime) noexcept;
     // UI-thread-only, nonactivating notification after a task/worker or
     // informational transition, always sent outside the state ownership lock.
-    static void RefreshTelemetry(HWND popup, bool prepareDecisionForShow = false) noexcept;
+    static void RefreshTelemetry(HWND popup, bool scheduleFollowupPaint = false) noexcept;
+    [[nodiscard]] static bool PrepareFrameForShow(HWND popup) noexcept;
 
 private:
     FileOperationsPopup() = delete;

@@ -59,7 +59,7 @@ void FolderWindow::FileOperationState::EnsurePopupVisible(PopupRevealReason reas
         }
         const bool capturePerf       = Debug::Perf::IsCaptureEnabled();
         const uint64_t showStartedUs = capturePerf ? PerfNowUs() : 0u;
-        if (forceExistingPopupVisible || IsWindowVisible(existingPopup) == FALSE)
+        if (IsIconic(existingPopup) || IsWindowVisible(existingPopup) == FALSE)
         {
             ShowWindow(existingPopup, SW_SHOWNOACTIVATE);
         }
@@ -181,17 +181,19 @@ void FolderWindow::FileOperationState::EnsurePopupVisible(PopupRevealReason reas
     }
 
     Debug::Perf::EmitCounter(L"FileOps.InfoTask.EnsurePopupVisibleCreateCount");
-    // Prepare the first complete decision while the new popup is hidden. DxUi
-    // can then show the ready frame without waiting on the visible paint queue.
-    if (reason == PopupRevealReason::ActionableTask)
-    {
-        FileOperationsPopup::RefreshTelemetry(popup, true);
-        if (! IsWindow(popup))
-            return;
-    }
+    // Metadata can finish while a routine reveal is creating the window. Take
+    // its queued refresh before preparing the frame so this reveal carries it.
+    const bool prepareFrame = reason == PopupRevealReason::ExplicitShow || reason == PopupRevealReason::ActionableTask ||
+                              (reason == PopupRevealReason::RoutineTask && _actionablePromptPresentationPending.exchange(false, std::memory_order_acq_rel));
+    // Reveal a prepared frame with the positioning call below so the first
+    // show already has its client surface.
+    const bool preparedFrame = prepareFrame && FileOperationsPopup::PrepareFrameForShow(popup);
+    if (! IsWindow(popup))
+        return;
     const bool capturePerf       = Debug::Perf::IsCaptureEnabled();
     const uint64_t showStartedUs = capturePerf ? PerfNowUs() : 0u;
-    ShowWindow(popup, SW_SHOWNOACTIVATE);
+    if (! preparedFrame)
+        ShowWindow(popup, SW_SHOWNOACTIVATE);
     const uint64_t showUs = capturePerf ? PerfElapsedUs(showStartedUs) : 0u;
     if (! IsWindow(popup))
     {
@@ -256,9 +258,12 @@ void FolderWindow::FileOperationState::EnsurePopupVisible(PopupRevealReason reas
         return;
     }
     const uint64_t invalidateStartedUs = capturePerf ? PerfNowUs() : 0u;
-    // Do not force a synchronous paint from StartOperation. Popup rendering can
-    // create D2D targets and update non-client chrome, which may re-enter paint.
-    InvalidateRect(popup, nullptr, FALSE);
+    // The host can validate the first paint against its prepared frame. A
+    // fallback or a move to a new monitor may still need a paint at show time.
+    if (! preparedFrame || reposition)
+        InvalidateRect(popup, nullptr, FALSE);
+    if (reason == PopupRevealReason::ExplicitShow)
+        FileOperationsPopup::RefreshTelemetry(popup, true);
     const uint64_t invalidateUs = capturePerf ? PerfElapsedUs(invalidateStartedUs) : 0u;
     if (capturePerf)
     {
