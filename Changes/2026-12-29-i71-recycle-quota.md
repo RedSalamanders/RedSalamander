@@ -1,0 +1,1 @@
+- Preserve an ordinary local file when it exceeds the fixed drive's explicit Recycle Bin limit. Use the existing item-specific permanent-delete question and let the rest of the selection recycle after Skip. I71 tracks the x64 Release quota check and the remaining redirected Recycle and live SMB disconnect checks.

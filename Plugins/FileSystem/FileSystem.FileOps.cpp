@@ -821,22 +821,64 @@ struct RecycleItemVerdict
     return {S_OK, kCommittedRemoved};
 }
 
-[[nodiscard]] bool RecycleFileExceedsVolumeCapacity(const PathInfo& path, const WIN32_FILE_ATTRIBUTE_DATA& attributes) noexcept
+constexpr uint64_t kRecycleBytesPerMiB = 1u << 20u;
+
+[[nodiscard]] bool RecycleFileExceedsConfiguredQuota(const wchar_t* volumeRoot, uint64_t bytes) noexcept
+{
+    if (GetDriveTypeW(volumeRoot) != DRIVE_FIXED)
+        return false;
+
+    constexpr std::wstring_view volumePrefix = L"\\\\?\\Volume";
+    constexpr size_t guidLength              = 38u;
+    std::array<wchar_t, 50u> volumeName{};
+    if (! GetVolumeNameForVolumeMountPointW(volumeRoot, volumeName.data(), static_cast<DWORD>(volumeName.size())))
+        return false;
+
+    const std::wstring_view name{volumeName.data()};
+    if (name.size() != volumePrefix.size() + guidLength + 1u || ! name.starts_with(volumePrefix) || name[volumePrefix.size()] != L'{' ||
+        ! name.ends_with(L"}\\"))
+        return false;
+
+    // The Shell stores explicit limits for fixed volumes here in MiB. Use the setting only
+    // to refuse an oversized file. An absent value or a default sentinel proves no quota.
+    constexpr std::wstring_view keyPrefix = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\";
+    std::array<wchar_t, keyPrefix.size() + guidLength + 1u> key{};
+    const auto guidStart = std::ranges::copy(keyPrefix, key.begin()).out;
+    std::ranges::copy(name.substr(volumePrefix.size(), guidLength), guidStart);
+    DWORD limitMiB = 0u;
+    DWORD length   = sizeof(limitMiB);
+    if (RegGetValueW(HKEY_CURRENT_USER, key.data(), L"MaxCapacity", RRF_RT_REG_DWORD, nullptr, &limitMiB, &length) != ERROR_SUCCESS || limitMiB == 0u ||
+        limitMiB == MAXDWORD || bytes <= static_cast<uint64_t>(limitMiB) * kRecycleBytesPerMiB)
+        return false;
+
+    // Windows can impose a percentage policy instead of the user's per-volume setting.
+    const LSTATUS policy = RegGetValueW(
+        HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", L"RecycleBinSize", RRF_RT_REG_DWORD, nullptr, nullptr, nullptr);
+    return policy == ERROR_FILE_NOT_FOUND || policy == ERROR_PATH_NOT_FOUND;
+}
+
+[[nodiscard]] bool RecycleFileExceedsKnownLimit(const PathInfo& path, const WIN32_FILE_ATTRIBUTE_DATA& attributes) noexcept
 {
     constexpr auto expandable = FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED;
     constexpr auto excluded   = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
-    if ((attributes.dwFileAttributes & expandable) == 0u || (attributes.dwFileAttributes & excluded) != 0u ||
-        FileSystemInternal::IsRemoteStoragePath(path.display))
+    if ((attributes.dwFileAttributes & excluded) != 0u)
         return false;
 
-    const uint64_t bytes = (static_cast<uint64_t>(attributes.nFileSizeHigh) << 32u) | attributes.nFileSizeLow;
-    if (bytes == 0u)
+    const uint64_t bytes     = (static_cast<uint64_t>(attributes.nFileSizeHigh) << 32u) | attributes.nFileSizeLow;
+    const bool mayExpand     = (attributes.dwFileAttributes & expandable) != 0u;
+    const bool mayCheckQuota = bytes > kRecycleBytesPerMiB && (attributes.dwFileAttributes & FILE_ATTRIBUTE_OFFLINE) == 0u;
+    if (bytes == 0u || (! mayExpand && ! mayCheckQuota) || FileSystemInternal::IsRemoteStoragePath(path.display))
         return false;
 
     std::array<wchar_t, MAX_PATH + 1u> volumeRoot{};
+    if (! GetVolumePathNameW(path.extended.c_str(), volumeRoot.data(), static_cast<DWORD>(volumeRoot.size())))
+        return false;
+
+    if (! mayExpand)
+        return RecycleFileExceedsConfiguredQuota(volumeRoot.data(), bytes);
+
     DISK_SPACE_INFORMATION space{};
-    if (! GetVolumePathNameW(path.extended.c_str(), volumeRoot.data(), static_cast<DWORD>(volumeRoot.size())) ||
-        GetDiskSpaceInformationW(volumeRoot.data(), &space) != S_OK || space.ActualTotalAllocationUnits == 0u)
+    if (GetDiskSpaceInformationW(volumeRoot.data(), &space) != S_OK || space.ActualTotalAllocationUnits == 0u)
         return false;
 
     const uint64_t bytesPerUnit = static_cast<uint64_t>(space.SectorsPerAllocationUnit) * space.BytesPerSector;
@@ -11187,8 +11229,7 @@ HRESULT DeleteToRecycleBinBatched(OperationContext& context, std::span<RecycleBi
         if (FileSystemInternal::IsRemoteStoragePath(entry.path.display))
             return false;
         WIN32_FILE_ATTRIBUTE_DATA attributes{};
-        return GetFileAttributesExW(entry.path.extended.c_str(), GetFileExInfoStandard, &attributes) &&
-               RecycleFileExceedsVolumeCapacity(entry.path, attributes);
+        return GetFileAttributesExW(entry.path.extended.c_str(), GetFileExInfoStandard, &attributes) && RecycleFileExceedsKnownLimit(entry.path, attributes);
     }))
         return E_NOTIMPL;
     // Shell paths may return with different casing. Case-folded aliases cannot share a batch receipt.
@@ -11267,7 +11308,7 @@ HRESULT DeletePathInternal(OperationContext& context,
                 {
                     return discoveryHr;
                 }
-                if (RecycleFileExceedsVolumeCapacity(path, discoveryData))
+                if (RecycleFileExceedsKnownLimit(path, discoveryData))
                     return COPYENGINE_E_RECYCLE_SIZE_TOO_BIG;
             }
         }

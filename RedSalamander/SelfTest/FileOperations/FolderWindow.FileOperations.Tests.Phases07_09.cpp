@@ -6214,22 +6214,31 @@ case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
         return true;
     }
 
-    if (GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_RECYCLE_OVERSIZED") == L"1")
+    const bool volumeLimitFixture = GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_RECYCLE_OVERSIZED") == L"1";
+    const bool quotaFixture       = GetEnvVarTrimmed(L"REDSALAMANDER_FILEOPS_RECYCLE_QUOTA") == L"1";
+    if (volumeLimitFixture && quotaFixture)
     {
-        constexpr std::string_view kSparseMarker = "I71 oversized Recycle fixture";
-        constexpr uint64_t kOneGiB               = 1ull << 30u;
-        constexpr uint64_t kMaxAllocatedBytes    = 1ull << 20u;
-        const auto oversizedPath                 = purgeRoot / (uniqueStem + L"_oversized.txt");
-        const auto extended                      = MakeExtendedPathForSelfTest(oversizedPath);
+        Fail(L"Phase7_RecycleBinTestItemsPurged: select one isolated oversized Recycle fixture.");
+        return true;
+    }
+    if (volumeLimitFixture || quotaFixture)
+    {
+        constexpr std::string_view kMarker    = "I71 oversized Recycle fixture";
+        constexpr uint64_t kOneGiB            = 1ull << 30u;
+        constexpr uint64_t kMaxAllocatedBytes = 1ull << 20u;
+        constexpr uint64_t kQuotaFixtureBytes = 4ull << 20u;
+        const auto oversizedPath              = purgeRoot / (uniqueStem + L"_oversized.txt");
+        const auto extended                   = MakeExtendedPathForSelfTest(oversizedPath);
         ULARGE_INTEGER volumeSize{};
         if (oversizedPath.native().size() >= MAX_PATH || ! GetDiskFreeSpaceExW(purgeRoot.c_str(), nullptr, &volumeSize, nullptr) ||
-            volumeSize.QuadPart > static_cast<uint64_t>((std::numeric_limits<LONGLONG>::max)()) - kOneGiB)
+            (quotaFixture && volumeSize.QuadPart <= kQuotaFixtureBytes) ||
+            (volumeLimitFixture && volumeSize.QuadPart > static_cast<uint64_t>((std::numeric_limits<LONGLONG>::max)()) - kOneGiB))
         {
             Fail(L"Phase7_RecycleBinTestItemsPurged: the oversized fixture needs a short path and the owned volume size.");
             return true;
         }
 
-        const LONGLONG logicalBytes = static_cast<LONGLONG>(volumeSize.QuadPart + kOneGiB);
+        const LONGLONG logicalBytes = static_cast<LONGLONG>(quotaFixture ? kQuotaFixtureBytes : volumeSize.QuadPart + kOneGiB);
         const auto openFixture      = [&](DWORD access, DWORD disposition) noexcept
         {
             return wil::unique_hfile(CreateFileW(
@@ -6242,16 +6251,23 @@ case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
         FILE_BASIC_INFO basic{};
         FILE_COMPRESSION_INFO storage{};
         FILE_ID_INFO original{};
-        if (! oversized || ! DeviceIoControl(oversized.get(), FSCTL_SET_SPARSE, nullptr, 0u, nullptr, 0u, &transferred, nullptr) ||
-            ! WriteFile(oversized.get(), kSparseMarker.data(), static_cast<DWORD>(kSparseMarker.size()), &transferred, nullptr) ||
-            transferred != kSparseMarker.size() || ! SetFilePointerEx(oversized.get(), end, nullptr, FILE_BEGIN) || ! SetEndOfFile(oversized.get()) ||
-            ! FlushFileBuffers(oversized.get()) || ! GetFileInformationByHandleEx(oversized.get(), FileBasicInfo, &basic, sizeof(basic)) ||
-            (basic.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) == 0u ||
+        if (! oversized || (volumeLimitFixture && ! DeviceIoControl(oversized.get(), FSCTL_SET_SPARSE, nullptr, 0u, nullptr, 0u, &transferred, nullptr)) ||
+            ! WriteFile(oversized.get(), kMarker.data(), static_cast<DWORD>(kMarker.size()), &transferred, nullptr) || transferred != kMarker.size() ||
+            ! SetFilePointerEx(oversized.get(), end, nullptr, FILE_BEGIN) || ! SetEndOfFile(oversized.get()) || ! FlushFileBuffers(oversized.get()) ||
+            ! GetFileInformationByHandleEx(oversized.get(), FileBasicInfo, &basic, sizeof(basic)) ||
             ! GetFileInformationByHandleEx(oversized.get(), FileCompressionInfo, &storage, sizeof(storage)) || storage.CompressedFileSize.QuadPart < 0 ||
-            static_cast<uint64_t>(storage.CompressedFileSize.QuadPart) > kMaxAllocatedBytes ||
             ! GetFileInformationByHandleEx(oversized.get(), FileIdInfo, &original, sizeof(original)))
         {
-            Fail(std::format(L"Phase7_RecycleBinTestItemsPurged: the bounded sparse oversized fixture was unavailable (error {}).", GetLastError()));
+            Fail(std::format(L"Phase7_RecycleBinTestItemsPurged: the oversized fixture was unavailable (error {}).", GetLastError()));
+            return true;
+        }
+        const bool expectedStorage =
+            quotaFixture
+                ? (basic.FileAttributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)) == 0u && storage.CompressedFileSize.QuadPart >= logicalBytes
+                : (basic.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) != 0u && static_cast<uint64_t>(storage.CompressedFileSize.QuadPart) <= kMaxAllocatedBytes;
+        if (! expectedStorage)
+        {
+            Fail(L"Phase7_RecycleBinTestItemsPurged: the oversized fixture has the wrong allocation shape.");
             return true;
         }
         oversized.reset();
@@ -6273,14 +6289,14 @@ case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
             const auto retained = openFixture(GENERIC_READ, OPEN_EXISTING);
             LARGE_INTEGER retainedSize{};
             FILE_ID_INFO retainedId{};
-            std::array<char, kSparseMarker.size()> marker{};
+            std::array<char, kMarker.size()> marker{};
             DWORD read = 0u;
             return retained && GetFileSizeEx(retained.get(), &retainedSize) && retainedSize.QuadPart == logicalBytes &&
                    GetFileInformationByHandleEx(retained.get(), FileIdInfo, &retainedId, sizeof(retainedId)) &&
                    retainedId.VolumeSerialNumber == original.VolumeSerialNumber &&
                    std::ranges::equal(retainedId.FileId.Identifier, original.FileId.Identifier) &&
                    ReadFile(retained.get(), marker.data(), static_cast<DWORD>(marker.size()), &read, nullptr) && read == marker.size() &&
-                   std::string_view(marker.data(), marker.size()) == kSparseMarker;
+                   std::string_view(marker.data(), marker.size()) == kMarker;
         };
         if (status != COPYENGINE_E_RECYCLE_SIZE_TOO_BIG || journalStatus != S_OK || oversizedRecords != 0u || ! oversizedSourceUnchanged())
         {
@@ -6315,7 +6331,10 @@ case SelfTestState::Step::Phase7_RecycleBinTestItemsPurged:
             Fail(std::format(L"Phase7_RecycleBinTestItemsPurged: the sibling's exact bin entry was not purged: {}.", leak));
             return true;
         }
-        AppendLog(L"Oversized Shell Recycle kept the exact sparse original after one item-specific Skip and recycled and purged the exact small sibling.");
+        AppendLog(
+            quotaFixture
+                ? L"The 1 MiB bin quota kept the exact allocated 4 MiB original after one item-specific Skip and recycled and purged the exact small sibling."
+                : L"Oversized Shell Recycle kept the exact sparse original after one item-specific Skip and recycled and purged the exact small sibling.");
     }
     AppendLog(std::format(L"Phase7_RecycleBinTestItemsPurged: Recycle Bin items for this case before={} after={}", presentBefore, presentAfter));
     NextStep(state, SelfTestState::Step::Phase8_DefaultBandwidthLimitFromSettings);
