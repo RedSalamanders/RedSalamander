@@ -103,14 +103,24 @@
         ReplacedOccupant,
         Cancel
     };
-    const auto runSample = [&](Answer answer, bool native) noexcept
+    enum class CopyRoute
+    {
+        Bridge,
+        NativeCollected,
+        NativeInline
+    };
+    const auto runSample = [&](Answer answer, CopyRoute route) noexcept
     {
         const bool replaceWhileWaiting = answer == Answer::ReplacedOccupant;
         const bool cancel              = answer == Answer::Cancel;
+        const bool native              = route != CopyRoute::Bridge;
+        const bool inlineConflict      = route == CopyRoute::NativeInline;
+        const auto routeName           = inlineConflict ? L"Native nested inline" : native ? L"Native" : L"Bridge nested";
         const auto mode                = replaceWhileWaiting ? L"swapped" : cancel ? L"canceled" : L"unchanged";
-        const auto local               = localRoot / (native ? L"native" : L"bridge") / mode;
-        const auto unc                 = uncRoot / (native ? L"native" : L"bridge") / mode;
-        const auto collision           = native ? std::filesystem::path(L"00-occupied.bin") : conflict;
+        const auto routeFolder         = inlineConflict ? L"native-inline" : native ? L"native" : L"bridge";
+        const auto local               = localRoot / routeFolder / mode;
+        const auto unc                 = uncRoot / routeFolder / mode;
+        const auto collision           = route == CopyRoute::NativeCollected ? std::filesystem::path(L"00-occupied.bin") : conflict;
         const auto source              = local / L"source" / L"tree";
         const auto destination         = local / L"destination" / L"tree";
         const auto current             = destination / collision;
@@ -164,7 +174,7 @@
                                                          false,
                                                          native ? wil::com_ptr<IFileSystem>{} : state.fsLocal);
         if (! admitted)
-            return reject(L"the nested Bridge merge was not admitted");
+            return reject(L"the SMB folder merge was not admitted");
         const auto id = admitted.value();
         scope.tasks.push_back(id);
         uint64_t generation  = 0u;
@@ -208,7 +218,7 @@
                                 task->SubmitConflictDecision(generation, cancel ? Task::ConflictAction::Cancel : Task::ConflictAction::Overwrite, false);
                     AppendLog(std::format(
                         L"SMB {} Copy {}: SMB {}.{}, before prompt={}/{}, enumerated={}, stages={}, collected={}, native deferred={}, swapped={}, accepted={}.",
-                        native ? L"Native" : L"Bridge nested",
+                        routeName,
                         mode,
                         protocol.ProtocolMajorVersion,
                         protocol.ProtocolMinorVersion,
@@ -227,7 +237,7 @@
             }
             return state.completedTasks.contains(id) && operations->FindTask(id) == nullptr;
         },
-            {.timeout = SelfTest::Scale(std::chrono::seconds(70)), .operationName = L"nested SMB Bridge Copy settles after Replace"});
+            {.timeout = SelfTest::Scale(std::chrono::seconds(70)), .operationName = L"SMB folder Copy settles after its decision"});
         if (! settled.conditionMet)
             return reject(settled.timeoutDiagnostic);
 
@@ -272,7 +282,7 @@
                                       (cancel || (summary->resultSummary == expected && card.resultSummary == expected)) &&
                                       summary->completedWorkItemCount == copiedCount && summary->failedWorkItemCount == failedCount &&
                                       summary->skippedWorkItemCount == 0u && summary->indeterminateWorkItemCount == 0u && ! card.hasIndeterminateResult;
-        const size_t expectedStages = native ? (replaced ? 1u : 0u) : copiedCount;
+        const size_t expectedStages = native ? (route == CopyRoute::NativeCollected && replaced ? 1u : 0u) : copiedCount;
         const HRESULT expectedHr    = cancel ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : replaceWhileWaiting ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY) : S_OK;
         const bool exactResult      = result.hr == expectedHr && result.conflictPromptCount == 1u && result.bridgeStageCreateCount == expectedStages;
         std::vector<State::TaskDiagnosticEntry> diagnostics;
@@ -285,7 +295,7 @@
         });
         AppendLog(std::format(L"SMB {} Copy {} result: status=0x{:08X}, questions={}, stages={}, files={}, private artifacts={}, changed={}, "
                               L"disk={}, card='{}', exact card={}.",
-                              native ? L"Native" : L"Bridge nested",
+                              routeName,
                               mode,
                               static_cast<unsigned long>(result.hr),
                               questions,
@@ -296,19 +306,22 @@
                               exactDisk,
                               card.resultSummary,
                               exactCard));
-        const bool expectedRoute =
-            native ? directories == 0u && stages == 0u && nativeCount == 1u : directories != 0u && stages == clearCount && nativeCount == 0u;
-        return submitted && questions == 1u && collected == 1u && beforePrompt == clearCount && expectedRoute && exactResult && exactDisk && artifacts == 0u &&
-               exactCard && changed == replaceWhileWaiting && desktop.Sample();
+        const bool expectedRoute    = native ? directories == 0u && stages == 0u && nativeCount == (inlineConflict ? 0u : 1u)
+                                             : directories != 0u && stages == clearCount && nativeCount == 0u;
+        const bool expectedQuestion = inlineConflict ? collected == 0u : collected == 1u && beforePrompt == clearCount;
+        return submitted && questions == 1u && expectedQuestion && expectedRoute && exactResult && exactDisk && artifacts == 0u && exactCard &&
+               changed == replaceWhileWaiting && desktop.Sample();
     };
 
-    const bool swapped = runSample(Answer::ReplacedOccupant, false);
-    passed             = ! operations->HasActiveOperations() && runSample(Answer::Replace, false) && swapped;
+    const bool swapped = runSample(Answer::ReplacedOccupant, CopyRoute::Bridge);
+    passed             = ! operations->HasActiveOperations() && runSample(Answer::Replace, CopyRoute::Bridge) && swapped;
     if (nativeComparison && ! operations->HasActiveOperations())
     {
-        const bool nativeSwapped = runSample(Answer::ReplacedOccupant, true);
-        const bool nativeReplace = ! operations->HasActiveOperations() && runSample(Answer::Replace, true);
-        passed                   = ! operations->HasActiveOperations() && runSample(Answer::Cancel, true) && nativeReplace && nativeSwapped && passed;
+        const bool nativeSwapped = runSample(Answer::ReplacedOccupant, CopyRoute::NativeCollected);
+        const bool nativeReplace = ! operations->HasActiveOperations() && runSample(Answer::Replace, CopyRoute::NativeCollected);
+        const bool nativeCancel  = ! operations->HasActiveOperations() && runSample(Answer::Cancel, CopyRoute::NativeCollected);
+        const bool nativeInline  = ! operations->HasActiveOperations() && runSample(Answer::Replace, CopyRoute::NativeInline);
+        passed                   = nativeInline && nativeCancel && nativeReplace && nativeSwapped && passed;
     }
     if (! desktop.Finish())
         return reject(std::format(L"desktop observation failed (reason={}, owned foreground transitions={})",

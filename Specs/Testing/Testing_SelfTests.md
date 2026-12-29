@@ -1385,6 +1385,11 @@ the same synchronous reporter and counter path as the pointer overload.
   The card must report the failed replacement alongside the 64 completed copies, with the
   sources and substitute intact, the old occupant parked, and no stage remnants. An unchanged-target control
   must complete all 65 copies without stage remnants.
+  With `REDSALAMANDER_FILEOPS_COMPARE_SMB_COLLECTION=1`, the Native direct-child collision
+  uses collection. A separate Native Copy makes the same conflict deeper in the tree. Require
+  one inline question for the exact path, zero queued or deferred conflicts, and zero Bridge
+  enumerations and stages. After Replace, read back every source and destination and verify
+  the terminal counts and absence of private artifacts.
   `Delete_NasFileIdInfoUnsupportedByName` uses an exclusive child of `path.smb.primary` and
   directly answers the Permanent Delete task's corroborated consent under an activation blocker. It
   measures the admission-to-question and answer-to-terminal intervals and checks both the exact
@@ -2981,6 +2986,11 @@ the newly browsed folder is empty. Replace the first file with a marked director
 releasing a fresh Copy. It must remain untouched, with no destination entry for that name.
 Also replace the destination with another ordinary folder while Preparing. Require a revision
 failure, no attempted publications, all sources intact and neither folder receiving any files.
+
+Commands' `cmd_pane_clipboardPaste_uses_preferred_move_effect` also pastes a file into its own
+folder. Copy must complete with one renamed sibling and preserve both existing files. Move must
+show the admission refusal before creating a task. Verify the closed folder inventory, bytes
+and the unchanged Cut clipboard sequence, source path and Move effect.
 
 Commands' `cmd_pane_fileops_completed_group_and_navigation` checks the first collapsed frame.
 It counts tooltip controls owned by the Completed-group status badges, checks that each badge has

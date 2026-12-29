@@ -2929,6 +2929,61 @@ struct ClipboardDropEffectReadStatus
     SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_CLIPBOARD_PASTE, 0), 0);
     PumpPendingMessages();
     state.Require(HostGetTestPromptRequestCount() == 0u, L"A second paste after completed MOVE must not retry the stale cut source list.");
+    if (! state.failure.empty())
+    {
+        return false;
+    }
+
+    auto* const fileOps    = g_folderWindow.DebugGetFileOperationState();
+    const auto copyTaskIds = CollectFileOperationTaskIdsForShellCommandTest(fileOps);
+    state.Require(fileOps && SetClipboardDropPathsForShellCommandTest(mainWindow, {movedAlpha}, DROPEFFECT_COPY),
+                  L"Could not seed the same-folder clipboard Copy.");
+    state.Require(WaitForFolderViewPaneFocus(FolderWindow::Pane::Left, leftView, SelfTest::Scale(1000ms)),
+                  L"Restore the pane focus for the same-folder Paste.");
+    if (! state.failure.empty())
+    {
+        return false;
+    }
+    SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_CLIPBOARD_PASTE, 0), 0);
+    if (! RequireShellFileOperationTask(
+            state, fileOps, copyTaskIds, FILESYSTEM_COPY, destRoot, L"Same-folder Paste Copy", ShellFileOperationWitness::Completion))
+    {
+        return false;
+    }
+
+    const auto duplicate     = destRoot / L"alpha (2).txt";
+    const auto exactContents = [&]()
+    {
+        return DescribeDirectoryEntriesForShellCommandTest(destRoot) == L"alpha (2).txt, alpha.txt, beta.txt" &&
+               ReadUtf8TextFileForCommandSelfTest(movedAlpha) == L"alpha" && ReadUtf8TextFileForCommandSelfTest(duplicate) == L"alpha" &&
+               ReadUtf8TextFileForCommandSelfTest(movedBeta) == L"beta";
+    };
+    state.Require(exactContents(), L"The same-folder Paste Copy must preserve both files and create only the renamed duplicate.");
+    state.Require(WaitForPaneItems(FolderWindow::Pane::Left, {L"alpha.txt", L"alpha (2).txt", L"beta.txt"}, SelfTest::Scale(3000ms)),
+                  L"The pane did not enumerate the renamed duplicate.");
+    state.Require(WaitForFolderViewPaneFocus(FolderWindow::Pane::Left, leftView, SelfTest::Scale(1000ms)),
+                  L"Restore the pane focus for the same-folder Paste Move.");
+    state.Require(SetClipboardDropPathsForShellCommandTest(mainWindow, {movedAlpha}, DROPEFFECT_MOVE), L"Could not seed the same-folder clipboard Move.");
+    if (! state.failure.empty())
+    {
+        return false;
+    }
+
+    FolderView::AlertOverlayDebugSnapshot alert{};
+    state.Require(g_folderWindow.DebugGetPaneAlertSnapshot(FolderWindow::Pane::Left, alert) && ! alert.visible,
+                  L"The pane should be clear before testing the same-folder Paste Move refusal.");
+    const auto moveTaskIds  = CollectFileOperationTaskIdsForShellCommandTest(fileOps);
+    const DWORD cutSequence = GetClipboardSequenceNumber();
+    SendMessageW(mainWindow, WM_COMMAND, MAKEWPARAM(IDM_PANE_CLIPBOARD_PASTE, 0), 0);
+    state.Require(g_folderWindow.DebugGetPaneAlertSnapshot(FolderWindow::Pane::Left, alert) && alert.visible &&
+                      alert.kind == FolderView::ErrorOverlayKind::Operation && alert.hr == E_INVALIDARG,
+                  L"Same-folder Paste Move must report the admission refusal in the pane.");
+    state.Require(! ResolveNewFileOperationsTaskIdForSelfTest(fileOps, moveTaskIds, SelfTest::Scale(250ms)).has_value(),
+                  L"Same-folder Paste Move must be refused before admitting a task.");
+    state.Require(exactContents() && GetClipboardSequenceNumber() == cutSequence &&
+                      ReadClipboardDropPathsForShellCommandTest(mainWindow) == std::vector<std::filesystem::path>{movedAlpha} &&
+                      ReadClipboardPreferredDropEffectForShellCommandTest(mainWindow).value_or(DROPEFFECT_NONE) == DROPEFFECT_MOVE,
+                  L"Same-folder Paste Move must keep the original, renamed Copy and Cut clipboard payload.");
 
     return state.failure.empty();
 }
