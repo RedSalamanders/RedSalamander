@@ -117,6 +117,10 @@ The sharper first-frame observer established a cold miss with JSONL capture befo
 
 Sixteen selected Tier 1 cases passed, including scrollbar and decision controls, case-sensitive Move matching, metadata consent and hydration, cross-volume ACL behavior, synthetic Drop, archive and reparse routes, and controlled plus collected SMB cases. The initial alternate-volume metadata skip and its passing rerun are retained. The Windows bin quota and redirected Recycle still need isolated fixtures. Keep the live SMB disconnect, wider Tier 1 coverage and human translation reviews open. [Tier 1 results](../../../Measurements/TestRuns/bd11dc4c559e/FileOps/2026-12-28_204152_i71_cold_popup_timing_confirmation/README.md#focused-tier-1-cases)
 
+## 29 December Tier 1 input and routing
+
+Merged x64 Release passed the three pane-input checks after one foreground handoff retry. The final focused build passed same-folder Paste, deeper Native SMB Copy, repeated Copy and Move ordering, and Local-to-SMB loopback Copy. The archive retains the initial Paste assertion failure, the corrected admission check, localization evidence and the Recycle fixture probe. [Source-bound results](../../../Measurements/TestRuns/8202d440c12d/FileOps/2026-12-29_123505_i71_tier1_input_routes/README.md)
+
 ## Open qualification
 
 - [x] Confirm the 50 ms cold ready-to-visible p95 on test-enabled x64 Release. [Focused confirmation](#28-december-cold-timing-confirmation-and-focused-tier-1-replay)
@@ -126,7 +130,7 @@ Sixteen selected Tier 1 cases passed, including scrollbar and decision controls,
 - [ ] Complete the four human translation reviews for `cs-CZ`, `fr-FR`, `ja-JP` and `sk-SK`.
 - [x] Complete exFAT byte readback and admission on the owned mounted NTFS volume. The 1,024-root native case passed, and the separate three-size run preserved the mounted witnesses before its loopback timeout.
 - [x] Complete the foreground-dependent New Folder Enter/Escape, Find, Compare and Viewer checks. All four passed on merged x64 Release.
-- [ ] Exercise the Windows bin quota for a file that fits on its source volume and obtain a redirected Recycle fixture for Tier 1. The source-volume-capacity check has focused x64 Release evidence. Physical MTP and live OneDrive Personal still need their Tier 2 fixtures.
+- [ ] Exercise the Windows bin quota for a file that fits on its source volume and obtain a redirected Recycle fixture for Tier 1. The source-volume-capacity check has focused x64 Release evidence. The owned folder-mounted NTFS probe did not identify an independent Shell bin and detached cleanly. Physical MTP and live OneDrive Personal still need their Tier 2 fixtures.
 - [x] Verify an independent SMB export Move and a same-object alias refusal on the Windows loopback C$ and D$ fixture. [Cross-export evidence](../../../Measurements/TestRuns/0e650ae497ec/FileOps/2026-12-28_171038_i71_cold_popup_tier1/README.md#cross-export-move)
 - [ ] Replay a live disconnect on a weak-identity SMB share. Preserve the controlled UNC and mapped-drive pass evidence and record which identity capabilities the live share provides.
 
@@ -146,7 +150,8 @@ On local disk, use `REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES=1` for the
 
 - [ ] **F05, F06, F07** · Check the [Local Copy loops](../../../Plugins/FileSystem/FileSystem.FileOps.cpp) before each retry. Switch from native Move to a merge walk only after proving the first attempt changed nothing. Preserve every child's result. Inject a disconnect after an SMB rename on UNC and mapped paths, including both case-only hops. A lost rename reply is a hypothesis to test.
 - [ ] **A2, A3, A5, A6, A7, F25** · Request minimum rights per step. Test ordinary and read-only files with Delete allowed and attribute writes denied. Keep both needs no destructive access to the occupant. Release only disposable app-owned watches, previews and thumbnails, then restore watches. Never close another program's handles or discard unsaved edits.
-- [ ] Reject only the [oversized file](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison) on FAT32 (4 GiB or more). Retain its source, report the failure and continue independent files. Test exFAT separately. Compare known needs including staging with [available space](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw). Label estimates. Avoid a full scan. Test a disk filling mid-copy.
+- [x] Reject only the [oversized file](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison) on FAT32 (4 GiB or more). The owned FAT32 case reported the limit, retained the original and copied the independent sibling. The later exFAT run checked the full 4 GiB checksum. [FAT32 evidence](#28-december-checkpoint) · [exFAT evidence](#28-december-desktop-and-volume-replay)
+- [ ] Compare known needs including staging with [available space](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw). Label estimates and avoid a full scan. The real disk-full Copy remains paused.
 
 ### 1.2 Make results dependable
 
@@ -155,7 +160,7 @@ On local disk, use `REDSALAMANDER_FILEOPS_COMPARE_LOCAL_FOLDER_ROUTES=1` for the
 
 ### 1.3 Let independent files finish
 
-- [ ] **Wider collection** · Native Copy and the [bridge](../../Core/Core_FileSystemBridge.md) share the queue for eligible files. The same-share SMB samples cover direct-child Native conflicts with exact identity and directory-chain proof. Keep deeper Native conflicts and unproved SMB routes inline. Before extending the routes further, check plugin calls, progress, links, metadata, cancellation and cleanup.
+- [ ] **Wider collection** · Native Copy and the [bridge](../../Core/Core_FileSystemBridge.md) share the queue for eligible files. The same-share SMB samples cover direct-child Native conflicts with exact identity and directory-chain proof. The deeper Native SMB replacement asked inline and completed all 65 files after the answer. Keep unproved routes inline. Before extending collection, verify folder Moves, plugin calls, progress, links, metadata, cancellation and cleanup.
 - [x] Verify collection on the covered Local and Bridge routes. Untouched items wait without open handles, independent work settles before the question, and the question carries the number left. The 512-record and 4 MiB controls explain the early question once. A matching **Apply to all** rechecks waiting items, and changed facts break the grant. One answer skipped 2,000 matching items. The 500-collision policy batch asked separately for three differing pairs.
 - [x] Verify controlled destination halts and collected replacement Retry. The injected disk-full cases checked both files again after the partial stage was removed. They covered recovery, Cancel, a changed occupant or original, repeated failure, and an indeterminate stage cleanup. Folder metadata waits for children to settle, and a published Move needing removal retains its exact cleanup authority. The real disk-full Copy stays paused.
 
@@ -181,7 +186,8 @@ Leave `hiddenSystemFileDelete`, `hiddenSystemDirectoryDelete`, `hiddenSystemFile
 - [x] **F22, F23** · Document typed Export and Import admission and the Copy-and-keep-originals choice in the plugin, cloud and S3 guides. Describe the fixed-drive and qualified same-share UNC routes for collected Native Copy. The checked guides contain no SMB offload or block-clone claim.
 - [x] Run paired Explorer comparisons for Copy, Move, Rename, Create Folder, Replace, Merge, Recycle and permanent Delete.
 - [ ] Cover both directions among disk, SMB, local sync folders and mounted archives. Reject unsupported directions before work. Mounted 7-Zip is export-only. Pack and Unpack have separate dialogs. Include aliases, links, hard links, hidden children, long paths, Unicode, sparse files, stale destinations, changed permissions, different volumes, disconnected shares and write-protected media.
-- [ ] Exercise pane, Paste, Drop, Find, Compare, Viewer, extensions, F2, batch rename, Change Case, F7 and Ctrl+F8. Same-folder pasted Copy gets a new name. Same-folder Move changes nothing. Preserve mandatory task ordering even in Parallel. Check Verify, link policy, bandwidth, buffers, queue order and diagnostic limits against [settings](../../Core/Core_Settings.md).
+- [x] Check same-folder Paste and ordering of repeated non-clipboard tasks. Copy created the renamed sibling. Move was refused before admission and kept the Cut payload. Repeated Local Copy and cross-volume Move waited for the first task and reported their own results.
+- [ ] Finish the wider pane and command controls for Paste, Drop, Find, Compare, Viewer, extensions, F2, batch rename, Change Case, F7 and Ctrl+F8. Preserve mandatory task ordering even in Parallel. Check Verify, link policy, bandwidth, buffers, queue order and diagnostic limits against [settings](../../Core/Core_Settings.md).
 
 **Other prompts** · User Menu, Find, idle Exit and missing-folder prompts do not block Tier 1. Ask before changing state. Cancel launches nothing. Offer creation only for a missing final component under a writable parent.
 
