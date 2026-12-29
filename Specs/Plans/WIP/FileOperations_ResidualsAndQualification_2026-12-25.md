@@ -121,6 +121,12 @@ Sixteen selected Tier 1 cases passed, including scrollbar and decision controls,
 
 Merged x64 Release passed the three pane-input checks after one foreground handoff retry. The final focused build passed same-folder Paste, deeper Native SMB Copy, repeated Copy and Move ordering, and Local-to-SMB loopback Copy. The archive retains the initial Paste assertion failure, the corrected admission check, localization evidence and the Recycle fixture probe. [Source-bound results](../../../Measurements/TestRuns/8202d440c12d/FileOps/2026-12-29_123505_i71_tier1_input_routes/README.md)
 
+## 29 December Recycle quota and redirected SMB
+
+On a disposable NTFS disk, Windows offered Recycle for a 4 MiB file and then removed it permanently under a 1 MiB quota. A 32 KiB file recycled at that quota, and 4 MiB recycled at 16 MiB. The Local provider now refuses an ordinary local file above an explicit fixed-volume quota before calling the Shell. The corrected x64 Release provider returned the size refusal with a known non-commit and preserved the exact 4 MiB source in the process-local quota replay. Windows canceled the candidate disk elevation request before the live quota and pane replays began.
+
+Windows Shell recycled the exact file from Documents redirected to a guest-only SMB share. An ordinary folder on the same share refused Recycle and retained its file. The guest restored Documents and the exact bin entries were purged. Application Control blocked the native guest probe, so the end-to-end x64 Release redirected UNC case remains open. Six focused Release cases passed across Batch Rename cancellation, directory cache, archive output guards, ordinary SMB Recycle refusal, alert accessibility and queue interlock. [Quota and redirected Recycle evidence](../../../Measurements/TestRuns/d3d47ab9a2db/FileOps/2026-12-29_144258_i71_recycle_quota/README.md)
+
 ## Open qualification
 
 - [x] Confirm the 50 ms cold ready-to-visible p95 on test-enabled x64 Release. [Focused confirmation](#28-december-cold-timing-confirmation-and-focused-tier-1-replay)
@@ -130,7 +136,9 @@ Merged x64 Release passed the three pane-input checks after one foreground hando
 - [ ] Complete the four human translation reviews for `cs-CZ`, `fr-FR`, `ja-JP` and `sk-SK`.
 - [x] Complete exFAT byte readback and admission on the owned mounted NTFS volume. The 1,024-root native case passed, and the separate three-size run preserved the mounted witnesses before its loopback timeout.
 - [x] Complete the foreground-dependent New Folder Enter/Escape, Find, Compare and Viewer checks. All four passed on merged x64 Release.
-- [ ] Exercise the Windows bin quota for a file that fits on its source volume and obtain a redirected Recycle fixture for Tier 1. The source-volume-capacity check has focused x64 Release evidence. The owned folder-mounted NTFS probe did not identify an independent Shell bin and detached cleanly. Physical MTP and live OneDrive Personal still need their Tier 2 fixtures.
+- [ ] Replay the 1 MiB and 16 MiB quotas on the corrected x64 Release build using an independently mounted NTFS bin. Verify the provider's refusal for the allocated 4 MiB source at 1 MiB, the positive controls, and the pane's item-specific Skip with the independent sibling. The real quota failure and the corrected provider's process-local guard have evidence above. The source-volume-capacity check also has focused Release evidence.
+- [ ] Run RedSalamander x64 Release on a working redirected SMB Recycle fixture. The guest Shell verified the separate ordinary and redirected behaviors and the exact redirected-bin entry. Use a fixture that permits the Release test build.
+- [ ] Obtain the physical MTP and live OneDrive Personal fixtures for Tier 2.
 - [x] Verify an independent SMB export Move and a same-object alias refusal on the Windows loopback C$ and D$ fixture. [Cross-export evidence](../../../Measurements/TestRuns/0e650ae497ec/FileOps/2026-12-28_171038_i71_cold_popup_tier1/README.md#cross-export-move)
 - [ ] Replay a live disconnect on a weak-identity SMB share. Preserve the controlled UNC and mapped-drive pass evidence and record which identity capabilities the live share provides.
 

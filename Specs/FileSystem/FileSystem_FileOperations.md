@@ -2200,11 +2200,15 @@ Recycle requires a recoverable move to the bin. The Local provider calls the She
 `PreDeleteItem` offer without
 `TSF_DELETE_RECYCLE_IF_POSSIBLE`. A flagged offer can still result in a permanent deletion.
 Before calling the Shell, the Local provider refuses regular sparse or compressed files whose
-logical size exceeds the source volume's measured total capacity. It returns `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG`
-with a known non-commit. A batch containing such a file uses the per-item route so this
-refusal carries the exact source and the remaining files can still be recycled.
-The volume capacity is an upper bound. The configured bin quota and other Shell decisions
-require their own evidence. Only an uncontradicted refusal is a known non-commit with the original
+logical size exceeds the source volume's measured total capacity. It also checks ordinary,
+online files on a local fixed volume against that user's explicit per-volume Recycle Bin
+quota, in the absence of a Windows percentage policy. Use only a positive, non-default
+quota for the resolved volume. The limit applies to a single file even when the bin is empty.
+Both size checks return `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG` with a known non-commit. A batch
+containing such a file uses the per-item route so the refusal carries the exact source and
+the remaining files can still be recycled.
+The volume capacity is an upper bound. Default, policy-managed and redirected-folder
+quotas require separate evidence. Only an uncontradicted refusal is a known non-commit with the original
 still present. A positive removal result or a Recycle Bin item after a veto makes the
 outcome uncertain. Never offer permanent deletion or replay that operation.
 The provider preserves Shell `COPYENGINE_E_RECYCLE_BIN_NOT_FOUND`, `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG`
