@@ -127,6 +127,10 @@ On a disposable NTFS disk, Windows offered Recycle for a 4 MiB file and then rem
 
 Windows Shell recycled the exact file from Documents redirected to a guest-only SMB share. An ordinary folder on the same share refused Recycle and retained its file. The guest restored Documents and the exact bin entries were purged. Application Control blocked the native guest probe, so the end-to-end x64 Release redirected UNC case remains open. Six focused Release cases passed across Batch Rename cancellation, directory cache, archive output guards, ordinary SMB Recycle refusal, alert accessibility and queue interlock. [Quota and redirected Recycle evidence](../../../Measurements/TestRuns/d3d47ab9a2db/FileOps/2026-12-29_144258_i71_recycle_quota/README.md)
 
+## 29 December merged-main Recycle quota replay
+
+On test-enabled x64 Release at `c78718935`, the Local provider refused the allocated 4 MiB file under the actual 1 MiB NTFS bin quota and preserved the original. The pane's single item-specific Skip kept that file and recycled the small sibling. The provider recycled 32 KiB under the 1 MiB quota and 4 MiB under the 16 MiB quota. Both sandbox audits were clean and the temporary disk was detached. [Merged-main quota and pane evidence](../../../Measurements/TestRuns/c78718935a05/FileOps/2026-12-29_180117_i71_real_recycle_quota/README.md)
+
 ## Open qualification
 
 - [x] Confirm the 50 ms cold ready-to-visible p95 on test-enabled x64 Release. [Focused confirmation](#28-december-cold-timing-confirmation-and-focused-tier-1-replay)
@@ -136,7 +140,7 @@ Windows Shell recycled the exact file from Documents redirected to a guest-only 
 - [ ] Complete the four human translation reviews for `cs-CZ`, `fr-FR`, `ja-JP` and `sk-SK`.
 - [x] Complete exFAT byte readback and admission on the owned mounted NTFS volume. The 1,024-root native case passed, and the separate three-size run preserved the mounted witnesses before its loopback timeout.
 - [x] Complete the foreground-dependent New Folder Enter/Escape, Find, Compare and Viewer checks. All four passed on merged x64 Release.
-- [ ] Replay the 1 MiB and 16 MiB quotas on the corrected x64 Release build using an independently mounted NTFS bin. Verify the provider's refusal for the allocated 4 MiB source at 1 MiB, the positive controls, and the pane's item-specific Skip with the independent sibling. The real quota failure and the corrected provider's process-local guard have evidence above. The source-volume-capacity check also has focused Release evidence.
+- [x] Replay the 1 MiB and 16 MiB quotas on the corrected x64 Release build using an independently mounted NTFS bin. The 4 MiB refusal and pane Skip preserved the original at 1 MiB. The small sibling and both positive controls recycled. [Quota evidence](#29-december-merged-main-recycle-quota-replay)
 - [ ] Run RedSalamander x64 Release on a working redirected SMB Recycle fixture. The guest Shell verified the separate ordinary and redirected behaviors and the exact redirected-bin entry. Use a fixture that permits the Release test build.
 - [ ] Obtain the physical MTP and live OneDrive Personal fixtures for Tier 2.
 - [x] Verify an independent SMB export Move and a same-object alias refusal on the Windows loopback C$ and D$ fixture. [Cross-export evidence](../../../Measurements/TestRuns/0e650ae497ec/FileOps/2026-12-28_171038_i71_cold_popup_tier1/README.md#cross-export-move)

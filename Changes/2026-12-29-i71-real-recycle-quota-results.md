@@ -1,0 +1,1 @@
+- Verified the I71 Recycle quota guard on merged x64 Release with a disposable NTFS bin at 1 MiB and 16 MiB. The pane's item-specific Skip retained the oversized original and recycled the eligible sibling. I71 records the pass and keeps redirected SMB Recycle, the live SMB disconnect and Full qualification open.
